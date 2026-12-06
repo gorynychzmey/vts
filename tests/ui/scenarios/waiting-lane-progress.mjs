@@ -55,8 +55,10 @@ async function cardTexts(page, taskId) {
 function looksQueued(text) {
   return /warteschlange|queued|в очереди|queue #/i.test(String(text || ""));
 }
+// The GPU lane is named for the work it does, not the hardware (vts-rh0h):
+// "transcription" — users waiting on it do not need to know it is a GPU.
 function mentionsGpu(text) {
-  return /gpu/i.test(String(text || ""));
+  return /transcription/i.test(String(text || ""));
 }
 
 export async function run() {

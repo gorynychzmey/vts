@@ -1,6 +1,7 @@
 // VOS-85 / vts-rhs: a task in the new `waiting` status must render a badge
-// showing the lane and its position, e.g. "waiting: GPU (#1)" (en),
-// "ждёт: GPU (№1)" (ru), "wartet: GPU (Nr. 1)" (de). A `queued` task must keep
+// showing the lane and its position, e.g. "waiting: transcription (#1)" (en),
+// "ждёт: распознавание (№1)" (ru), "wartet: Transkription (Nr. 1)" (de). The
+// GPU lane is named for its work, not the hardware (vts-rh0h). A `queued` task must keep
 // the old global-position badge ("queue #N" / "очередь #N"). Black-box: render
 // real task cards via the stub and read the real `.task-status` textContent,
 // switching the browser locale (navigator.language) per case so the app's own
@@ -43,13 +44,13 @@ const TASKS = [WAITING_GPU, WAITING_NETWORK, WAITING_FFMPEG, QUEUED];
 // the check is robust to surrounding phrasing.
 const EXPECT = {
   en: {
-    [WAITING_GPU.id]: ["GPU", "#1"],
+    [WAITING_GPU.id]: ["transcription", "#1"],
     [WAITING_NETWORK.id]: ["download", "#2"],
     [WAITING_FFMPEG.id]: ["conversion", "#1"],
     [QUEUED.id]: ["#3"],
   },
   ru: {
-    [WAITING_GPU.id]: ["GPU", "№1"],
+    [WAITING_GPU.id]: ["распознавание", "№1"],
     [WAITING_NETWORK.id]: ["скачивание", "№2"],
     [WAITING_FFMPEG.id]: ["конвертация", "№1"],
     // queued_pos is a pre-existing key that uses "#{position}" in every locale
@@ -57,7 +58,7 @@ const EXPECT = {
     [QUEUED.id]: ["#3"],
   },
   de: {
-    [WAITING_GPU.id]: ["GPU", "Nr. 1"],
+    [WAITING_GPU.id]: ["Transkription", "Nr. 1"],
     [WAITING_NETWORK.id]: ["Download", "Nr. 2"],
     [WAITING_FFMPEG.id]: ["Konvertierung", "Nr. 1"],
     [QUEUED.id]: ["#3"],

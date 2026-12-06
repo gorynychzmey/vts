@@ -30,10 +30,10 @@ Every user-facing capability in VTS: what it acts on, what you can do, which sta
 
 | Action | Label (en) | States | Endpoint(s) | Screen |
 | --- | --- | --- | --- | --- |
-| Read raw transcript | Raw transcript | enabled once produced | `GET /api/tasks/{task_id}/transcript` | Task card — Transcript tab |
+| Read raw transcript | Verbatim transcript | enabled once produced | `GET /api/tasks/{task_id}/transcript` | Task card — Transcript tab |
 | Read raw transcript as subtitles | Show the transcript as subtitles | enabled once produced; works with or without diarization | `GET /api/tasks/{task_id}/subtitles` | Task card — Transcript tab, subtitles toggle in the tab actions |
 | Share a result | Share a result | offers every ready artefact except the log | — | Task card — share button in the tab actions, opens #share-dialog |
-| Read processed transcript | Processed transcript | enabled once produced | `GET /api/tasks/{task_id}/redacted` | Task card — Processed transcript tab (disabled until ready) |
+| Read processed transcript | Clean transcript | enabled once produced | `GET /api/tasks/{task_id}/redacted` | Task card — Processed transcript tab (disabled until ready) |
 | Read summary | Summary | enabled once produced | `GET /api/tasks/{task_id}/summary` | Task card — Summary tab, with a per-prompt result selector when >1 prompt ran |
 | Read task log | Log | any | `GET /api/tasks/{task_id}/log` | Task card — Log tab |
 | Copy / download open tab | Download the open tab's content as a file | tab has content | — | Tab toolbar (`.tab-copy-btn`, `.tab-save-btn`) — client-side, no endpoint |
@@ -47,7 +47,7 @@ Every user-facing capability in VTS: what it acts on, what you can do, which sta
 | --- | --- | --- | --- | --- |
 | Browse the library | Library | one recording per task, outliving it; a detached one says so | `GET /api/recordings` | Library tab on the main screen: same cards as Tasks, minus progress/status/log/restart |
 | Read a recording's transcript | Show in transcript | works after the originating task is deleted; windowed with around_sec | `GET /api/recordings/{recording_id}/transcript` | Library tab — 'Show in transcript' on a search hit |
-| Read a recording's tabs | Raw transcript | read from the recording, so they work after the originating task is deleted | `GET /api/recordings/{recording_id}/text/{variant}`<br>`GET /api/recordings/{recording_id}/subtitles`<br>`GET /api/recordings/{recording_id}/results/{source}/{ref}` | Library tab — recording card tabs (transcript, processed, summary, prompt results), subtitles toggle and share |
+| Read a recording's tabs | Verbatim transcript | read from the recording, so they work after the originating task is deleted | `GET /api/recordings/{recording_id}/text/{variant}`<br>`GET /api/recordings/{recording_id}/subtitles`<br>`GET /api/recordings/{recording_id}/results/{source}/{ref}` | Library tab — recording card tabs (transcript, processed, summary, prompt results), subtitles toggle and share |
 | Rename a recording | Rename recording | a chosen name stops following the task; clearing it resumes | `PATCH /api/recordings/{recording_id}` | Library tab — recording card menu |
 | Edit tags | Edit tags | replaces the recording's whole set by names; missing tags are created | `PUT /api/tasks/{task_id}/tags`<br>`PUT /api/recordings/{recording_id}/tags` | Task and library card menu — “Edit tags” swaps the card's `.task-tags` row for the tag field |
 | Search the corpus | — | returns nothing below the relevance threshold, never the nearest passages | `GET /api/search` | API and the search_transcripts MCP tool (no page yet) |
@@ -108,7 +108,7 @@ Every user-facing capability in VTS: what it acts on, what you can do, which sta
 
 | Action | Label (en) | States | Endpoint(s) | Screen |
 | --- | --- | --- | --- | --- |
-| Discover installed adapters | No delivery plugins are installed, so there is nothing to configure yet. | - | `GET /api/delivery-adapters` | `#delivery-dialog` — drives the “no plugins installed” empty state |
+| Discover installed adapters | No delivery services are installed, so there is nothing to configure yet. | - | `GET /api/delivery-adapters` | `#delivery-dialog` — drives the “no plugins installed” empty state |
 | Choose destinations for a task | Deliver to | - | — | New Task card — `#delivery-select-field` (hidden when no adapters are installed) |
 | Review attempts / retry | — | DeliveryStatus | `GET /api/tasks/{task_id}/deliveries`<br>`POST /api/tasks/{task_id}/deliveries/retry` | **No UI** — MCP (`get_delivery_status`, `retry_delivery`) and API only |
 
@@ -117,7 +117,7 @@ Every user-facing capability in VTS: what it acts on, what you can do, which sta
 | Action | Label (en) | States | Endpoint(s) | Screen |
 | --- | --- | --- | --- | --- |
 | Log in / log out | Log out | - | `GET /auth/login`<br>`GET /auth/callback`<br>`POST /auth/logout` | OIDC redirect; log-out button in the header |
-| See who you are acting as | Authenticated: | admin suffix when applicable | `GET /api/me` | Header context line |
+| See who you are acting as | Signed in as: | admin suffix when applicable | `GET /api/me` | Header context line |
 | Act as another user (admin) | Choose a user to act as | - | `GET /api/admin/users` | Header — user selector, admins only |
 
 ### API token
@@ -203,13 +203,13 @@ Step names a task moves through, in the order the UI declares them.
 | `segment_audio` | Audio segmentation |
 | `detect_language` | Language detection |
 | `transcribe_segments` | Segment transcription |
-| `diarize` | Speaker diarization |
+| `diarize` | Speaker detection |
 | `merge_transcript` | Transcript merge |
-| `prepare_llama_model` | LLM warm-up |
+| `prepare_llama_model` | Model warm-up |
 | `match_speakers` | Speaker matching |
-| `prepare_summary_chunks` | Summary chunking |
-| `summarize_windows` | Window summaries |
-| `pack_window_notes` | Notes compaction |
+| `prepare_summary_chunks` | Splitting into parts |
+| `summarize_windows` | Summaries of the parts |
+| `pack_window_notes` | Merging notes |
 | `summarize_final` | Final summary |
 
 ## Screens
@@ -224,7 +224,7 @@ The web UI is a single page (`vts/static/index.html`): one New Task card, one Ta
 | `#presets-dialog` | Manage presets |
 | `#delivery-dialog` | Manage delivery |
 | `#share-dialog` | Share |
-| `#restart-final-dialog` | Restart final with prompts |
+| `#restart-final-dialog` | Rebuild the result |
 | `#task-about-dialog` | — |
 | `#recording-about-dialog` | About recording |
 | `#speaker-registry-dialog` | Voice registry |

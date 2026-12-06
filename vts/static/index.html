@@ -59,7 +59,7 @@
             <span class="brand-text">
               <h1 class="brand-title" data-i18n="header.title">Video Transcribe &amp; Summarize</h1>
               <p class="brand-sub" data-i18n="header.subtitle">
-                Queue URL, monitor pipeline, inspect transcript and summary artifacts.
+                Transcripts, speakers and summaries for meetings, lectures and videos.
               </p>
             </span>
           </div>
@@ -216,14 +216,14 @@
       <section class="user-context">
         <div class="context-line">
           <span class="dot-online" aria-hidden="true"></span>
-          <span class="context-label" data-i18n="context.authenticated">Authenticated:</span>
+          <span class="context-label" data-i18n="context.authenticated">Signed in as:</span>
           <span id="auth-user" class="context-value mono">-</span>
           <!-- Filled by app.js when the account is an admin; the suffix used to
                be appended to the username itself. -->
           <span id="auth-admin-badge" class="badge admin hidden" data-i18n="context.admin_badge">admin</span>
         </div>
         <div id="admin-controls" class="context-line admin-controls hidden">
-          <span class="context-label" data-i18n="context.acting_as">Working as:</span>
+          <span class="context-label" data-i18n="context.acting_as">Acting as:</span>
           <select
             id="admin-user-select"
             aria-label="Switch to user"
@@ -935,11 +935,11 @@
                   <div class="menu-sep"></div>
                   <button class="menu-item stacked restart-summary-full-btn" type="button">
                     <b data-i18n="restart.full">From scratch</b>
-                    <span data-i18n="restart.full_hint">Resets every summarization step</span>
+                    <span data-i18n="restart.full_hint">Resets every summary step</span>
                   </button>
                   <button class="menu-item stacked restart-summary-final-btn" type="button">
-                    <b data-i18n="restart_final.title">Final summary only</b>
-                    <span data-i18n="restart.final_hint">Window summaries are kept</span>
+                    <b data-i18n="restart_final.title">Rebuild the result</b>
+                    <span data-i18n="restart.final_hint">Summaries of the parts are kept, which is faster</span>
                   </button>
                 </div>
               </div>
@@ -1235,7 +1235,7 @@
       </div>
 
       <p class="tokens-help" data-i18n="preset.manage.hint">
-        A preset is a saved set of new-task options: artifacts, language and prompts.
+        A preset is a saved set of new-task options: processing, language and prompts.
       </p>
 
       <!-- Two columns (redesign v2), same shape as the prompts manager: the list
@@ -1261,7 +1261,7 @@
                data-i18n-placeholder="preset.manage.name"
                placeholder="Name" />
         <div class="field-head">
-          <span class="field-label" data-i18n="preset.manage.artifacts_label">Artifacts</span>
+          <span class="field-label" data-i18n="preset.manage.artifacts_label">Processing</span>
         </div>
         <div class="row options-row preset-edit-options">
           <label class="option-pill" data-i18n-title="new_task.audio_only_tooltip">
@@ -1377,7 +1377,7 @@
                    maxlength="255" autocomplete="off"
                    data-i18n-placeholder="delivery.form.name" placeholder="Name" />
             <label class="delivery-adapter-label">
-              <span data-i18n="delivery.form.adapter">Adapter</span>
+              <span data-i18n="delivery.form.adapter">Service</span>
               <select id="delivery-credential-adapter"></select>
             </label>
             <div id="delivery-credential-fields" class="delivery-fields"></div>
@@ -1472,7 +1472,7 @@
 
     <dialog id="restart-final-dialog" class="tokens-dialog">
       <div class="tokens-dialog-header">
-        <h2 data-i18n="restart_final.title">Restart final with prompts</h2>
+        <h2 data-i18n="restart_final.title">Rebuild the result</h2>
         <button type="button" id="restart-final-close-btn" class="icon-btn ghost"
                 data-i18n-title="tokens.close" data-i18n-aria-label="tokens.close"
                 title="Close" aria-label="Close">
@@ -1523,7 +1523,7 @@
            kept from the old markup so the renderer and the UI tests still bind. -->
       <div class="about-grid about-facts">
         <div class="about-row">
-          <span class="about-label" data-i18n="about.id">Identifier</span>
+          <span class="about-label" data-i18n="about.id">ID</span>
           <span class="about-value mono about-id"></span>
         </div>
         <div class="about-row">
@@ -1579,11 +1579,11 @@
         <h3 class="about-section-title" data-i18n="about.section_results">Results</h3>
         <div class="about-grid">
           <div class="about-row">
-            <span class="about-label" data-i18n="about.raw_chars">Raw transcript</span>
+            <span class="about-label" data-i18n="about.raw_chars">Verbatim transcript</span>
             <span class="about-value mono about-raw-chars"></span>
           </div>
           <div class="about-row">
-            <span class="about-label" data-i18n="about.processed_chars">Processed transcript</span>
+            <span class="about-label" data-i18n="about.processed_chars">Clean transcript</span>
             <span class="about-value mono about-processed-chars"></span>
           </div>
           <div class="about-row">
@@ -1606,7 +1606,7 @@
            took — the question "where did the time go" was previously only
            answerable by reading the log tab. -->
       <section class="about-steps-section">
-        <h3 class="about-section-title" data-i18n="about.section_steps">Pipeline steps</h3>
+        <h3 class="about-section-title" data-i18n="about.section_steps">Processing steps</h3>
         <div class="about-steps"></div>
       </section>
     </dialog>
