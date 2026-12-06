@@ -24,11 +24,17 @@ permissions:
 jobs:
   cla:
     runs-on: ubuntu-latest
+    # Bots sign nothing, so pull requests opened by a bot skip the job (a job
+    # skipped by `if` counts as passing). The allowlist alone did not cover
+    # Dependabot: dependabot[bot] is listed, yet PR #5 failed with "committers
+    # have to sign" (vts-p3uv). Skipping does not depend on how the action
+    # resolves a bot's login. Approved by the maintainer.
     if: >-
-      github.event_name == 'pull_request_target' ||
-      (github.event.issue.pull_request &&
-       (github.event.comment.body == 'recheck' ||
-        github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA'))
+      !endsWith(github.event.pull_request.user.login || github.event.issue.user.login || '', '[bot]') &&
+      (github.event_name == 'pull_request_target' ||
+       (github.event.issue.pull_request &&
+        (github.event.comment.body == 'recheck' ||
+         github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA')))
     steps:
       - name: CLA Assistant
         # v2.6.1
