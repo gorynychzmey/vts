@@ -299,7 +299,11 @@
 
 body {
   margin: 0;
-  font-family: "Manrope", sans-serif;
+  font-family: var(--font-sans);
+  /* Without a size here every element that sets none fell back to the
+     browser's 16px: speaker names out-sized the card title, and the
+     transcript ran at 16px against a 13.5px interface. */
+  font-size: var(--fs-body);
   color: var(--ink);
   background: radial-gradient(1200px 500px at 85% -10%, var(--bg-tint-a) 0%, transparent 70%), var(--bg);
 }
@@ -2509,8 +2513,14 @@ input[type="file"] {
   padding: 0.75rem;
   border-radius: 8px;
   border: 1px solid var(--line);
-  font-family: "IBM Plex Mono", monospace;
+  /* Transcripts and results are prose, read like prose (vts-p4s0): monospace
+     bought nothing and wrapped to 3-4 words a line on a phone. Line breaks
+     still matter (speaker turns, markdown), hence pre-wrap. */
+  font-family: var(--font-sans);
+  font-size: var(--fs-body);
+  line-height: 1.6;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   max-height: 320px;
   overflow: auto;
   background: var(--bg-sunk);
@@ -2518,6 +2528,14 @@ input[type="file"] {
 
 .tab-content.active {
   display: block;
+}
+
+/* The log is the one panel where columns line up (timestamps, ffmpeg
+   commands), so it keeps the monospace face. */
+.tab-content.log {
+  font-family: var(--font-mono);
+  font-size: var(--fs-ui);
+  line-height: 1.5;
 }
 
 .hidden {
