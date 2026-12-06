@@ -2743,7 +2743,7 @@ function renderTaskCard(task, options = {}) {
     taskMenuBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       const isOpen = taskMenu.classList.contains("open");
-      document.querySelectorAll(".btn-menu.open").forEach((m) => m.classList.remove("open"));
+      closeAllMenus();
       if (!isOpen) {
         // No coordinates here any more: the panel is positioned by CSS against
         // .btn-menu-wrapper, so it scrolls with the card instead of hanging in
@@ -3536,11 +3536,24 @@ async function uploadFilesChunked(files, fields) {
 
 let promptsCache = [];
 
+// The name the backend gives the user's copy of the vendor prompt when it
+// creates it (SystemPromptDef "summary" in vts/services/prompt_registry.py).
+// That copy is an ordinary row (source:"user", is_system:true, vts-kujy), so
+// its stored name is English in every locale.
+const VENDOR_PROMPT_NAME = "Summary";
+
 function promptDisplayName(prompt) {
   if (prompt.source === "system") {
     const key = `prompt.system.${prompt.id}`;
     const translated = t(key);
     return translated === key ? prompt.name : translated;
+  }
+  // Translate the vendor row only while it still carries the vendor's name: a
+  // name the user typed is theirs and is shown as typed. Without this the ru/de
+  // UI said "Summary" in the prompt picker, the managers and the restart dialog
+  // while task tabs (resolved through the historical system ref) said "Сводка".
+  if (prompt.name === VENDOR_PROMPT_NAME && (prompt.is_system || isSystemPromptRef(prompt))) {
+    return t("prompt.system.summary");
   }
   return prompt.name;
 }
@@ -6008,6 +6021,18 @@ async function refreshAll() {
 // must NOT close the menu, or cycling the theme through its three states means
 // reopening the menu twice. Everything else closes it, including a click on the
 // page background.
+// Closing a task menu has to lower its card too. The card is raised with
+// .menu-open (z-index) so its panel paints over the cards below; closing only
+// the panel left the card raised, and a card raised for nothing covers the
+// menu a neighbour opens later — its entries ended up hidden under it.
+function closeAllMenus() {
+  document.querySelectorAll(".btn-menu.open").forEach((m) => m.classList.remove("open"));
+  document.querySelectorAll(".task.menu-open").forEach((card) => {
+    card.classList.remove("menu-open");
+    card.querySelector(".task-menu-btn")?.setAttribute("aria-expanded", "false");
+  });
+}
+
 const MENU_KEEPS_OPEN = new Set(["theme-toggle-btn", "locale-toggle-btn", "push-toggle-btn"]);
 
 document.addEventListener("click", (event) => {
@@ -6015,7 +6040,7 @@ document.addEventListener("click", (event) => {
     event.target instanceof Element &&
     MENU_KEEPS_OPEN.has(event.target.closest("button")?.id || "");
   if (!keepOpen) {
-    document.querySelectorAll(".btn-menu.open").forEach((m) => m.classList.remove("open"));
+    closeAllMenus();
     const hdrBtn = document.getElementById("header-menu-btn");
     if (hdrBtn) hdrBtn.setAttribute("aria-expanded", "false");
   }
@@ -6778,7 +6803,7 @@ document.getElementById("prompt-delete-btn")?.addEventListener("click", async ()
         // the user's edited name in the field would make the two panes disagree
         // and, worse, Save would PATCH that name straight back onto the row the
         // user just asked to reset.
-        if (promptNameInput) promptNameInput.value = fresh.name || "";
+        if (promptNameInput) promptNameInput.value = promptDisplayName(fresh) || "";
         setPromptFormMode(fresh.id);
         promptsListEl?.querySelectorAll(".mgr-item").forEach((el) => {
           el.classList.toggle("active", el.dataset.promptId === fresh.id);
@@ -6876,7 +6901,7 @@ async function openPromptInEditor(prompt) {
     return;
   }
   fillPromptForm({
-    name: detail.name ?? promptDisplayName(prompt),
+    name: promptDisplayName({ ...prompt, name: detail.name ?? prompt.name }),
     body: detail.system_prompt || "",
     editId: prompt.editable ? detail.id : "",
   });
@@ -6964,7 +6989,13 @@ promptCancelBtn?.addEventListener("click", () => {
 
 promptForm?.addEventListener("submit", async (event) => {
   event.preventDefault();
-  const name = (promptNameInput?.value || "").trim();
+  let name = (promptNameInput?.value || "").trim();
+  // The editor shows the vendor prompt under its translated name. Saving it
+  // unchanged must not turn that translation into a user-chosen name, or the
+  // prompt would stay "Сводка" after switching the UI to English.
+  if (currentPromptIsSystem && name === t("prompt.system.summary")) {
+    name = VENDOR_PROMPT_NAME;
+  }
   const systemPrompt = promptBodyInput?.value || "";
   if (!name || !systemPrompt.trim()) return;
   const editId = promptEditIdInput?.value || "";
@@ -7135,7 +7166,11 @@ function renderSpeakers(list) {
 function registryInitials(name) {
   const parts = String(name || "").trim().split(/\s+/).filter(Boolean);
   if (!parts.length) return "?";
-  return parts.slice(0, 2).map((w) => w[0].toUpperCase()).join("");
+  // Only words that start with a letter or digit: "Игорь (ООО «Вектор»)" gave
+  // "И(" — the bracket of a parenthetical is not an initial.
+  const words = parts.filter((w) => /^[\p{L}\p{N}]/u.test(w));
+  if (!words.length) return parts[0][0].toUpperCase();
+  return words.slice(0, 2).map((w) => w[0].toUpperCase()).join("");
 }
 
 function enterSpeakerRename(row, speaker) {

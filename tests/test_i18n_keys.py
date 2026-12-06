@@ -116,3 +116,27 @@ def test_static_title_fallbacks_match_en() -> None:
         "static title= fallbacks out of sync with en.js "
         f"(key, fallback, en): {mismatches}"
     )
+
+
+def _literal_keys_from_app_js() -> set[str]:
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    # Only literal keys: `t("a.b")` or `t("a.b", {...})`. Keys assembled at
+    # runtime (template strings, statusText's `status.${s}`) are out of reach
+    # of a static check and are deliberately allowed to fall back.
+    return set(re.findall(r'(?<![\w.])t\("([a-z0-9_.]+)"\s*[,)]', js))
+
+
+def test_every_literal_app_js_key_exists_in_all_locales() -> None:
+    """A literal t("key") in app.js with no dictionary entry renders the key
+    itself: the tokens dialog showed "tokens.last_used_at" where the last-use
+    time belongs, and formatRelativeTime's four time.* keys were waiting to do
+    the same the moment that one was fixed (vts-561w). The tests above only
+    looked at index.html and title assignments, so neither was caught."""
+    keys = _literal_keys_from_app_js()
+    assert len(keys) > 150, f"extractor found only {len(keys)} keys — regressed?"
+    missing = {
+        locale: sorted(key for key in keys if key not in dictionary)
+        for locale, dictionary in LOCALES.items()
+    }
+    missing = {locale: keys_ for locale, keys_ in missing.items() if keys_}
+    assert not missing, f"app.js i18n keys missing from locale dictionaries: {missing}"

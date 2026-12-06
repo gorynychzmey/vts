@@ -291,6 +291,12 @@
   box-sizing: border-box;
 }
 
+/* Native checkboxes and radios take the brand colour. Without it they were
+   browser blue inside the terracotta option pills. */
+:root {
+  accent-color: var(--accent);
+}
+
 body {
   margin: 0;
   font-family: "Manrope", sans-serif;
@@ -3423,6 +3429,10 @@ dialog:not([open]) {
 
 .voice-dialog-actions {
   display: flex;
+  /* Without wrapping, a row wider than a phone overflowed to the LEFT (the
+     row is end-justified), pushing "Cancel" off-screen where no scroll
+     reaches it. */
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 0.5rem;
   margin-top: 0.75rem;
@@ -5056,6 +5066,22 @@ dialog:not([open]) {
 
 .person-row.editing {
   cursor: default;
+}
+
+/* The base the .lg size modifies. Only .avatar.lg existed, so the voice
+   registry's initials rendered as bare text with no circle behind them. */
+.avatar {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-chip);
+  color: var(--ink-mute);
+  font-size: var(--fs-micro);
+  font-weight: 800;
 }
 
 .avatar.lg {
