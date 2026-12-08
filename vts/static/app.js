@@ -6001,8 +6001,15 @@ async function refreshAll() {
   // switching user kept showing the previous user's recordings (reported
   // 2026-10-11). Reset it, and reload now only if it is on screen; otherwise
   // the next visit to the tab loads it fresh.
-  resetLibraryState();
-  if (document.getElementById("view-library")?.hidden === false) {
+  //
+  // Only when the list belongs to someone else, though: refreshAll() also runs
+  // at boot, and a Library click that landed while the boot was still inside
+  // loadTasks() has already started this user's load — resetting it here threw
+  // that load away and fetched the list a second time (vts-h96t).
+  if (libraryScope !== state.actingAs) {
+    resetLibraryState();
+  }
+  if (document.getElementById("view-library")?.hidden === false && libraryScope === null) {
     await loadLibrary();
   }
   // The preset applied below maps its tag ids to names through the tag list
@@ -9334,6 +9341,11 @@ const libraryTo = document.getElementById("library-to");
 const libraryClear = document.getElementById("library-clear");
 
 let libraryLoaded = false;
+// Whose list the library holds or is loading: the `as_user` it was requested
+// with (state.actingAs, "" for oneself), or null when nothing was requested
+// since the last reset. refreshAll() compares it to tell a user switch from a
+// boot that merely caught up with a load already under way.
+let libraryScope = null;
 let libraryItems = [];
 // Paged like the task list. Loading everything at once truncated at the
 // server's 200-row cap without saying so, and got slower with every recording.
@@ -9373,6 +9385,7 @@ function resetLibraryState() {
   libraryItems = [];
   updateLibraryCursors();
   libraryLoaded = false;
+  libraryScope = null;
   libraryPaging.firstPageLoaded = false;
   libraryPaging.olderIds.clear();
   clearNewRecordingsBanner();
@@ -9591,6 +9604,7 @@ function updateLibraryCursors() {
 
 async function loadLibrary() {
   if (!libraryList) return;
+  libraryScope = state.actingAs;
   const p = libraryPaging;
   // A new query (filter change, refresh) restarts the list, and must be able
   // to interrupt a page still in flight for the old one rather than be blocked
