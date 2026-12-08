@@ -738,7 +738,7 @@
             <span id="new-recordings-count" class="new-tasks-count"></span>
           </button>
           <p id="library-empty-state" class="library-empty" hidden
-             data-i18n="library.empty">Nothing here yet.</p>
+             data-i18n="library.empty">No recordings yet. Processed recordings will appear here.</p>
           <div id="library-list" class="task-list"></div>
           <!-- Same shape as the task list: the library loaded everything in one
                request, which silently truncated at the server's 200-row cap and
@@ -747,7 +747,7 @@
             <span class="task-sentinel-spinner" aria-hidden="true"></span>
             <button type="button" id="library-load-more" class="btn-text ghost task-load-more"
                     hidden data-i18n="tasks.load_more">Load more</button>
-            <span class="task-sentinel-end" data-i18n="tasks.no_more" hidden></span>
+            <span class="task-sentinel-end" data-i18n="library.no_more" hidden></span>
           </div>
         </section>
       </div><!-- /#view-library -->
@@ -1628,7 +1628,7 @@
         </button>
       </div>
       <h3 class="about-source-title" id="recording-about-title"></h3>
-      <div class="about-grid" id="recording-about-grid"></div>
+      <div class="about-grid about-facts" id="recording-about-grid"></div>
     </dialog>
 
     <dialog id="speaker-registry-dialog" class="tokens-dialog speaker-registry-dialog">

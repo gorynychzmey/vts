@@ -32,7 +32,11 @@
   /* ink */
   --ink: #1d251f;
   --ink-soft: #5f6b62;
-  --ink-mute: #7c867d;
+  /* Secondary TEXT. #7c867d gave 3.0-3.8:1 on the light surfaces; #606961 is
+     the lightest shade on the same axis that clears 4.5:1 on every one of them
+     (--bg-bar included). Text that used --ink-faint (2.1-2.6:1) moved here. */
+  --ink-mute: #606961;
+  /* Decoration only (glyphs beside a label, chevrons) — not for text. */
   --ink-faint: #9aa39a;
   --ink-ghost: #a8a294;
   --ink-on-accent: #ffffff;
@@ -894,7 +898,7 @@ input[type="file"] {
   left: 0;
   z-index: 30;
   min-width: 100%;
-  max-width: 22rem;
+  max-width: min(22rem, calc(100vw - 16px));
   max-height: 18rem;
   overflow-y: auto;
   display: none;
@@ -930,8 +934,17 @@ input[type="file"] {
   margin: 0;
 }
 
+/* A long name gives way, not the badge: the name ellipsizes and the badge
+   stays whole at the right edge of the row. */
 .prompt-row .prompt-name {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.prompt-row .prompt-badge {
+  flex-shrink: 0;
 }
 
 .prompt-badge {
@@ -1751,7 +1764,7 @@ input[type="file"] {
   align-items: center;
   gap: 0.28rem;
   flex: 0 0 auto;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-size: var(--fs-meta);
   white-space: nowrap;
   cursor: help;
@@ -2002,7 +2015,7 @@ input[type="file"] {
   font-weight: 700;
   letter-spacing: 0.05em;
   text-transform: uppercase;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
 }
 
 .step-progress {
@@ -2626,6 +2639,15 @@ input[type="file"] {
     align-items: center;
     gap: 0.4rem;
     min-width: 0;
+    flex: 0 1 auto;
+  }
+
+  /* A long status ("wartet auf Stimmzuordnung") wraps inside its chip rather
+     than running into the elapsed clock beside it. */
+  .task-right .task-status {
+    flex: 0 1 auto;
+    min-width: 0;
+    white-space: normal;
   }
 
   /* No scroller, no fade: three buttons need neither, and the pseudo-element
@@ -2875,7 +2897,7 @@ dialog:not([open]) {
 }
 
 .task-size-label {
-  color: var(--ink-faint);
+  color: var(--ink-mute);
 }
 
 .task-size-value {
@@ -2908,7 +2930,7 @@ dialog:not([open]) {
 
 .task-stats-text:not(.hidden) {
   flex: 0 0 auto;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-size: var(--fs-meta);
   white-space: nowrap;
 }
@@ -2940,6 +2962,11 @@ dialog:not([open]) {
   flex: 1 1 auto;
   min-height: 0;
   margin-bottom: 1rem;
+}
+
+/* A dialog's close button keeps its size however long the heading beside it. */
+.tokens-dialog-header > .icon-btn {
+  flex-shrink: 0;
 }
 
 .tokens-dialog-header {
@@ -3004,7 +3031,7 @@ dialog:not([open]) {
 
 .tokens-sub {
   min-width: 0;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-size: var(--fs-meta);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3012,7 +3039,7 @@ dialog:not([open]) {
 }
 
 .tokens-prefix {
-  color: var(--ink-faint);
+  color: var(--ink-mute);
 }
 
 /* Destructive, but not the loud primary red: revoking is a normal piece of
@@ -3562,35 +3589,40 @@ dialog:not([open]) {
   justify-content: center;
 }
 
+/* Both About dialogs (task and recording) use this table. The recording one
+   was left out of the ID-scoped rules, so its rows ran label and value
+   together: "Идентификатор2b00…". */
 /* Label/value pairs share ONE grid per section so the value column lines up
    across all rows (the first column sizes to the widest label, e.g. the long
    "Verarbeitetes Transkript"). Rows use display:contents so their cells land
    directly in the shared tracks. */
-#task-about-dialog .about-grid {
+:is(#task-about-dialog, #recording-about-dialog) .about-grid {
   display: grid;
   grid-template-columns: max-content 1fr;
   gap: 0.25rem 1rem;
   align-items: baseline;
 }
 
-#task-about-dialog .about-row {
+:is(#task-about-dialog, #recording-about-dialog) .about-row {
   display: contents;
 }
 
 /* `display: contents` beats `.hidden`'s display:none at equal specificity (the
    trap this file already documents for the dialogs and .count-pip), so a hidden
    row would still paint its cells. Same fix as everywhere else: :not(.hidden). */
-#task-about-dialog .about-row.hidden {
+:is(#task-about-dialog, #recording-about-dialog) .about-row.hidden {
   display: none;
 }
 
-#task-about-dialog .about-label {
+:is(#task-about-dialog, #recording-about-dialog) .about-label {
   color: var(--ink-soft);
   font-size: 0.8rem;
 }
 
-#task-about-dialog .about-value {
+:is(#task-about-dialog, #recording-about-dialog) .about-value {
   color: var(--ink);
+  /* An ID or a source URL is one unbroken word: let it wrap. */
+  overflow-wrap: anywhere;
 }
 
 /* ---------- About dialog, redesign v2 ----------
@@ -3604,6 +3636,7 @@ dialog:not([open]) {
 }
 
 .about-head-text {
+  flex: 1 1 auto;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -3629,6 +3662,14 @@ dialog:not([open]) {
   font: inherit;
 }
 
+/* The card truncates a title to one line; the dialog is where the whole name
+   is read, so it wraps. Kept on one line it ran under the close button and
+   made the dialog scroll sideways by the length of the name. */
+.about-dialog .about-source-title .task-link-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .about-dialog .about-source-title[href]:hover .task-link-text {
   text-decoration: underline;
 }
@@ -3636,7 +3677,7 @@ dialog:not([open]) {
 /* Which files this recording was built from — a subtitle, not a fact row. */
 .about-dialog .about-source-files:not(.hidden) {
   display: block;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-size: var(--fs-meta);
   word-break: break-word;
 }
@@ -3655,18 +3696,18 @@ dialog:not([open]) {
 /* ID-qualified to outrank `#task-about-dialog .about-grid`, which sets the
    1rem column-gap — a class selector loses to it and the gap survived, leaving
    a visible break in the middle of every rule. */
-#task-about-dialog .about-facts {
+:is(#task-about-dialog, #recording-about-dialog) .about-facts {
   column-gap: 0;
 }
 
-#task-about-dialog .about-facts > .about-row > * {
+:is(#task-about-dialog, #recording-about-dialog) .about-facts > .about-row > * {
   padding: 0.42rem 0;
   border-bottom: 1px solid var(--line-soft);
 }
 
 /* The gap given up above, restored as padding INSIDE the value cell so it sits
    under the rule rather than breaking it. */
-#task-about-dialog .about-facts > .about-row > .about-value {
+:is(#task-about-dialog, #recording-about-dialog) .about-facts > .about-row > .about-value {
   padding-left: 1rem;
 }
 
@@ -3676,7 +3717,7 @@ dialog:not([open]) {
   font-weight: 700;
   letter-spacing: 0.05em;
   text-transform: uppercase;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
 }
 
 /* One row per pipeline step: dot, name, outcome, duration. The dot reuses the
@@ -3723,7 +3764,7 @@ dialog:not([open]) {
 
 .about-step-state {
   flex: 0 0 auto;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-size: var(--fs-meta);
 }
 
@@ -3739,7 +3780,7 @@ dialog:not([open]) {
   flex: 0 0 auto;
   min-width: 2.6rem;
   text-align: right;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-size: var(--fs-meta);
 }
 
@@ -5306,7 +5347,7 @@ dialog:not([open]) {
   font-weight: 700;
   letter-spacing: 0.05em;
   text-transform: uppercase;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
 }
 
 
@@ -5402,7 +5443,7 @@ dialog:not([open]) {
   font-weight: 700;
   letter-spacing: 0.05em;
   text-transform: uppercase;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
 }
 
 .popover-sep {
@@ -5679,7 +5720,7 @@ dialog:not([open]) {
 .mgr-item-sub {
   max-width: 100%;
   font-size: var(--fs-micro);
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -6020,7 +6061,7 @@ dialog:not([open]) {
   padding: 0.44rem 0.65rem;
   border-radius: var(--r-sm);
   background: transparent;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-size: var(--fs-micro);
   font-weight: 700;
   letter-spacing: 0.05em;
@@ -6321,7 +6362,7 @@ dialog:not([open]) {
 
 /* An unused tag: no number, and a muted colour. */
 .tag-row--unused .tag-row-name {
-  color: var(--ink-faint);
+  color: var(--ink-mute);
 }
 
 .tag-row-input {

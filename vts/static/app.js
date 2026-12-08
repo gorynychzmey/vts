@@ -435,6 +435,23 @@ async function api(path, options = {}) {
   return response.text();
 }
 
+// An API error as a sentence for the user. api() throws "NNN: <body>" (the
+// helpers apiStatus/apiErrorBody/apiErrorDetail parse that), and the panels
+// that showed err.message printed it raw: '404: {"detail":"Not Found"}'.
+function apiErrorText(err) {
+  const status = apiStatus(err);
+  if (!status) {
+    // fetch() itself failed (TypeError): no answer from the server at all.
+    return err instanceof TypeError ? t("error.network") : String((err && err.message) || err || "");
+  }
+  if (status === 404) return t("error.not_found");
+  if (status >= 500) return t("error.server", { status });
+  const detail = apiErrorDetail(err);
+  // A detail that is still JSON or HTML is no better than the raw body.
+  if (detail && !/^[\[{<]/.test(detail.trim())) return detail;
+  return t("error.request", { status });
+}
+
 function stopLogPolling(taskEl) {
   if (!taskEl) {
     return;
@@ -486,7 +503,7 @@ async function refreshTaskLog(taskEl, taskId) {
     if (!taskEl.isConnected) {
       return;
     }
-    panel.textContent = error.message;
+    panel.textContent = apiErrorText(error);
     taskEl._lastLogRaw = "";
     taskEl._lastLogText = "";
   } finally {
@@ -689,7 +706,7 @@ function cardContentUrl(taskEl, taskId, variant) {
 async function loadTabContent(taskEl, taskId, tabName) {
   if (tabName === "log") {
     const panel = getTabPanel(taskEl, "log");
-    const text = await api(`/api/tasks/${taskId}/log`).catch((err) => err.message);
+    const text = await api(`/api/tasks/${taskId}/log`).catch((err) => apiErrorText(err));
     const rawValue = String(text || "");
     const value = localizeLogText(rawValue);
     if (panel) {
@@ -740,7 +757,7 @@ async function loadTabContent(taskEl, taskId, tabName) {
   if (!endpoint) {
     return "";
   }
-  const text = await api(cardContentUrl(taskEl, taskId, endpoint)).catch((err) => err.message);
+  const text = await api(cardContentUrl(taskEl, taskId, endpoint)).catch((err) => apiErrorText(err));
   const value = String(text || "");
   const panel = getTabPanel(taskEl, tabName);
   if (panel) {
@@ -920,11 +937,11 @@ async function loadPromptResult(taskEl, taskId, ref, tabName) {
   const known = promptResultStatus(taskEl, { source, id }) !== "";
   let text;
   if (source === "system" && id === "summary" && !known) {
-    text = await api(cardContentUrl(taskEl, taskId, "summary")).catch((err) => err.message);
+    text = await api(cardContentUrl(taskEl, taskId, "summary")).catch((err) => apiErrorText(err));
   } else {
     text = await api(cardContentUrl(
       taskEl, taskId, `results/${encodeURIComponent(source)}/${encodeURIComponent(id)}`
-    )).catch((err) => err.message);
+    )).catch((err) => apiErrorText(err));
   }
   const out = String(text || "");
   if (panel) {
@@ -1018,14 +1035,14 @@ function canShareFiles() {
 // load it — so sharing never invents a second path to the same artifact.
 async function loadShareContent(taskEl, taskId, option) {
   if (option.view === "subtitles") {
-    const text = await api(cardContentUrl(taskEl, taskId, "subtitles")).catch((err) => err.message);
+    const text = await api(cardContentUrl(taskEl, taskId, "subtitles")).catch((err) => apiErrorText(err));
     return String(text || "");
   }
   const wasSubtitles = isSubtitlesView(taskEl);
   if (option.tab === "transcript" && wasSubtitles) {
     // The tab is currently showing subtitles; the plain transcript is wanted
     // here, so read it directly rather than disturbing the visible view.
-    const text = await api(cardContentUrl(taskEl, taskId, "transcript")).catch((err) => err.message);
+    const text = await api(cardContentUrl(taskEl, taskId, "transcript")).catch((err) => apiErrorText(err));
     return String(text || "");
   }
   const panel = getTabPanel(taskEl, option.tab);
@@ -2953,7 +2970,9 @@ function updateSentinel() {
   const spinner = sentinel.querySelector(".task-sentinel-spinner");
   if (spinner) spinner.hidden = !p.loading;
   const end = sentinel.querySelector(".task-sentinel-end");
-  if (end) end.hidden = !p.exhausted;
+  // "No more tasks" closes a list; under an empty one it is the wrong message.
+  if (end) end.hidden = !p.exhausted || !taskList.querySelector(".task");
+  if (typeof updateEmptyState === "function") updateEmptyState();
   // Shown whenever there IS a next page and we are not already fetching it.
   // Infinite scroll still does the work on a long list; this is what makes the
   // next page reachable when the list is too short to scroll (compact cards
@@ -3084,7 +3103,7 @@ async function loadFirstPage() {
       tasks = await api(`/api/tasks?${q1.toString()}`);
     } catch (err) {
       if (myEpoch !== p.epoch) return; // superseded by a newer reset; don't clobber its DOM
-      taskList.textContent = err.message;
+      taskList.textContent = apiErrorText(err);
       return;
     }
     if (myEpoch !== p.epoch) return; // a newer loadFirstPage already reset the list
@@ -3304,7 +3323,7 @@ function uploadFileWithProgress(fd, fileName) {
         reject(new Error(msg));
       }
     };
-    xhr.onerror = () => reject(new Error("Upload failed"));
+    xhr.onerror = () => reject(new Error(t("error.network")));
     xhr.send(fd);
   }).finally(() => {
     if (btn) btn.disabled = false;
@@ -3605,6 +3624,18 @@ function placePromptPopover(toggle, popover) {
   // stays down, where scrolling at least reaches the rest of it.
   if (needed > below - 8 && above > below) {
     popover.classList.add("drop-up");
+  }
+  // Horizontally the popover hangs from the pill's left edge. A pill far to
+  // the right (German labels widen the row) or a narrow phone pushed it past
+  // the viewport, cutting names off and scrolling the page sideways: slide it
+  // left just enough to keep an 8px gutter.
+  popover.style.left = "";
+  const gutter = 8;
+  const box = popover.getBoundingClientRect();
+  const overflow = box.right - (document.documentElement.clientWidth - gutter);
+  if (overflow > 0) {
+    const shift = Math.min(overflow, box.left - gutter);
+    if (shift > 0) popover.style.left = `${-shift}px`;
   }
 }
 
@@ -4227,7 +4258,10 @@ document.addEventListener("click", (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") closePresetMenu();
+  if (event.key !== "Escape") return;
+  const wasOpen = !document.getElementById("preset-menu")?.classList.contains("hidden");
+  closePresetMenu();
+  if (wasOpen) document.getElementById("preset-pill")?.focus({ preventScroll: true });
 });
 
 if (presetSelect) {
@@ -4971,8 +5005,7 @@ async function createTask(event) {
       clearStagedFiles();
       showTaskFormError(t("upload.file_unreadable"));
     } else {
-      const message = err && err.message ? err.message : String(err);
-      showTaskFormError(t("upload.failed", { message }));
+      showTaskFormError(t("upload.failed", { message: apiErrorText(err) }));
     }
     return;
   }
@@ -6059,13 +6092,62 @@ document.addEventListener("click", (event) => {
   });
 });
 
+// The button that opens the menu a given element sits in (task kebab, header
+// burger): both wrappers hold it as their direct aria-haspopup child.
+function menuToggleFor(el) {
+  return el?.closest(".btn-menu-wrapper")?.querySelector(":scope > button[aria-haspopup]") || null;
+}
+
+// Escape closes whatever popover or menu is open and puts focus back on the
+// button that opened it. The task and header menus had no Escape at all, and
+// the popovers that did dropped focus on <body>, so a keyboard user had to tab
+// in from the top of the page again. Handled here, the key does not also close
+// a dialog the popover sits in: the first Escape closes the innermost thing.
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") {
-    document.querySelectorAll(".prompt-select.open").forEach((container) => {
-      setPromptPopoverOpen(container, false);
-    });
+  if (event.key !== "Escape") return;
+  let handled = false;
+  document.querySelectorAll(".prompt-select.open").forEach((container) => {
+    setPromptPopoverOpen(container, false);
+    container.querySelector(".prompt-select-toggle")?.focus({ preventScroll: true });
+    handled = true;
+  });
+  const openMenu = document.querySelector(".btn-menu.open");
+  if (openMenu) {
+    const toggle = menuToggleFor(openMenu);
+    closeAllMenus();
+    document.getElementById("header-menu-btn")?.setAttribute("aria-expanded", "false");
+    toggle?.focus({ preventScroll: true });
+    handled = true;
   }
+  if (handled) event.preventDefault();
 });
+
+// Closing a dialog returns focus to what opened it. The browser restores focus
+// to the element focused before showModal() — but most dialogs open from a menu
+// entry, and by the time the dialog closes that entry's menu is hidden, so focus
+// fell to <body>. Remember the activator when a dialog opens; on close, if focus
+// is lost, give it to the activator, or to its menu's button when the entry
+// itself is gone.
+let lastActivator = null;
+document.addEventListener("click", (event) => {
+  const el = event.target instanceof Element ? event.target.closest("button, a, [tabindex]") : null;
+  if (el) lastActivator = el;
+}, true);
+
+function returnFocusOnClose(dialog) {
+  new MutationObserver(() => {
+    if (dialog.open) dialog._opener = lastActivator;
+  }).observe(dialog, { attributes: true, attributeFilter: ["open"] });
+  dialog.addEventListener("close", () => {
+    const opener = dialog._opener;
+    dialog._opener = null;
+    const lost = !document.activeElement || document.activeElement === document.body;
+    if (!lost || !opener) return;
+    const target = opener.isConnected && opener.offsetParent !== null ? opener : menuToggleFor(opener);
+    if (target && target.isConnected && target.offsetParent !== null) target.focus({ preventScroll: true });
+  });
+}
+document.querySelectorAll("dialog").forEach(returnFocusOnClose);
 
 // A tooltip must not outlive the pointer (reported: hover a button, click it,
 // move away — the bubble stayed until you clicked somewhere empty).
@@ -9518,7 +9600,18 @@ function findLibraryCardForTask(taskId) {
 
 function updateLibraryCount(items) {
   if (libraryEmptyState) {
-    libraryEmptyState.hidden = items.length > 0;
+    // Nothing is said under content-search results: the answer to that search
+    // is the passages above, and "nothing here yet" beneath them contradicted
+    // it. A filter that matched nothing is not an empty library either.
+    const searching = libraryHits ? !libraryHits.hidden : false;
+    const filteredNow = Boolean(
+      (libraryQ?.value || "").trim() || (libraryFrom?.value || "") || (libraryTo?.value || "")
+      || tagFilterNames("library").length
+    );
+    const key = filteredNow ? "library.no_matches" : "library.empty";
+    libraryEmptyState.hidden = items.length > 0 || searching;
+    libraryEmptyState.dataset.i18n = key;
+    libraryEmptyState.textContent = t(key);
   }
   if (libraryCount) {
     // Unfiltered: the library's size, which does not change as you scroll.
@@ -9564,7 +9657,7 @@ function updateLibrarySentinel() {
   const spinner = sentinel.querySelector(".task-sentinel-spinner");
   if (spinner) spinner.hidden = !p.loading;
   const end = sentinel.querySelector(".task-sentinel-end");
-  if (end) end.hidden = !p.exhausted;
+  if (end) end.hidden = !p.exhausted || !libraryItems.length;
   const more = sentinel.querySelector("#library-load-more");
   // The button is the fallback for a list too short to scroll — with compact
   // cards that is ordinary, and then the observer never fires at all.
@@ -9671,6 +9764,7 @@ async function loadLibraryPage() {
     if (myEpoch !== p.epoch) return; // a failure from before the reset is not news
     // A failed load must not read as "you have nothing".
     if (libraryEmptyState && !libraryItems.length) {
+      libraryEmptyState.dataset.i18n = "library.load_failed";
       libraryEmptyState.textContent = t("library.load_failed");
       libraryEmptyState.hidden = false;
     }
@@ -9920,6 +10014,7 @@ async function searchLibraryContent() {
   const query = (libraryQ?.value || "").trim();
   if (!query || !libraryHits) return;
   libraryHits.hidden = false;
+  updateLibraryCount(libraryItems);
   if (libraryHitsSummary) libraryHitsSummary.textContent = t("library.searching");
   if (libraryHitsList) libraryHitsList.textContent = "";
   try {
@@ -10446,11 +10541,11 @@ async function loadUploadConfig() {
 
 async function subscribeToPush() {
   if (!pushConfig || !pushConfig.public_key) {
-    window.alert("Push is not configured on the server.");
+    window.alert(t("push.not_configured"));
     return;
   }
   if (Notification.permission === "denied") {
-    window.alert("Notifications are blocked for this site in the browser settings.");
+    window.alert(t("push.blocked"));
     return;
   }
   setPushButtonState("pending");
@@ -11859,7 +11954,18 @@ function updateEmptyState() {
   const empty = document.getElementById("task-empty");
   if (!empty) return;
   const noCards = !taskList.querySelector(".task");
-  empty.hidden = !(noCards && hasActiveFilters());
+  // Two different empties. A filter that matched nothing says so; an account
+  // with no tasks at all gets told how to start — it used to see only the
+  // paging footer, "no more tasks", under nothing.
+  let key = "";
+  if (noCards && hasActiveFilters()) key = "filters.no_matches";
+  else if (noCards && state.taskPaging?.exhausted) key = "tasks.empty";
+  empty.hidden = !key;
+  if (key) {
+    // Through data-i18n, so a locale switch re-renders the right sentence.
+    empty.dataset.i18n = key;
+    empty.textContent = t(key);
+  }
 }
 
 /** Does this task belong in the list as currently filtered?

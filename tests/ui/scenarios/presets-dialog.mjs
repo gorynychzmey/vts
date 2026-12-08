@@ -132,7 +132,7 @@ export async function run() {
     if (summaryChecked !== 1) failures.push(`expected exactly 1 checked prompt (summary) in create mode, got ${summaryChecked}`);
 
     // EDIT MODE: picking the user preset's ROW opens it in the editor -> submit
-    // label switches to "Edit preset" and the multiselect reflects its prompts (u1).
+    // label switches to "Save preset" and the multiselect reflects its prompts (u1).
     await page.$$eval("#presets-list .mgr-item", (els) => {
       const b = els.find((x) => x.textContent.includes("Standard (Kopie)"));
       if (b) b.click();
@@ -147,8 +147,8 @@ export async function run() {
     const delHidden = await page.$eval("#preset-delete-btn", (b) => b.classList.contains("hidden"));
     if (delHidden) failures.push("delete button should be visible for an open editable preset");
     const editLabel = (await page.$eval("#preset-submit-btn", (b) => b.textContent.trim()));
-    if (editLabel !== "Edit preset") {
-      failures.push(`expected submit label "Edit preset" in edit mode, got "${editLabel}"`);
+    if (editLabel !== "Save preset") {
+      failures.push(`expected submit label "Save preset" in edit mode, got "${editLabel}"`);
     }
     const editIdVal = await page.$eval("#preset-edit-id", (i) => i.value);
     if (editIdVal !== "p1") failures.push(`expected preset-edit-id "p1" in edit mode, got "${editIdVal}"`);

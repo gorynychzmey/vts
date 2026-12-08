@@ -19,7 +19,7 @@ import { launch, openPage, isVisible, STATIC_DIR } from "../harness.mjs";
 
 export const name = "library-empty-and-failed-load";
 
-const EMPTY_TEXT = "Nothing here yet.";
+const EMPTY_TEXT = "No recordings yet. Processed recordings will appear here.";
 const FAILED_TEXT = "Could not load the library.";
 
 const CT = {

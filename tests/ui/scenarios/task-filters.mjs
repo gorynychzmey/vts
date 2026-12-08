@@ -177,7 +177,10 @@ export async function run() {
       document.getElementById("filter-to").value = "";
       updateEmptyState();
     });
-    if (await isVisible(page, "#task-empty")) {
+    // The same element now carries the "no tasks yet" invitation for an empty
+    // account (vts-q4kx), so what must not survive is the FILTER message.
+    const emptyKey = await page.$eval("#task-empty", (el) => (el.hidden ? "" : el.dataset.i18n || ""));
+    if (emptyKey === "filters.no_matches") {
       failures.push("an empty list with NO filters is not a filtering problem; hint must hide");
     }
 
