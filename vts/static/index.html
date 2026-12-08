@@ -1748,7 +1748,39 @@
     </div>
 
     <script src="/static/status-predicates.js?v=__VTS_VERSION__"></script>
-    <script src="/static/app.js?v=__VTS_VERSION__"></script>
+    <!-- The app, split by responsibility (vts-r07q). Classic scripts sharing one
+         global scope: ORDER MATTERS — a file may use at load time only what files
+         above it declare, and start.js must stay last. -->
+    <script src="/static/js/core.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/task-tabs.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/task-runtime.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/task-cards.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/upload.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/task-form.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/tags.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/task-submit.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/task-actions.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/live-updates.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/session.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/menus-focus.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/file-staging.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/tokens.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/prompts-manager.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/speaker-registry.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/person-picker.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/voice-resolution.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/presets-manager.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/library.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/recording-about.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/share.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/restart-final.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/push.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/header-menu.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/share-target.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/bootstrap.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/delivery.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/task-filters.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/start.js?v=__VTS_VERSION__"></script>
     <script src="/static/webmcp.js?v=__VTS_VERSION__"></script>
   </body>
 </html>

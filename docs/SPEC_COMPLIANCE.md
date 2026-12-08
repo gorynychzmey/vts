@@ -35,7 +35,7 @@ Status legend:
 | Limits (resource lanes, optional night mode window) | PASS | `vts/worker/lanes.py`, config keys in `vts/core/config.py`. |
 | Required API endpoints | PASS | All required endpoints are present in `vts/api/main.py`. |
 | Task launch options (`audio only`, `transcript`, `summary`) | PASS | API and UI support stage control: audio-only download, transcript-only flow, and optional summary stage. |
-| Minimal SPA requirements (URL input, checkboxes, language, task list, tabs, dual progress bars) | PASS | Implemented in `vts/static/index.html` + `vts/static/app.js`. |
+| Minimal SPA requirements (URL input, checkboxes, language, task list, tabs, dual progress bars) | PASS | Implemented in `vts/static/index.html` + the scripts in `vts/static/js/`. |
 | Cleanup policy (delete segment WAV, media TTL, keep transcript/summary) | PASS | Segment deletion, media TTL cleanup, transcript/summary retention, and raw ASR artifact retention are implemented. |
 | Non-functional requirements (async webapi, type hints, structured logging, throttled DB writes) | PASS | Async FastAPI handlers, typed codebase, JSON logging (`vts/core/logging.py`), DB write throttling in pipeline. |
 

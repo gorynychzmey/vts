@@ -1,0 +1,153 @@
+// push.js — web push notifications.
+// Classic script: shares the global scope with the files index.html loads before it.
+
+// ---------- Web Push ----------
+
+const pushToggleBtn = document.getElementById("push-toggle-btn");
+let pushConfig = null;
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(base64);
+  const output = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) output[i] = raw.charCodeAt(i);
+  return output;
+}
+
+function pushSupported() {
+  return "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+}
+
+async function getPushSubscription() {
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    return await reg.pushManager.getSubscription();
+  } catch {
+    return null;
+  }
+}
+
+function setPushButtonState(state) {
+  if (!pushToggleBtn) return;
+  const label =
+    state === "subscribed"
+      ? t("action.disable_notifications")
+      : t("action.enable_notifications");
+  pushToggleBtn.title = label;
+  pushToggleBtn.setAttribute("aria-label", label);
+  // Write into the label span, never the button: the button also holds an <svg>
+  // icon that assigning textContent would destroy (vts-nr4).
+  const pushLabel = pushToggleBtn.querySelector("span");
+  if (pushLabel) pushLabel.textContent = label;
+  pushToggleBtn.classList.toggle("push-active", state === "subscribed");
+  pushToggleBtn.disabled = state === "pending";
+}
+
+async function loadPushConfig() {
+  if (!pushToggleBtn) return;
+  if (!pushSupported()) return;
+  try {
+    pushConfig = await api("/api/push/config");
+  } catch {
+    return;
+  }
+  if (!pushConfig || !pushConfig.enabled) return;
+  pushToggleBtn.classList.remove("hidden");
+  const sub = await getPushSubscription();
+  setPushButtonState(sub ? "subscribed" : "idle");
+}
+
+async function loadProgressWeights() {
+  try {
+    const data = await api("/api/progress-weights");
+    if (data && data.weights && typeof data.weights === "object") {
+      serverStepWeights = data.weights;
+      serverFinalFallback = Number.isFinite(Number(data.final_summary_fallback))
+        ? Number(data.final_summary_fallback)
+        : null;
+    }
+  } catch {
+    // keep nulls -> getStepWeight falls back to hardcoded STEP_WEIGHT_SECONDS
+  }
+}
+
+async function loadUploadConfig() {
+  try {
+    uploadConfig = await api("/api/uploads/config");
+  } catch {
+    uploadConfig = null; // fall back to single-shot for all sizes
+  }
+}
+
+async function subscribeToPush() {
+  if (!pushConfig || !pushConfig.public_key) {
+    window.alert(t("push.not_configured"));
+    return;
+  }
+  if (Notification.permission === "denied") {
+    window.alert(t("push.blocked"));
+    return;
+  }
+  setPushButtonState("pending");
+  try {
+    if (Notification.permission !== "granted") {
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") {
+        setPushButtonState("idle");
+        return;
+      }
+    }
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(pushConfig.public_key),
+    });
+    const json = sub.toJSON();
+    await api("/api/push/subscribe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        endpoint: sub.endpoint,
+        p256dh: json.keys && json.keys.p256dh,
+        auth: json.keys && json.keys.auth,
+        user_agent: navigator.userAgent,
+      }),
+    });
+    setPushButtonState("subscribed");
+  } catch (err) {
+    console.error("push subscribe failed", err);
+    setPushButtonState("idle");
+  }
+}
+
+async function unsubscribeFromPush() {
+  setPushButtonState("pending");
+  try {
+    const sub = await getPushSubscription();
+    if (sub) {
+      await api("/api/push/unsubscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ endpoint: sub.endpoint }),
+      }).catch(() => {});
+      await sub.unsubscribe();
+    }
+  } finally {
+    setPushButtonState("idle");
+  }
+}
+
+async function togglePush() {
+  const sub = await getPushSubscription();
+  if (sub) {
+    await unsubscribeFromPush();
+  } else {
+    await subscribeToPush();
+  }
+}
+
+if (pushToggleBtn) {
+  pushToggleBtn.addEventListener("click", togglePush);
+}
+

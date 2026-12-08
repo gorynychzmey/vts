@@ -1,0 +1,182 @@
+// task-submit.js — new-task form errors and submission.
+// Classic script: shares the global scope with the files index.html loads before it.
+
+const taskFormError = document.getElementById("task-form-error");
+
+function showTaskFormError(message) {
+  if (!taskFormError) return;
+  taskFormError.textContent = message;
+  taskFormError.classList.remove("hidden");
+}
+
+function clearTaskFormError() {
+  if (!taskFormError) return;
+  taskFormError.textContent = "";
+  taskFormError.classList.add("hidden");
+}
+
+// Chrome throws these DOMExceptions when a File selected earlier can no longer
+// be read: the file was modified/moved/deleted after selection, or it is an
+// unsynced cloud placeholder (OneDrive/Google Drive "files on demand").
+function isFileReadError(err) {
+  return err instanceof DOMException
+    && ["NotReadableError", "NotFoundError", "SecurityError"].includes(err.name);
+}
+
+async function createTask(event) {
+  event.preventDefault();
+  clearTaskFormError();
+  const isFile = getSourceType() === "file";
+  const fileInput = document.getElementById("file-input");
+  let created = null;
+  // Typed but not yet a chip still counts: the user saw it in the field.
+  if (formTagField) formTagField.commitPending();
+  const tags = formTagField ? formTagField.getNames() : [];
+  try {
+    if (isFile && fileInput) {
+      const selected = stagedFiles.length ? stagedFiles.slice() : Array.from(fileInput.files || []);
+      if (!selected.length) {
+        showTaskFormError(t("upload.file_unreadable"));
+        return;
+      }
+      // Probe one byte of each before starting: a stale file reference fails
+      // here with a clear message instead of mid-upload (covers the
+      // single-shot XHR path, which reads the file natively and only reports
+      // a generic network error).
+      for (const file of selected) {
+        await file.slice(0, 1).arrayBuffer();
+      }
+      // audio_only is a yt-dlp download hint: DownloadStep skips the download
+      // entirely for an uploaded file, so the flag is meaningless here. Drop it
+      // at the boundary rather than clearing the control — the form keeps the
+      // user's choice for presets and for switching back to a URL source.
+      const fields = {
+        language: form.language.value || "",
+        audio_only: false,
+        transcript: form.transcript.checked,
+        diarize: form.diarize.checked,
+        prompts: JSON.stringify(getSelectedPrompts()),
+        delivery: JSON.stringify(selectedDeliveryRefs(deliverySelect)),
+        display_name: "",
+        // An array, unlike prompts/delivery above: /api/uploads/init takes a
+        // real list; only the multipart form below needs it encoded.
+        tags,
+      };
+      if (selected.length > 1) {
+        // A set of 2+ files is always a multi-file recording: upload it as
+        // one session with per-file chunking (vts-vm0). Only a single
+        // selection takes the existing single-shot/chunked-by-threshold path.
+        created = await uploadFilesChunked(selected, fields);
+      } else {
+        const file = selected[0];
+        const threshold = uploadConfig && Number.isFinite(uploadConfig.chunked_threshold_bytes)
+          ? uploadConfig.chunked_threshold_bytes
+          : Infinity; // no config -> always single-shot (unchanged behavior)
+        if (file.size > threshold) {
+          created = await uploadFileChunked(file, fields);
+        } else {
+          const fd = new FormData();
+          fd.append("file", file);
+          if (fields.language) fd.append("language", fields.language);
+          fd.append("audio_only", fields.audio_only ? "true" : "false");
+          fd.append("transcript", fields.transcript ? "true" : "false");
+          fd.append("diarize", fields.diarize ? "true" : "false");
+          fd.append("prompts", fields.prompts);
+          fd.append("delivery", fields.delivery);
+          fd.append("tags", JSON.stringify(fields.tags));
+          created = await uploadFileWithProgress(fd, file.name);
+        }
+      }
+    } else {
+      const payload = {
+        url: form.url.value,
+        language: form.language.value || null,
+        audio_only: form.audio_only.checked,
+        transcript: form.transcript.checked,
+        diarize: form.diarize.checked,
+        speaker_no_manual_stop: form.speaker_no_manual_stop.checked,
+        prompts: getSelectedPrompts(),
+        delivery: selectedDeliveryRefs(deliverySelect),
+        tags,
+      };
+      created = await api("/api/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+    }
+  } catch (err) {
+    if (isFileReadError(err)) {
+      if (fileInput) fileInput.value = "";
+      clearStagedFiles();
+      showTaskFormError(t("upload.file_unreadable"));
+    } else {
+      showTaskFormError(t("upload.failed", { message: apiErrorText(err) }));
+    }
+    return;
+  }
+  form.reset();
+  clearStagedFiles();
+  form.transcript.checked = true;
+  resetPromptSelection();
+  resetDeliverySelection();
+  resetFormTags();
+  // The create may have made new tags; suggestions should know them.
+  void loadTags();
+  syncSummaryToggle();
+  syncSourceType();
+  if (created && created.id) {
+    // Claim it before rendering, so a task_status event still in flight for
+    // this task cannot flag it as new (vts-3iw).
+    state.taskPaging.ownIds.add(String(created.id));
+    // A newly submitted task can fall outside the active filter; showing it
+    // anyway would put a row in the list that a reload then removes.
+    if (typeof taskMatchesFilters !== "function" || taskMatchesFilters(created)) {
+      prependTaskCard(created);
+    }
+    updateHeadTail();
+    forgetOwnTask(created.id);
+    void reconcileCreatedTask(String(created.id));
+    void refreshQueuePositions();
+  } else {
+    await loadFirstPage();
+  }
+}
+
+function syncSummaryToggle() {
+  const disabled = !form.transcript.checked;
+  // Language only feeds the transcription/summarization steps, which do not run
+  // without a transcript. Dim it alongside the prompts so the dependency reads,
+  // but never clear the value: currentFormOptions() reads it, so clearing would
+  // mark a preset dirty and let a later save overwrite it (see vts-86k).
+  const languageControl = document.getElementById("language-control");
+  if (languageControl) {
+    languageControl.classList.toggle("disabled", disabled);
+  }
+  form.language.disabled = disabled;
+  // Diarization labels transcript segments, so it cannot run without one — the
+  // API rejects that pair outright ("diarize requires transcript"). Dim it like
+  // the language control, and for the same reason never clear the checkbox:
+  // currentFormOptions() reads it, so clearing would mark a preset dirty (vts-86k).
+  const diarizePill = document.getElementById("diarize-pill");
+  if (diarizePill) {
+    diarizePill.classList.toggle("disabled", disabled);
+  }
+  form.diarize.disabled = disabled;
+  syncSpeakerNoManualStopToggle();
+  if (!promptSelect) {
+    return;
+  }
+  promptSelect.classList.toggle("disabled", disabled);
+  const toggle = promptSelect.querySelector(".prompt-select-toggle");
+  if (toggle) {
+    toggle.disabled = disabled;
+  }
+  promptSelect.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+    cb.disabled = disabled;
+  });
+  if (disabled) {
+    setPromptPopoverOpen(promptSelect, false);
+  }
+}
+

@@ -2,7 +2,7 @@
 
 <!-- GENERATED FILE — do not edit by hand. Regenerate with `make ui-inventory` (see scripts/gen_ui_inventory.py). -->
 
-Every user-facing capability in VTS: what it acts on, what you can do, which states it moves through, which endpoint serves it, and where it lives in the interface. Rows are derived from the FastAPI route table, `vts/static/index.html`, `vts/static/app.js`, `vts/static/i18n/en.js`, the `StrEnum`s in `vts/db/models.py`, and the Alembic migrations — nothing here is written from memory.
+Every user-facing capability in VTS: what it acts on, what you can do, which states it moves through, which endpoint serves it, and where it lives in the interface. Rows are derived from the FastAPI route table, `vts/static/index.html`, the app scripts in `vts/static/js/`, `vts/static/i18n/en.js`, the `StrEnum`s in `vts/db/models.py`, and the Alembic migrations — nothing here is written from memory.
 
 **Counts:** 63 capabilities · 119 routes (89 in the OpenAPI schema, 30 hidden) · 43 MCP tools · 470 English UI strings.
 
@@ -136,7 +136,7 @@ Every user-facing capability in VTS: what it acts on, what you can do, which sta
 
 | Action | Label (en) | States | Endpoint(s) | Screen |
 | --- | --- | --- | --- | --- |
-| Receive a share from the OS | — | - | `GET /share`<br>`POST /share` | PWA share target — hands the shared URL to the New Task form. `/_share_inbox` in `app.js` is a service-worker cache key, not a server route: `sw.js` intercepts it and it never reaches the API |
+| Receive a share from the OS | — | - | `GET /share`<br>`POST /share` | PWA share target — hands the shared URL to the New Task form. `/_share_inbox` in the app scripts is a service-worker cache key, not a server route: `sw.js` intercepts it and it never reaches the API |
 | Switch theme (system / light / dark) | Theme: system | system / light / dark | — | Header — `#theme-toggle-btn`; client-side only, the choice is not stored server-side |
 | Switch interface language | Interface language | en / ru / de | — | Header — `#locale-toggle-btn` cycles en/ru/de; client-side only, no endpoint |
 | Show version / detect a new build | Version: | - | `GET /api/version` | Header version label; polled to prompt a reload |

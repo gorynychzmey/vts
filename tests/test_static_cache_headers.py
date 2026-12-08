@@ -31,7 +31,7 @@ def client(monkeypatch) -> TestClient:
 @pytest.mark.parametrize(
     "path",
     [
-        "/static/app.js",
+        "/static/js/core.js",
         "/static/styles.css",
         "/static/status-predicates.js",
         "/static/webmcp.js",
@@ -73,8 +73,8 @@ def test_conditional_request_still_works(client: TestClient) -> None:
     `immutable` stops the browser from asking, but a forced reload still can,
     and it should get a cheap 304 rather than the whole file.
     """
-    response = client.get("/static/app.js")
+    response = client.get("/static/js/core.js")
     etag = response.headers.get("etag")
     assert etag, "static assets must still carry an ETag"
-    revalidated = client.get("/static/app.js", headers={"If-None-Match": etag})
+    revalidated = client.get("/static/js/core.js", headers={"If-None-Match": etag})
     assert revalidated.status_code == 304

@@ -7,7 +7,7 @@ repo, so the inventory cannot drift into describing features that do not exist:
 * **API endpoints** — introspected from the live FastAPI app (``vts.api.main``),
   including routes hidden from the OpenAPI schema (``include_in_schema=False``).
 * **Screens** — parsed out of ``vts/static/index.html`` (dialogs, cards, tabs)
-  and matched against the ``fetch()`` call sites in ``vts/static/app.js``.
+  and matched against the ``fetch()`` call sites in the app scripts under ``vts/static/js/``.
 * **Labels** — read from ``vts/static/i18n/en.js``; a capability with no i18n
   key is reported as such rather than given an invented name.
 * **States** — read from the ``StrEnum`` classes in ``vts/db/models.py``.
@@ -741,7 +741,7 @@ CAPABILITIES: list[Cap] = [
         "endpoints": ["GET /share", "POST /share"],
         "screen": (
             "PWA share target — hands the shared URL to the New Task form. "
-            "`/_share_inbox` in `app.js` is a service-worker cache key, not a "
+            "`/_share_inbox` in the app scripts is a service-worker cache key, not a "
             "server route: `sw.js` intercepts it and it never reaches the API"
         ),
         "states": "-",
@@ -891,7 +891,7 @@ def render(
         "Every user-facing capability in VTS: what it acts on, what you can do, "
         "which states it moves through, which endpoint serves it, and where it "
         "lives in the interface. Rows are derived from the FastAPI route table, "
-        "`vts/static/index.html`, `vts/static/app.js`, `vts/static/i18n/en.js`, "
+        "`vts/static/index.html`, the app scripts in `vts/static/js/`, `vts/static/i18n/en.js`, "
         "the `StrEnum`s in `vts/db/models.py`, and the Alembic migrations — "
         "nothing here is written from memory."
     )
