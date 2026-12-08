@@ -3,7 +3,7 @@
 
 Queries completed steps of completed tasks, computes median per-step durations
 (summarize_windows normalized per window), and prints a ready-to-paste block for
-vts/static/app.js. Does NOT edit app.js — paste the numbers by hand.
+vts/static/js/core.js. Does NOT edit it — paste the numbers by hand.
 
 Run:  python -m scripts.recompute_step_weights
 Needs the same DB config as the app (database_url / VTS_* env).
@@ -112,7 +112,7 @@ def main() -> None:
         else:
             data_entries.append((name, val, n))
 
-    print("// --- paste into vts/static/app.js (STEP_WEIGHT_SECONDS) ---")
+    print("// --- paste into vts/static/js/core.js (STEP_WEIGHT_SECONDS) ---")
     print("const STEP_WEIGHT_SECONDS = {")
     last_data_name = data_entries[-1][0] if data_entries else None
     for name in _PRINT_ORDER:

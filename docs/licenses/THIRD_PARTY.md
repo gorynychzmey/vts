@@ -200,8 +200,8 @@ operator needs a legal basis; the product documentation should say so.
 |---|---|---|---|
 | Manrope font (`vts/static/fonts/manrope-*.woff2`) | SIL OFL-1.1, "Copyright 2018 The Manrope Project Authors" ([OFL.txt](https://github.com/google/fonts/blob/main/ofl/manrope/OFL.txt)) | Bundle the copyright notice and OFL text with the fonts; fonts may not be sold on their own (selling them as part of software is allowed) | low (license text missing, see actions) |
 | IBM Plex Mono font (`vts/static/fonts/ibmplexmono-*.woff2`) | SIL OFL-1.1, "Copyright © 2017 IBM Corp. with Reserved Font Name "Plex"" ([OFL.txt](https://github.com/google/fonts/blob/main/ofl/ibmplexmono/OFL.txt)) | As Manrope. The files are Google Fonts unicode-range subsets; subsetting is a modification under OFL, and modified versions may not use the Reserved Font Name | low (see actions) |
-| Icons (inline SVG in `index.html` / `app.js`), favicon, PWA icons | Project's own (MIT) as far as could be determined | None | low. **UNVERIFIED:** about 80 inline 24x24 icons; no third-party icon-set marker found in code, docs or history. Confirm with the author that none were copied from an icon set (Lucide ISC, Material Apache-2.0 etc. would need attribution) |
-| Vendored JavaScript | None: `app.js`, `webmcp.js`, `sw.js`, `status-predicates.js` are project code; no third-party JS is vendored | None | none |
+| Icons (inline SVG in `index.html` / `js/*.js`), favicon, PWA icons | Project's own (MIT) as far as could be determined | None | low. **UNVERIFIED:** about 80 inline 24x24 icons; no third-party icon-set marker found in code, docs or history. Confirm with the author that none were copied from an icon set (Lucide ISC, Material Apache-2.0 etc. would need attribution) |
+| Vendored JavaScript | None: `js/*.js` (the app), `webmcp.js`, `sw.js`, `status-predicates.js` are project code; no third-party JS is vendored | None | none |
 
 ---
 

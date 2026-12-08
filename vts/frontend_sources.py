@@ -14,19 +14,35 @@ from pathlib import Path
 
 STATIC = Path(__file__).resolve().parent / "static"
 
-# Loaded by index.html but not the app's own code: a shared helper, the
-# WebMCP bridge and the locale dictionaries have their own checks.
+# Loaded by index.html but not the app's own code: a shared helper and the
+# WebMCP bridge have their own checks. (Locale dictionaries are fetched at run
+# time, not tagged.)
 _NOT_APP = {"status-predicates.js", "webmcp.js"}
 
-_SCRIPT_SRC = re.compile(r'<script\s+src="/static/([^"?]+)(?:\?[^"]*)?"\s*>\s*</script>')
+# Any <script> tag with a /static/ src, whatever other attributes it carries
+# (type="module", defer): matching only the bare `<script src=...>` form would
+# skip such a file silently and let every reader pass without looking at it.
+_SCRIPT_TAG = re.compile(r"<script\b[^>]*>", re.I)
+_SRC_ATTR = re.compile(r'\bsrc="/static/([^"?]+)(?:\?[^"]*)?"', re.I)
+_COMMENT = re.compile(r"<!--.*?-->", re.S)
 
 
-def frontend_script_paths() -> list[Path]:
-    """The app's scripts under vts/static, in index.html load order."""
-    html = (STATIC / "index.html").read_text(encoding="utf-8")
+def frontend_script_paths(html: str | None = None) -> list[Path]:
+    """The app's scripts under vts/static, in index.html load order.
+
+    `html` overrides index.html (for tests). Commented-out tags are not loaded
+    by the browser and are ignored here too.
+    """
+    if html is None:
+        html = (STATIC / "index.html").read_text(encoding="utf-8")
+    html = _COMMENT.sub("", html)
     paths: list[Path] = []
-    for rel in _SCRIPT_SRC.findall(html):
-        if rel in _NOT_APP or rel.startswith("i18n/"):
+    for tag in _SCRIPT_TAG.findall(html):
+        src = _SRC_ATTR.search(tag)
+        if not src:
+            continue  # an inline <script>
+        rel = src.group(1)
+        if rel in _NOT_APP:
             continue
         path = STATIC / rel
         if not path.is_file():

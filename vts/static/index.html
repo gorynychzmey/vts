@@ -1694,8 +1694,8 @@
     </dialog>
 
     <!-- Person picker, shared by "move fragment" and "merge persons". Must stay
-         ABOVE the app.js tag: the script has no defer, so its getElementById
-         calls run before any markup that follows it exists. -->
+         ABOVE the app script tags (js/*.js): they have no defer, so their
+         getElementById calls run before any markup that follows them exists. -->
     <dialog id="speaker-picker-dialog" class="tokens-dialog speaker-picker-dialog">
       <div class="tokens-dialog-header">
         <h2 id="speaker-picker-title">Move fragment to a person</h2>
@@ -1727,8 +1727,8 @@
 
     <!-- Upload progress toast (Diana): the submit button's ring said only
          "something is happening". Two bars — files across the set, chunks
-         within the current file. Must stay ABOVE the app.js script tag: app.js
-         has no `defer`, so it resolves this by id at parse time. -->
+         within the current file. Must stay ABOVE the app script tags (js/*.js):
+         they have no `defer`, so they resolve this by id at parse time. -->
     <div id="upload-toast" class="upload-toast" hidden aria-live="polite">
       <div class="upload-toast-row">
         <span class="upload-toast-title" id="upload-toast-title"></span>
