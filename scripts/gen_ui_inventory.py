@@ -152,7 +152,12 @@ def load_frontend_calls() -> set[str]:
     Template placeholders (``${...}``) collapse to ``{}`` so a call site can be
     matched against a route pattern like ``/api/tasks/{task_id}``.
     """
-    src = (STATIC / "app.js").read_text(encoding="utf-8")
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from vts.frontend_sources import frontend_js_source  # noqa: PLC0415
+
+    # The app's scripts in load order, wherever index.html says they are.
+    src = frontend_js_source()
     raw = re.findall(r"""["'`](/(?:api|auth|share|player|_share_inbox)[^"'`\s]*)""", src)
     calls = set()
     for item in raw:

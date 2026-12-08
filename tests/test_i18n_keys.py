@@ -4,6 +4,8 @@ import json
 import re
 from pathlib import Path
 
+from vts.frontend_sources import frontend_js_source
+
 STATIC = Path(__file__).resolve().parents[1] / "vts" / "static"
 
 # Keys assigned to element.title via an intermediate variable in app.js,
@@ -53,7 +55,7 @@ def _tooltip_keys_from_index() -> set[str]:
 
 
 def _tooltip_keys_from_app_js() -> set[str]:
-    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    js = frontend_js_source()
     keys: set[str] = set()
     for line in js.splitlines():
         if re.search(r'\.title\s*=|setAttribute\("title"', line):
@@ -119,7 +121,7 @@ def test_static_title_fallbacks_match_en() -> None:
 
 
 def _literal_keys_from_app_js() -> set[str]:
-    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    js = frontend_js_source()
     # Only literal keys: `t("a.b")` or `t("a.b", {...})`. Keys assembled at
     # runtime (template strings, statusText's `status.${s}`) are out of reach
     # of a static check and are deliberately allowed to fall back.

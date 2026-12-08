@@ -11,6 +11,8 @@ import json
 import re
 from pathlib import Path
 
+from vts.frontend_sources import frontend_js_source
+
 STATIC = Path(__file__).resolve().parent.parent / "vts" / "static"
 
 
@@ -83,7 +85,7 @@ def test_share_receiver_stages_the_file_rather_than_the_hidden_input():
     it: the form switched to File mode and the list stayed empty, which is what
     the Android share looked like.
     """
-    app = (STATIC / "app.js").read_text(encoding="utf-8")
+    app = frontend_js_source()
     receiver = app[app.index("async function applyPendingSharedFileIfAny"):]
     receiver = receiver[:receiver.index("\n}\n")]
     assert "addStagedFiles" in receiver, (
