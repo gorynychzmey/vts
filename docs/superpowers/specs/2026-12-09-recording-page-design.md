@@ -122,6 +122,14 @@ together, results beside them, a URL that can be shared.
    "Close tab" calls `window.close()`; if the browser refuses (tab not
    script-closable, e.g. opened by typing the URL), it falls back to "←
    Tasks".
+   **Return to the list tab on close (Victor: "would be great"), best
+   effort:** Chrome and Firefox already return to the opener when a tab
+   opened by a link from it is closed and the user did not switch tabs in
+   between. To help, links to `/r/{id}` (same origin) drop `noopener` so
+   the page keeps `window.opener`, and "Close tab" calls
+   `window.opener?.focus()` before `window.close()`. Browsers may ignore
+   focusing another tab, so this is not promised; a tab not opened from the
+   list just closes.
 8. **Menu actions are refactored to work by id** (task id / recording id)
    instead of reading a card element, so the page and the cards share one
    implementation (rename, tags, download, restart summary, apply prompt,
