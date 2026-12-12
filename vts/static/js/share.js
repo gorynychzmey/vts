@@ -5,14 +5,21 @@
 //
 // One question only — WHICH artifact. See collectShareOptions / shareTabArtifact
 // for why there is no "via Telegram / WhatsApp / mail" choice.
+//
+// The dialog knows nothing about cards. It is opened with a share SOURCE:
+//   { key, options: [{tab, view?, label}], loadText(option) -> Promise<string>,
+//     fileBase, pageUrl? }
+// A card builds one with cardShareSource(); the recording page builds its own.
+// With a pageUrl the dialog also offers "Copy link" for that page.
 
 const shareDialog = document.getElementById("share-dialog");
 const shareOptionsEl = document.getElementById("share-options");
 const shareNoteEl = document.getElementById("share-note");
 const shareCloseBtn = document.getElementById("share-close-btn");
 const shareSubmitBtn = document.getElementById("share-submit-btn");
-let shareTaskEl = null;
-let shareTaskId = null;
+const shareCopyLinkBtn = document.getElementById("share-copy-link-btn");
+const shareLinkStatusEl = document.getElementById("share-link-status");
+let shareSource = null;
 let shareChoices = [];
 let preparedShare = null;
 
@@ -20,13 +27,12 @@ async function prepareShareChoice(key) {
   const option = shareChoices.find((o) => shareOptionKey(o) === key);
   preparedShare = null;
   if (shareSubmitBtn) shareSubmitBtn.disabled = true;
-  if (!option || !shareTaskEl || !shareTaskId) return;
-  const taskEl = shareTaskEl;
-  const taskId = shareTaskId;
-  const text = await loadShareContent(taskEl, taskId, option);
-  // Ignore a result from a selection (or task) that changed while loading.
+  if (!option || !shareSource) return;
+  const source = shareSource;
+  const text = String((await source.loadText(option)) || "");
+  // Ignore a result from a selection (or source) that changed while loading.
   const selected = shareOptionsEl?.querySelector('input[name="share-choice"]:checked');
-  if (shareTaskEl !== taskEl || shareTaskId !== taskId || selected?.value !== key) return;
+  if (shareSource?.key !== source.key || selected?.value !== key) return;
   preparedShare = { option, text };
   if (shareSubmitBtn) shareSubmitBtn.disabled = !text;
 }
@@ -61,12 +67,16 @@ function renderShareOptions(options) {
   }
 }
 
-function openShareDialog(taskEl, taskId) {
-  if (!shareDialog) return;
-  shareTaskEl = taskEl;
-  shareTaskId = taskId;
-  shareChoices = collectShareOptions(taskEl);
+function openShareDialog(source) {
+  if (!shareDialog || !source) return;
+  shareSource = source;
+  shareChoices = Array.isArray(source.options) ? source.options : [];
   renderShareOptions(shareChoices);
+  if (shareCopyLinkBtn) shareCopyLinkBtn.hidden = !source.pageUrl;
+  if (shareLinkStatusEl) {
+    shareLinkStatusEl.hidden = true;
+    shareLinkStatusEl.textContent = "";
+  }
   const selected = shareOptionsEl?.querySelector('input[name="share-choice"]:checked');
   void prepareShareChoice(String(selected?.value || ""));
   // State the fallback up front rather than surprising the user with a download
@@ -81,6 +91,21 @@ function openShareDialog(taskEl, taskId) {
 
 shareCloseBtn?.addEventListener("click", () => shareDialog?.close());
 
+shareCopyLinkBtn?.addEventListener("click", async () => {
+  const link = shareSource?.pageUrl;
+  if (!link) return;
+  let copied = false;
+  try {
+    copied = await copyTextToClipboard(link);
+  } catch (err) {
+    console.warn("copying the page link failed", err);
+  }
+  if (shareLinkStatusEl && copied) {
+    shareLinkStatusEl.textContent = t("share.link_copied");
+    shareLinkStatusEl.hidden = false;
+  }
+});
+
 shareOptionsEl?.addEventListener("change", (event) => {
   const input = event.target;
   if (input instanceof HTMLInputElement && input.name === "share-choice") {
@@ -92,17 +117,16 @@ shareSubmitBtn?.addEventListener("click", async () => {
   const selected = shareOptionsEl?.querySelector('input[name="share-choice"]:checked');
   const key = String(selected?.value || "");
   const option = shareChoices.find((o) => shareOptionKey(o) === key);
-  if (!option || !shareTaskEl || !shareTaskId || preparedShare?.option !== option) {
+  if (!option || !shareSource || preparedShare?.option !== option) {
     return;
   }
-  const taskEl = shareTaskEl;
-  const taskId = shareTaskId;
+  const source = shareSource;
   // Share BEFORE closing: navigator.share() must be called from within the
   // user-gesture window, and closing the dialog first has been known to end it.
   // The dialog closes afterwards, once the system sheet has been handed the
   // file (or the download fallback has run).
   try {
-    await shareTabArtifact(taskEl, taskId, option, preparedShare.text);
+    await shareTabArtifact(source, option, preparedShare.text);
   } finally {
     shareDialog?.close();
   }

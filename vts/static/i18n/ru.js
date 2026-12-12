@@ -344,6 +344,8 @@ window.__VTS_I18N.ru = {
 "share.submit": "Поделиться",
 "share.download_note": "Браузер не умеет делиться файлами — файл будет скачан.",
 "share.empty": "Пока нечем делиться.",
+"share.copy_link": "Скопировать ссылку",
+"share.link_copied": "Ссылка скопирована",
 "share.transcript": "Дословный транскрипт",
 "share.subtitles": "Субтитры",
 "share.redacted": "Очищенный текст",

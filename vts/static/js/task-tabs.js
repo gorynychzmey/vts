@@ -603,12 +603,24 @@ async function loadShareContent(taskEl, taskId, option) {
   return String((await loadTabContent(taskEl, taskId, option.tab)) || "");
 }
 
-function shareFileName(taskId, option) {
+// The share source for a card (see share.js): its ready tabs, read the way
+// the tabs read them. fileBase is the task id, which the file names have
+// always been built from. No pageUrl: the card dialog has no "Copy link".
+function cardShareSource(taskEl, taskId) {
+  return {
+    key: `card:${cardRecordingId(taskEl) || taskId}`,
+    options: collectShareOptions(taskEl),
+    loadText: (option) => loadShareContent(taskEl, taskId, option),
+    fileBase: String(taskId || ""),
+  };
+}
+
+function shareFileName(fileBase, option) {
   if (option.view === "subtitles") {
-    const idPart = String(taskId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 12) || "task";
+    const idPart = String(fileBase || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 12) || "task";
     return `subtitles-${idPart}.vtt`;
   }
-  return buildTabFilename(taskId, option.tab);
+  return buildTabFilename(fileBase, option.tab);
 }
 
 function shareMimeType(fileName) {
@@ -623,17 +635,17 @@ function shareMimeType(fileName) {
 
 // Share the chosen artifact as a file, falling back to a download where the
 // browser cannot. Returns "shared" | "downloaded" | "" (nothing to share).
-async function shareTabArtifact(taskEl, taskId, option, preparedText = null) {
+async function shareTabArtifact(source, option, preparedText = null) {
   // Content is normally prepared while the dialog is open. Keeping all
   // asynchronous loading before the final click means navigator.share() is
   // invoked immediately inside that click's transient user activation.
   const text = preparedText === null
-    ? await loadShareContent(taskEl, taskId, option)
+    ? String((await source.loadText(option)) || "")
     : preparedText;
   if (!text) {
     return "";
   }
-  const fileName = shareFileName(taskId, option);
+  const fileName = shareFileName(source.fileBase, option);
   const type = shareMimeType(fileName);
   if (canShareFiles()) {
     try {

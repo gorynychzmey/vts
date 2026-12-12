@@ -926,7 +926,7 @@ function renderTaskCard(task, options = {}) {
   }
   if (shareTabBtn) {
     shareTabBtn.addEventListener("click", () => {
-      openShareDialog(root, task.id);
+      openShareDialog(cardShareSource(root, task.id));
     });
   }
 

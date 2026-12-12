@@ -344,6 +344,8 @@ window.__VTS_I18N.en = {
 "share.submit": "Share",
 "share.download_note": "Your browser cannot share files, so the file will be downloaded instead.",
 "share.empty": "Nothing is ready to share yet.",
+"share.copy_link": "Copy link",
+"share.link_copied": "Link copied",
 "share.transcript": "Verbatim transcript",
 "share.subtitles": "Subtitles",
 "share.redacted": "Clean transcript",

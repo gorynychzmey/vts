@@ -28,19 +28,38 @@ async function resumeTask(taskId) {
   await loadTasks();
 }
 
+// The by-id half of every menu action lives in a *Confirmed() function: ask,
+// call the API, report the outcome — and nothing else. The card aftermath
+// (drop or repaint the card, rebuild the list) stays in the wrappers below, so
+// a view without a task list (the recording page) shares the action itself.
+
+// Confirm and send the delete. {confirmed, deleted}: deleted is true only on an
+// answer of "deleted" — the endpoint answers 200 with "not_found" for an id it
+// did not delete.
+async function confirmAndDeleteTask(taskId) {
+  if (!window.confirm(t("confirm.delete"))) {
+    return { confirmed: false, deleted: false };
+  }
+  const outcome = await apiBatchPost("/api/tasks", { task_ids: [taskId] }, "DELETE");
+  return { confirmed: true, deleted: outcome?.results?.[String(taskId)] === "deleted" };
+}
+
+async function deleteTaskConfirmed(taskId) {
+  return (await confirmAndDeleteTask(taskId)).deleted;
+}
+
 async function removeTask(taskId) {
-  const confirmed = window.confirm(t("confirm.delete"));
+  const { confirmed, deleted } = await confirmAndDeleteTask(taskId);
   if (!confirmed) {
     return;
   }
-  const outcome = await apiBatchPost("/api/tasks", { task_ids: [taskId] }, "DELETE");
   // The library shows the same recording under its own card, which carries no
   // data-task-id on purpose (see renderLibraryList), so findTaskEl below never
   // reaches it: deleting from the library left the card standing until a manual
   // refresh (reported 2026-10-11). Dropped only on an answer of "deleted" — the
   // endpoint answers 200 with "not_found" for an id it did not delete, and a
   // card removed on that would be a lie about the user's data.
-  if (outcome?.results?.[String(taskId)] === "deleted") {
+  if (deleted) {
     dropLibraryCardForTask(taskId);
   }
   // Drop the one card instead of loadTasks(). loadTasks() is loadFirstPage(),
@@ -85,18 +104,20 @@ function buildMediaFilename(taskId, sourceTitle, serverFilename) {
   return base + ext;
 }
 
-async function downloadMedia(taskId, sourceTitle, btn) {
+// Download the media behind `path` (an API path) under a name built from the
+// title, or from `fallbackId` when there is none.
+async function downloadMediaFrom(path, fallbackId, sourceTitle, btn) {
   if (btn) btn.classList.add("loading");
   try {
     const headers = { "X-Forwarded-User": state.authUser };
-    const resp = await fetch(buildPath(`/api/tasks/${encodeURIComponent(taskId)}/media`), { headers });
+    const resp = await fetch(buildPath(path), { headers });
     if (!resp.ok) {
       return;
     }
     const disposition = resp.headers.get("Content-Disposition") || "";
     const match = disposition.match(/filename\*?=['"]?(?:UTF-8'')?([^'";]+)['"]?/i);
     const serverFilename = match ? decodeURIComponent(match[1]) : "";
-    const filename = buildMediaFilename(taskId, sourceTitle, serverFilename);
+    const filename = buildMediaFilename(fallbackId, sourceTitle, serverFilename);
     const blob = await resp.blob();
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
@@ -111,12 +132,24 @@ async function downloadMedia(taskId, sourceTitle, btn) {
   }
 }
 
-async function archiveTask(taskId) {
-  const confirmed = window.confirm(t("confirm.archive"));
-  if (!confirmed) {
-    return;
+async function downloadMedia(taskId, sourceTitle, btn) {
+  await downloadMediaFrom(`/api/tasks/${encodeURIComponent(taskId)}/media`, taskId, sourceTitle, btn);
+}
+
+// True once the user confirmed and the archive call went through (it throws
+// on an error answer).
+async function archiveTaskConfirmed(taskId) {
+  if (!window.confirm(t("confirm.archive"))) {
+    return false;
   }
   await apiBatchPost("/api/tasks/archive", { task_ids: [taskId] });
+  return true;
+}
+
+async function archiveTask(taskId) {
+  if (!(await archiveTaskConfirmed(taskId))) {
+    return;
+  }
   // An archived task STAYS in the list — there is no default status filter, so
   // the row keeps its position and only its status changes. Rebuilding the
   // whole list to repaint one badge is what threw away the pages below the
@@ -128,14 +161,22 @@ async function archiveTask(taskId) {
   await loadTasks();
 }
 
-async function restartSummary(taskId, mode = "full") {
+// The server's answer ({status}), or null when the user declined.
+async function restartSummaryConfirmed(taskId, mode = "full") {
   const confirmKey = mode === "final_only" ? "confirm.restart_summary_final" : "confirm.restart_summary";
-  const confirmed = window.confirm(t(confirmKey));
-  if (!confirmed) {
-    return;
+  if (!window.confirm(t(confirmKey))) {
+    return null;
   }
   const result = await apiBatchPost(
     "/api/tasks/" + encodeURIComponent(taskId) + "/restart_summary", { mode });
+  return result && typeof result === "object" ? result : { status: "" };
+}
+
+async function restartSummary(taskId, mode = "full") {
+  const result = await restartSummaryConfirmed(taskId, mode);
+  if (result === null) {
+    return;
+  }
   // A task the worker still holds answers "restarting", not "queued": the
   // reset is deferred until the worker lets go, which takes a second or two.
   // loadTasks() would re-render the card with the status it still has

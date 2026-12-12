@@ -529,10 +529,10 @@ function setCardTags(card, tags) {
 // a detached recording has no task to go through.
 async function saveCardTags(taskEl, names) {
   const recordingId = cardRecordingId(taskEl);
-  const url = recordingId
-    ? `/api/recordings/${encodeURIComponent(recordingId)}/tags`
-    : `/api/tasks/${encodeURIComponent(taskEl._runtime.id)}/tags`;
-  const answer = await api(url, {
+  if (recordingId) {
+    return saveRecordingTags(recordingId, names);
+  }
+  const answer = await api(`/api/tasks/${encodeURIComponent(taskEl._runtime.id)}/tags`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ names }),

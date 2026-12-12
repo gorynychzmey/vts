@@ -9,6 +9,12 @@ const restartFinalCloseBtn = document.getElementById("restart-final-close-btn");
 const restartFinalSubmitBtn = document.getElementById("restart-final-submit-btn");
 const restartFinalPreset = document.getElementById("restart-final-preset");
 let restartFinalTaskId = null;
+let restartFinalOnDone = null;
+
+// What the task list does after a rebuild was submitted from a card.
+async function restartFinalDefaultDone() {
+  await loadTasks();
+}
 
 function updateRestartFinalSubmitState() {
   if (!restartFinalSubmitBtn) return;
@@ -36,12 +42,15 @@ async function populateRestartFinalPresets() {
   restartFinalPreset.value = ""; // reset to the neutral item on each open
 }
 
-async function openRestartFinalDialog(task) {
+// `onDone(taskId)` runs after a successful submit; a view without a task list
+// passes its own, the cards keep the default (rebuild the list).
+async function openRestartFinalDialog(task, { onDone } = {}) {
   if (!restartFinalDialog || !restartFinalSelect) {
     restartSummary(task.id, "final_only");
     return;
   }
   restartFinalTaskId = task.id;
+  restartFinalOnDone = typeof onDone === "function" ? onDone : restartFinalDefaultDone;
   let prompts = [];
   try {
     prompts = await api("/api/prompts");
@@ -89,11 +98,13 @@ restartFinalCloseBtn?.addEventListener("click", () => {
 restartFinalSubmitBtn?.addEventListener("click", async () => {
   const prompts = getSelectedFrom(restartFinalSelect);
   if (!prompts.length || restartFinalTaskId == null) return;
-  await apiBatchPost("/api/tasks/" + encodeURIComponent(restartFinalTaskId) + "/restart_summary", {
+  const taskId = restartFinalTaskId;
+  const onDone = restartFinalOnDone || restartFinalDefaultDone;
+  await apiBatchPost("/api/tasks/" + encodeURIComponent(taskId) + "/restart_summary", {
     mode: "final_only",
     prompts,
   });
   restartFinalDialog?.close();
-  await loadTasks();
+  await onDone(taskId);
 });
 

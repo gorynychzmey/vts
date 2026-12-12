@@ -344,6 +344,8 @@ window.__VTS_I18N.de = {
 "share.submit": "Teilen",
 "share.download_note": "Ihr Browser kann keine Dateien teilen — die Datei wird stattdessen heruntergeladen.",
 "share.empty": "Es gibt noch nichts zu teilen.",
+"share.copy_link": "Link kopieren",
+"share.link_copied": "Link kopiert",
 "share.transcript": "Wortlaut-Transkript",
 "share.subtitles": "Untertitel",
 "share.redacted": "Bereinigter Text",
