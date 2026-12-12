@@ -45,6 +45,8 @@ function laterStage(read, live) {
 // again. Returns
 //   refresh()  follow ctx.task as it is now (record.js calls it after every
 //              re-read and on a locale switch)
+//   resync()   re-read after a reconnect, coalesced with the events' re-reads
+//   markGone() the recording is gone: stop re-reading and following
 export function mountLive(ctx) {
   const strip = document.getElementById("record-progress");
   const stepLine = strip.querySelector(".record-progress-step");
@@ -168,14 +170,24 @@ export function mountLive(ctx) {
     if (!timer) timer = setTimeout(() => void runRefresh(), REFRESH_COALESCE_MS);
   }
 
-  // The task was deleted: what the page already shows stays (the transcript,
-  // the open tab), the task's parts go. Nothing is read again — the
-  // recording may have gone with its task.
-  function detach() {
+  // The task (and maybe its recording) is gone: no more re-reads, and the
+  // strip stops following. record.js calls this when a re-read finds the
+  // recording gone.
+  function markGone() {
     gone = true;
     clearTimeout(timer);
     timer = null;
     again = false;
+    unregister?.();
+    unregister = null;
+    runtime = null;
+  }
+
+  // The task was deleted: what the page already shows stays (the transcript,
+  // the open tab), the task's parts go. Nothing is read again — the
+  // recording may have gone with its task.
+  function detach() {
+    markGone();
     ctx.task = null;
     ctx.render({ reload: false });
   }
@@ -189,10 +201,14 @@ export function mountLive(ctx) {
     }
     // The recording keeps its transcript; the media does not stay. The event
     // is newer than the task the page read, so the page goes by it until
-    // the re-read lands.
+    // the re-read lands, and a re-read already in flight answers from before
+    // it: bumping the generation drops that answer (the scheduled re-read
+    // below is the fresh one). The strip and the voice action go at once.
     if (status === "archived" || status === "canceled") {
+      ctx.generation += 1;
       if (ctx.task) ctx.task = { ...ctx.task, status };
       ctx.media?.setMediaAvailable(false);
+      refresh();
     }
     scheduleRefresh();
   });
@@ -216,5 +232,7 @@ export function mountLive(ctx) {
   });
 
   refresh();
-  return { refresh };
+  // resync(): the stream reconnected; re-read through the same coalesced,
+  // single-flight path as the events (nothing once the task is gone).
+  return { refresh, resync: scheduleRefresh, markGone };
 }

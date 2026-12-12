@@ -138,7 +138,9 @@ function makeContext(found) {
         if (!(err instanceof RecordNotFound)) throw err;
         if (mine !== ctx.generation) return;
         // The recording went with its task: keep what the page shows, as a
-        // recording without a task, rather than a "not found" page.
+        // recording without a task, rather than a "not found" page; and
+        // stop re-reading it on every event.
+        ctx.live?.markGone();
         ctx.task = null;
         mountRecordPage(ctx, { reload: false });
         return;
@@ -196,7 +198,9 @@ async function boot(id) {
   followLocale(ctx);
   // Events missed while the stream was down (a transcript that grew, media
   // that went away) are caught up by reading the recording again.
-  onEventsResync(() => ctx.refresh());
+  // Through live.js's scheduler, so a resync and an event burst make one
+  // re-read; its errors are caught there.
+  onEventsResync(() => ctx.live.resync());
 }
 
 const recordId = recordPageId();

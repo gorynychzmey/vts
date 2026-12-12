@@ -12,6 +12,10 @@
 //     task and its recording are gone. The re-read finds nothing, and the
 //     page turns into the same recording without a task (no Log tab, no
 //     task actions) rather than "not found".
+//  4. A re-read in flight when task_status "canceled" arrives answers from
+//     before the cancel (running, has media). That answer is stale: the
+//     media stays off (never asked for again), and the strip goes at once,
+//     before any re-read lands.
 import { launch } from "../harness.mjs";
 import { startRecordServer, openRecordPage, waitUntil } from "../record-stub.mjs";
 import { silentWav, recording, recordApi, answerLookup, statusFlags } from "../record-media-fixture.mjs";
@@ -24,6 +28,8 @@ const CAN_ID = "0f0f0f0f-5555-4222-8333-000000000002";
 const CAN_TASK = "0f0f0f0f-5555-4222-8333-0000000000a2";
 const GONE_ID = "0f0f0f0f-5555-4222-8333-000000000003";
 const GONE_TASK = "0f0f0f0f-5555-4222-8333-0000000000a3";
+const HOLD_ID = "0f0f0f0f-5555-4222-8333-000000000004";
+const HOLD_TASK = "0f0f0f0f-5555-4222-8333-0000000000a4";
 
 function blocks() {
   return [0, 1, 2, 3].map((b) => ({
@@ -45,6 +51,7 @@ export async function run() {
   const delRec = recording(DEL_ID, { source_task_id: DEL_TASK, state: "processing" });
   const canRec = recording(CAN_ID, { source_task_id: CAN_TASK, state: "processing" });
   const goneRec = recording(GONE_ID, { source_task_id: GONE_TASK, state: "processing" });
+  const holdRec = recording(HOLD_ID, { source_task_id: HOLD_TASK, state: "processing" });
   const tasks = {
     [DEL_TASK]: {
       id: DEL_TASK, status: "running", options: { prompts: [] }, steps: [],
@@ -52,10 +59,16 @@ export async function run() {
     },
     [CAN_TASK]: { id: CAN_TASK, status: "running", options: { prompts: [] }, steps: [], capabilities: {} },
     [GONE_TASK]: { id: GONE_TASK, status: "running", options: { prompts: [] }, steps: [], capabilities: {} },
+    [HOLD_TASK]: { id: HOLD_TASK, status: "running", options: { prompts: [] }, steps: [], capabilities: {} },
   };
+  // Part 4: the next read of HOLD_TASK is held open until the scenario
+  // answers it with what the task was when the read arrived.
+  let holdNext = false;
+  let held = null; // {res, body}
   let goneGone = false;
   let delGone = false;
-  const api = recordApi([delRec, canRec, goneRec], { [DEL_ID]: blocks(), [CAN_ID]: blocks(), [GONE_ID]: blocks() });
+  const api = recordApi([delRec, canRec, goneRec, holdRec],
+    { [DEL_ID]: blocks(), [CAN_ID]: blocks(), [GONE_ID]: blocks(), [HOLD_ID]: blocks() });
   api["/api/status-config"] = { status_flags: statusFlags() };
   api[`/api/tasks/${DEL_TASK}/log`] = "log line";
   const stub = await startRecordServer({
@@ -64,12 +77,18 @@ export async function run() {
       [`/api/recordings/${DEL_ID}/media`]: silentWav(20),
       [`/api/recordings/${CAN_ID}/media`]: silentWav(20),
       [`/api/recordings/${GONE_ID}/media`]: silentWav(20),
+      [`/api/recordings/${HOLD_ID}/media`]: silentWav(20),
     },
     onRequest: (req, res, { path }) => {
       if (req.method !== "GET") return false;
       const taskPath = /^\/api\/tasks\/([^/]+)$/.exec(path);
       if (taskPath && tasks[taskPath[1]]) {
         const id = taskPath[1];
+        if (id === HOLD_TASK && holdNext) {
+          holdNext = false;
+          held = { res, body: JSON.parse(JSON.stringify(tasks[id])) };
+          return true;
+        }
         if ((id === DEL_TASK && delGone) || (id === GONE_TASK && goneGone)) json(res, { detail: "Not Found" }, 404);
         else json(res, tasks[id]);
         return true;
@@ -217,10 +236,65 @@ export async function run() {
       const taskOnly = (await menuEntries(page)).filter((a) => ["restart", "apply", "archive", "delete"].includes(a));
       if (taskOnly.length) fail(`deleted by the server: ⋮ still offers ${JSON.stringify(taskOnly)}`);
       if (mediaReads() !== mediaBefore) fail(`deleted by the server: the gone media was asked for again (${mediaBefore} -> ${mediaReads()})`);
+      // Gone is gone: later events for that task read nothing.
+      const after = stub.requests.length;
+      stub.push("step", { task_id: GONE_TASK, data: { name: "diarize", status: "running" } });
+      stub.push("transcript_updated", { task_id: GONE_TASK });
+      await page.waitForTimeout(700);
+      const later = stub.requests.slice(after).map((u) => u.split("?")[0]).filter((p) => p.startsWith("/api/") && p !== "/api/events");
+      if (later.length) fail(`deleted by the server: later events still read ${JSON.stringify(later)}`);
       if (errors.length) fail(`deleted by the server: ${errors.join("; ")}`);
       await page.close();
     }
+
+    // ---- 4. a re-read in flight across the cancel ----
+    {
+      const connections = stub.eventConnections();
+      const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${HOLD_ID}`);
+      await page.waitForFunction(() => document.querySelectorAll("#record-panel-transcript .cue").length === 4
+        && !document.getElementById("record-progress").hidden
+        && document.querySelector("#record-media-slot audio")?.readyState >= 1, null, { timeout: 5000 }).catch(() => {});
+      if (!(await waitUntil(() => stub.eventConnections() > connections, 5000))) fail("the fourth page opened no event stream");
+      const mediaReads = () => stub.requests.filter((u) => u.split("?")[0] === `/api/recordings/${HOLD_ID}/media`).length;
+      // A step starts a re-read; its task read is held.
+      holdNext = true;
+      stub.push("step", { task_id: HOLD_TASK, data: { name: "diarize", status: "running" } });
+      if (!(await waitUntil(() => held !== null, 3000))) fail("the step started no re-read");
+      // The task is canceled while that read is in flight.
+      tasks[HOLD_TASK].status = "canceled";
+      const mediaBefore = mediaReads();
+      stub.push("task_status", { task_id: HOLD_TASK, data: { status: "canceled" } });
+      await page.waitForFunction(() => !document.querySelector("#record-media-slot audio"), null, { timeout: 3000 })
+        .catch(() => {});
+      const during = await page.evaluate(() => ({
+        media: document.querySelectorAll("audio, video").length,
+        strip: !document.getElementById("record-progress").hidden,
+      }));
+      if (JSON.stringify(during) !== JSON.stringify({ media: 0, strip: false })) {
+        fail(`canceled with a re-read in flight, before it lands: ${JSON.stringify(during)}, expected media 0 and no strip`);
+      }
+      // The held read answers from before the cancel.
+      if (held) {
+        held.res.setHeader("Content-Type", "application/json");
+        held.res.end(JSON.stringify(held.body));
+      }
+      await page.waitForTimeout(150);
+      const stale = await page.evaluate(() => ({
+        media: document.querySelectorAll("audio, video").length,
+        strip: !document.getElementById("record-progress").hidden,
+        cues: document.querySelectorAll("#record-panel-transcript .cue").length,
+      }));
+      if (JSON.stringify(stale) !== JSON.stringify({ media: 0, strip: false, cues: 4 })) {
+        fail(`the stale re-read was taken: ${JSON.stringify(stale)}, expected media 0, no strip, 4 cues`);
+      }
+      // The fresh re-read lands; the media was never asked for again.
+      await page.waitForTimeout(700);
+      if (mediaReads() !== mediaBefore) fail(`the stale re-read re-mounted the media (${mediaBefore} -> ${mediaReads()} /media requests)`);
+      if (errors.length) fail(`held re-read: ${errors.join("; ")}`);
+      await page.close();
+    }
   } finally {
+    held?.res.end();
     await browser.close();
     stub.close();
   }
