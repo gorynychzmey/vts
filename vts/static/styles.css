@@ -2285,6 +2285,146 @@ input[type="file"] {
   color: var(--ink-soft);
 }
 
+/* Media and transcript (record/media.js). The transcript list scrolls in its
+   own box: the player core turns autoscroll off on a scroll of that box, and
+   centres the playing sentence inside it. Its generic class names (.cue,
+   .block, .transcript) are scoped to the panel. */
+.record-media-slot[hidden],
+.record-media-unavailable[hidden],
+.record-autoscroll[hidden] {
+  display: none;
+}
+
+.record-media video,
+.record-media audio {
+  display: block;
+  width: 100%;
+}
+
+.record-media video {
+  max-height: 60vh;
+  border-radius: var(--r-sm);
+}
+
+/* The mini-player, once the media's place has scrolled away: at the top on a
+   phone (under the thumb is the transcript), at the bottom on a desktop. */
+.record-media.is-mini {
+  position: fixed;
+  z-index: 40;
+  left: 0;
+  right: 0;
+  top: 0;
+  padding: 0.35rem 16px;
+  background: var(--bg-bar);
+  border-bottom: 1px solid var(--line);
+  box-shadow: var(--sh-pop);
+}
+
+.record-media.is-mini video {
+  max-height: 28vh;
+}
+
+@media (min-width: 900px) {
+  /* Audio is a compact bar from the start: it follows the page right away. */
+  .record-media.is-mini,
+  .record-media.is-audio {
+    position: fixed;
+    z-index: 40;
+    top: auto;
+    left: 50%;
+    right: auto;
+    bottom: 12px;
+    width: min(960px, calc(100% - 32px));
+    transform: translateX(-50%);
+    padding: 0.35rem 0.6rem;
+    background: var(--bg-bar);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    box-shadow: var(--sh-pop);
+  }
+
+  /* A video keeps a picture: a small one in the corner, not a full bar. */
+  .record-media.is-mini:not(.is-audio) {
+    left: auto;
+    right: 16px;
+    width: 360px;
+    transform: none;
+  }
+
+  /* Room under the last line for the bar that covers the bottom. */
+  .record-view.record-has-mini {
+    padding-bottom: 5rem;
+  }
+}
+
+.record-media-unavailable {
+  margin: 0 0 0.75rem;
+  color: var(--ink-soft);
+}
+
+.record-autoscroll {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0.75rem 0 0.4rem;
+  color: var(--ink-soft);
+  font-size: var(--fs-ui);
+  cursor: pointer;
+}
+
+.record-panel-transcript .transcript {
+  list-style: none;
+  margin: 0.4rem 0 0;
+  padding: 0 0.25rem 0 0;
+  max-height: 70vh;
+  overflow-y: auto;
+  font-size: var(--fs-body);
+}
+
+.record-panel-transcript .block {
+  margin: 0 0 0.8rem;
+}
+
+.record-panel-transcript .block-label {
+  margin: 0 0 0.15rem;
+  color: var(--accent-ink);
+  font-size: var(--fs-meta);
+  font-weight: 700;
+}
+
+.record-panel-transcript .block-body {
+  margin: 0;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+/* Sentences are inline, clickable, and seek to their own start. */
+.record-panel-transcript .cue {
+  padding: 0 0.1rem;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.record-panel-transcript .cue:hover {
+  background: var(--neutral-bg);
+}
+
+.record-panel-transcript .cue.active {
+  background: var(--accent-soft);
+}
+
+/* The passage a citation pointed at: an outline, not a fill, so a sentence
+   that is both cited and playing still reads as playing. */
+.record-panel-transcript .cue.cited {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.record-panel-transcript .cue:focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 1px;
+}
+
 /* A RECORDING is the base object: a lasting thing with artifacts. A TASK is a
    recording plus a job — progress, a status, a log, restart actions. One card
    serves both, and what is listed here is the job half, hidden when the card is

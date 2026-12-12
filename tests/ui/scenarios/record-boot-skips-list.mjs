@@ -17,6 +17,7 @@
 //  7. An unknown id shows the not-found block with the back link, no error.
 import { launch } from "../harness.mjs";
 import { startRecordServer, waitUntil, openRecordPage } from "../record-stub.mjs";
+import { silentWav } from "../record-media-fixture.mjs";
 
 export const name = "record-boot-skips-list";
 
@@ -100,7 +101,9 @@ export async function run() {
       "/api/tags": [],
       [`/api/recordings/${REC_ID}`]: RECORDING,
       [`/api/tasks/${TASK_ID}`]: TASK,
+      [`/api/recordings/${REC_ID}/entries`]: { blocks: [] },
     },
+    media: { [`/api/recordings/${REC_ID}/media`]: silentWav(2) },
     onRequest,
   });
   const browser = await launch();
@@ -140,7 +143,8 @@ export async function run() {
     // must be fetched under their versioned URLs (index.html's import map).
     const modules = stub.requests.filter((u) => /^\/static\/js\/record(\.js|\/)/.test(u)).sort();
     const expectedModules = [
-      "/static/js/record.js?v=verify", "/static/js/record/header.js?v=verify", "/static/js/record/load.js?v=verify",
+      "/static/js/record.js?v=verify", "/static/js/record/deeplink.js?v=verify", "/static/js/record/header.js?v=verify",
+      "/static/js/record/load.js?v=verify", "/static/js/record/media.js?v=verify",
     ];
     if (JSON.stringify(modules) !== JSON.stringify(expectedModules)) {
       failures.push(`module URLs: expected ${JSON.stringify(expectedModules)}, got ${JSON.stringify(modules)}`);

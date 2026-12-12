@@ -6,6 +6,7 @@
 // nothing in the classic scripts depends on this module.
 import { resolveRecording, RecordNotFound } from "./record/load.js";
 import { initHeaderControls, renderHeader } from "./record/header.js";
+import { mountMedia } from "./record/media.js";
 
 // Everything that belongs to the list views.
 const LIST_VIEWS = ["#view-tasks", "#view-library", ".main-tabs", "#task-form"];
@@ -34,12 +35,20 @@ function setRegions({ found }) {
   document.getElementById("record-not-found").hidden = found;
 }
 
-// Render the page from ctx = {recording, task, speakers, refresh}. The other
+// Render the page from ctx = {recording, task, speakers, media, refresh}. The other
 // record/*.js modules hang their parts off this; refresh() re-reads the
 // recording and its task into the same ctx object and renders again.
 export function mountRecordPage(ctx) {
   setRegions({ found: true });
   renderHeader(ctx);
+  // The media and the player are built once; a re-read only tells them that
+  // the media went away (archived, deleted) and reloads the transcript.
+  if (!ctx.media) {
+    ctx.media = mountMedia(ctx, document.getElementById("record-media-slot"));
+  } else if (!ctx.recording.has_media) {
+    ctx.media.setMediaAvailable(false);
+  }
+  void ctx.media.loadTranscript();
 }
 
 // The recording is unknown (or not this account's), or loading it failed.
@@ -67,6 +76,7 @@ function makeContext(found) {
     recording: found.recording,
     task: found.task,
     speakers: null,
+    media: null,
     async refresh() {
       const fresh = await resolveRecording(ctx.recording.id);
       ctx.recording = fresh.recording;
@@ -107,6 +117,9 @@ async function boot(id) {
   const ctx = makeContext(found);
   mountRecordPage(ctx);
   followLocale(ctx);
+  // Events missed while the stream was down (a transcript that grew, media
+  // that went away) are caught up by reading the recording again.
+  onEventsResync(() => ctx.refresh());
 }
 
 const recordId = recordPageId();

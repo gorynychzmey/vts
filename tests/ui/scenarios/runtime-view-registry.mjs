@@ -101,6 +101,8 @@ export async function run() {
         id: RECORDING_ID, source_task_id: null, title: "Weekly sync", tags: [], state: "complete",
         created_at: "2026-12-12T10:00:00Z", updated_at: "2026-12-12T10:00:00Z",
       },
+      // Its transcript, which the page reads whether or not there is one yet.
+      [`/api/recordings/${RECORDING_ID}/entries`]: { blocks: [] },
     },
   });
   const browser = await launch();

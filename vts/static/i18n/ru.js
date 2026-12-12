@@ -342,6 +342,8 @@ window.__VTS_I18N.ru = {
 "record.close_tab": "Закрыть вкладку",
 "record.not_found": "Запись не найдена.",
 "record.not_found_hint": "Возможно, её удалили, или она принадлежит другому аккаунту.",
+"record.autoscroll": "Автопрокрутка",
+"record.media_unavailable": "Медиа более не доступно.",
 "library.load_failed": "Не удалось загрузить библиотеку.",
 "action.share": "Поделиться результатом",
 "share.title": "Поделиться",

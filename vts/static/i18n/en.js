@@ -342,6 +342,8 @@ window.__VTS_I18N.en = {
 "record.close_tab": "Close tab",
 "record.not_found": "Recording not found.",
 "record.not_found_hint": "It may have been deleted, or it belongs to another account.",
+"record.autoscroll": "Autoscroll",
+"record.media_unavailable": "This media is no longer available.",
 "library.load_failed": "Could not load the library.",
 "action.share": "Share a result",
 "share.title": "Share",

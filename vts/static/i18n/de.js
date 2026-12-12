@@ -342,6 +342,8 @@ window.__VTS_I18N.de = {
 "record.close_tab": "Tab schließen",
 "record.not_found": "Aufnahme nicht gefunden.",
 "record.not_found_hint": "Sie wurde vielleicht gelöscht oder gehört zu einem anderen Konto.",
+"record.autoscroll": "Auto-Scrollen",
+"record.media_unavailable": "Dieses Medium ist nicht mehr verfügbar.",
 "library.load_failed": "Bibliothek konnte nicht geladen werden.",
 "action.share": "Ergebnis teilen",
 "share.title": "Teilen",
