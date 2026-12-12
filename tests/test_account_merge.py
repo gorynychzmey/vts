@@ -15,8 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from vts.db.base import Base
 from vts.db.models import (
+    Preset,
     Prompt,
     Recording,
+    RecordingTag,
+    Tag,
     Task,
     TaskStatus,
     User,
@@ -243,6 +246,111 @@ async def test_merge_drops_the_absorbed_system_prompt_copy(session):
 
     assert await _count_for(session, Prompt, old.id) == 1
     assert report.dropped["prompts"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Tags (vts-qj51)
+#
+# uq_tags_user_key makes a same-named tag on both accounts a collision, and the
+# absorbed copy is dropped. recording_tags cascades from tags, so the links and
+# preset references have to be moved onto the survivor's tag first.
+# ---------------------------------------------------------------------------
+
+
+async def _tag(session: AsyncSession, user: User, name: str) -> Tag:
+    tag = Tag(id=uuid.uuid4(), user_id=user.id, name=name, name_key=name.casefold())
+    session.add(tag)
+    await session.flush()
+    return tag
+
+
+async def _link(session: AsyncSession, recording: Recording, tag: Tag) -> None:
+    session.add(RecordingTag(recording_id=recording.id, tag_id=tag.id))
+    await session.flush()
+
+
+async def _tag_ids_of(session: AsyncSession, recording: Recording) -> set[uuid.UUID]:
+    rows = await session.scalars(
+        sa.select(RecordingTag.tag_id).where(RecordingTag.recording_id == recording.id)
+    )
+    return set(rows)
+
+
+async def _preset_tags(session: AsyncSession, preset_id: uuid.UUID) -> list:
+    options = await session.scalar(sa.select(Preset.options).where(Preset.id == preset_id))
+    return options["tags"]
+
+
+@pytest.mark.asyncio
+async def test_a_tag_both_accounts_have_stays_on_the_absorbed_recordings(session):
+    old = await _user(session, OLD)
+    new = await _user(session, NEW)
+    kept_work = await _tag(session, old, "Work")
+    absorbed_work = await _tag(session, new, "work")
+    recording = await _recording(session, new, await _task(session, new))
+    await _link(session, recording, absorbed_work)
+    preset_id = uuid.uuid4()
+    session.add(Preset(id=preset_id, user_id=new.id, name="p",
+                       options={"language": "de", "tags": [str(absorbed_work.id)]}))
+    await session.flush()
+
+    report = await merge_accounts(session, old_username=OLD, new_username=NEW)
+
+    assert await _tag_ids_of(session, recording) == {kept_work.id}
+    assert await _preset_tags(session, preset_id) == [str(kept_work.id)]
+    assert await session.scalar(
+        sa.select(Preset.options["language"].as_string()).where(Preset.id == preset_id)
+    ) == "de"
+    assert await session.scalar(
+        sa.select(sa.func.count()).select_from(Tag).where(Tag.id == absorbed_work.id)
+    ) == 0
+    assert report.dropped["tags"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_recording_already_carrying_both_copies_keeps_one_link(session):
+    """A recording can only reach both tags through a moved row; the fold must
+    not trip the (recording_id, tag_id) primary key or leave a duplicate."""
+    old = await _user(session, OLD)
+    new = await _user(session, NEW)
+    kept_work = await _tag(session, old, "Work")
+    absorbed_work = await _tag(session, new, "Work")
+    recording = await _recording(session, new, await _task(session, new))
+    await _link(session, recording, kept_work)
+    await _link(session, recording, absorbed_work)
+    preset_id = uuid.uuid4()
+    session.add(Preset(id=preset_id, user_id=new.id, name="p",
+                       options={"tags": [str(absorbed_work.id), str(kept_work.id)]}))
+    await session.flush()
+
+    await merge_accounts(session, old_username=OLD, new_username=NEW)
+
+    rows = (await session.execute(
+        sa.select(RecordingTag.tag_id).where(RecordingTag.recording_id == recording.id)
+    )).scalars().all()
+    assert rows == [kept_work.id]
+    assert await _preset_tags(session, preset_id) == [str(kept_work.id)]
+
+
+@pytest.mark.asyncio
+async def test_a_tag_only_the_absorbed_account_has_simply_moves(session):
+    old = await _user(session, OLD)
+    new = await _user(session, NEW)
+    await _tag(session, old, "Work")
+    private = await _tag(session, new, "Private")
+    recording = await _recording(session, new, await _task(session, new))
+    await _link(session, recording, private)
+    preset_id = uuid.uuid4()
+    session.add(Preset(id=preset_id, user_id=new.id, name="p",
+                       options={"tags": [str(private.id)]}))
+    await session.flush()
+
+    report = await merge_accounts(session, old_username=OLD, new_username=NEW)
+
+    assert await _tag_ids_of(session, recording) == {private.id}
+    assert await session.scalar(sa.select(Tag.user_id).where(Tag.id == private.id)) == old.id
+    assert await _preset_tags(session, preset_id) == [str(private.id)]
+    assert "tags" not in report.dropped
 
 
 # ---------------------------------------------------------------------------

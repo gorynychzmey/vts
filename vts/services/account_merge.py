@@ -25,10 +25,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vts.db.base import Base
-from vts.db.models import Task, TaskStatus, User, UserSession
+from vts.db.models import Preset, RecordingTag, Tag, Task, TaskStatus, User, UserSession
+from vts.services.tags import preset_tag_ids
 from vts.services.storage import user_hash
 
 # Sessions are revoked rather than moved, so the move skips this table.
@@ -155,6 +157,63 @@ async def _drop_colliding_rows(
     return dropped
 
 
+async def _fold_colliding_tags(
+    session: AsyncSession, *, keep: uuid.UUID, absorb: uuid.UUID
+) -> None:
+    """Point everything that uses an absorbed tag at the survivor's same-named one.
+
+    A tag both accounts have (same `name_key`) collides on `uq_tags_user_key`,
+    so the generic loop drops the absorbed copy — and `recording_tags` cascades
+    from `tags`, which would silently strip the tag off every recording that is
+    about to move (vts-qj51). Re-linking those recordings and rewriting the
+    absorbed presets' tag ids first leaves the drop with nothing to take along.
+    Tags only the absorbed account has are not touched here; they simply move.
+    """
+    kept_by_key = dict(
+        (await session.execute(
+            sa.select(Tag.name_key, Tag.id).where(Tag.user_id == keep)
+        )).all()
+    )
+    if not kept_by_key:
+        return
+    absorbed = (await session.execute(
+        sa.select(Tag.id, Tag.name_key).where(Tag.user_id == absorb)
+    )).all()
+    survivor_of = {
+        tag_id: kept_by_key[key] for tag_id, key in absorbed if key in kept_by_key
+    }
+    if not survivor_of:
+        return
+
+    for absorbed_id, kept_id in survivor_of.items():
+        # ON CONFLICT: a recording may already carry the survivor's tag, and
+        # (recording_id, tag_id) is the primary key.
+        await session.execute(
+            pg_insert(RecordingTag)
+            .from_select(
+                ["recording_id", "tag_id"],
+                sa.select(RecordingTag.recording_id, sa.literal(kept_id))
+                .where(RecordingTag.tag_id == absorbed_id),
+            )
+            .on_conflict_do_nothing()
+        )
+
+    # Presets hold tag ids as strings inside their options JSON.
+    renamed = {str(a): str(k) for a, k in survivor_of.items()}
+    presets = (await session.execute(
+        sa.select(Preset.id, Preset.options).where(Preset.user_id == absorb)
+    )).all()
+    for preset_id, options in presets:
+        ids = preset_tag_ids(options)
+        if not any(t in renamed for t in ids):
+            continue
+        tags = list(dict.fromkeys(renamed.get(t, t) for t in ids))
+        await session.execute(
+            sa.update(Preset).where(Preset.id == preset_id)
+            .values(options={**options, "tags": tags})
+        )
+
+
 def _path_columns(table: sa.Table) -> list[sa.Column]:
     """Columns of `table` that hold a filesystem path.
 
@@ -279,6 +338,10 @@ async def merge_accounts(
     report.sessions_revoked = revoked.rowcount or 0
 
     if absorbed is not None:
+        # Before the generic loop, which drops the absorbed copy of every tag
+        # the survivor also has (and with it, by cascade, its links).
+        await _fold_colliding_tags(session, keep=keeper.id, absorb=absorbed.id)
+
         for column in _user_id_columns():
             if column.table.name == _SESSION_TABLE:
                 continue
