@@ -6,8 +6,8 @@ ones: `/api/recordings/{id}/text/{variant}`, `/entries`, `/subtitles`,
 responses but resolve the task's recording and serve exactly what the
 recording endpoint serves — a twin answers byte for byte the same.
 
-The recording page (`/r/{id}`) reads these routes; `/player/{id}` only
-redirects there (tests/test_player_redirect.py).
+The recording page (`/r/{id}`) reads these routes; the old player address
+only redirects there (tests/test_player_redirect.py).
 """
 from __future__ import annotations
 

@@ -16,6 +16,9 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from httpx import ASGITransport, AsyncClient
+
+from tests.test_index_redirect import app_with_oauth  # noqa: F401  (fixture)
 
 
 @pytest.mark.asyncio
@@ -41,6 +44,18 @@ async def test_player_redirect_needs_no_task(client):
     r = await client.get(f"/player/{item}?t=3", follow_redirects=False)
     assert r.status_code == 302
     assert r.headers["location"] == f"/r/{item}?t=3"
+
+
+@pytest.mark.asyncio
+async def test_player_redirect_works_without_a_session(app_with_oauth):  # noqa: F811
+    # A logged-out old link reaches /r/{id}, whose login redirect keeps the
+    # whole address, instead of ending on a 401.
+    item = uuid.uuid4()
+    transport = ASGITransport(app=app_with_oauth)
+    async with AsyncClient(transport=transport, base_url="https://vts.test") as c:
+        r = await c.get(f"/player/{item}?t=5", follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers["location"] == f"/r/{item}?t=5"
 
 
 def test_search_tool_links_the_record_page():
