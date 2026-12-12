@@ -1,8 +1,9 @@
 // Fixtures for the recording page's media and transcript scenarios
 // (record-transcript, record-deeplink, record-rebuild-numbering,
-// record-transcript-only): a silent WAV to seek in, a recording row, and the
-// task_id lookup that finds nothing (so the page falls back to the recording
-// id, as for a recording whose task is gone).
+// record-transcript-only, record-speakers, …): a silent WAV to seek in, a
+// recording row, its speakers, and the task_id lookup that finds nothing (so
+// the page falls back to the recording id, as for a recording whose task is
+// gone).
 
 // Silent 8 kHz mono 8-bit PCM: small, and every browser plays it.
 export function silentWav(seconds) {
@@ -27,12 +28,66 @@ export function recording(id, overrides = {}) {
   };
 }
 
-// The API every recording page reads, for the recordings given.
-export function recordApi(recordings, entriesById = {}) {
+// The speakers column's answer for a diarized recording with two voices,
+// matching the "Speaker 1" / "Speaker 2" block labels the scenarios use.
+export function twoSpeakers() {
+  return {
+    diarized: true,
+    speakers: [
+      { label: "SPEAKER_00", display_label: "Speaker 1", name: null, share: 0.5, is_noise: false, order: 0 },
+      { label: "SPEAKER_01", display_label: "Speaker 2", name: null, share: 0.5, is_noise: false, order: 1 },
+    ],
+  };
+}
+
+// Four voices, one of them noise, and a marginal one first: SPEAKER_00 is
+// first in the diarization (order 0, "Speaker 1" in the list) but was folded
+// away before the transcript was built, so the transcript numbers its voices
+// without it — its first block reads "Speaker 2" while it is SPEAKER_02, which
+// the list calls "Speaker 3". Colours must follow the raw label, not the text.
+export const LONG_NAME = "Alexandra-Konstantina Wolkenkratzer-Oberhausen-Schwarzenberg";
+export function fourSpeakers() {
+  return {
+    diarized: true,
+    speakers: [
+      { label: "SPEAKER_00", display_label: "Speaker 1", name: null, share: 0.03, is_noise: false, order: 0 },
+      { label: "SPEAKER_01", display_label: "Speaker 2", name: LONG_NAME, share: 0.5, is_noise: false, order: 1 },
+      { label: "SPEAKER_02", display_label: "Speaker 3", name: null, share: 0.37, is_noise: false, order: 2 },
+      { label: "SPEAKER_03", display_label: "Speaker 4", name: null, share: 0.1, is_noise: true, order: 3 },
+    ],
+  };
+}
+
+// Blocks for fourSpeakers(): labelled as the transcript numbers them (without
+// the marginal voice), each carrying its raw label. 30 blocks x 2 sentences,
+// one sentence every 2 s.
+export function fourSpeakerBlocks() {
+  const turns = [
+    [LONG_NAME, "SPEAKER_01"],
+    ["Speaker 2", "SPEAKER_02"],
+    ["Speaker 3", "SPEAKER_03"],
+  ];
+  const out = [];
+  for (let b = 0; b < 30; b++) {
+    const [label, speaker] = turns[b % 3];
+    const sentences = [];
+    for (let s = 0; s < 2; s++) {
+      const n = b * 2 + s;
+      sentences.push({ start: n * 2, end: n * 2 + 2, text: `sentence ${n}` });
+    }
+    out.push({ label, speaker, sentences });
+  }
+  return out;
+}
+
+// The API every recording page reads, for the recordings given. A recording
+// without an entry in `speakersById` gets twoSpeakers().
+export function recordApi(recordings, entriesById = {}, speakersById = {}) {
   const api = { "/api/status-config": { status_flags: {} }, "/api/tags": [] };
   for (const rec of recordings) {
     api[`/api/recordings/${rec.id}`] = rec;
     if (entriesById[rec.id]) api[`/api/recordings/${rec.id}/entries`] = { blocks: entriesById[rec.id] };
+    api[`/api/recordings/${rec.id}/speakers`] = speakersById[rec.id] || twoSpeakers();
   }
   return api;
 }
@@ -44,4 +99,16 @@ export function answerLookup(res, path) {
   res.setHeader("Content-Type", "application/json");
   res.end(JSON.stringify({ items: [], total: 0 }));
   return true;
+}
+
+// The colour a token resolves to, as the browser computes it.
+export async function tokenColour(page, token) {
+  return page.evaluate((tok) => {
+    const probe = document.createElement("div");
+    probe.style.backgroundColor = `var(${tok})`;
+    document.body.appendChild(probe);
+    const value = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return value;
+  }, token);
 }

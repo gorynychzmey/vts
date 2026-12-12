@@ -100,10 +100,14 @@ export function renderHeader(ctx) {
     duration.textContent = formatDuration(recording.duration_sec);
     parts.push(duration);
   }
-  // Filled once the speakers are known (the speakers column fills it).
+  // How many people speak: the diarized voices that are not noise. Neither
+  // without diarization nor before the speakers are known.
   const speakers = document.createElement("span");
   speakers.className = "record-speakers";
-  speakers.hidden = true;
+  const view = ctx.speakers;
+  const people = view && view.diarized ? view.speakers.filter((s) => !s.is_noise).length : 0;
+  speakers.hidden = people === 0;
+  if (people) speakers.textContent = t("record.speakers_count", { n: people });
   parts.push(speakers);
   (Array.isArray(recording.tags) ? recording.tags : [])
     .filter((tag) => tag && typeof tag.name === "string")

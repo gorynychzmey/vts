@@ -40,6 +40,7 @@ export async function run() {
       "/api/status-config": { status_flags: {} },
       "/api/tags": [],
       [`/api/recordings/${REC_ID}`]: RECORDING,
+      [`/api/recordings/${REC_ID}/speakers`]: { diarized: false, speakers: [] },
     },
     onRequest,
   });

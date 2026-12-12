@@ -135,6 +135,21 @@
   --pwa-theme: #c5532a;
   --pwa-bg: #efeae0;
 
+  /* One colour per speaker on the recording page (record/side.js): the
+     speakers list, the transcript labels and the player. A speaker takes
+     --speaker-((order % 8) + 1); noise and unknown voices the neutral one.
+     As label text each reaches 4.5:1 on --bg in its theme (light 4.59-5.28,
+     dark 6.1-10.1). */
+  --speaker-1: #2f68b0;
+  --speaker-2: #b0452c;
+  --speaker-3: #24734e;
+  --speaker-4: #8048ad;
+  --speaker-5: #80580a;
+  --speaker-6: #1b6c77;
+  --speaker-7: #ad3a72;
+  --speaker-8: #5c6a22;
+  --speaker-neutral: #6f685e;
+
   color-scheme: light;
 }
 
@@ -212,6 +227,16 @@
   --pwa-theme: #191512;
   --pwa-bg: #191512;
 
+  --speaker-1: #82b1ee;
+  --speaker-2: #ef9277;
+  --speaker-3: #72cfa0;
+  --speaker-4: #c39bef;
+  --speaker-5: #e3bd67;
+  --speaker-6: #6fc6d1;
+  --speaker-7: #ee8dbd;
+  --speaker-8: #b6c27a;
+  --speaker-neutral: #9d958a;
+
   color-scheme: dark;
 }
 
@@ -278,6 +303,15 @@
     --focus-ring: 0 0 0 3px rgba(239, 131, 84, 0.3);
     --pwa-theme: #191512;
     --pwa-bg: #191512;
+    --speaker-1: #82b1ee;
+    --speaker-2: #ef9277;
+    --speaker-3: #72cfa0;
+    --speaker-4: #c39bef;
+    --speaker-5: #e3bd67;
+    --speaker-6: #6fc6d1;
+    --speaker-7: #ee8dbd;
+    --speaker-8: #b6c27a;
+    --speaker-neutral: #9d958a;
     color-scheme: dark;
   }
 }
@@ -2227,6 +2261,21 @@ input[type="file"] {
   display: none;
 }
 
+.record-title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+
+.record-title-row .record-title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.record-title-actions {
+  flex: 0 0 auto;
+}
+
 .record-title {
   margin: 0 0 0.4rem;
   font-size: var(--fs-hero);
@@ -2264,11 +2313,124 @@ input[type="file"] {
   .record-body {
     grid-template-columns: minmax(0, 1fr) 300px;
   }
+
+  /* No diarization: no column, the media and the text take the full width. */
+  .record-layout.no-side {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .record-main,
 .record-side {
   min-width: 0;
+}
+
+.record-side[hidden] {
+  display: none;
+}
+
+/* The side column (record/side.js). Its sections become tab panels on a
+   phone or without diarization; the tab then names the section, so the
+   heading goes. */
+.record-side-section + .record-side-section {
+  margin-top: 1.25rem;
+}
+
+.record-side-heading {
+  margin: 0 0 0.5rem;
+  color: var(--ink-soft);
+  font-size: var(--fs-meta);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.record-panel-side .record-side-heading {
+  display: none;
+}
+
+/* The actions slot is empty until something mounts into it. */
+.record-side-actions:has(> .record-actions:empty) {
+  display: none;
+}
+
+/* One colour per speaker: .spk-N picks the token; the dot, the transcript
+   label and the player's chip all read --spk. */
+.spk-1 { --spk: var(--speaker-1); }
+.spk-2 { --spk: var(--speaker-2); }
+.spk-3 { --spk: var(--speaker-3); }
+.spk-4 { --spk: var(--speaker-4); }
+.spk-5 { --spk: var(--speaker-5); }
+.spk-6 { --spk: var(--speaker-6); }
+.spk-7 { --spk: var(--speaker-7); }
+.spk-8 { --spk: var(--speaker-8); }
+.spk-neutral { --spk: var(--speaker-neutral); }
+
+.record-speaker-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.record-speaker-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.3rem 0;
+  font-size: var(--fs-ui);
+}
+
+.record-speaker-row.is-noise {
+  opacity: 0.6;
+}
+
+.record-speaker-dot {
+  flex: 0 0 auto;
+  width: 0.65rem;
+  height: 0.65rem;
+  border-radius: 50%;
+  background-color: var(--spk, var(--speaker-neutral));
+  align-self: center;
+}
+
+/* A name may be one long word: it wraps rather than widening the page. */
+.record-speaker-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.record-speaker-noise {
+  flex: 0 0 auto;
+  color: var(--ink-soft);
+  font-size: var(--fs-meta);
+}
+
+.record-speaker-share {
+  flex: 0 0 auto;
+  color: var(--ink-soft);
+}
+
+/* About reuses the dialogs' rows (aboutRow()), laid out for a narrow column. */
+.record-about .about-row {
+  display: grid;
+  grid-template-columns: minmax(0, 7rem) minmax(0, 1fr);
+  gap: 0.6rem;
+  padding: 0.25rem 0;
+  font-size: var(--fs-ui);
+}
+
+.record-about .about-label {
+  color: var(--ink-soft);
+}
+
+.record-about .about-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.record-about-link {
+  color: var(--accent-ink);
 }
 
 .record-not-found {
@@ -2381,13 +2543,23 @@ input[type="file"] {
   font-size: var(--fs-body);
 }
 
+/* On a phone the transcript fills the screen under the mini-player once the
+   page scrolls, so the media's place can scroll away at any screen height
+   (at 70vh a tall phone had too little page to scroll). */
+@media (max-width: 899.98px) {
+  .record-panel-transcript .transcript {
+    max-height: calc(100vh - 5rem);
+    max-height: calc(100dvh - 5rem);
+  }
+}
+
 .record-panel-transcript .block {
   margin: 0 0 0.8rem;
 }
 
 .record-panel-transcript .block-label {
   margin: 0 0 0.15rem;
-  color: var(--accent-ink);
+  color: var(--spk, var(--accent-ink));
   font-size: var(--fs-meta);
   font-weight: 700;
 }

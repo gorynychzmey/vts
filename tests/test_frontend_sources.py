@@ -49,7 +49,9 @@ EXPECTED = [
 ]
 
 # Loaded by import from the record.js module, not by a tag of their own.
-MODULE_IMPORTS = ["record/load", "record/header", "record/media", "record/deeplink", "record/tabs"]
+MODULE_IMPORTS = [
+    "record/load", "record/header", "record/media", "record/deeplink", "record/side", "record/tabs",
+]
 
 
 def test_paths_follow_index_order() -> None:

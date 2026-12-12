@@ -2,6 +2,7 @@
 // ES module. It uses the classic scripts' globals (api, buildPath) and the
 // shared VtsPlayerCore, which all exist by the time a module runs.
 import { readDeepLink } from "./deeplink.js";
+import { speakerClass, speakersKey } from "./side.js";
 
 // What the server's media_kind() calls audio; anything else (or no extension
 // at all, as a page URL has) plays in a <video>.
@@ -14,7 +15,8 @@ export function mediaKind(sourceUrl) {
 }
 
 // Mount the media into `slotEl` and the transcript into the transcript panel,
-// once per page; ctx = {recording, ...}. Returns
+// once per page; ctx = {recording, speakers, ...}. A block's label takes its
+// speaker's colour (record/side.js). Returns
 //   player              the VtsPlayerCore instance
 //   setMediaAvailable   false: the media went away (archived, deleted); the
 //                       transcript stays readable but no longer seeks
@@ -46,6 +48,7 @@ export function mountMedia(ctx, slotEl) {
     container: panel,
     media,
     autoscrollToggle: media ? toggle : null,
+    labelClass: (label, block) => speakerClass(ctx.speakers, block),
   });
 
   // Once the media's place scrolls out of view it follows as a mini-player
@@ -125,8 +128,9 @@ export function mountMedia(ctx, slotEl) {
     const blocks = data && Array.isArray(data.blocks) ? data.blocks : [];
     // An unchanged transcript is left as it is. A render empties the list, so
     // the box's scroll position clamps, and the core takes that scroll for
-    // the reader's and switches autoscroll off; the highlight goes too.
-    const json = JSON.stringify(blocks);
+    // the reader's and switches autoscroll off; the highlight goes too. The
+    // speakers' colours count as part of it: a voice marked as noise repaints.
+    const json = JSON.stringify(blocks) + "\u0000" + speakersKey(ctx.speakers);
     if (json !== shownJson) {
       shownJson = json;
       player.render(blocks);

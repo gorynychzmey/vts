@@ -102,6 +102,7 @@ export async function run() {
       [`/api/recordings/${REC_ID}`]: RECORDING,
       [`/api/tasks/${TASK_ID}`]: TASK,
       [`/api/recordings/${REC_ID}/entries`]: { blocks: [] },
+      [`/api/recordings/${REC_ID}/speakers`]: { diarized: false, speakers: [] },
     },
     media: { [`/api/recordings/${REC_ID}/media`]: silentWav(2) },
     onRequest,
@@ -145,7 +146,7 @@ export async function run() {
     const expectedModules = [
       "/static/js/record.js?v=verify", "/static/js/record/deeplink.js?v=verify", "/static/js/record/header.js?v=verify",
       "/static/js/record/load.js?v=verify", "/static/js/record/media.js?v=verify",
-      "/static/js/record/tabs.js?v=verify",
+      "/static/js/record/side.js?v=verify", "/static/js/record/tabs.js?v=verify",
     ];
     if (JSON.stringify(modules) !== JSON.stringify(expectedModules)) {
       failures.push(`module URLs: expected ${JSON.stringify(expectedModules)}, got ${JSON.stringify(modules)}`);

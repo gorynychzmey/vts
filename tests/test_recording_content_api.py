@@ -142,6 +142,10 @@ async def test_recording_entries_carry_the_resolved_blocks(authed_app, client, t
     blocks = r.json()["blocks"]
     assert [b["text"] for b in blocks] == ["Hello there", "world"]
     assert "SPEAKER_00" not in json.dumps([b["label"] for b in blocks])
+    # The raw diarization tag travels too: the recording page colours a block
+    # by it, because the shown label is numbered over the transcript while the
+    # speakers list is numbered over the full diarization (vts-0ze3).
+    assert [b["speaker"] for b in blocks] == ["SPEAKER_00", "SPEAKER_01"]
 
 
 # ------------------------------------------- task routes read the recording

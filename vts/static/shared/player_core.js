@@ -40,11 +40,15 @@ var VtsPlayerCore = (function() {
   //   autoscrollToggle checkbox driving autoscroll, or null (always follows)
   //   onSelect         optional; called with {start, text, cue} when the user
   //                    picks a sentence (click or keyboard)
+  //   labelClass       optional; (label, block) -> extra class names for a
+  //                    block's label (the recording page colours speakers);
+  //                    without it the label is exactly .block-label
   function create(opts) {
     var container = opts.container;
     var media = opts.media || null;
     var autoToggle = opts.autoscrollToggle || null;
     var onSelect = typeof opts.onSelect === "function" ? opts.onSelect : null;
+    var labelClass = typeof opts.labelClass === "function" ? opts.labelClass : null;
     var list = null;
     var active = null;
     var programmaticScroll = false;
@@ -176,6 +180,8 @@ var VtsPlayerCore = (function() {
         if (label) {
           var lab = document.createElement("div");
           lab.className = "block-label";
+          var extra = labelClass ? String(labelClass(label, block) || "").trim() : "";
+          if (extra) lab.className += " " + extra;
           lab.textContent = label;
           li.appendChild(lab);
         }

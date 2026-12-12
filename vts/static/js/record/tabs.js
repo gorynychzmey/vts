@@ -7,7 +7,9 @@
 // which all exist by the time a module runs.
 //
 // The transcript panel is fixed markup that record/media.js renders into;
-// this module only shows and hides it. Results render as documents
+// this module only shows and hides it. The side column's sections, when they
+// are tabs (a phone, or no diarization: record/side.js lists them in
+// ctx.sideTabs), come last; their panel holds the section node itself. Results render as documents
 // (VtsMarkdown into .record-prose); clean text and the log stay preformatted.
 // Tabs are never disabled: a result that is not there yet while the task runs
 // says when it will appear.
@@ -64,6 +66,7 @@ function wantsSummary(ctx) {
 // The tabs the recording has now, in strip order:
 //   {name, kind, labelKey}  a built-in tab
 //   {name, kind: "prompt", ref, label}  a prompt result
+//   {name, kind: "side", labelKey, node}  a side column section
 function tabSpecs(ctx) {
   const rec = ctx.recording;
   const specs = [{ name: "transcript", kind: "transcript" }];
@@ -88,6 +91,9 @@ function tabSpecs(ctx) {
   if (ctx.task) specs.push({ name: "log", kind: "log" });
   for (const spec of specs) {
     if (spec.kind !== "prompt") spec.labelKey = LABEL_KEYS[spec.kind];
+  }
+  for (const side of Array.isArray(ctx.sideTabs) ? ctx.sideTabs : []) {
+    specs.push({ name: side.name, kind: "side", labelKey: side.labelKey, node: side.node });
   }
   return specs;
 }
@@ -179,6 +185,8 @@ export function mountTabs(ctx, stripEl, panelsEl) {
         tabs.set(spec.name, tab);
       }
       tab.spec = spec;
+      // A side section is moved, not copied, into its panel.
+      if (spec.kind === "side" && spec.node.parentElement !== tab.panel) tab.panel.replaceChildren(spec.node);
       setLabel(tab);
       place(stripEl, tab.button, prevButton);
       place(panelsEl, tab.panel, prevPanel);
@@ -253,7 +261,8 @@ export function mountTabs(ctx, stripEl, panelsEl) {
       tab.panel.hidden = !on;
     }
     const tab = tabs.get(name);
-    if (tab && tab.spec.kind !== "transcript" && !tab.loaded) void load(tab);
+    // The transcript and the side sections render themselves.
+    if (tab && tab.spec.kind !== "transcript" && tab.spec.kind !== "side" && !tab.loaded) void load(tab);
   }
 
   function show(name) {

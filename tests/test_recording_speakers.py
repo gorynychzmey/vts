@@ -128,3 +128,34 @@ async def test_other_users_recording_is_404(authed_app, client, tmp_path):
     _task, rid = await _seed(factory, tmp_path, diarization=_DIAR, user_id=other, decide=False)
     r = await client.get(f"/api/recordings/{rid}/speakers")
     assert r.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_transcript_blocks_join_the_list_by_raw_label(authed_app, client, tmp_path):
+    """The recording page colours a transcript block by its speaker's row in
+    this list. The join is the raw label: a voice dropped as marginal before
+    the transcript was built is still first in the diarization, so the
+    transcript numbers its voices one lower than the list does and the label
+    text cannot be the key (vts-0ze3)."""
+    _app, factory = authed_app
+    diarization = [
+        {"start": 0.0, "end": 1.0, "speaker": "SPEAKER_00"},
+        {"start": 1.0, "end": 30.0, "speaker": "SPEAKER_01"},
+        {"start": 30.0, "end": 40.0, "speaker": "SPEAKER_02"},
+    ]
+    entries = [
+        {"start": 1.0, "end": 30.0, "text": "a", "speaker": "SPEAKER_01"},
+        {"start": 30.0, "end": 40.0, "text": "b", "speaker": "SPEAKER_02"},
+    ]
+    _task, rid = await _seed(factory, tmp_path, diarization=diarization, entries=entries, decide=False)
+
+    listed = (await client.get(f"/api/recordings/{rid}/speakers")).json()["speakers"]
+    blocks = (await client.get(f"/api/recordings/{rid}/entries")).json()["blocks"]
+    by_label = {row["label"]: row for row in listed}
+
+    assert [b["speaker"] for b in blocks] == ["SPEAKER_01", "SPEAKER_02"]
+    assert all(b["speaker"] in by_label for b in blocks)
+    assert [by_label[b["speaker"]]["order"] for b in blocks] == [1, 2]
+    # The texts disagree, which is why they are not the key.
+    assert [b["label"] for b in blocks] == ["Speaker 1", "Speaker 2"]
+    assert [by_label[b["speaker"]]["display_label"] for b in blocks] == ["Speaker 2", "Speaker 3"]

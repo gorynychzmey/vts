@@ -103,6 +103,8 @@ export async function run() {
       },
       // Its transcript, which the page reads whether or not there is one yet.
       [`/api/recordings/${RECORDING_ID}/entries`]: { blocks: [] },
+      // And its speakers, which decide the page's layout.
+      [`/api/recordings/${RECORDING_ID}/speakers`]: { diarized: false, speakers: [] },
     },
   });
   const browser = await launch();

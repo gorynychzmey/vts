@@ -775,10 +775,15 @@
           </button>
         </div>
         <header id="record-header" class="record-header" hidden>
-          <h2 id="record-title" class="record-title"></h2>
+          <!-- Without the side column (a phone, or no diarization) the
+               actions slot (#record-actions) sits at the end of this row. -->
+          <div class="record-title-row">
+            <h2 id="record-title" class="record-title"></h2>
+            <div id="record-title-actions" class="record-title-actions"></div>
+          </div>
           <div id="record-meta" class="record-meta"></div>
         </header>
-        <div id="record-body" class="record-body" hidden>
+        <div id="record-body" class="record-body record-layout" hidden>
           <div id="record-main" class="record-main">
             <!-- The media; record/media.js fills .record-media. The slot keeps
                  the media's place while it follows the page as a mini-player. -->
@@ -804,7 +809,23 @@
               </div>
             </div>
           </div>
-          <aside id="record-side" class="record-side"></aside>
+          <!-- The side column (record/side.js): Speakers · About · Actions.
+               On a phone, or without diarization, it is hidden and its
+               sections move into tabs; #record-actions (where Share and ⋮
+               mount) moves into the title row. -->
+          <aside id="record-side" class="record-side">
+            <section class="record-side-section record-side-speakers">
+              <h3 class="record-side-heading" data-i18n="record.tab.speakers">Speakers</h3>
+              <ul class="record-speaker-list"></ul>
+            </section>
+            <section class="record-side-section record-about">
+              <h3 class="record-side-heading" data-i18n="record.tab.about">About</h3>
+              <div class="record-about-grid"></div>
+            </section>
+            <div class="record-side-section record-side-actions">
+              <div id="record-actions" class="record-actions"></div>
+            </div>
+          </aside>
         </div>
         <div id="record-not-found" class="record-not-found" hidden>
           <p class="record-not-found-title" data-i18n="record.not_found">Recording not found.</p>
@@ -1860,6 +1881,7 @@
           "/static/js/record/header.js": "/static/js/record/header.js?v=__VTS_VERSION__",
           "/static/js/record/deeplink.js": "/static/js/record/deeplink.js?v=__VTS_VERSION__",
           "/static/js/record/media.js": "/static/js/record/media.js?v=__VTS_VERSION__",
+          "/static/js/record/side.js": "/static/js/record/side.js?v=__VTS_VERSION__",
           "/static/js/record/tabs.js": "/static/js/record/tabs.js?v=__VTS_VERSION__"
         }
       }

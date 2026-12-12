@@ -8,6 +8,7 @@ import { resolveRecording, RecordNotFound } from "./record/load.js";
 import { initHeaderControls, renderHeader } from "./record/header.js";
 import { mountMedia } from "./record/media.js";
 import { mountTabs } from "./record/tabs.js";
+import { loadSpeakers, mountSide } from "./record/side.js";
 
 // Everything that belongs to the list views.
 const LIST_VIEWS = ["#view-tasks", "#view-library", ".main-tabs", "#task-form"];
@@ -36,10 +37,10 @@ function setRegions({ found }) {
   document.getElementById("record-not-found").hidden = found;
 }
 
-// Render the page from ctx = {recording, task, speakers, media, tabs,
-// refresh}. The other record/*.js modules hang their parts off this;
-// refresh() re-reads the recording and its task into the same ctx object and
-// renders again.
+// Render the page from ctx = {recording, task, speakers, media, side, tabs,
+// sideTabs, refresh}. The other record/*.js modules hang their parts off this;
+// refresh() re-reads the recording, its task and its speakers into the same
+// ctx object and renders again.
 export function mountRecordPage(ctx) {
   setRegions({ found: true });
   renderHeader(ctx);
@@ -51,6 +52,13 @@ export function mountRecordPage(ctx) {
     ctx.media.setMediaAvailable(false);
   }
   void ctx.media.loadTranscript();
+  // The side column decides which of its sections are tabs, so it goes
+  // before the strip.
+  if (!ctx.side) {
+    ctx.side = mountSide(ctx, document.getElementById("record-side"));
+  } else {
+    ctx.side.refresh();
+  }
   // The strip is built once too; a re-read adds the tabs whose results
   // appeared, drops the ones that went away and reloads the open one.
   if (!ctx.tabs) {
@@ -84,13 +92,21 @@ function makeContext(found) {
   const ctx = {
     recording: found.recording,
     task: found.task,
-    speakers: null,
+    speakers: found.speakers,
     media: null,
+    side: null,
     tabs: null,
+    sideTabs: [],
     async refresh() {
-      const fresh = await resolveRecording(ctx.recording.id);
+      const [fresh, speakers] = await Promise.all([
+        resolveRecording(ctx.recording.id),
+        loadSpeakers(ctx.recording.id),
+      ]);
       ctx.recording = fresh.recording;
       ctx.task = fresh.task;
+      // A re-read that cannot read the speakers keeps the ones shown: losing
+      // them would drop the column and repaint the transcript on a blip.
+      if (speakers) ctx.speakers = speakers;
       mountRecordPage(ctx);
     },
   };
@@ -104,6 +120,7 @@ function makeContext(found) {
 function followLocale(ctx) {
   new MutationObserver(() => {
     renderHeader(ctx);
+    ctx.side?.refresh();
     ctx.tabs?.refresh();
   })
     .observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] });
@@ -128,6 +145,9 @@ async function boot(id) {
   // One address per recording, whichever id the link carried. Replaced, not
   // pushed: the page adds no history entries (spec: tabs, not history).
   history.replaceState(null, "", "/r/" + found.recording.id + location.search + location.hash);
+  // The speakers decide the layout (column or not, which tabs), so they are
+  // read before the first render: the page does not jump under the reader.
+  found.speakers = await loadSpeakers(found.recording.id);
   const ctx = makeContext(found);
   mountRecordPage(ctx);
   followLocale(ctx);
