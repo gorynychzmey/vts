@@ -79,7 +79,8 @@ Victor's decision (2026-12-12): everything a task produced stays with the record
 **Files:**
 - Create: `alembic/versions/0038_match_decisions_recording.py`.
 - Modify: `vts/db/models.py` (`MatchDecision`), `vts/db/repo.py` (`record_decision`, the readers below), `vts/pipeline/steps/speaker_match.py:178`, `vts/services/speaker_resolution.py:195` (writers), `vts/api/_helpers/artifact_store.py:317`, `vts/mcp/tools_registry/recordings.py:229,433`, `vts/mcp/tools_registry/apps.py:309` (recording-side readers).
-- Test: `tests/test_match_decision_recording.py` (new); `tests/test_match_decision.py` and `tests/test_migration_*` stay green.
+- Modify also: `vts/api/_helpers/artifact_store.py:28` (`RECORDING_OWNED_RELPATHS` gains `outputs/diarization.json` and `outputs/speaker_matches.json`; Victor, 2026-12-12: archive keeps both, media and voice preview clips still go).
+- Test: `tests/test_match_decision_recording.py` (new); `tests/test_match_decision.py`, `tests/test_archive_keeps_recording.py` and `tests/test_migration_*` stay green.
 
 **Interfaces:**
 - Column `match_decisions.recording_id UUID NULL REFERENCES recordings(id) ON DELETE CASCADE`, index `(user_id, recording_id)`. Deleting a recording deletes its bindings, the same rule as its transcript chunks. `source_task_id` stays as is.
@@ -91,6 +92,7 @@ Victor's decision (2026-12-12): everything a task produced stays with the record
   - `test_decision_keeps_its_recording_after_task_delete`: record a decision for a task, delete the task with the recording detached (`source_task_id` set to NULL on the recording first, as a detach does). `speaker_names_for_recording` still returns the name.
   - `test_deleting_the_recording_deletes_its_decisions`.
   - `test_backfill_attributes_existing_decisions`: run the upgrade over a row with only `source_task_id` and expect `recording_id` filled.
+  - `test_archive_keeps_diarization_and_matches` (in `tests/test_archive_keeps_recording.py`): after `_archive_task_artifacts`, both JSON files exist, while the media file and `speaker_previews/*.wav` are gone.
   - `test_detached_recording_player_blocks_show_names`: `load_recording_player_blocks` for a detached recording labels the block with the bound name, not "Голос N".
 - [ ] **Step 2: Run** them. Expected: FAIL.
 - [ ] **Step 3: Implement** the migration, the writers and the readers. Rehearse the migration against a copy of the schema per `project_prod_db_and_migrations` (the prod DB is on a separate host; migrations ship with the image).
@@ -118,7 +120,7 @@ Victor's decision (2026-12-12): everything a task produced stays with the record
       diarized: bool           # False → the page shows no speakers column
       speakers: list[RecordingSpeakerOut] = []
   ```
-- Rules: outputs come from `Path(recording.artifact_dir) / "outputs"`. Segments are read from `diarization.json` `segments` when present (deleted by archive), otherwise from `transcript.json` `entries` that carry `speaker`, `start` and `end`. `diarized` is true iff those segments name at least one speaker. Shares come from `speaker_shares(segments)` (`vts/services/diarization/merge.py`). Display labels come from `label_map(ordering, speaker_label_word(recording_label_language(recording)))`, ordering by first appearance. Names come from `repo.speaker_names_for_recording(user_id, recording.id)`. Noise comes from the latest decision per label in `repo.decisions_for_recording(user_id, recording.id)` (both from Task 2b). They work the same whether the task exists or not. Speakers are sorted by `order`. A recording that is not the user's returns 404.
+- Rules: outputs come from `Path(recording.artifact_dir) / "outputs"`. Segments are read from `diarization.json` `segments` when present (kept by archive since Task 2b; recordings archived earlier lack it), otherwise from `transcript.json` `entries` that carry `speaker`, `start` and `end`. `diarized` is true iff those segments name at least one speaker. Shares come from `speaker_shares(segments)` (`vts/services/diarization/merge.py`). Display labels come from `label_map(ordering, speaker_label_word(recording_label_language(recording)))`, ordering by first appearance. Names come from `repo.speaker_names_for_recording(user_id, recording.id)`. Noise comes from the latest decision per label in `repo.decisions_for_recording(user_id, recording.id)` (both from Task 2b). They work the same whether the task exists or not. Speakers are sorted by `order`. A recording that is not the user's returns 404.
 
 - [ ] **Step 1: Write the failing tests**, building the outputs files in `tmp_path` and following the patterns in `tests/test_recordings.py`:
   - `test_diarized_recording_with_task_has_names_shares_and_noise`: two speakers in `diarization.json` with durations 30 s and 10 s. Expect shares 0.75 and 0.25, `name` from a saved decision, `is_noise` True on the second, and `order` 0 and 1.
