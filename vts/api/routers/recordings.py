@@ -200,9 +200,7 @@ async def get_recording(
 ) -> RecordingOut:
     """One recording. 404 for another user's, same as tasks."""
     repo = Repo(session)
-    recording = await repo.get_recording_for_user(uuid.UUID(user.id), recording_id)
-    if recording is None:
-        raise HTTPException(status_code=404, detail="Recording not found")
+    recording = await recording_for_user_or_404(repo, uuid.UUID(user.id), recording_id)
     return _serialize(recording, await load_recording_tags(repo, recording))
 
 
@@ -322,9 +320,7 @@ async def rename_recording_endpoint(
     from its task for good.
     """
     repo = Repo(session)
-    recording = await repo.get_recording_for_user(uuid.UUID(user.id), recording_id)
-    if recording is None:
-        raise HTTPException(status_code=404, detail="Recording not found")
+    recording = await recording_for_user_or_404(repo, uuid.UUID(user.id), recording_id)
     await rename_recording(session, recording, display_name)
     await session.commit()
     return _serialize(recording, await load_recording_tags(repo, recording))
@@ -341,9 +337,7 @@ async def set_recording_tags_endpoint(
     tags are created. Returns the tags after the change."""
     names = tag_names_or_422(payload.names)
     repo = Repo(session)
-    recording = await repo.get_recording_for_user(uuid.UUID(user.id), recording_id)
-    if recording is None:
-        raise HTTPException(status_code=404, detail="Recording not found")
+    recording = await recording_for_user_or_404(repo, uuid.UUID(user.id), recording_id)
     tags = await repo.set_recording_tags(recording, names)
     await session.commit()
     return tag_outs(tags)
@@ -422,9 +416,7 @@ async def get_recording_transcript_endpoint(
     # search hit needs — showing one quote in context should not mean loading a
     # two-hour transcript.
     repo = Repo(session)
-    recording = await repo.get_recording_for_user(uuid.UUID(user.id), recording_id)
-    if recording is None:
-        raise HTTPException(status_code=404, detail="Recording not found")
+    recording = await recording_for_user_or_404(repo, uuid.UUID(user.id), recording_id)
 
     kind = variant if variant in {"raw", "redacted", "summary"} else "raw"
     try:

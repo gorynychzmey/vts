@@ -434,3 +434,29 @@ async def test_task_list_loads_recordings_once_per_page(
             assert len(statements) == 1, statements
     finally:
         event.remove(engine.sync_engine, "before_cursor_execute", _count)
+
+
+@pytest.mark.asyncio
+async def test_text_variants_pin_not_ready_versus_file_missing(authed_app, client, tmp_path):
+    """Every variant answers a NULL stored path and a vanished file with its
+    own pair of messages (vts-haoi): the redacted transcript reads "not ready"
+    for both, raw and summary tell the two apart."""
+    _app, factory = authed_app
+    from vts.db.repo import Repo
+
+    task_id, recording_id = await _seed(factory, tmp_path)
+    url = f"/api/recordings/{recording_id}/text"
+
+    (tmp_path / "outputs" / "summary.md").unlink()
+    r = await client.get(f"{url}/summary")
+    assert (r.status_code, r.json()["detail"]) == (404, "Summary file missing")
+
+    async with factory() as session:
+        repo = Repo(session)
+        await repo.set_task_content(
+            await repo.get_task_by_id(task_id), transcript_path=None, summary_path=None
+        )
+        await session.commit()
+    for variant, detail in (("raw", "Transcript is not ready"), ("summary", "Summary is not ready")):
+        r = await client.get(f"{url}/{variant}")
+        assert (r.status_code, r.json()["detail"]) == (404, detail), variant

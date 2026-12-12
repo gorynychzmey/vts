@@ -141,22 +141,18 @@ def _serve_text(
 def _text_path_and_media_type(recording: Recording, variant: TextVariant) -> tuple[Path, str]:
     """Where a text variant lives and the media type it is served as, or 404
     with the message the task routes have always used."""
+    # One rule for every reader: `_artifact_path` decides where each variant
+    # lives, including that a NULL summary_path (a regeneration under way) must
+    # not fall back to a stale outputs/summary.md.
+    path = _artifact_path(recording, variant)
     if variant == "redacted":
-        # The default name stands in for a NULL `redacted_path` (legacy rows):
-        # a missing file reads as "not ready", as it always has.
-        path = _artifact_path(recording, "redacted")
+        # A missing file reads as "not ready", as it always has.
         if path is None or not path.exists():
             raise HTTPException(status_code=404, detail="Redacted transcript is not ready")
         return path, "text/plain; charset=utf-8"
-    # Raw and summary go by the stored path alone, never the default name: a
-    # NULL summary_path means a regeneration is under way, and the previous
-    # summary may still sit at outputs/summary.md — serving it would show a
-    # summary the user has just asked to replace.
-    stored = recording.transcript_path if variant == "raw" else recording.summary_path
     noun = "Transcript" if variant == "raw" else "Summary"
-    if not stored:
+    if path is None:
         raise HTTPException(status_code=404, detail=f"{noun} is not ready")
-    path = Path(stored)
     if not path.exists():
         raise HTTPException(status_code=404, detail=f"{noun} file missing")
     if variant == "raw":
