@@ -59,16 +59,23 @@ var VtsPlayerCore = (function() {
       return list ? list.querySelectorAll(".cue") : [];
     }
 
-    function scrollCueToCenter(cue) {
-      if (!cue || !list) return;
-      // Mark this scroll as ours so the scroll listener doesn't treat the
-      // smooth-scroll's own events as a user gesture. Cleared on a debounce
-      // after the animation's events settle.
-      programmaticScroll = true;
+    // Our scroll is over once its events have stopped for a moment. A smooth
+    // scroll across a long transcript runs for several hundred milliseconds,
+    // so a fixed delay from its start would end too early and take the rest
+    // of the animation for the reader's gesture.
+    function settleProgrammaticScroll() {
       if (programmaticScrollTimer) clearTimeout(programmaticScrollTimer);
       programmaticScrollTimer = setTimeout(function() {
         programmaticScroll = false;
       }, 150);
+    }
+
+    function scrollCueToCenter(cue) {
+      if (!cue || !list) return;
+      // Mark this scroll as ours so the scroll listener doesn't treat the
+      // smooth-scroll's own events as a user gesture.
+      programmaticScroll = true;
+      settleProgrammaticScroll();
       cue.scrollIntoView({ block: "center", behavior: "smooth" });
     }
 
@@ -112,8 +119,9 @@ var VtsPlayerCore = (function() {
       list = document.createElement("ol");
       list.className = "transcript";
       list.addEventListener("scroll", function() {
-        // Our own smooth-scroll fires scroll events too; ignore those.
-        if (programmaticScroll) return;
+        // Our own smooth-scroll fires scroll events too; ignore those, and
+        // keep ignoring until they stop.
+        if (programmaticScroll) { settleProgrammaticScroll(); return; }
         // A genuine user scroll turns autoscroll off.
         if (autoToggle && autoToggle.checked) autoToggle.checked = false;
       });

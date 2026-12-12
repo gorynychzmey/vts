@@ -13,12 +13,14 @@
 //     a desktop; on a phone it goes to the top once its place scrolls away.
 //     A source without an audio extension plays in <video>.
 //  7. The page opened normally does not start playback on its own.
+//  8. After the event stream reconnects the page reads the transcript again;
+//     an unchanged one is left as it was (scroll, highlight, autoscroll).
 //
 // What player-behaviour checked through server events (another task's
 // transcript_updated, a live rebuild, deleted / archived / canceled status)
 // belongs to the page's live updates and is not checked here.
 import { launch } from "../harness.mjs";
-import { startRecordServer, openRecordPage } from "../record-stub.mjs";
+import { startRecordServer, openRecordPage, waitUntil } from "../record-stub.mjs";
 import { silentWav, recording, recordApi, answerLookup } from "../record-media-fixture.mjs";
 
 export const name = "record-transcript";
@@ -172,6 +174,8 @@ export async function run() {
       await waitActive(page, "39");
       await waitScrollSettled(page);
       if (!(await cueInView(page, "39"))) fail("with autoscroll on, the playing cue 39 was not scrolled into view");
+      // Following playback is the page's own scroll, however long it runs.
+      if (!(await toggleChecked(page))) fail("autoscroll switched itself off while following playback to cue 39");
 
       // A real wheel gesture over the box, after our own smooth scroll settled.
       await page.waitForTimeout(200);
@@ -193,6 +197,34 @@ export async function run() {
       await waitScrollSettled(page);
       if (!(await cueInView(page, "0"))) fail("re-enabling autoscroll should bring the playing cue 0 back into view");
       if (errors.length) fail(`autoscroll: ${errors.join("; ")}`);
+      await page.close();
+    }
+
+    // ---- 8. the stream reconnects: the page re-reads, the reader is left alone ----
+    {
+      const { page, errors } = await open();
+      await seekTo(page, 78);
+      await waitActive(page, "39");
+      const settled = await waitScrollSettled(page);
+      await page.evaluate(() => { window.__firstRender = document.querySelector(".cue"); });
+      const entriesAsked = () => stub.requests.filter((u) => u.split("?")[0] === `/api/recordings/${REC_ID}/entries`).length;
+      const asked = entriesAsked();
+      stub.dropEvents();
+      const reread = await waitUntil(() => entriesAsked() > asked, 8000);
+      if (!reread) fail("reconnect: the page did not read the transcript again");
+      await page.waitForTimeout(400);
+      const state = await page.evaluate(() => ({
+        same: document.querySelector(".cue") === window.__firstRender,
+        top: document.querySelector(".transcript").scrollTop,
+        active: document.querySelector(".cue.active")?.getAttribute("data-cue") ?? null,
+      }));
+      const expected = { same: true, top: settled, active: "39" };
+      if (JSON.stringify(state) !== JSON.stringify(expected)) {
+        fail(`reconnect: an unchanged transcript should be left as it was, expected ${JSON.stringify(expected)}, got ${JSON.stringify(state)}`);
+      }
+      // The page's own re-read is not the reader scrolling.
+      if (!(await toggleChecked(page))) fail("reconnect: autoscroll was switched off by the page's own re-read");
+      if (errors.length) fail(`reconnect: ${errors.join("; ")}`);
       await page.close();
     }
 
@@ -289,6 +321,28 @@ export async function run() {
       const back = await barPlace(page);
       if (back.mini) fail(`phone audio: scrolled back to the top, the bar should return to its place, got ${JSON.stringify(back)}`);
       if (errors.length) fail(`phone bar: ${errors.join("; ")}`);
+      await page.close();
+    }
+    {
+      // A video on a desktop: in the page first, a mini-player at the bottom
+      // once its place scrolls away.
+      const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${VIDEO_ID}`);
+      await page.waitForFunction(() => document.querySelectorAll(".cue").length === 40, null, { timeout: 8000 }).catch(() => {});
+      const before = await barPlace(page);
+      if (before.mini || before.position === "fixed") fail(`desktop video: before scrolling it should sit in the page, got ${JSON.stringify(before)}`);
+      await page.evaluate(() => {
+        const filler = document.createElement("div");
+        filler.style.height = "1200px";
+        document.getElementById("view-record").appendChild(filler);
+        window.scrollTo(0, document.documentElement.scrollHeight);
+      });
+      await page.waitForFunction(() => document.querySelector(".record-media").classList.contains("is-mini"), null,
+        { timeout: 2000 }).catch(() => {});
+      const after = await barPlace(page);
+      if (!after.mini || after.position !== "fixed" || after.bottomGap !== 12) {
+        fail(`desktop video: expected a mini-player fixed 12px above the bottom, got ${JSON.stringify(after)}`);
+      }
+      if (errors.length) fail(`desktop video: ${errors.join("; ")}`);
       await page.close();
     }
     {

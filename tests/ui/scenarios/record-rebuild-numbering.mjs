@@ -72,6 +72,20 @@ export async function run() {
     if (JSON.stringify(rebuilt) !== JSON.stringify(expectedRebuilt)) {
       failures.push(`after the second render: ${JSON.stringify(rebuilt)}, expected ${JSON.stringify(expectedRebuilt)}`);
     }
+    // Re-rendered sentences are wired: a click seeks, the highlight follows.
+    if (rebuilt.echo) {
+      await page.locator(".cue", { hasText: /^echo$/ }).click({ timeout: 3000 });
+      await page.waitForFunction(() => document.querySelector(".cue.active")?.textContent === "echo", null, { timeout: 3000 })
+        .catch(() => {});
+      const after = await page.evaluate(() => {
+        const m = document.querySelector("#record-media-slot audio");
+        if (m && !m.paused) m.pause();
+        return { t: m ? m.currentTime : null, active: document.querySelector(".cue.active")?.textContent ?? null };
+      });
+      if (after.t === null || Math.abs(after.t - 10) > 0.5 || after.active !== "echo") {
+        failures.push(`a re-rendered sentence should seek to 10 s and be highlighted, got ${JSON.stringify(after)}`);
+      }
+    }
     if (errors.length) failures.push(errors.join("; "));
     await page.close();
   } finally {

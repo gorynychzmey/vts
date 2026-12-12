@@ -104,10 +104,13 @@ export function mountMedia(ctx, slotEl) {
     if (!available) showUnavailable();
   }
 
-  // The deep link is applied once, after the first render that has sentences:
-  // showCited() scrolls, and a later render only restores the mark.
+  // The deep link is applied once, after the first load: showCited() seeks
+  // and scrolls, and the core remembers the target, so sentences that arrive
+  // later are marked (and scrolled to once); a later render only restores
+  // the mark.
   let citedShown = false;
   let generation = 0;
+  let shownJson = null;
   async function loadTranscript() {
     const mine = ++generation;
     let data;
@@ -119,8 +122,16 @@ export function mountMedia(ctx, slotEl) {
     }
     // A newer load started meanwhile: its answer is the one to show.
     if (mine !== generation) return;
-    player.render(data && Array.isArray(data.blocks) ? data.blocks : []);
-    if (!citedShown && panel.querySelector(".cue")) {
+    const blocks = data && Array.isArray(data.blocks) ? data.blocks : [];
+    // An unchanged transcript is left as it is. A render empties the list, so
+    // the box's scroll position clamps, and the core takes that scroll for
+    // the reader's and switches autoscroll off; the highlight goes too.
+    const json = JSON.stringify(blocks);
+    if (json !== shownJson) {
+      shownJson = json;
+      player.render(blocks);
+    }
+    if (!citedShown) {
       citedShown = true;
       const target = readDeepLink(window.location);
       if (target.seconds !== null || target.cue !== null) player.showCited(target);

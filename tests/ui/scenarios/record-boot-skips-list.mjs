@@ -252,6 +252,10 @@ export async function run() {
     const asUser = await openRecordPage(browser, `${stub.baseUrl}/r/${TASK_ID}?as_user=x@y`, { allowStatus: allow404 });
     await waitForHeader(asUser.page);
     await waitUntil(() => stub.requests.some((u) => pathOf(u) === "/api/events"), 3000);
+    // The media and the transcript are asked for after the recording is
+    // resolved; wait for them, so the check below covers them too.
+    await waitUntil(() => [`/api/recordings/${REC_ID}/media`, `/api/recordings/${REC_ID}/entries`]
+      .every((p) => stub.requests.some((u) => pathOf(u) === p)), 5000);
     // /api/version is the build check: not per-user, and sent without
     // as_user on the task list too.
     const apiCalls = stub.requests.filter((u) => u.startsWith("/api/") && pathOf(u) !== "/api/version");

@@ -41,7 +41,9 @@ export async function run() {
         lateEntries += 1;
         await new Promise((r) => setTimeout(r, 1000));
         res.setHeader("Content-Type", "application/json");
-        res.end(JSON.stringify({ blocks: LONG }));
+        // The second answer has one more sentence, so the page renders again.
+        const blocks = lateEntries === 1 ? LONG : [...LONG, { sentences: [{ start: 60, text: "sentence 30" }] }];
+        res.end(JSON.stringify({ blocks }));
         return true;
       }
       return answerLookup(res, path);
