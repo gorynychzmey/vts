@@ -776,9 +776,11 @@ function renderLibraryHits(query, hits) {
   }
 }
 
+// Not on a recording page: it shows no list, and showing the library would
+// load it.
 try {
   const saved = localStorage.getItem("vts.mainView");
-  if (saved === "library") showMainView("library");
+  if (saved === "library" && !recordPageId()) showMainView("library");
 } catch {
   // No stored preference; Tasks stays the default.
 }

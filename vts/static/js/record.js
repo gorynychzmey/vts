@@ -1,0 +1,118 @@
+// record.js — the recording page (/r/{id}, vts-0ze3): the entry module.
+// The page is the same shell as the task list; start.js skips the list's
+// bootstrap() on a record address and this module boots instead. It uses the
+// classic scripts' globals (state, api, bootstrapCommon, loadUserContext,
+// connectEvents, recordPageId, …), which all exist by the time a module runs;
+// nothing in the classic scripts depends on this module.
+import { resolveRecording, RecordNotFound } from "./record/load.js";
+import { initHeaderControls, renderHeader } from "./record/header.js";
+
+// Everything that belongs to the list views.
+const LIST_VIEWS = ["#view-tasks", "#view-library", ".main-tabs", "#task-form"];
+
+function hideListViews() {
+  LIST_VIEWS.forEach((selector) => {
+    document.querySelectorAll(selector).forEach((el) => {
+      el.hidden = true;
+    });
+  });
+  const view = document.getElementById("view-record");
+  if (view) view.hidden = false;
+}
+
+// An admin's link to another user's recording carries ?as_user=…; it applies
+// to this tab only, so it goes into state and not into storage (which the
+// list in other tabs reads).
+function adoptActingUser() {
+  const asUser = new URLSearchParams(window.location.search).get("as_user");
+  if (asUser) state.actingAs = asUser;
+}
+
+function setRegions({ found }) {
+  document.getElementById("record-header").hidden = !found;
+  document.getElementById("record-body").hidden = !found;
+  document.getElementById("record-not-found").hidden = found;
+}
+
+// Render the page from ctx = {recording, task, speakers, refresh}. The other
+// record/*.js modules hang their parts off this; refresh() re-reads the
+// recording and its task into the same ctx object and renders again.
+export function mountRecordPage(ctx) {
+  setRegions({ found: true });
+  renderHeader(ctx);
+}
+
+// The recording is unknown (or not this account's), or loading it failed.
+// The back link stays: it is outside the regions this hides.
+function showFailure(err) {
+  setRegions({ found: false });
+  const block = document.getElementById("record-not-found");
+  const title = block.querySelector(".record-not-found-title");
+  const hint = block.querySelector(".record-not-found-hint");
+  if (err instanceof RecordNotFound) {
+    title.setAttribute("data-i18n", "record.not_found");
+    title.textContent = t("record.not_found");
+    hint.textContent = t("record.not_found_hint");
+    hint.hidden = false;
+  } else {
+    // A server error or no network: say that, not "not found".
+    title.removeAttribute("data-i18n");
+    title.textContent = apiErrorText(err);
+    hint.hidden = true;
+  }
+}
+
+function makeContext(found) {
+  const ctx = {
+    recording: found.recording,
+    task: found.task,
+    speakers: null,
+    async refresh() {
+      const fresh = await resolveRecording(ctx.recording.id);
+      ctx.recording = fresh.recording;
+      ctx.task = fresh.task;
+      mountRecordPage(ctx);
+    },
+  };
+  return ctx;
+}
+
+// A locale switch re-texts only [data-i18n] nodes (and resets the tab title);
+// the header's status and title are built in JS, so render them again.
+// applyI18nToPage() sets <html lang> on every switch.
+function followLocale(ctx) {
+  new MutationObserver(() => renderHeader(ctx))
+    .observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] });
+}
+
+async function boot(id) {
+  adoptActingUser();
+  hideListViews();
+  // Before bootstrapCommon(): its applyI18nToPage() then translates the back
+  // link under the key chosen here.
+  initHeaderControls();
+  await bootstrapCommon();
+  await loadUserContext();
+  connectEvents();
+  let found;
+  try {
+    found = await resolveRecording(id);
+  } catch (err) {
+    showFailure(err);
+    return;
+  }
+  // One address per recording, whichever id the link carried. Replaced, not
+  // pushed: the page adds no history entries (spec: tabs, not history).
+  history.replaceState(null, "", "/r/" + found.recording.id + location.search + location.hash);
+  const ctx = makeContext(found);
+  mountRecordPage(ctx);
+  followLocale(ctx);
+}
+
+const recordId = recordPageId();
+if (recordId) {
+  boot(recordId).catch((err) => {
+    console.warn("recording page failed to load", err);
+    showFailure(err);
+  });
+}

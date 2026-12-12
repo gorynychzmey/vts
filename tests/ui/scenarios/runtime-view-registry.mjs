@@ -94,6 +94,13 @@ export async function run() {
       "/api/delivery-targets": [],
       "/api/progress-weights": {},
       "/api/uploads/config": {},
+      // What the recording page asks for on /r/<id>: not found by task id,
+      // found by its own id (a detached recording, so no task to read).
+      "/api/recordings": { items: [], total: 0 },
+      [`/api/recordings/${RECORDING_ID}`]: {
+        id: RECORDING_ID, source_task_id: null, title: "Weekly sync", tags: [], state: "complete",
+        created_at: "2026-12-12T10:00:00Z", updated_at: "2026-12-12T10:00:00Z",
+      },
     },
   });
   const browser = await launch();

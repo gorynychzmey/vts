@@ -2182,6 +2182,109 @@ input[type="file"] {
   display: none;
 }
 
+/* The recording page (/r/{id}, vts-0ze3). `route-record` is set on <html>
+   before the first paint (index.html), so the list never flashes up; the
+   `hidden` attributes record.js sets say the same for scripts and tests, but
+   .main-tabs is display:flex, which a bare `hidden` would not override. */
+.route-record .main-tabs,
+.route-record #view-tasks,
+.route-record #view-library,
+.main-tabs[hidden] {
+  display: none;
+}
+
+.record-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin: 0 0 0.75rem;
+}
+
+.record-back {
+  color: var(--accent-ink);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.record-back:hover {
+  text-decoration: underline;
+}
+
+.record-close svg {
+  width: 1rem;
+  height: 1rem;
+  margin-right: 0.35rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.record-header[hidden],
+.record-body[hidden],
+.record-not-found[hidden] {
+  display: none;
+}
+
+.record-title {
+  margin: 0 0 0.4rem;
+  font-size: var(--fs-hero);
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  /* An untrusted title may be one long word (a file name, a URL). */
+  overflow-wrap: anywhere;
+}
+
+.record-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.6rem;
+  color: var(--ink-soft);
+  font-size: var(--fs-meta);
+}
+
+.record-meta .record-speakers[hidden] {
+  display: none;
+}
+
+/* One column on a phone; from 900px the side column (speakers, about,
+   actions) sits to the right at 300px. minmax(0, 1fr) lets the main column
+   shrink below its content's width, so a wide player or a long line cannot
+   push the page sideways. */
+.record-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  margin-top: 1rem;
+}
+
+@media (min-width: 900px) {
+  .record-body {
+    grid-template-columns: minmax(0, 1fr) 300px;
+  }
+}
+
+.record-main,
+.record-side {
+  min-width: 0;
+}
+
+.record-not-found {
+  margin-top: 1rem;
+}
+
+.record-not-found-title {
+  margin: 0 0 0.3rem;
+  font-weight: 700;
+}
+
+.record-not-found-hint {
+  margin: 0;
+  color: var(--ink-soft);
+}
+
 /* A RECORDING is the base object: a lasting thing with artifacts. A TASK is a
    recording plus a job — progress, a status, a log, restart actions. One card
    serves both, and what is listed here is the job half, hidden when the card is

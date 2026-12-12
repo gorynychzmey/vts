@@ -148,3 +148,26 @@ export async function waitUntil(cond, ms) {
   }
   return cond();
 }
+
+// Open `url` in a new page and collect what went wrong on it. Not openPage():
+// that waits for networkidle, which a page holding the event stream open never
+// reaches. A failed request is reported with its path (by the response
+// listener) rather than as Chromium's bare "Failed to load resource" line;
+// `allowStatus(path, status)` returns true for one the scenario expects.
+export async function openRecordPage(browser, url, { viewport = { width: 1100, height: 700 }, allowStatus = () => false, init } = {}) {
+  const page = await browser.newPage({ viewport });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
+  page.on("console", (m) => {
+    if (m.type() !== "error" || m.text().includes("EventSource")) return;
+    if (m.text().startsWith("Failed to load resource")) return;
+    errors.push("console.error: " + m.text());
+  });
+  page.on("response", (r) => {
+    const p = new URL(r.url()).pathname;
+    if (r.status() >= 400 && !allowStatus(p, r.status())) errors.push(`HTTP ${r.status()}: ${p}`);
+  });
+  if (init) await page.addInitScript(init);
+  await page.goto(url, { waitUntil: "load" });
+  return { page, errors };
+}

@@ -23,6 +23,7 @@ EXPECTED = [
     "tags",
     "task-submit",
     "task-actions",
+    "recording-actions",
     "live-updates",
     "session",
     "menus-focus",
@@ -44,14 +45,20 @@ EXPECTED = [
     "delivery",
     "task-filters",
     "start",
+    "record",
 ]
+
+# Loaded by import from the record.js module, not by a tag of their own.
+MODULE_IMPORTS = ["record/load", "record/header"]
 
 
 def test_paths_follow_index_order() -> None:
     paths = frontend_script_paths()
     assert paths, "no app scripts found in index.html"
     assert all(p.is_file() for p in paths)
-    assert [p.relative_to(STATIC).as_posix() for p in paths] == [f"js/{n}.js" for n in EXPECTED]
+    assert [p.relative_to(STATIC).as_posix() for p in paths] == [
+        f"js/{n}.js" for n in EXPECTED + MODULE_IMPORTS
+    ]
 
 
 def test_source_contains_known_functions() -> None:
@@ -68,6 +75,30 @@ def test_app_script_tags_are_cache_busted() -> None:
     tags = re.findall(r'<script\b[^>]*\bsrc="(/static/js/[^"]+)"', re.sub(r"<!--.*?-->", "", html, flags=re.S))
     assert len(tags) == len(EXPECTED)
     assert all(t.endswith("?v=__VTS_VERSION__") for t in tags), tags
+
+
+def test_module_imports_are_cache_busted() -> None:
+    """Every module a module imports gets a versioned URL from the import map.
+
+    Static files are served as immutable, and an import specifier cannot carry
+    the version (only index.html is rendered with it), so without the map a
+    deploy would keep serving last release's record/*.js to every browser.
+    """
+    import json
+    import re
+
+    html = re.sub(r"<!--.*?-->", "", (STATIC / "index.html").read_text(encoding="utf-8"), flags=re.S)
+    maps = re.findall(r'<script type="importmap">(.*?)</script>', html, flags=re.S)
+    assert len(maps) == 1, "index.html needs exactly one import map"
+    imports = json.loads(maps[0])["imports"]
+    tagged = set(re.findall(r'<script\b[^>]*\bsrc="/static/([^"?]+)', html))
+    imported = [
+        p.relative_to(STATIC).as_posix()
+        for p in frontend_script_paths()
+        if p.relative_to(STATIC).as_posix() not in tagged
+    ]
+    assert imported, "no module imports found; has record.js stopped importing?"
+    assert imports == {f"/static/{rel}": f"/static/{rel}?v=__VTS_VERSION__" for rel in imported}
 
 
 def test_any_script_tag_form_is_seen() -> None:
