@@ -70,7 +70,7 @@ export async function run() {
       noise: row.classList.contains("is-noise"),
       noiseText: row.querySelector(".record-speaker-noise")?.textContent || "",
       dot: getComputedStyle(row.querySelector(".record-speaker-dot")).backgroundColor,
-      opacity: getComputedStyle(row).opacity,
+      dotOpacity: getComputedStyle(row.querySelector(".record-speaker-dot")).opacity,
     })));
     const names = rows.map((r) => r.name);
     const wantNames = [LONG_NAME, "Speaker 2", "Speaker 3", "Speaker 4"];
@@ -80,7 +80,9 @@ export async function run() {
     const noise = rows.map((r) => r.noise);
     if (JSON.stringify(noise) !== JSON.stringify([false, false, true, false])) fail(`noise flags: got ${JSON.stringify(noise)}`);
     if (rows[2] && rows[2].noiseText !== "noise") fail(`the noise row should say "noise", got ${JSON.stringify(rows[2].noiseText)}`);
-    if (rows[2] && !(Number(rows[2].opacity) < 1)) fail(`the noise row should be dimmed, opacity ${rows[2]?.opacity}`);
+    // Dimmed by its dot (record-themes checks its text keeps its contrast).
+    const dims = rows.map((r) => r.dotOpacity);
+    if (JSON.stringify(dims) !== JSON.stringify(["1", "1", "0.6", "1"])) fail(`dot opacities: expected the noise row's dimmed, got ${JSON.stringify(dims)}`);
 
     // 2. Colours: list and transcript agree, and both are the right token.
     const tok = {};

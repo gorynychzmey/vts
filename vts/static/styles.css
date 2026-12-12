@@ -2441,8 +2441,14 @@ input[type="file"] {
   font-size: var(--fs-ui);
 }
 
-.record-speaker-row.is-noise {
+/* A noise voice is dimmed by its dot and a softer name; the text itself
+   stays at full opacity, so it keeps its contrast (4.5:1) in both themes. */
+.record-speaker-row.is-noise .record-speaker-dot {
   opacity: 0.6;
+}
+
+.record-speaker-row.is-noise .record-speaker-name {
+  color: var(--ink-soft);
 }
 
 .record-speaker-dot {
@@ -2514,6 +2520,7 @@ input[type="file"] {
    .block, .transcript) are scoped to the panel. */
 .record-media-slot[hidden],
 .record-media-unavailable[hidden],
+.record-transcript-error[hidden],
 .record-autoscroll[hidden] {
   display: none;
 }
@@ -2583,6 +2590,12 @@ input[type="file"] {
 .record-media-unavailable {
   margin: 0 0 0.75rem;
   color: var(--ink-soft);
+}
+
+.record-transcript-error {
+  margin: 0 0 0.5rem;
+  color: var(--danger-ink);
+  font-size: var(--fs-meta);
 }
 
 /* The running task's progress above the media (record/live.js): the card's

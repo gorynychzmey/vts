@@ -7,6 +7,10 @@
 //     values in both themes, and each differs between them.
 //  3. A speaker dot follows: its colour is the theme's --speaker-N.
 //  4. The OS dark preference without a data-theme gives the dark palette.
+//  5. A noise voice's row is dimmed without dropping any of its text (the
+//     name, "noise", the share) under 4.5:1 against the column, in both
+//     themes. Measured on computed colours with every opacity up the tree
+//     blended in.
 // Both themes are screenshotted (deviceScaleFactor 1) for the run log.
 import { launch, screenshot } from "../harness.mjs";
 import { startRecordServer, openRecordPage } from "../record-stub.mjs";
@@ -52,6 +56,26 @@ export async function run() {
       const want = await tokenColour(page, "--speaker-1");
       if (dot !== want) fail(`${theme}: the first dot should be --speaker-1 (${want}), got ${dot}`);
       for (const [tok, v] of Object.entries(values)) if (!v) fail(`${theme}: ${tok} is empty`);
+      const noiseText = await page.evaluate(() => {
+        const parse = (c) => { const m = c.match(/rgba?\(([^)]+)\)/); if (!m) return null; const p = m[1].split(",").map(Number); return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 }; };
+        const lum = ({ r, g, b }) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+        const bgOf = (el) => { for (let e = el; e; e = e.parentElement) { const c = parse(getComputedStyle(e).backgroundColor); if (c && c.a >= 0.99) return c; } return parse(getComputedStyle(document.body).backgroundColor); };
+        const opacityOf = (el) => { let o = 1; for (let e = el; e; e = e.parentElement) o *= Number(getComputedStyle(e).opacity); return o; };
+        const row = document.querySelector("#record-side .record-speaker-row.is-noise");
+        if (!row) return null;
+        return Array.from(row.children).filter((el) => el.textContent.trim()).map((el) => {
+          const fg = parse(getComputedStyle(el).color);
+          const bg = bgOf(el);
+          const a = fg.a * opacityOf(el);
+          const mixed = { r: fg.r * a + bg.r * (1 - a), g: fg.g * a + bg.g * (1 - a), b: fg.b * a + bg.b * (1 - a) };
+          const [hi, lo] = [lum(mixed), lum(bg)].sort((x, y) => y - x);
+          return { cls: el.className, ratio: Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100 };
+        });
+      });
+      if (!noiseText || noiseText.length !== 3) fail(`${theme}: expected 3 texts in the noise row, got ${JSON.stringify(noiseText)}`);
+      for (const item of noiseText || []) {
+        if (item.ratio < 4.5) fail(`${theme}: noise row ${item.cls} at ${item.ratio}:1, below 4.5:1`);
+      }
       seen[theme] = { values, bg, dot };
       const shotPage = await browser.newPage({ viewport: { width: 1100, height: 700 }, deviceScaleFactor: 1 });
       await shotPage.addInitScript(`localStorage.setItem("vts_theme", ${JSON.stringify(theme)})`);

@@ -43,10 +43,10 @@ function rowClass(row) {
 }
 
 // The colour class of a transcript block. A block carries its raw
-// diarization label (`speaker`), which is the key: the shown label is
-// numbered over the transcript, which leaves out voices dropped as marginal,
-// while the speakers list is numbered over the whole diarization, so the same
-// "Speaker 2" text can name two different voices. A block without the raw
+// diarization label (`speaker`), which is the key: the list and the
+// transcript number the voices the same way, but the shown text is not
+// unique (two voices can be given the same name, and a name can read like
+// another voice's "Speaker N"), while the raw label is. A block without the raw
 // label falls back to the text the list shows. A voice the list does not
 // know is neutral; no diarization (or nothing loaded yet) is no class.
 export function speakerClass(view, block) {

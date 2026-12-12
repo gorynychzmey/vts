@@ -1,7 +1,7 @@
 // record/media.js — the recording page's media element and its transcript.
-// ES module. It uses the classic scripts' globals (api, buildPath,
-// statusPred) and the shared VtsPlayerCore, which all exist by the time a
-// module runs.
+// ES module. It uses the classic scripts' globals (api, apiStatus,
+// apiErrorText, buildPath, statusPred) and the shared VtsPlayerCore, which
+// all exist by the time a module runs.
 import { readDeepLink } from "./deeplink.js";
 import { speakerClass, speakersKey } from "./side.js";
 
@@ -189,6 +189,12 @@ export function mountMedia(ctx, slotEl) {
   let citedShown = false;
   let generation = 0;
   let shownJson = null;
+  const loadError = panel.querySelector(".record-transcript-error");
+  function showLoadError(text) {
+    loadError.textContent = text;
+    loadError.hidden = !text;
+  }
+
   async function loadTranscript() {
     const mine = ++generation;
     let data;
@@ -196,10 +202,14 @@ export function mountMedia(ctx, slotEl) {
       data = await api(`/api/recordings/${recordingId()}/entries`);
     } catch (err) {
       console.warn("transcript failed to load", err);
+      // A 404 is a transcript not assembled yet (a running task), not a
+      // failure; anything else is said in the panel, over what it showed.
+      if (mine === generation) showLoadError(apiStatus(err) === 404 ? "" : apiErrorText(err));
       return;
     }
     // A newer load started meanwhile: its answer is the one to show.
     if (mine !== generation) return;
+    showLoadError("");
     const blocks = data && Array.isArray(data.blocks) ? data.blocks : [];
     // An unchanged transcript is left as it is: a render repaints the list
     // under the reader. The speakers' colours count as part of it: a voice

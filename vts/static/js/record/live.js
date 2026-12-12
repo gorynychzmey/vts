@@ -87,7 +87,8 @@ export function mountLive(ctx) {
       const n = Math.max(runtime.enabledSteps.indexOf(active) + 1, 1);
       stepLine.textContent = t("record.progress_step", { n, m: runtime.enabledSteps.length, step: stepText(active) });
     } else {
-      stepLine.textContent = t("record.processing");
+      // No step running yet (queued, between steps): as the card words it.
+      stepLine.textContent = t("step.waiting", { total: runtime.enabledSteps.length });
     }
     const overall = computeOverallProgress(runtime);
     const percent = Math.round(overall.value * 100);
