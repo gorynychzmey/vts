@@ -232,7 +232,12 @@ When YouTube returns `HTTP 403`, configure `yt-dlp` runtime options in `config.y
 - `ytdlp_verbose` (`VTS_YTDLP_VERBOSE`)
 
 Worker automatically remembers the last successful YouTube `player_client` per user in DB and reuses it on next tasks.
-If saved client fails, worker retries fallback clients and updates stored preference.
+If saved client fails, worker retries fallback clients and updates stored preference. The first fallback is
+`default`, yt-dlp's own client set; named clients follow.
+
+YouTube downloads need a JavaScript runtime: yt-dlp solves YouTube's n/signature challenges with it. The image
+installs `yt-dlp[default,deno]`, which brings the solver scripts (`yt-dlp-ejs`) and the `deno` binary. Without
+them yt-dlp logs `JS runtimes: none` and downloads fail with `Requested format is not available`.
 
 ## Data model
 

@@ -28,7 +28,10 @@ _STDERR_TAIL_LINES = 200
 # Live download children, so a cancelled task can actually stop the download.
 _CHILDREN: set[subprocess.Popen[str]] = set()
 _CHILDREN_LOCK = threading.Lock()
-YOUTUBE_CLIENT_FALLBACK_ORDER = ("android_vr", "android", "ios", "mweb", "web_safari", "web")
+# "default" is yt-dlp's own client set, which each release adjusts to what
+# YouTube currently serves; it goes first. The named clients after it are
+# fallbacks seen to return formats when the default set did not (vts-fv6c).
+YOUTUBE_CLIENT_FALLBACK_ORDER = ("default", "android_vr", "web_embedded", "mweb", "tv", "web")
 _PERCENT_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*%")
 
 

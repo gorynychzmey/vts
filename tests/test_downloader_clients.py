@@ -28,6 +28,20 @@ def test_build_youtube_client_candidates_prefers_saved_client() -> None:
     assert len(candidates) == len(set(candidates))
 
 
+def test_build_youtube_client_candidates_tries_ytdlp_default_first() -> None:
+    # yt-dlp's own client set follows YouTube's changes release by release; a
+    # single forced client takes that away (vts-fv6c: every forced client got
+    # SABR-only formats while the default set still had audio).
+    candidates = _build_youtube_client_candidates(preferred_client=None, configured_client=None)
+    assert candidates[0] == "default"
+
+
+def test_build_youtube_client_candidates_saved_default_is_not_repeated() -> None:
+    candidates = _build_youtube_client_candidates(preferred_client="default", configured_client=None)
+    assert candidates.count("default") == 1
+    assert candidates[0] == "default"
+
+
 def test_build_youtube_client_candidates_configured_override() -> None:
     candidates = _build_youtube_client_candidates(
         preferred_client="ios",
