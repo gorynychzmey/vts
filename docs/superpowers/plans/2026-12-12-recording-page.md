@@ -300,6 +300,24 @@ Victor's decision (2026-12-12): everything a task produced stays with the record
 - [ ] **Step 4: Run** the full UI suite, including `mcp-player-view` and `mobile-no-horizontal-scroll`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(ui): recording page speakers column, colours and layouts (vts-0ze3)`.
 
+### Task 10b: One voice numbering per recording
+
+Controller-inserted task (Ruling 15). The recording page shows the transcript and the speakers list side by side, and today the same voice is numbered differently on them: the player blocks (`GET /api/recordings/{id}/entries`) number unnamed voices after `drop_marginal_speakers` (`vts/api/_helpers/player_transcript.py` ~line 78), while `/api/recordings/{id}/speakers` (Task 3, `recording_speakers_view` in `vts/services/speaker_resolution.py`) and the voice-resolution dialog (`speaker_matches_view`) number by first appearance over the FULL diarization, including speakers later dropped as marginal/noise. Example from Task 10's fixture: transcript "Speaker 2" = list "Speaker 3".
+
+**Goal:** for one recording, an unnamed voice carries the same "Голос N" / "Speaker N" label on every surface: player blocks (SPA page and MCP player view), subtitles, the plain transcript text, `/speakers`, the voice dialog.
+
+**Decision rule:** the documented rule in `speaker_matches_view` ("number by first appearance across the diarization segments, including noise, so the dialog and the transcript agree") is the intended canonical numbering. First establish with evidence which surfaces follow it and which do not (read the code paths and run them on a fixture where a marginal speaker speaks FIRST). Align every outlier to the canonical rule through ONE shared helper (no second copy of the ordering logic). If you find that the plain transcript text (the stored transcript.txt / transcript.json labels written by the pipeline) uses the other numbering, do NOT rewrite stored files: report NEEDS_CONTEXT with the evidence before changing pipeline output.
+
+**Files (expected, verify):** `vts/api/_helpers/player_transcript.py`, `vts/api/_helpers/artifact_store.py` (player blocks, subtitles), `vts/api/_helpers/serialization.py` (`_speaker_ordering_entries`), `vts/services/speaker_resolution.py`, tests under `tests/` (e.g. `tests/test_player_transcript.py`, `tests/test_player_blocks_recording.py`, `tests/test_recording_speakers.py`), and the Task 10 UI scenario `tests/ui/scenarios/record-speakers.mjs` (it currently checks row 2 against block 1 — it should become a check that the block label TEXT equals the list label for the same raw label).
+
+**Interfaces:** no API shape changes. Player blocks keep `label` (display text) and `speaker` (raw label).
+
+- [ ] **Step 1: Write failing tests:** `test_marginal_first_speaker_numbering_agrees` — a recording whose diarization has a marginal speaker first, then two real speakers; assert the player-block labels, the subtitles' speaker names and the `/speakers` display_labels give the same text for the same raw label. Extend `record-speakers.mjs` to assert the transcript block label text equals the speakers-list label for the same raw label.
+- [ ] **Step 2: Run** them. Expected: FAIL.
+- [ ] **Step 3: Implement** the shared helper and route the outliers through it.
+- [ ] **Step 4: Run** the touched pytest files, `tests/mcp`, the full pytest suite (check `pgrep -af "python -m pytest"` first) and the full UI suite (incl. `mcp-player-*`). Expected: PASS.
+- [ ] **Step 5: Commit** `fix: one voice numbering per recording across transcript, speakers and dialog (vts-0ze3)`.
+
 ### Task 11: Actions on the page
 
 **Files:**
