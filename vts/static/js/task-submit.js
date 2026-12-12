@@ -32,6 +32,14 @@ async function createTask(event) {
   // Typed but not yet a chip still counts: the user saw it in the field.
   if (formTagField) formTagField.commitPending();
   const tags = formTagField ? formTagField.getNames() : [];
+  // Without a transcript the API rejects prompts, diarize and
+  // speaker_no_manual_stop ("prompts require transcript"). The form keeps those
+  // values in its dimmed controls (clearing them would mark a preset dirty,
+  // vts-86k), so drop them here, at the boundary (vts-8tjk).
+  const withTranscript = form.transcript.checked;
+  const prompts = withTranscript ? getSelectedPrompts() : [];
+  const diarize = withTranscript && form.diarize.checked;
+  const speakerNoManualStop = diarize && form.speaker_no_manual_stop.checked;
   try {
     if (isFile && fileInput) {
       const selected = stagedFiles.length ? stagedFiles.slice() : Array.from(fileInput.files || []);
@@ -54,8 +62,8 @@ async function createTask(event) {
         language: form.language.value || "",
         audio_only: false,
         transcript: form.transcript.checked,
-        diarize: form.diarize.checked,
-        prompts: JSON.stringify(getSelectedPrompts()),
+        diarize,
+        prompts: JSON.stringify(prompts),
         delivery: JSON.stringify(selectedDeliveryRefs(deliverySelect)),
         display_name: "",
         // An array, unlike prompts/delivery above: /api/uploads/init takes a
@@ -93,9 +101,9 @@ async function createTask(event) {
         language: form.language.value || null,
         audio_only: form.audio_only.checked,
         transcript: form.transcript.checked,
-        diarize: form.diarize.checked,
-        speaker_no_manual_stop: form.speaker_no_manual_stop.checked,
-        prompts: getSelectedPrompts(),
+        diarize,
+        speaker_no_manual_stop: speakerNoManualStop,
+        prompts,
         delivery: selectedDeliveryRefs(deliverySelect),
         tags,
       };
