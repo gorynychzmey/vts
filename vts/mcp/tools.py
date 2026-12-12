@@ -10,6 +10,7 @@ from typing import Any, Literal, Protocol
 from fastapi import HTTPException
 
 from vts.api._helpers.task_input import tag_filter_or_none, tag_names_or_422
+from vts.api.schemas import stage_dependency_error
 from vts.db.models import TaskStatus
 from vts.mcp.cursor import decode_cursor, encode_cursor
 from vts.mcp.schemas import (
@@ -217,10 +218,6 @@ async def submit_video(
                 uuid.UUID(user.id), preset_tag_ids(user_preset_options)
             )
             tag_names = [t.name for t in preset_tags]
-    if norm and not transcript:
-        raise HTTPException(status_code=422, detail="prompts require transcript")
-    if diarize and not transcript:
-        raise HTTPException(status_code=422, detail="diarize requires transcript")
 
     if delivery is None:
         delivery_refs = preset_delivery
@@ -232,23 +229,20 @@ async def submit_video(
             )
         except DeliveryValidationError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-    if any(d.get("variant") == "summary" for d in delivery_refs) and not norm:
-        raise HTTPException(
-            status_code=422, detail="delivery variant 'summary' requires prompts"
-        )
-    # Same rule as the REST path: delivering a prompt's result requires that
-    # prompt to run, or the delivery waits forever on an artifact nothing
-    # produces (vts-as1i).
-    selected_refs = {f"{p.get('source')}:{p.get('id')}" for p in norm}
-    for entry in delivery_refs:
-        variant = str(entry.get("variant") or "")
-        if ":" not in variant:
-            continue
-        if variant not in selected_refs:
-            raise HTTPException(
-                status_code=422,
-                detail=f"delivery variant {variant!r} needs that prompt selected",
-            )
+    # The same rules as POST /api/tasks, on the effective options (after the
+    # preset), from the one shared copy.
+    stage_error = stage_dependency_error(
+        transcript=transcript,
+        diarize=diarize,
+        speaker_no_manual_stop=False,
+        prompts=[f"{p.get('source')}:{p.get('id')}" for p in norm],
+        delivery_variants=[
+            None if d.get("variant") is None else str(d.get("variant"))
+            for d in delivery_refs
+        ],
+    )
+    if stage_error is not None:
+        raise HTTPException(status_code=422, detail=stage_error)
 
     task_id = uuid.uuid4()
     artifact = task_dir(artifacts_root, user.username, task_id)

@@ -152,3 +152,53 @@ async def test_without_a_preset_nothing_changes(client):
     assert options["prompts"] == [{"source": "system", "id": "summary"}]
     assert options["diarize"] is False
     assert "preset" not in options
+
+
+# vts-qfru: the stage rules used to run on the request AS SENT, before the
+# preset was expanded, so they refused requests whose merged options are valid.
+
+
+@pytest.mark.asyncio
+async def test_speaker_no_manual_stop_is_accepted_when_the_preset_diarizes(client):
+    preset = await _preset(client, diarize=True)
+
+    resp = await _submit(client, preset=preset, speaker_no_manual_stop=True)
+
+    assert resp.status_code == 200, resp.text
+    options = resp.json()["options"]
+    assert options["diarize"] is True
+    assert options["speaker_no_manual_stop"] is True
+
+
+@pytest.mark.asyncio
+async def test_transcript_off_is_accepted_when_the_preset_selects_no_prompts(client):
+    """`prompts` defaults to [summary] in the schema, but it is a preset field:
+    the preset's empty list replaces that default, so nothing needs a transcript."""
+    preset = await _preset(client, prompts=[])
+
+    resp = await _submit(client, preset=preset, transcript=False)
+
+    assert resp.status_code == 200, resp.text
+    options = resp.json()["options"]
+    assert options["transcript"] is False
+    assert options["prompts"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_merged_result_that_really_breaks_a_rule_is_still_422(client):
+    """The preset does not diarize and the caller does not ask for it either."""
+    preset = await _preset(client, diarize=False)
+
+    resp = await _submit(client, preset=preset, speaker_no_manual_stop=True)
+
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"] == "speaker_no_manual_stop requires diarize"
+
+
+@pytest.mark.asyncio
+async def test_without_a_preset_the_rules_still_refuse_the_request(client):
+    resp = await _submit(client, speaker_no_manual_stop=True)
+
+    assert resp.status_code == 422, resp.text
+    messages = [e["msg"] for e in resp.json()["detail"]]
+    assert messages == ["Value error, speaker_no_manual_stop requires diarize"]

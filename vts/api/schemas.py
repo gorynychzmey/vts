@@ -371,27 +371,55 @@ class TaskCreateRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_stage_dependencies(self) -> "TaskCreateRequest":
-        if self.prompts and not self.transcript:
-            raise ValueError("prompts require transcript")
-        if any(d.variant == "summary" for d in self.delivery) and not self.prompts:
-            raise ValueError("delivery variant 'summary' requires prompts")
-        # Delivering a prompt's result requires that prompt to actually run,
-        # otherwise the delivery is queued for an artifact nothing will ever
-        # produce and only fails much later, at delivery time (vts-as1i).
-        selected = {f"{p.source}:{p.id}" for p in self.prompts}
-        for entry in self.delivery:
-            variant = entry.variant or ""
-            if ":" not in variant:
-                continue
-            if variant not in selected:
-                raise ValueError(
-                    f"delivery variant {variant!r} needs that prompt selected"
-                )
-        if self.diarize and not self.transcript:
-            raise ValueError("diarize requires transcript")
-        if self.speaker_no_manual_stop and not self.diarize:
-            raise ValueError("speaker_no_manual_stop requires diarize")
+        # With a preset the request is incomplete: the preset still supplies
+        # the fields the caller left out, so judging it now would refuse
+        # requests whose merged options are valid. The endpoint checks the
+        # merged request instead, which carries no preset (vts-qfru).
+        if self.preset is not None:
+            return self
+        error = stage_dependency_error(
+            transcript=self.transcript,
+            diarize=self.diarize,
+            speaker_no_manual_stop=self.speaker_no_manual_stop,
+            prompts=[f"{p.source}:{p.id}" for p in self.prompts],
+            delivery_variants=[d.variant for d in self.delivery],
+        )
+        if error is not None:
+            raise ValueError(error)
         return self
+
+
+def stage_dependency_error(
+    *,
+    transcript: bool,
+    diarize: bool,
+    speaker_no_manual_stop: bool,
+    prompts: list[str],
+    delivery_variants: list[str | None],
+) -> str | None:
+    """The first broken stage dependency of the EFFECTIVE task options, or None.
+
+    The one copy of these rules, shared by POST /api/tasks and the MCP
+    `submit_video`. `prompts` are "source:id" keys. Call it on the options as
+    they will be stored — after any preset is expanded.
+    """
+    if prompts and not transcript:
+        return "prompts require transcript"
+    if any(v == "summary" for v in delivery_variants) and not prompts:
+        return "delivery variant 'summary' requires prompts"
+    # Delivering a prompt's result requires that prompt to actually run,
+    # otherwise the delivery is queued for an artifact nothing will ever
+    # produce and only fails much later, at delivery time (vts-as1i).
+    selected = set(prompts)
+    for variant in delivery_variants:
+        variant = variant or ""
+        if ":" in variant and variant not in selected:
+            return f"delivery variant {variant!r} needs that prompt selected"
+    if diarize and not transcript:
+        return "diarize requires transcript"
+    if speaker_no_manual_stop and not diarize:
+        return "speaker_no_manual_stop requires diarize"
+    return None
 
 
 class TaskUpdate(BaseModel):

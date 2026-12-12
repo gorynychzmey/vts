@@ -234,3 +234,34 @@ async def test_attempt_row_holds_a_full_prompt_ref(client, authed_app):
         )).first()
         assert stored is not None, "a full-length prompt ref must round-trip"
         assert stored.variant == ref
+
+
+@pytest.mark.asyncio
+async def test_delivering_a_prompt_the_preset_selects_is_accepted(client):
+    """vts-qfru: the prompt comes from the preset, the delivery from the
+    caller. The rule must see the merged prompts, not the schema default."""
+    target_id = await _target(client)
+    prompt_id = await _prompt(client)
+    preset = await client.post(
+        "/api/presets",
+        json={"name": "Memo preset",
+              "options": {"prompts": [{"source": "user", "id": prompt_id}]}},
+        headers=_HEADERS,
+    )
+    assert preset.status_code == 200, preset.text
+
+    resp = await client.post(
+        "/api/tasks",
+        json={
+            "url": "https://example.com/v",
+            "preset": {"source": "user", "id": preset.json()["id"]},
+            "delivery": [{"deliver_to": target_id, "variant": f"user:{prompt_id}"}],
+        },
+        headers=_HEADERS,
+    )
+    assert resp.status_code == 200, resp.text
+    options = resp.json()["options"]
+    assert options["prompts"] == [{"source": "user", "id": prompt_id}]
+    assert options["delivery"] == [
+        {"deliver_to": target_id, "variant": f"user:{prompt_id}"}
+    ]

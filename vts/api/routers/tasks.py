@@ -100,9 +100,11 @@ async def _apply_preset(
     and cannot tell an explicit `diarize=False` from an omitted one; here
     an explicit default would otherwise silently lose to the preset.
 
-    Returns the merged request, validated again — the schema validator ran on
-    the request as sent, before the preset could turn the transcript off —
-    and whether its delivery came from the preset.
+    Returns the merged request and whether its delivery came from the preset.
+    Building the merged request (it carries no preset) is where the stage
+    dependency rules run: the schema validator skips them while a preset is
+    still unexpanded, so they judge the effective options exactly once
+    (vts-qfru).
     """
     from pydantic import ValidationError
 
