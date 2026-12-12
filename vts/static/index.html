@@ -803,6 +803,22 @@
         </header>
         <div id="record-body" class="record-body record-layout" hidden>
           <div id="record-main" class="record-main">
+            <!-- While the task runs (record/live.js): "Step N of M" and the
+                 overall bar, as on the task card. -->
+            <div id="record-progress" class="record-progress" hidden>
+              <div class="record-progress-step" aria-live="polite"></div>
+              <div class="step-progress record-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"
+                   data-i18n-aria-label="record.processing" aria-label="Processing">
+                <div class="step-progress-fill"></div>
+                <div class="step-progress-text mono"></div>
+              </div>
+            </div>
+            <!-- When the task waits for voice labels (record/live.js); opens
+                 the voice resolution dialog. The label is set in JS (it
+                 carries the count). -->
+            <button id="record-resolve-voices" type="button" class="btn-text primary record-resolve-voices" hidden>
+              <span class="record-resolve-voices-label"></span>
+            </button>
             <!-- The media; record/media.js fills .record-media. The slot keeps
                  the media's place while it follows the page as a mini-player. -->
             <div id="record-media-slot" class="record-media-slot" hidden>
@@ -1959,7 +1975,8 @@
           "/static/js/record/media.js": "/static/js/record/media.js?v=__VTS_VERSION__",
           "/static/js/record/side.js": "/static/js/record/side.js?v=__VTS_VERSION__",
           "/static/js/record/tabs.js": "/static/js/record/tabs.js?v=__VTS_VERSION__",
-          "/static/js/record/actions.js": "/static/js/record/actions.js?v=__VTS_VERSION__"
+          "/static/js/record/actions.js": "/static/js/record/actions.js?v=__VTS_VERSION__",
+          "/static/js/record/live.js": "/static/js/record/live.js?v=__VTS_VERSION__"
         }
       }
     </script>

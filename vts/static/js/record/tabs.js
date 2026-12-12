@@ -135,9 +135,11 @@ function place(parent, node, prev) {
 // the transcript panel already); ctx = {recording, task, ...}. Returns
 //   show(name)      open a tab, as a click does (remembered); false when the
 //                   recording has no such tab
-//   refresh(name?)  re-read the tabs from ctx (results that appeared or went
-//                   away), keep the open tab when it still exists — or open
-//                   `name` — and reload the open tab's content
+//   refresh(name?, {reload})  re-read the tabs from ctx (results that
+//                   appeared or went away), keep the open tab when it still
+//                   exists — or open `name` — and reload the open tab's
+//                   content (not with reload: false)
+//   appendStreaming(name, text)  add text a running task streams to a tab
 export function mountTabs(ctx, stripEl, panelsEl) {
   const transcriptPanel = panelsEl.querySelector('.record-panel[data-tab="transcript"]');
   const transcriptNote = transcriptPanel.querySelector(".record-appears-after");
@@ -207,7 +209,9 @@ export function mountTabs(ctx, stripEl, panelsEl) {
       prevButton = tab.button;
       prevPanel = tab.panel;
     }
-    transcriptNote.hidden = !(taskRunning(ctx) && !ctx.recording.has_transcript);
+    // Text that is streaming in says more than "appears once …".
+    const streaming = Boolean(transcriptPanel.querySelector(".record-streaming"));
+    transcriptNote.hidden = !(taskRunning(ctx) && !ctx.recording.has_transcript) || streaming;
     bindTabsScrollHints(stripEl);
     updateTabsScrollHints(stripEl);
   }
@@ -256,6 +260,8 @@ export function mountTabs(ctx, stripEl, panelsEl) {
     }
     // A newer load started meanwhile, or the tab went away: not ours to paint.
     if (mine !== tab.generation || tabs.get(spec.name) !== tab) return;
+    // Text streamed in by the running task beats "appears after …".
+    if (kind === "note" && tab.panel.querySelector(".record-streaming")) return;
     tab.loaded = kind === "text";
     // Unchanged content is left as it is, so a refresh keeps the reader's
     // scroll and selection.
@@ -286,12 +292,30 @@ export function mountTabs(ctx, stripEl, panelsEl) {
     return true;
   }
 
-  function refresh(name) {
+  // Add a part of a result as the running task writes it (the clean text
+  // arrives one window at a time). It goes after what the panel shows; the
+  // next read of the tab replaces it with the whole text.
+  function appendStreaming(name, text) {
+    const tab = tabs.get(name);
+    const part = String(text || "").trim();
+    if (!tab || !part) return;
+    let pre = tab.panel.querySelector(".record-streaming") || tab.panel.querySelector("pre.record-pre");
+    if (!pre) {
+      pre = document.createElement("pre");
+      pre.className = "record-pre record-streaming";
+      tab.panel.replaceChildren(pre);
+    }
+    pre.textContent += (pre.textContent ? "\n\n" : "") + part;
+    // What is on screen is no longer what was read: the next load repaints.
+    tab.text = null;
+  }
+
+  function refresh(name, { reload = true } = {}) {
     sync();
     // What was read before may have changed (a summary regenerated, a log
     // grown): read it again when its tab is next open, and now for the open
-    // one.
-    for (const tab of tabs.values()) tab.loaded = false;
+    // one. Not when the recording is gone: there is nothing left to read.
+    if (reload) for (const tab of tabs.values()) tab.loaded = false;
     const target = name && tabs.has(name) ? name : tabs.has(active) ? active : "transcript";
     activate(target);
   }
@@ -326,5 +350,5 @@ export function mountTabs(ctx, stripEl, panelsEl) {
   const deep = link.seconds !== null || link.cue !== null;
   activate(!deep && remembered && tabs.has(remembered) ? remembered : "transcript");
 
-  return { show, refresh };
+  return { show, refresh, appendStreaming };
 }

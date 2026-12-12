@@ -290,15 +290,34 @@ function runtimeTargets(taskId) {
   const targets = [];
   const taskEl = findTaskEl(taskId);
   if (taskEl && taskEl._runtime) {
-    targets.push({ runtime: taskEl._runtime, render: () => renderTaskRuntime(taskEl) });
+    targets.push({ runtime: taskEl._runtime, render: () => renderTaskRuntime(taskEl), card: true });
   }
   const views = runtimeViews.get(String(taskId));
   if (views) views.forEach((view) => targets.push(view));
   return targets;
 }
 
+// Apply `patch(runtime)` to every target of a task and render it. A
+// registered view runs inside its own try/catch: one broken view must not
+// stop the views after it, nor make the event listener throw.
+function patchRuntimeTargets(taskId, patch) {
+  for (const target of runtimeTargets(taskId)) {
+    if (target.card) {
+      patch(target.runtime);
+      target.render();
+      continue;
+    }
+    try {
+      patch(target.runtime);
+      target.render();
+    } catch (err) {
+      console.warn("a runtime view failed to update", err);
+    }
+  }
+}
+
 function patchTaskProgress(taskId, phase, payload) {
-  for (const { runtime, render } of runtimeTargets(taskId)) {
+  patchRuntimeTargets(taskId, (runtime) => {
     const stepPhase = String(phase || "");
     // specific status, not a group: only a running task emits download progress.
     if (!runtime.currentStepName && runtime.baseStatus === "running") {
@@ -319,63 +338,57 @@ function patchTaskProgress(taskId, phase, payload) {
     if (!runtime.displayName) {
       runtime.displayName = mediaTitle || mediaFilename;
     }
-    render();
-  }
+  });
 }
 
 function patchSegmentProgress(taskId, current, total) {
-  for (const { runtime, render } of runtimeTargets(taskId)) {
+  patchRuntimeTargets(taskId, (runtime) => {
     runtime.segment.current = Number(current) || 0;
     runtime.segment.total = Number(total) || 0;
     // specific status, not a group: only a running task emits segment progress.
     if (runtime.baseStatus === "running" && !runtime.currentStepName) {
       runtime.currentStepName = "segment_audio";
     }
-    render();
-  }
+  });
 }
 
 function patchTaskPhase(taskId, phase, status) {
-  for (const { runtime, render } of runtimeTargets(taskId)) {
+  patchRuntimeTargets(taskId, (runtime) => {
     const phaseName = String(phase || "").toLowerCase();
     const phaseStatus = String(status || "").toLowerCase();
     if (phaseStatus === "running" && (phaseName === "video" || phaseName === "audio") && !runtime.currentStepName) {
       runtime.currentStepName = "download";
     }
     runtime.mediaPhase = phaseStatus === "running" ? phaseName : "";
-    render();
-  }
+  });
 }
 
 function patchLlamaModelProgress(taskId, status) {
-  for (const { runtime, render } of runtimeTargets(taskId)) {
+  patchRuntimeTargets(taskId, (runtime) => {
     runtime.llamaStatus = status === "loading" ? "loading" : status === "ready" ? "ready" : "idle";
     if (runtime.llamaStatus === "loading" && !runtime.currentStepName) {
       runtime.currentStepName = "prepare_llama_model";
       runtime.currentStepStartedAt = Date.now();
     }
-    render();
-  }
+  });
 }
 
 function patchTranscribeProgress(taskId, current, total) {
-  for (const { runtime, render } of runtimeTargets(taskId)) {
+  patchRuntimeTargets(taskId, (runtime) => {
     runtime.transcribe.current = Number(current) || 0;
     runtime.transcribe.total = Number(total) || 0;
-    render();
-  }
+  });
 }
 
 function patchSummaryProgress(taskId, current, total) {
-  for (const { runtime, render } of runtimeTargets(taskId)) {
+  patchRuntimeTargets(taskId, (runtime) => {
     runtime.summary.current = Number(current) || 0;
     runtime.summary.total = Number(total) || 0;
-    render();
-  }
+  });
 }
 
 function patchDiarizeProgress(taskId, step, current, total) {
-  for (const { runtime, render } of runtimeTargets(taskId)) {
+  patchRuntimeTargets(taskId, (runtime) => {
     // The step matters: only "embeddings" carries a total, so the render branch
     // reads it to decide between a percentage and a running indicator.
     runtime.diarize.step = String(step || "");
@@ -385,8 +398,7 @@ function patchDiarizeProgress(taskId, step, current, total) {
       const reached = Math.min(1, runtime.diarize.current / runtime.diarize.total);
       runtime.diarize.peak = Math.max(runtime.diarize.peak || 0, reached);
     }
-    render();
-  }
+  });
 }
 
 function appendStreamingText(taskId, readyFlag, panelKey, promptKey, text, separator) {

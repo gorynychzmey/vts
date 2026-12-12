@@ -1,0 +1,210 @@
+// The task goes away under an open recording page (vts-0ze3).
+//
+//  1. task_status "deleted": the page becomes a recording without a task —
+//     no Log tab, no task actions in ⋮ (Restart, Apply, Archive, Delete), no
+//     progress strip — and keeps the transcript, without reading anything
+//     again and without a page error. Events for that task are ignored from
+//     then on, and a reconnect that finds the recording gone too keeps the
+//     page as it is instead of showing "not found".
+//  2. task_status "canceled" (ported from player-behaviour): the media goes,
+//     the transcript stays, a click on a sentence plays nothing.
+//  3. A delete as the server does it: the task is set "canceled", then the
+//     task and its recording are gone. The re-read finds nothing, and the
+//     page turns into the same recording without a task (no Log tab, no
+//     task actions) rather than "not found".
+import { launch } from "../harness.mjs";
+import { startRecordServer, openRecordPage, waitUntil } from "../record-stub.mjs";
+import { silentWav, recording, recordApi, answerLookup, statusFlags } from "../record-media-fixture.mjs";
+
+export const name = "record-task-deleted";
+
+const DEL_ID = "0f0f0f0f-5555-4222-8333-000000000001";
+const DEL_TASK = "0f0f0f0f-5555-4222-8333-0000000000a1";
+const CAN_ID = "0f0f0f0f-5555-4222-8333-000000000002";
+const CAN_TASK = "0f0f0f0f-5555-4222-8333-0000000000a2";
+const GONE_ID = "0f0f0f0f-5555-4222-8333-000000000003";
+const GONE_TASK = "0f0f0f0f-5555-4222-8333-0000000000a3";
+
+function blocks() {
+  return [0, 1, 2, 3].map((b) => ({
+    label: `Speaker ${(b % 2) + 1}`,
+    speaker: `SPEAKER_0${b % 2}`,
+    sentences: [{ start: b * 2, end: b * 2 + 2, text: `sentence ${b}` }],
+  }));
+}
+
+function json(res, body, status = 200) {
+  res.statusCode = status;
+  res.setHeader("Content-Type", "application/json");
+  res.end(JSON.stringify(body));
+}
+
+export async function run() {
+  const failures = [];
+  const fail = (msg) => failures.push(msg);
+  const delRec = recording(DEL_ID, { source_task_id: DEL_TASK, state: "processing" });
+  const canRec = recording(CAN_ID, { source_task_id: CAN_TASK, state: "processing" });
+  const goneRec = recording(GONE_ID, { source_task_id: GONE_TASK, state: "processing", has_media: false });
+  const tasks = {
+    [DEL_TASK]: {
+      id: DEL_TASK, status: "running", options: { prompts: [] }, steps: [],
+      capabilities: { can_restart_summary: true, can_restart_final_summary: true },
+    },
+    [CAN_TASK]: { id: CAN_TASK, status: "running", options: { prompts: [] }, steps: [], capabilities: {} },
+    [GONE_TASK]: { id: GONE_TASK, status: "running", options: { prompts: [] }, steps: [], capabilities: {} },
+  };
+  let goneGone = false;
+  let delGone = false;
+  const api = recordApi([delRec, canRec, goneRec], { [DEL_ID]: blocks(), [CAN_ID]: blocks(), [GONE_ID]: blocks() });
+  api["/api/status-config"] = { status_flags: statusFlags() };
+  api[`/api/tasks/${DEL_TASK}/log`] = "log line";
+  const stub = await startRecordServer({
+    api,
+    media: {
+      [`/api/recordings/${DEL_ID}/media`]: silentWav(20),
+      [`/api/recordings/${CAN_ID}/media`]: silentWav(20),
+    },
+    onRequest: (req, res, { path }) => {
+      if (req.method !== "GET") return false;
+      const taskPath = /^\/api\/tasks\/([^/]+)$/.exec(path);
+      if (taskPath && tasks[taskPath[1]]) {
+        const id = taskPath[1];
+        if ((id === DEL_TASK && delGone) || (id === GONE_TASK && goneGone)) json(res, { detail: "Not Found" }, 404);
+        else json(res, tasks[id]);
+        return true;
+      }
+      if ((delGone && path.startsWith(`/api/recordings/${DEL_ID}`))
+        || (goneGone && path.startsWith(`/api/recordings/${GONE_ID}`))) {
+        json(res, { detail: "Not Found" }, 404);
+        return true;
+      }
+      return answerLookup(res, path);
+    },
+  });
+  const pathOf = (u) => u.split("?")[0];
+  const browser = await launch();
+  const menuEntries = (page) => page.evaluate(() => Array.from(document.querySelectorAll("#record-actions .record-menu [data-action]"))
+    .filter((el) => !el.hidden).map((el) => el.dataset.action));
+  try {
+    // ---- 1. deleted ----
+    {
+      const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${DEL_ID}`, {
+        allowStatus: (p, s) => s === 404 && delGone && p.includes(DEL_ID),
+      });
+      await page.waitForFunction(() => document.querySelectorAll("#record-panel-transcript .cue").length === 4
+        && !document.getElementById("record-progress").hidden, null, { timeout: 5000 }).catch(() => {});
+      const before = await page.evaluate(() => ({
+        log: !!document.getElementById("record-tab-log"),
+        strip: !document.getElementById("record-progress").hidden,
+      }));
+      if (!before.log || !before.strip) fail(`a running task's page should have a Log tab and a strip: ${JSON.stringify(before)}`);
+      const entriesBefore = await menuEntries(page);
+      if (!entriesBefore.includes("delete")) fail(`⋮ before the delete: ${JSON.stringify(entriesBefore)}`);
+      await page.click("#record-tab-log", { timeout: 2000 });
+      if (!(await waitUntil(() => stub.eventConnections() >= 1, 5000))) fail("the page opened no event stream");
+
+      delGone = true;
+      const requestsBefore = stub.requests.length;
+      stub.push("task_status", { task_id: DEL_TASK, data: { status: "deleted" } });
+      await page.waitForFunction(() => !document.getElementById("record-tab-log"), null, { timeout: 3000 }).catch(() => {});
+      const after = await page.evaluate(() => ({
+        log: !!document.getElementById("record-tab-log"),
+        strip: !document.getElementById("record-progress").hidden,
+        cues: document.querySelectorAll("#record-panel-transcript .cue").length,
+        transcriptShown: !document.getElementById("record-panel-transcript").hidden,
+        notFound: !document.getElementById("record-not-found").hidden,
+      }));
+      const expected = { log: false, strip: false, cues: 4, transcriptShown: true, notFound: false };
+      if (JSON.stringify(after) !== JSON.stringify(expected)) fail(`after deleted: ${JSON.stringify(after)}, expected ${JSON.stringify(expected)}`);
+      const entriesAfter = await menuEntries(page);
+      const taskOnly = entriesAfter.filter((a) => ["restart", "apply", "archive", "delete"].includes(a));
+      if (taskOnly.length) fail(`⋮ still offers task actions after the delete: ${JSON.stringify(entriesAfter)}`);
+      // Nothing is read again for a recording that may be gone.
+      await page.waitForTimeout(500);
+      const reads = stub.requests.slice(requestsBefore).map(pathOf).filter((p) => p.startsWith("/api/") && p !== "/api/events");
+      if (reads.length) fail(`the delete read again: ${JSON.stringify(reads)}`);
+      // Later events for the deleted task are ignored.
+      stub.push("transcript_updated", { task_id: DEL_TASK });
+      stub.push("step", { task_id: DEL_TASK, data: { name: "diarize", status: "running" } });
+      await page.waitForTimeout(600);
+      const readsAfter = stub.requests.slice(requestsBefore).map(pathOf).filter((p) => p.startsWith("/api/") && p !== "/api/events");
+      if (readsAfter.length) fail(`events for the deleted task still read: ${JSON.stringify(readsAfter)}`);
+      // A reconnect finds the recording gone too: the page stays as it is.
+      const connections = stub.eventConnections();
+      stub.dropEvents();
+      if (!(await waitUntil(() => stub.eventConnections() > connections, 6000))) fail("the page did not reconnect");
+      await waitUntil(() => stub.requests.slice(requestsBefore).some((u) => pathOf(u) === `/api/recordings/${DEL_ID}`), 3000);
+      await page.waitForTimeout(500);
+      const resynced = await page.evaluate(() => ({
+        cues: document.querySelectorAll("#record-panel-transcript .cue").length,
+        notFound: !document.getElementById("record-not-found").hidden,
+        log: !!document.getElementById("record-tab-log"),
+      }));
+      if (JSON.stringify(resynced) !== JSON.stringify({ cues: 4, notFound: false, log: false })) {
+        fail(`after a reconnect with the recording gone: ${JSON.stringify(resynced)}`);
+      }
+      if (errors.length) fail(`deleted: ${errors.join("; ")}`);
+      await page.close();
+    }
+
+    // ---- 2. canceled ----
+    {
+      const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${CAN_ID}`);
+      await page.waitForFunction(() => {
+        const m = document.querySelector("#record-media-slot audio");
+        return m && m.readyState >= 1 && document.querySelectorAll("#record-panel-transcript .cue").length === 4;
+      }, null, { timeout: 5000 }).catch(() => {});
+      if (!(await waitUntil(() => stub.eventConnections() >= 2, 5000))) fail("the second page opened no event stream");
+      await page.evaluate(() => { window.__removedMedia = document.querySelector("#record-media-slot audio"); });
+      tasks[CAN_TASK].status = "canceled";
+      canRec.has_media = false;
+      stub.push("task_status", { task_id: CAN_TASK, data: { status: "canceled" } });
+      await page.waitForFunction(() => !document.querySelector("#record-media-slot audio"), null, { timeout: 3000 })
+        .catch(() => {});
+      const state = await page.evaluate(() => ({
+        media: document.querySelectorAll("audio, video").length,
+        note: document.querySelector("#record-media-unavailable:not([hidden])")?.textContent.trim() ?? null,
+        cues: document.querySelectorAll("#record-panel-transcript .cue").length,
+      }));
+      const expected = { media: 0, note: "This media is no longer available.", cues: 4 };
+      if (JSON.stringify(state) !== JSON.stringify(expected)) fail(`canceled: ${JSON.stringify(state)}, expected ${JSON.stringify(expected)}`);
+      await page.locator("#record-panel-transcript .cue").nth(2).click({ timeout: 2000 });
+      const played = await page.waitForFunction(() => window.__removedMedia && !window.__removedMedia.paused,
+        null, { timeout: 1000 }).then(() => true, () => false);
+      if (played) fail("canceled: clicking a sentence started the removed media");
+      if (errors.length) fail(`canceled: ${errors.join("; ")}`);
+      await page.close();
+    }
+
+    // ---- 3. a delete as the server does it ----
+    {
+      const connections = stub.eventConnections();
+      const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${GONE_ID}`, {
+        allowStatus: (p, s) => s === 404 && goneGone && p.includes(GONE_ID),
+      });
+      await page.waitForFunction(() => document.querySelectorAll("#record-panel-transcript .cue").length === 4
+        && !!document.getElementById("record-tab-log"), null, { timeout: 5000 }).catch(() => {});
+      if (!(await waitUntil(() => stub.eventConnections() > connections, 5000))) fail("the third page opened no event stream");
+      goneGone = true;
+      stub.push("task_status", { task_id: GONE_TASK, data: { status: "canceled" } });
+      await page.waitForFunction(() => !document.getElementById("record-tab-log"), null, { timeout: 3000 }).catch(() => {});
+      await page.waitForTimeout(300);
+      const state = await page.evaluate(() => ({
+        log: !!document.getElementById("record-tab-log"),
+        strip: !document.getElementById("record-progress").hidden,
+        cues: document.querySelectorAll("#record-panel-transcript .cue").length,
+        notFound: !document.getElementById("record-not-found").hidden,
+      }));
+      const expected = { log: false, strip: false, cues: 4, notFound: false };
+      if (JSON.stringify(state) !== JSON.stringify(expected)) fail(`deleted by the server: ${JSON.stringify(state)}, expected ${JSON.stringify(expected)}`);
+      const taskOnly = (await menuEntries(page)).filter((a) => ["restart", "apply", "archive", "delete"].includes(a));
+      if (taskOnly.length) fail(`deleted by the server: ⋮ still offers ${JSON.stringify(taskOnly)}`);
+      if (errors.length) fail(`deleted by the server: ${errors.join("; ")}`);
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+    stub.close();
+  }
+  return failures;
+}

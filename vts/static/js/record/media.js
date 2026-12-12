@@ -1,6 +1,7 @@
 // record/media.js — the recording page's media element and its transcript.
-// ES module. It uses the classic scripts' globals (api, buildPath) and the
-// shared VtsPlayerCore, which all exist by the time a module runs.
+// ES module. It uses the classic scripts' globals (api, buildPath,
+// statusPred) and the shared VtsPlayerCore, which all exist by the time a
+// module runs.
 import { readDeepLink } from "./deeplink.js";
 import { speakerClass, speakersKey } from "./side.js";
 
@@ -15,12 +16,17 @@ export function mediaKind(sourceUrl) {
 }
 
 // Mount the media into `slotEl` and the transcript into the transcript panel,
-// once per page; ctx = {recording, speakers, ...}. A block's label takes its
-// speaker's colour (record/side.js). Returns
-//   player              the VtsPlayerCore instance
+// once per page; ctx = {recording, task, speakers, ...}. A block's label takes
+// its speaker's colour (record/side.js). Returns
+//   player              the VtsPlayerCore instance now in use (a getter: it
+//                       is replaced when media appears)
 //   setMediaAvailable   false: the media went away (archived, deleted); the
-//                       transcript stays readable but no longer seeks
+//                       transcript stays readable but no longer seeks.
+//                       true: media appeared (a running task downloaded it);
+//                       the element and a new player are mounted
 //   loadTranscript      (re)reads the transcript and renders it
+//   appendStreaming     adds a part of the transcript as it is recognised,
+//                       shown as plain text until the transcript has blocks
 export function mountMedia(ctx, slotEl) {
   const view = document.getElementById("view-record");
   const box = slotEl.querySelector(".record-media");
@@ -32,24 +38,31 @@ export function mountMedia(ctx, slotEl) {
 
   let media = null;
   let observer = null;
-  if (ctx.recording.has_media) {
+  let player = null;
+  // What the transcript shows now, so a new player can show it again.
+  let shownBlocks = [];
+
+  function makeMediaElement() {
     const kind = mediaKind(ctx.recording.source_url);
-    media = document.createElement(kind);
-    media.controls = true;
+    const el = document.createElement(kind);
+    el.controls = true;
     // Enough to seek to a cited moment; never autoplay: arriving at someone's
     // recording should not start sound the reader did not ask for.
-    media.preload = "metadata";
-    media.src = buildPath(`/api/recordings/${recordingId()}/media`);
+    el.preload = "metadata";
+    el.src = buildPath(`/api/recordings/${recordingId()}/media`);
     box.classList.toggle("is-audio", kind === "audio");
-    box.replaceChildren(media);
+    box.replaceChildren(el);
+    return el;
   }
 
-  const player = VtsPlayerCore.create({
-    container: panel,
-    media,
-    autoscrollToggle: media ? toggle : null,
-    labelClass: (label, block) => speakerClass(ctx.speakers, block),
-  });
+  function makePlayer() {
+    return VtsPlayerCore.create({
+      container: panel,
+      media,
+      autoscrollToggle: media ? toggle : null,
+      labelClass: (label, block) => speakerClass(ctx.speakers, block),
+    });
+  }
 
   // Once the media's place scrolls out of view it follows as a mini-player
   // (CSS puts it at the bottom on a desktop, at the top on a phone). The slot
@@ -73,6 +86,13 @@ export function mountMedia(ctx, slotEl) {
     observer.observe(slotEl);
   }
 
+  // A task that is queued or running may not have produced its media yet:
+  // no "no longer available" for media that is still to come.
+  function mediaStillComing() {
+    const status = ctx.task && ctx.task.status;
+    return Boolean(status) && (statusPred.isActive(status) || statusPred.isPending(status));
+  }
+
   function showUnavailable() {
     if (media) {
       media.removeEventListener("error", showUnavailable);
@@ -88,23 +108,68 @@ export function mountMedia(ctx, slotEl) {
     view?.classList.remove("record-has-mini");
     slotEl.hidden = true;
     toggleRow.hidden = true;
-    note.hidden = false;
+    note.hidden = mediaStillComing();
   }
 
-  if (media) {
+  function showMedia() {
     media.addEventListener("error", showUnavailable);
     slotEl.hidden = false;
     toggleRow.hidden = false;
     note.hidden = true;
     watchScroll();
-  } else {
-    showUnavailable();
   }
 
-  // The player core cannot take a media element back once detached, so only
-  // the "gone" direction does anything.
-  function setMediaAvailable(available) {
-    if (!available) showUnavailable();
+  if (ctx.recording.has_media) media = makeMediaElement();
+  player = makePlayer();
+  if (media) showMedia();
+  else showUnavailable();
+
+  // The player core cannot take a media element once made without one, so
+  // media that appears gets a new player: the old list goes, the new one
+  // shows the same transcript, scrolled where the reader had it, with the
+  // cited sentence marked again.
+  function remount() {
+    const oldList = panel.querySelector(".transcript");
+    const top = oldList ? oldList.scrollTop : 0;
+    oldList?.remove();
+    media = makeMediaElement();
+    player = makePlayer();
+    showMedia();
+    if (shownBlocks.length) player.render(shownBlocks);
+    const target = readDeepLink(window.location);
+    if (target.seconds !== null || target.cue !== null) player.showCited(target);
+    const list = panel.querySelector(".transcript");
+    if (list) list.scrollTop = top;
+  }
+
+  // Only a change remounts: media that failed to load is not retried on
+  // every re-read that still says the recording has media.
+  let available = Boolean(ctx.recording.has_media);
+  function setMediaAvailable(next) {
+    const now = Boolean(next);
+    if (!now) showUnavailable();
+    else if (!available && !media) remount();
+    available = now;
+  }
+
+  // The transcript as it is recognised, before it has blocks: plain text in
+  // the panel, gone once the transcript renders.
+  function streamingPre(create) {
+    let pre = panel.querySelector(".record-streaming");
+    if (!pre && create) {
+      pre = document.createElement("pre");
+      pre.className = "record-pre record-streaming";
+      panel.appendChild(pre);
+    }
+    return pre;
+  }
+
+  function appendStreaming(text) {
+    const part = String(text || "");
+    if (shownBlocks.length || !part) return;
+    const pre = streamingPre(true);
+    pre.textContent += (pre.textContent ? " " : "") + part;
+    panel.querySelector(".record-appears-after")?.setAttribute("hidden", "");
   }
 
   // The deep link is applied once, after the first load: showCited() seeks
@@ -126,15 +191,16 @@ export function mountMedia(ctx, slotEl) {
     // A newer load started meanwhile: its answer is the one to show.
     if (mine !== generation) return;
     const blocks = data && Array.isArray(data.blocks) ? data.blocks : [];
-    // An unchanged transcript is left as it is. A render empties the list, so
-    // the box's scroll position clamps, and the core takes that scroll for
-    // the reader's and switches autoscroll off; the highlight goes too. The
-    // speakers' colours count as part of it: a voice marked as noise repaints.
+    // An unchanged transcript is left as it is: a render repaints the list
+    // under the reader. The speakers' colours count as part of it: a voice
+    // marked as noise repaints.
     const json = JSON.stringify(blocks) + "\u0000" + speakersKey(ctx.speakers);
     if (json !== shownJson) {
       shownJson = json;
+      if (blocks.length) shownBlocks = blocks;
       player.render(blocks);
     }
+    if (shownBlocks.length) streamingPre(false)?.remove();
     if (!citedShown) {
       citedShown = true;
       const target = readDeepLink(window.location);
@@ -142,5 +208,13 @@ export function mountMedia(ctx, slotEl) {
     }
   }
 
-  return { player, setMediaAvailable, loadTranscript };
+  return {
+    get player() {
+      return player;
+    },
+    setMediaAvailable,
+    loadTranscript,
+    appendStreaming,
+    hasMedia: () => Boolean(media),
+  };
 }

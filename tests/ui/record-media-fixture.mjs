@@ -112,3 +112,23 @@ export async function tokenColour(page, token) {
     return value;
   }, token);
 }
+
+// The status flags /api/status-config serves (vts/services/task_status.py),
+// for scenarios whose page follows a task's status.
+export function statusFlags() {
+  const row = (flags) => ({
+    is_active: false, is_pending: false, is_finished: false, shows_progress: false,
+    can_pause: false, can_resume: false, can_archive: false, needs_input: false, ...flags,
+  });
+  return {
+    queued: row({ is_pending: true, can_pause: true }),
+    running: row({ is_active: true, shows_progress: true, can_pause: true }),
+    waiting: row({ is_active: true, is_pending: true, shows_progress: true, can_pause: true }),
+    paused: row({ can_resume: true }),
+    completed: row({ is_finished: true, shows_progress: true, can_archive: true }),
+    archived: row({ is_finished: true }),
+    failed: row({ is_finished: true, shows_progress: true, can_resume: true, can_archive: true }),
+    canceled: row({ is_finished: true }),
+    awaiting_input: row({ can_resume: true, can_archive: true, needs_input: true }),
+  };
+}

@@ -203,13 +203,25 @@ var VtsPlayerCore = (function() {
     // from 0 on every render: `data-cue` is what a deep link addresses, so it
     // names a sentence in the recording, not in its block or in a render.
     // An empty `blocks` leaves the current transcript in place.
+    // A re-render is not the reader's scroll: emptying the list clamps its
+    // scroll position, and the scroll event that follows would switch
+    // autoscroll off. So the render counts as our own scroll, and the list
+    // goes back to where the reader had it.
     function render(blocks) {
       if (!Array.isArray(blocks) || !blocks.length) return;
       var ol = ensureList();
+      var top = ol.scrollTop;
+      programmaticScroll = true;
+      programmaticScrollEnds = Date.now() + PROGRAMMATIC_SCROLL_CAP_MS;
+      settleProgrammaticScroll();
+      var citedWaiting = Boolean(cited) && !citedPlaced;
       ol.innerHTML = "";
       active = null;
       nextIndex = 0;
       appendBlocks(ol, blocks);
+      // Unless this render is the one that found the cited sentence and is
+      // scrolling to it.
+      if (!(citedWaiting && citedPlaced)) ol.scrollTop = top;
     }
 
     // Add the next part of a transcript that arrives in pages, numbering on

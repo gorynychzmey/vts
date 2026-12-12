@@ -2589,6 +2589,27 @@ input[type="file"] {
   color: var(--ink-soft);
 }
 
+/* The running task's progress above the media (record/live.js): the card's
+   overall bar (.step-progress) under a "Step N of M" line. */
+.record-progress {
+  margin: 0 0 0.75rem;
+}
+
+.record-progress-step {
+  margin: 0 0 0.3rem;
+  color: var(--ink-soft);
+  font-size: var(--fs-meta);
+}
+
+.record-resolve-voices {
+  margin: 0 0 0.75rem;
+}
+
+.record-progress[hidden],
+.record-resolve-voices[hidden] {
+  display: none;
+}
+
 .record-autoscroll {
   display: inline-flex;
   align-items: center;

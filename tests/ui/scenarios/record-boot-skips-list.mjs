@@ -146,8 +146,9 @@ export async function run() {
     const expectedModules = [
       "/static/js/record.js?v=verify", "/static/js/record/actions.js?v=verify",
       "/static/js/record/deeplink.js?v=verify", "/static/js/record/header.js?v=verify",
-      "/static/js/record/load.js?v=verify", "/static/js/record/media.js?v=verify",
-      "/static/js/record/side.js?v=verify", "/static/js/record/tabs.js?v=verify",
+      "/static/js/record/live.js?v=verify", "/static/js/record/load.js?v=verify",
+      "/static/js/record/media.js?v=verify", "/static/js/record/side.js?v=verify",
+      "/static/js/record/tabs.js?v=verify",
     ];
     if (JSON.stringify(modules) !== JSON.stringify(expectedModules)) {
       failures.push(`module URLs: expected ${JSON.stringify(expectedModules)}, got ${JSON.stringify(modules)}`);

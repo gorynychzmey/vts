@@ -10,6 +10,7 @@ import { mountMedia } from "./record/media.js";
 import { mountTabs } from "./record/tabs.js";
 import { loadSpeakers, mountSide } from "./record/side.js";
 import { mountActions } from "./record/actions.js";
+import { mountLive } from "./record/live.js";
 
 // Everything that belongs to the list views.
 const LIST_VIEWS = ["#view-tasks", "#view-library", ".main-tabs", "#task-form"];
@@ -39,20 +40,23 @@ function setRegions({ found }) {
 }
 
 // Render the page from ctx = {recording, task, speakers, media, side, tabs,
-// actions, sideTabs, refresh}. The other record/*.js modules hang their parts off this;
-// refresh() re-reads the recording, its task and its speakers into the same
-// ctx object and renders again.
-export function mountRecordPage(ctx) {
+// actions, live, sideTabs, refresh, render}. The other record/*.js modules
+// hang their parts off this; refresh() re-reads the recording, its task and
+// its speakers into the same ctx object and renders again; render() renders
+// what ctx holds. With reload: false nothing is read again (the recording is
+// gone: its transcript and the open tab stay as they are).
+export function mountRecordPage(ctx, { reload = true } = {}) {
   setRegions({ found: true });
   renderHeader(ctx);
-  // The media and the player are built once; a re-read only tells them that
-  // the media went away (archived, deleted) and reloads the transcript.
+  // The media and the player are built once; a re-read tells them whether
+  // the recording has media now (gone: archived, deleted; there: a running
+  // task downloaded it) and reloads the transcript.
   if (!ctx.media) {
     ctx.media = mountMedia(ctx, document.getElementById("record-media-slot"));
-  } else if (!ctx.recording.has_media) {
-    ctx.media.setMediaAvailable(false);
+  } else {
+    ctx.media.setMediaAvailable(Boolean(ctx.recording.has_media));
   }
-  void ctx.media.loadTranscript();
+  if (reload) void ctx.media.loadTranscript();
   // The side column decides which of its sections are tabs, so it goes
   // before the strip.
   if (!ctx.side) {
@@ -65,13 +69,19 @@ export function mountRecordPage(ctx) {
   if (!ctx.tabs) {
     ctx.tabs = mountTabs(ctx, document.getElementById("record-tabs"), document.getElementById("record-panels"));
   } else {
-    ctx.tabs.refresh();
+    ctx.tabs.refresh(undefined, { reload });
   }
   // Share and ⋮: wired once; a re-read only changes which entries show.
   if (!ctx.actions) {
     ctx.actions = mountActions(ctx, document.getElementById("record-actions"));
   } else {
     ctx.actions.refresh();
+  }
+  // The running task's strip and voice action, and the live events.
+  if (!ctx.live) {
+    ctx.live = mountLive(ctx);
+  } else {
+    ctx.live.refresh();
   }
 }
 
@@ -104,12 +114,27 @@ function makeContext(found) {
     side: null,
     tabs: null,
     actions: null,
+    live: null,
     sideTabs: [],
+    render(options) {
+      mountRecordPage(ctx, options);
+    },
     async refresh() {
-      const [fresh, speakers] = await Promise.all([
-        resolveRecording(ctx.recording.id),
-        loadSpeakers(ctx.recording.id),
-      ]);
+      let fresh;
+      let speakers;
+      try {
+        [fresh, speakers] = await Promise.all([
+          resolveRecording(ctx.recording.id),
+          loadSpeakers(ctx.recording.id),
+        ]);
+      } catch (err) {
+        if (!(err instanceof RecordNotFound)) throw err;
+        // The recording went with its task: keep what the page shows, as a
+        // recording without a task, rather than a "not found" page.
+        ctx.task = null;
+        mountRecordPage(ctx, { reload: false });
+        return;
+      }
       ctx.recording = fresh.recording;
       ctx.task = fresh.task;
       // A re-read that cannot read the speakers keeps the ones shown: losing
@@ -130,6 +155,7 @@ function followLocale(ctx) {
     renderHeader(ctx);
     ctx.side?.refresh();
     ctx.tabs?.refresh();
+    ctx.live?.refresh();
   })
     .observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] });
 }

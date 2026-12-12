@@ -1,0 +1,220 @@
+// record/live.js — the recording page follows its running task live: the
+// progress strip above the media, text that streams in, the transcript and
+// results as they land, status changes, and "Resolve voices (N)" when the
+// task waits for voice labels.
+// ES module. It uses the classic scripts' globals: the event registry
+// (onServerEvent, registerRuntimeView), the card's runtime and its readers
+// (createRuntime, resolveActiveStep, computeOverallProgress, stepText),
+// statusPred, openVoiceDialog and t — all defined by the time a module runs.
+//
+// What the events do (each only for this page's task):
+//   media_progress, transcribe_progress, …  patch the strip's runtime through
+//                        the same patchers the task card uses (it is a
+//                        registered runtime view)
+//   task_status, step    re-read the recording and the task (ctx.refresh),
+//                        coalesced; archived / canceled take the media away
+//                        at once; deleted turns the page into a detached
+//                        recording (no log, no task actions, no strip)
+//   transcript_segment_text  streams into the transcript panel until the
+//                        transcript has blocks
+//   segment_summary_text the clean text, one window at a time: the event
+//                        carries what the pipeline appends to the redacted
+//                        transcript, so it streams into the Clean text tab
+//   transcript_updated   re-reads the transcript (and, coalesced, the rest:
+//                        a voice resolution renames speakers)
+// A reconnect re-reads everything through record.js's onEventsResync.
+
+// Events come in bursts (a step completing, the next starting, a status):
+// one re-read for the burst, not one per event.
+const REFRESH_COALESCE_MS = 300;
+
+// The runtime fields only events fill; a re-read of the task does not carry
+// them, so taking the read's values would throw the live progress away.
+const LIVE_ONLY_FIELDS = ["download", "segment", "diarize", "mediaPhase", "llamaStatus"];
+
+// A stage's progress from the read, unless the events are already further.
+function laterStage(read, live) {
+  if (live && read && live.total === read.total && live.current > read.current) return live;
+  return read;
+}
+
+// Mount the strip, the voice action and the event handlers, once per page;
+// ctx = {recording, task, speakers, media, tabs, refresh, render, ...}.
+// The handlers stay for the page's life and read ctx when an event comes,
+// so a task that finished and is restarted (⋮ → Restart summary) is followed
+// again. Returns
+//   refresh()  follow ctx.task as it is now (record.js calls it after every
+//              re-read and on a locale switch)
+export function mountLive(ctx) {
+  const strip = document.getElementById("record-progress");
+  const stepLine = strip.querySelector(".record-progress-step");
+  const bar = strip.querySelector(".record-progress-bar");
+  const fill = bar.querySelector(".step-progress-fill");
+  const barText = bar.querySelector(".step-progress-text");
+  const voiceBtn = document.getElementById("record-resolve-voices");
+  const voiceLabel = voiceBtn.querySelector(".record-resolve-voices-label");
+
+  // The task this page follows. Kept apart from ctx.task, which becomes null
+  // when the task is deleted.
+  let taskId = ctx.task ? String(ctx.task.id) : "";
+  let gone = false;
+  let runtime = null;
+  let unregister = null;
+
+  const mine = (payload) => Boolean(!gone && taskId && payload && String(payload.task_id) === taskId);
+
+  // The strip shows while the task is not finished.
+  function following() {
+    return Boolean(ctx.task) && !statusPred.isFinished(ctx.task.status);
+  }
+
+  function renderStrip() {
+    if (!runtime || !following()) {
+      strip.hidden = true;
+      return;
+    }
+    strip.hidden = false;
+    // As the card words it: the active step's place among the enabled ones.
+    const active = resolveActiveStep(runtime);
+    if (active) {
+      const n = Math.max(runtime.enabledSteps.indexOf(active) + 1, 1);
+      stepLine.textContent = t("record.progress_step", { n, m: runtime.enabledSteps.length, step: stepText(active) });
+    } else {
+      stepLine.textContent = t("record.processing");
+    }
+    const overall = computeOverallProgress(runtime);
+    const percent = Math.round(overall.value * 100);
+    bar.classList.toggle("indeterminate", overall.indeterminate);
+    fill.style.width = `${percent}%`;
+    barText.textContent = overall.text;
+    bar.setAttribute("aria-valuenow", String(percent));
+  }
+
+  // Rebuild the runtime from ctx.task, in place: the patchers hold the same
+  // object through the registered view.
+  function syncRuntime() {
+    if (!following()) {
+      unregister?.();
+      unregister = null;
+      runtime = null;
+      return;
+    }
+    const fresh = createRuntime(ctx.task);
+    if (runtime && runtime.id === fresh.id) {
+      const live = {};
+      for (const field of LIVE_ONLY_FIELDS) live[field] = runtime[field];
+      live.transcribe = laterStage(fresh.transcribe, runtime.transcribe);
+      live.summary = laterStage(fresh.summary, runtime.summary);
+      Object.assign(runtime, fresh, live);
+      return;
+    }
+    unregister?.();
+    runtime = fresh;
+    unregister = registerRuntimeView(fresh.id, { runtime, render: renderStrip });
+  }
+
+  // The voices nobody has named yet, noise aside.
+  function unresolvedVoices() {
+    const rows = ctx.speakers && Array.isArray(ctx.speakers.speakers) ? ctx.speakers.speakers : [];
+    return rows.filter((row) => !row.name && !row.is_noise).length;
+  }
+
+  function renderVoiceAction() {
+    const task = ctx.task;
+    const waiting = Boolean(task) && statusPred.needsInput(task.status) && task.awaiting_step === "match_speakers";
+    voiceBtn.hidden = !waiting;
+    if (!waiting) return;
+    const n = unresolvedVoices();
+    voiceLabel.textContent = n ? t("record.resolve_voices", { n }) : t("action.resolve_voices");
+  }
+
+  function refresh() {
+    if (ctx.task) taskId = String(ctx.task.id);
+    syncRuntime();
+    renderStrip();
+    renderVoiceAction();
+  }
+
+  // ---- re-reads, coalesced ----
+  let timer = null;
+  let inFlight = false;
+  let again = false;
+
+  async function runRefresh() {
+    timer = null;
+    inFlight = true;
+    try {
+      await ctx.refresh();
+    } catch (err) {
+      console.warn("re-reading the recording failed", err);
+    } finally {
+      inFlight = false;
+      if (again) {
+        again = false;
+        scheduleRefresh();
+      }
+    }
+  }
+
+  // One re-read per burst: the first event starts a short timer, the rest
+  // of the burst rides on it; an event during the re-read asks for one more
+  // after it, so nothing that happened meanwhile is missed.
+  function scheduleRefresh() {
+    if (gone) return;
+    if (inFlight) {
+      again = true;
+      return;
+    }
+    if (!timer) timer = setTimeout(() => void runRefresh(), REFRESH_COALESCE_MS);
+  }
+
+  // The task was deleted: what the page already shows stays (the transcript,
+  // the open tab), the task's parts go. Nothing is read again — the
+  // recording may have gone with its task.
+  function detach() {
+    gone = true;
+    clearTimeout(timer);
+    timer = null;
+    again = false;
+    ctx.task = null;
+    ctx.render({ reload: false });
+  }
+
+  onServerEvent("task_status", (payload) => {
+    if (!mine(payload)) return;
+    const status = String((payload.data && payload.data.status) || "");
+    if (status === "deleted") {
+      detach();
+      return;
+    }
+    // The recording keeps its transcript; the media does not stay. The event
+    // is newer than the task the page read, so the page goes by it until
+    // the re-read lands.
+    if (status === "archived" || status === "canceled") {
+      if (ctx.task) ctx.task = { ...ctx.task, status };
+      ctx.media?.setMediaAvailable(false);
+    }
+    scheduleRefresh();
+  });
+  onServerEvent("step", (payload) => {
+    if (mine(payload)) scheduleRefresh();
+  });
+  onServerEvent("transcript_segment_text", (payload) => {
+    if (mine(payload)) ctx.media?.appendStreaming(payload.data && payload.data.text);
+  });
+  onServerEvent("segment_summary_text", (payload) => {
+    if (mine(payload)) ctx.tabs?.appendStreaming("redacted", payload.data && payload.data.text);
+  });
+  onServerEvent("transcript_updated", (payload) => {
+    if (!mine(payload)) return;
+    void ctx.media?.loadTranscript();
+    scheduleRefresh();
+  });
+
+  voiceBtn.addEventListener("click", () => {
+    if (ctx.task) void openVoiceDialog(ctx.task.id, true);
+  });
+
+  refresh();
+  return { refresh };
+}
