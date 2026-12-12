@@ -16,7 +16,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.orm.attributes import set_committed_value
 
 from vts.api._helpers.serialization import load_recording_tags, serialize_task
-from vts.api.schemas import TaskOut
+from vts.api.schemas import TaskOut, stage_dependency_error
 from vts.db.repo import Repo
 from vts.services.redis_bus import RedisBus
 from vts.services.tags import MAX_TAGS_PER_REQUEST, TagNameError, dedupe_names
@@ -133,6 +133,23 @@ def _normalize_delivery_json(delivery: str | None) -> list[dict]:
             item["variant"] = str(variant)
         out.append(item)
     return out
+
+def stage_dependencies_or_422(
+    *, transcript: bool, diarize: bool, prompts: list[dict], delivery: list[dict]
+) -> None:
+    """The stage-dependency rules of POST /api/tasks, for an upload's
+    normalized options (`_normalize_prompts_json`, `_normalize_delivery_json`).
+    Uploads have no speaker_no_manual_stop option."""
+    error = stage_dependency_error(
+        transcript=transcript,
+        diarize=diarize,
+        speaker_no_manual_stop=False,
+        prompts=[f"{p['source']}:{p['id']}" for p in prompts],
+        delivery_variants=[d.get("variant") for d in delivery],
+    )
+    if error is not None:
+        raise HTTPException(status_code=422, detail=error)
+
 
 def _normalize_prompts_json(prompts: str | None) -> list[dict]:
     from vts.services.prompt_registry import parse_ref, ref_to_dict

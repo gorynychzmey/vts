@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vts.api._helpers.base import _user_hash_dir
 from vts.api._helpers.serialization import load_recording_tags, serialize_task
-from vts.api._helpers.task_input import _ALLOWED_UPLOAD_SUFFIXES, _enqueue_uploaded_task, _get_cached_queue_positions, _get_lane_positions, _normalize_delivery_json, _normalize_prompts_json, normalize_display_name, tag_names_or_422
+from vts.api._helpers.task_input import _ALLOWED_UPLOAD_SUFFIXES, _enqueue_uploaded_task, _get_cached_queue_positions, _get_lane_positions, _normalize_delivery_json, _normalize_prompts_json, normalize_display_name, stage_dependencies_or_422, tag_names_or_422
 from vts.api.deps import (
     get_current_user,
     get_redis,
@@ -94,13 +94,12 @@ async def uploads_init(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         normalized_prompts = _normalize_prompts_json(payload.prompts)
-        if normalized_prompts and not payload.transcript:
-            raise HTTPException(status_code=422, detail="prompts require transcript")
-        if payload.diarize and not payload.transcript:
-            raise HTTPException(status_code=422, detail="diarize requires transcript")
-        normalized_delivery = await _validated_delivery(
-            session, user, _normalize_delivery_json(payload.delivery)
+        normalized_delivery = _normalize_delivery_json(payload.delivery)
+        stage_dependencies_or_422(
+            transcript=payload.transcript, diarize=payload.diarize,
+            prompts=normalized_prompts, delivery=normalized_delivery,
         )
+        normalized_delivery = await _validated_delivery(session, user, normalized_delivery)
 
         upload_id = uuid.uuid4()
         options = {
@@ -143,13 +142,12 @@ async def uploads_init(
     if payload.total_size > settings.max_upload_bytes:
         raise HTTPException(status_code=413, detail="File exceeds maximum upload size")
     normalized_prompts = _normalize_prompts_json(payload.prompts)
-    if normalized_prompts and not payload.transcript:
-        raise HTTPException(status_code=422, detail="prompts require transcript")
-    if payload.diarize and not payload.transcript:
-        raise HTTPException(status_code=422, detail="diarize requires transcript")
-    normalized_delivery = await _validated_delivery(
-        session, user, _normalize_delivery_json(payload.delivery)
+    normalized_delivery = _normalize_delivery_json(payload.delivery)
+    stage_dependencies_or_422(
+        transcript=payload.transcript, diarize=payload.diarize,
+        prompts=normalized_prompts, delivery=normalized_delivery,
     )
+    normalized_delivery = await _validated_delivery(session, user, normalized_delivery)
     upload_id = uuid.uuid4()
     options = {
         "language": payload.language or None,

@@ -190,3 +190,69 @@ async def test_upload_without_delivery_still_works(client):
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["options"]["delivery"] == []
+
+
+# ---------------------------------------------------------------------------
+# Stage dependencies on the upload paths (vts-mqgb): the same rules, and the
+# same 422 messages, as POST /api/tasks.
+# ---------------------------------------------------------------------------
+
+_UPLOAD_PATHS = ("form", "single", "multi")
+
+
+async def _submit(client, path: str, **fields):
+    if path == "form":
+        data = {k: (str(v).lower() if isinstance(v, bool) else v) for k, v in fields.items()}
+        return await client.post(
+            "/api/tasks/upload",
+            files={"file": ("clip.mp4", b"abc", "video/mp4")},
+            data=data,
+            headers=_HEADERS,
+        )
+    if path == "single":
+        body = {"filename": "clip.mp4", "total_size": 3, **fields}
+    else:
+        body = {"files": [{"filename": "clip.mp4", "total_size": 3, "last_modified": 1}], **fields}
+    return await client.post("/api/uploads/init", json=body, headers=_HEADERS)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", _UPLOAD_PATHS)
+async def test_upload_prompts_require_transcript(client, path):
+    # No `prompts` field means the default summary prompt.
+    resp = await _submit(client, path, transcript=False)
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"] == "prompts require transcript"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", _UPLOAD_PATHS)
+async def test_upload_diarize_requires_transcript(client, path):
+    resp = await _submit(client, path, transcript=False, diarize=True, prompts="[]")
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"] == "diarize requires transcript"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", _UPLOAD_PATHS)
+async def test_upload_summary_delivery_requires_prompts(client, path):
+    target_id = await _target(client)
+    resp = await _submit(
+        client, path, prompts="[]",
+        delivery=json.dumps([{"deliver_to": target_id, "variant": "summary"}]),
+    )
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"] == "delivery variant 'summary' requires prompts"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", _UPLOAD_PATHS)
+async def test_upload_prompt_delivery_needs_that_prompt_selected(client, path):
+    target_id = await _target(client)
+    variant = f"user:{uuid.uuid4()}"
+    resp = await _submit(
+        client, path,
+        delivery=json.dumps([{"deliver_to": target_id, "variant": variant}]),
+    )
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"] == f"delivery variant {variant!r} needs that prompt selected"
