@@ -6,13 +6,16 @@ locale, `str.casefold()` does not.
 """
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Iterable
 
 MAX_TAG_NAME_LENGTH = 64
+# Tag names accepted in one request (a task, an upload, a tag-set call).
+MAX_TAGS_PER_REQUEST = 50
 
 
 class TagNameError(ValueError):
-    """The name is empty or too long once normalised."""
+    """The name is empty, too long or has control/invisible characters."""
 
 
 class TagExists(Exception):
@@ -20,6 +23,13 @@ class TagExists(Exception):
 
 
 def normalize_tag_name(raw: str) -> str:
+    # NFC first: the same text typed on macOS (NFD) must be the same tag.
+    raw = unicodedata.normalize("NFC", raw)
+    # Rejected, not stripped: an invisible character (zero-width space, bidi
+    # mark) or a control character such as NUL makes a name that looks like
+    # another one, or that the database refuses. Ordinary whitespace is fine.
+    if any(not ch.isspace() and unicodedata.category(ch) in ("Cc", "Cf") for ch in raw):
+        raise TagNameError("tag name contains control or invisible characters")
     name = " ".join(raw.split())
     if not name:
         raise TagNameError("tag name is empty")

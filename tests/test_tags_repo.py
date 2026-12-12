@@ -66,6 +66,19 @@ def test_normalize_rejects(raw):
         normalize_tag_name(raw)
 
 
+def test_nfc_and_nfd_spellings_are_one_tag():
+    nfc, nfd = "Caf\u00e9", "Cafe\u0301"
+    assert nfc != nfd
+    assert normalize_tag_name(nfd) == nfc
+    assert tag_key(nfd) == tag_key(nfc) == "caf\u00e9"
+
+
+@pytest.mark.parametrize("raw", ["a\u200bb", "\u200b", "a\x00b", "a\u202eb", "a\x07"])
+def test_control_and_invisible_characters_are_rejected(raw):
+    with pytest.raises(TagNameError):
+        normalize_tag_name(raw)
+
+
 def test_tag_key_casefolds():
     assert tag_key(" БИЗНЕС-Клуб ") == "бизнес-клуб"
     assert tag_key("Straße") == "strasse"

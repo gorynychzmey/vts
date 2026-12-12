@@ -19,7 +19,7 @@ from vts.api._helpers.serialization import load_recording_tags, serialize_task
 from vts.api.schemas import TaskOut
 from vts.db.repo import Repo
 from vts.services.redis_bus import RedisBus
-from vts.services.tags import TagNameError, dedupe_names
+from vts.services.tags import MAX_TAGS_PER_REQUEST, TagNameError, dedupe_names
 from vts.services.task_progress import summary_progress_for_task
 
 logger = logging.getLogger(__name__)
@@ -43,6 +43,11 @@ def tag_names_or_422(names: list[str] | None) -> list[str]:
     Called before anything is created, so an invalid name leaves no task, no
     artifact directory and no half-made tags behind (vts-qwcj).
     """
+    if names and len(names) > MAX_TAGS_PER_REQUEST:
+        raise HTTPException(
+            status_code=422,
+            detail=f"at most {MAX_TAGS_PER_REQUEST} tags per request",
+        )
     try:
         return dedupe_names(names or [])
     except TagNameError as exc:

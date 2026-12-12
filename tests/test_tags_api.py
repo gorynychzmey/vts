@@ -194,6 +194,36 @@ async def test_put_recording_tags_invalid_name_is_422_and_changes_nothing(client
     assert _names((await client.get("/api/tags")).json()) == ["keep"]
 
 
+@pytest.mark.parametrize("bad", ["a\u200bb", "a\x00b"])
+async def test_put_recording_tags_invisible_or_nul_name_is_422(client, factory, bad):
+    _task, rec = await _recording(factory, tags=["keep"])
+    r = await client.put(f"/api/recordings/{rec.id}/tags", json={"names": [bad]})
+    assert r.status_code == 422
+    assert _names((await client.get("/api/tags")).json()) == ["keep"]
+
+
+async def test_put_recording_tags_over_the_limit_is_422(client, factory):
+    _task, rec = await _recording(factory, tags=["keep"])
+    ok = await client.put(
+        f"/api/recordings/{rec.id}/tags", json={"names": [f"t{i}" for i in range(50)]}
+    )
+    assert ok.status_code == 200
+    r = await client.put(
+        f"/api/recordings/{rec.id}/tags", json={"names": [f"t{i}" for i in range(51)]}
+    )
+    assert r.status_code == 422
+    assert r.json()["detail"] == "at most 50 tags per request"
+
+
+async def test_put_recording_tags_nfd_and_nfc_are_one_tag(client, factory):
+    _task, rec = await _recording(factory)
+    r = await client.put(
+        f"/api/recordings/{rec.id}/tags", json={"names": ["Cafe\u0301", "Caf\u00e9"]}
+    )
+    assert r.status_code == 200
+    assert _names(r.json()) == ["Caf\u00e9"]
+
+
 async def test_put_tags_on_another_users_recording_is_404(client, factory):
     await _other_user(factory)
     task, rec = await _recording(factory, user_id=OTHER_ID)

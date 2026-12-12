@@ -256,6 +256,30 @@ async def test_tag_recording_rejects_an_invalid_name_and_changes_nothing(mcp_cli
         assert [t.name for t in tags] == ["Home", "Work"]
 
 
+@pytest.mark.parametrize("bad", ["a\u200bb", "a\x00b"])
+async def test_tag_recording_rejects_invisible_and_nul_names(mcp_client, factory, corpus, bad):
+    _, alpha = corpus["alpha"]
+    async with mcp_client as client:
+        r = await client.call_tool(
+            "tag_recording", {"recording_id": str(alpha), "add": [bad]}, raise_on_error=False
+        )
+        assert r.is_error is True
+    async with factory() as s:
+        tags = (await Repo(s).tags_for_recordings([alpha])).get(alpha, [])
+        assert [t.name for t in tags] == ["Home", "Work"]
+
+
+async def test_tag_recording_rejects_too_many_names(mcp_client, corpus):
+    _, alpha = corpus["alpha"]
+    async with mcp_client as client:
+        r = await client.call_tool(
+            "tag_recording",
+            {"recording_id": str(alpha), "add": [f"t{i}" for i in range(51)]},
+            raise_on_error=False,
+        )
+        assert r.is_error is True
+
+
 # --------------------------------------------------------------------- presets
 
 async def test_create_preset_keeps_only_the_users_existing_tag_ids(mcp_client, factory, corpus):
