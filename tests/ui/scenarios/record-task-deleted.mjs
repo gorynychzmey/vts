@@ -16,6 +16,9 @@
 //     before the cancel (running, has media). That answer is stale: the
 //     media stays off (never asked for again), and the strip goes at once,
 //     before any re-read lands.
+//  5. task_status "deleted" for a task whose recording lives on: events of
+//     the task are ignored, but a reconnect still re-reads the recording
+//     and shows what changed while the stream was down.
 import { launch } from "../harness.mjs";
 import { startRecordServer, openRecordPage, waitUntil } from "../record-stub.mjs";
 import { silentWav, recording, recordApi, answerLookup, statusFlags } from "../record-media-fixture.mjs";
@@ -30,6 +33,8 @@ const GONE_ID = "0f0f0f0f-5555-4222-8333-000000000003";
 const GONE_TASK = "0f0f0f0f-5555-4222-8333-0000000000a3";
 const HOLD_ID = "0f0f0f0f-5555-4222-8333-000000000004";
 const HOLD_TASK = "0f0f0f0f-5555-4222-8333-0000000000a4";
+const SURV_ID = "0f0f0f0f-5555-4222-8333-000000000005";
+const SURV_TASK = "0f0f0f0f-5555-4222-8333-0000000000a5";
 
 function blocks() {
   return [0, 1, 2, 3].map((b) => ({
@@ -52,6 +57,7 @@ export async function run() {
   const canRec = recording(CAN_ID, { source_task_id: CAN_TASK, state: "processing" });
   const goneRec = recording(GONE_ID, { source_task_id: GONE_TASK, state: "processing" });
   const holdRec = recording(HOLD_ID, { source_task_id: HOLD_TASK, state: "processing" });
+  const survRec = recording(SURV_ID, { source_task_id: SURV_TASK, state: "processing" });
   const tasks = {
     [DEL_TASK]: {
       id: DEL_TASK, status: "running", options: { prompts: [] }, steps: [],
@@ -60,14 +66,19 @@ export async function run() {
     [CAN_TASK]: { id: CAN_TASK, status: "running", options: { prompts: [] }, steps: [], capabilities: {} },
     [GONE_TASK]: { id: GONE_TASK, status: "running", options: { prompts: [] }, steps: [], capabilities: {} },
     [HOLD_TASK]: { id: HOLD_TASK, status: "running", options: { prompts: [] }, steps: [], capabilities: {} },
+    [SURV_TASK]: { id: SURV_TASK, status: "running", options: { prompts: [] }, steps: [], capabilities: {} },
   };
+  // Part 5: the task is deleted, the recording stays; its transcript changes
+  // while the stream is down.
+  let survTaskGone = false;
+  let survEntries = blocks();
   // Part 4: the next read of HOLD_TASK is held open until the scenario
   // answers it with what the task was when the read arrived.
   let holdNext = false;
   let held = null; // {res, body}
   let goneGone = false;
   let delGone = false;
-  const api = recordApi([delRec, canRec, goneRec, holdRec],
+  const api = recordApi([delRec, canRec, goneRec, holdRec, survRec],
     { [DEL_ID]: blocks(), [CAN_ID]: blocks(), [GONE_ID]: blocks(), [HOLD_ID]: blocks() });
   api["/api/status-config"] = { status_flags: statusFlags() };
   api[`/api/tasks/${DEL_TASK}/log`] = "log line";
@@ -78,12 +89,17 @@ export async function run() {
       [`/api/recordings/${CAN_ID}/media`]: silentWav(20),
       [`/api/recordings/${GONE_ID}/media`]: silentWav(20),
       [`/api/recordings/${HOLD_ID}/media`]: silentWav(20),
+      [`/api/recordings/${SURV_ID}/media`]: silentWav(20),
     },
     onRequest: (req, res, { path }) => {
       if (req.method !== "GET") return false;
       const taskPath = /^\/api\/tasks\/([^/]+)$/.exec(path);
       if (taskPath && tasks[taskPath[1]]) {
         const id = taskPath[1];
+        if (id === SURV_TASK && survTaskGone) {
+          json(res, { detail: "Not Found" }, 404);
+          return true;
+        }
         if (id === HOLD_TASK && holdNext) {
           holdNext = false;
           held = { res, body: JSON.parse(JSON.stringify(tasks[id])) };
@@ -91,6 +107,10 @@ export async function run() {
         }
         if ((id === DEL_TASK && delGone) || (id === GONE_TASK && goneGone)) json(res, { detail: "Not Found" }, 404);
         else json(res, tasks[id]);
+        return true;
+      }
+      if (path === `/api/recordings/${SURV_ID}/entries`) {
+        json(res, { blocks: survEntries });
         return true;
       }
       if ((delGone && path.startsWith(`/api/recordings/${DEL_ID}`))
@@ -291,6 +311,38 @@ export async function run() {
       await page.waitForTimeout(700);
       if (mediaReads() !== mediaBefore) fail(`the stale re-read re-mounted the media (${mediaBefore} -> ${mediaReads()} /media requests)`);
       if (errors.length) fail(`held re-read: ${errors.join("; ")}`);
+      await page.close();
+    }
+
+    // ---- 5. deleted task, surviving recording, reconnect ----
+    {
+      const connections = stub.eventConnections();
+      const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${SURV_ID}`, {
+        allowStatus: (p, st) => st === 404 && survTaskGone && p === `/api/tasks/${SURV_TASK}`,
+      });
+      await page.waitForFunction(() => document.querySelectorAll("#record-panel-transcript .cue").length === 4
+        && !!document.getElementById("record-tab-log"), null, { timeout: 5000 }).catch(() => {});
+      if (!(await waitUntil(() => stub.eventConnections() > connections, 5000))) fail("the fifth page opened no event stream");
+      survTaskGone = true;
+      stub.push("task_status", { task_id: SURV_TASK, data: { status: "deleted" } });
+      await page.waitForFunction(() => !document.getElementById("record-tab-log"), null, { timeout: 3000 }).catch(() => {});
+      // While the stream is down the transcript changes.
+      const before = stub.eventConnections();
+      stub.dropEvents();
+      survEntries = [...blocks(), { label: "Speaker 1", speaker: "SPEAKER_00", sentences: [{ start: 9, text: "caught up" }] }];
+      if (!(await waitUntil(() => stub.eventConnections() > before, 6000))) fail("the fifth page did not reconnect");
+      const caught = await page.waitForFunction(() => Array.from(document.querySelectorAll("#record-panel-transcript .cue"))
+        .some((c) => c.textContent === "caught up"), null, { timeout: 3000 }).then(() => true, () => false);
+      if (!caught) fail("after the task was deleted, a reconnect did not re-read the recording");
+      const state = await page.evaluate(() => ({
+        cues: document.querySelectorAll("#record-panel-transcript .cue").length,
+        log: !!document.getElementById("record-tab-log"),
+        notFound: !document.getElementById("record-not-found").hidden,
+      }));
+      if (JSON.stringify(state) !== JSON.stringify({ cues: 5, log: false, notFound: false })) {
+        fail(`after the reconnect: ${JSON.stringify(state)}, expected 5 cues, no Log tab, not "not found"`);
+      }
+      if (errors.length) fail(`surviving recording: ${errors.join("; ")}`);
       await page.close();
     }
   } finally {

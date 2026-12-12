@@ -59,11 +59,15 @@ export function mountLive(ctx) {
   // The task this page follows. Kept apart from ctx.task, which becomes null
   // when the task is deleted.
   let taskId = ctx.task ? String(ctx.task.id) : "";
-  let gone = false;
+  // Two different ends: the task is gone (deleted; the recording may live
+  // on, so a reconnect still re-reads it), and the recording itself is gone
+  // (a re-read found it 404: nothing is read again).
+  let taskGone = false;
+  let recordingGone = false;
   let runtime = null;
   let unregister = null;
 
-  const mine = (payload) => Boolean(!gone && taskId && payload && String(payload.task_id) === taskId);
+  const mine = (payload) => Boolean(!taskGone && taskId && payload && String(payload.task_id) === taskId);
 
   // The strip shows while the task is not finished.
   function following() {
@@ -162,7 +166,7 @@ export function mountLive(ctx) {
   // of the burst rides on it; an event during the re-read asks for one more
   // after it, so nothing that happened meanwhile is missed.
   function scheduleRefresh() {
-    if (gone) return;
+    if (recordingGone) return;
     if (inFlight) {
       again = true;
       return;
@@ -170,11 +174,9 @@ export function mountLive(ctx) {
     if (!timer) timer = setTimeout(() => void runRefresh(), REFRESH_COALESCE_MS);
   }
 
-  // The task (and maybe its recording) is gone: no more re-reads, and the
-  // strip stops following. record.js calls this when a re-read finds the
-  // recording gone.
-  function markGone() {
-    gone = true;
+  // The task's events end here, and the strip stops following.
+  function stopFollowing() {
+    taskGone = true;
     clearTimeout(timer);
     timer = null;
     again = false;
@@ -183,11 +185,18 @@ export function mountLive(ctx) {
     runtime = null;
   }
 
+  // The recording is gone (record.js: a re-read found it 404): nothing is
+  // read again, not even after a reconnect.
+  function markGone() {
+    recordingGone = true;
+    stopFollowing();
+  }
+
   // The task was deleted: what the page already shows stays (the transcript,
-  // the open tab), the task's parts go. Nothing is read again — the
-  // recording may have gone with its task.
+  // the open tab), the task's parts go. Its events are ignored from now on;
+  // the recording may have outlived it, so a reconnect still re-reads.
   function detach() {
-    markGone();
+    stopFollowing();
     ctx.task = null;
     ctx.render({ reload: false });
   }
@@ -233,6 +242,7 @@ export function mountLive(ctx) {
 
   refresh();
   // resync(): the stream reconnected; re-read through the same coalesced,
-  // single-flight path as the events (nothing once the task is gone).
+  // single-flight path as the events. A deleted task does not stop it (what
+  // was missed about the recording is caught up); a recording found gone does.
   return { refresh, resync: scheduleRefresh, markGone };
 }
