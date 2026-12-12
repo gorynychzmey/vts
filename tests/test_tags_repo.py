@@ -79,6 +79,17 @@ def test_control_and_invisible_characters_are_rejected(raw):
         normalize_tag_name(raw)
 
 
+@pytest.mark.parametrize("raw", ["\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", "\U0001F468\u200d\U0001F469"])
+def test_joiners_between_characters_are_allowed(raw):
+    assert normalize_tag_name(raw) == raw
+
+
+@pytest.mark.parametrize("raw", ["\u200cab", "ab\u200d", "\u200d", "a \u200c b", "a\u200c\u200db"])
+def test_joiners_at_the_edges_or_alone_are_rejected(raw):
+    with pytest.raises(TagNameError):
+        normalize_tag_name(raw)
+
+
 def test_tag_key_casefolds():
     assert tag_key(" БИЗНЕС-Клуб ") == "бизнес-клуб"
     assert tag_key("Straße") == "strasse"

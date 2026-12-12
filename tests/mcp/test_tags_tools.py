@@ -269,6 +269,26 @@ async def test_tag_recording_rejects_invisible_and_nul_names(mcp_client, factory
         assert [t.name for t in tags] == ["Home", "Work"]
 
 
+async def test_tag_recording_remove_works_for_a_stored_odd_name(mcp_client, factory, corpus):
+    _, alpha = corpus["alpha"]
+    odd = "odd\u200bname"
+    async with factory() as s:
+        from vts.db.models import RecordingTag, Tag
+        tag = Tag(user_id=USER_ID, name=odd, name_key=odd.casefold())
+        s.add(tag)
+        await s.flush()
+        s.add(RecordingTag(recording_id=alpha, tag_id=tag.id))
+        await s.commit()
+    async with mcp_client as client:
+        r = await client.call_tool(
+            "tag_recording", {"recording_id": str(alpha), "remove": [odd, "nope\u200b"]}
+        )
+        assert r.is_error is False
+    async with factory() as s:
+        tags = (await Repo(s).tags_for_recordings([alpha])).get(alpha, [])
+        assert [t.name for t in tags] == ["Home", "Work"]
+
+
 async def test_tag_recording_rejects_too_many_names(mcp_client, corpus):
     _, alpha = corpus["alpha"]
     async with mcp_client as client:

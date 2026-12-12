@@ -5,7 +5,7 @@
 
 // The display form the server stores: trimmed, inner whitespace collapsed.
 function normalizeTagName(name) {
-  return String(name || "").trim().replace(/\s+/g, " ");
+  return String(name || "").normalize("NFC").trim().replace(/\s+/g, " ");
 }
 
 // Client-side stand-in for the server's name_key (normalised + casefold). JS

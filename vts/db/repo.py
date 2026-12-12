@@ -2197,8 +2197,26 @@ class Repo:
         """
         added = await self.resolve_tags(recording.user_id, add, create=True)
         await self._link(recording.id, {t.id for t in added})
-        removed = await self.resolve_tags(recording.user_id, remove, create=False)
-        removed_ids = {t.id for t in removed} - {t.id for t in added}
+        # Removal is lenient: a stored tag whose name would not pass today's
+        # validation (older data) must stay removable, so a name that fails
+        # normalisation is matched against stored names exactly instead.
+        valid: list[str] = []
+        odd: list[str] = []
+        for raw in remove:
+            try:
+                normalize_tag_name(raw)
+                valid.append(raw)
+            except TagNameError:
+                odd.append(raw)
+        removed = await self.resolve_tags(recording.user_id, valid, create=False)
+        removed_ids = {t.id for t in removed}
+        if odd:
+            removed_ids |= set(
+                (await self.session.scalars(
+                    select(Tag.id).where(Tag.user_id == recording.user_id, Tag.name.in_(odd))
+                )).all()
+            )
+        removed_ids -= {t.id for t in added}
         if removed_ids:
             await self.session.execute(
                 delete(RecordingTag).where(

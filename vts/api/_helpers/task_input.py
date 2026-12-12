@@ -53,6 +53,19 @@ def tag_names_or_422(names: list[str] | None) -> list[str]:
     except TagNameError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+def tag_names_lenient(names: list[str] | None) -> list[str]:
+    """Tag names for removal: the count is capped like any request, but names
+    are not validated, so a stored tag with an odd name can still be removed
+    (the repo matches those by exact name)."""
+    names = names or []
+    if len(names) > MAX_TAGS_PER_REQUEST:
+        raise HTTPException(
+            status_code=422,
+            detail=f"at most {MAX_TAGS_PER_REQUEST} tags per request",
+        )
+    return list(names)
+
+
 def tag_filter_or_none(names: list[str] | None) -> list[str] | None:
     """Tag names for a list filter with blank entries dropped, or None when
     nothing is left, so `?tag=` filters like no tag at all (vts-qwcj)."""

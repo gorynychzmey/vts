@@ -39,7 +39,7 @@ from vts.services.diarization.merge import label_map, speaker_label_word
 from vts.services.subtitles import render_webvtt
 from vts.api._helpers.artifact_store import recording_label_language
 from vts.api._helpers.recordings import rename_recording
-from vts.api._helpers.task_input import tag_filter_or_none, tag_names_or_422
+from vts.api._helpers.task_input import tag_filter_or_none, tag_names_lenient, tag_names_or_422
 from vts.services.recording_artifacts import (
     RecordingArtifactMissing,
     read_recording_result,
@@ -273,7 +273,7 @@ def register(mcp: FastMCP) -> None:
         characters; an invalid name is rejected before anything changes.
         """
         add_names = tag_names_or_422(add)
-        remove_names = tag_names_or_422(remove)
+        remove_names = tag_names_lenient(remove)
         session_factory = get_db_session_factory()
         async with session_factory() as session:
             user, _settings = await mcp_authenticate(session)

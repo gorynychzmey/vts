@@ -10,6 +10,7 @@ import unicodedata
 from collections.abc import Iterable
 
 MAX_TAG_NAME_LENGTH = 64
+_JOINERS = "\u200c\u200d"
 # Tag names accepted in one request (a task, an upload, a tag-set call).
 MAX_TAGS_PER_REQUEST = 50
 
@@ -28,7 +29,16 @@ def normalize_tag_name(raw: str) -> str:
     # Rejected, not stripped: an invisible character (zero-width space, bidi
     # mark) or a control character such as NUL makes a name that looks like
     # another one, or that the database refuses. Ordinary whitespace is fine.
-    if any(not ch.isspace() and unicodedata.category(ch) in ("Cc", "Cf") for ch in raw):
+    # Joiners (ZWNJ, ZWJ) are allowed between two visible characters: Persian
+    # words and emoji sequences need them.
+    if any(
+        not ch.isspace()
+        and unicodedata.category(ch) in ("Cc", "Cf")
+        and not (ch in _JOINERS and 0 < i < len(raw) - 1
+                 and not raw[i - 1].isspace() and not raw[i + 1].isspace()
+                 and raw[i - 1] not in _JOINERS and raw[i + 1] not in _JOINERS)
+        for i, ch in enumerate(raw)
+    ):
         raise TagNameError("tag name contains control or invisible characters")
     name = " ".join(raw.split())
     if not name:

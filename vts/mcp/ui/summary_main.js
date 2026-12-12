@@ -170,9 +170,6 @@
     } catch (e) {
       closeRegen();
     }
-    // The server may have lost the task's results; a retry stays possible
-    // while the recording's task can still re-run them.
-    if (data && data.regenerate && data.regenerate.available) $("data-regen").hidden = false;
   }
 
   async function runRegen() {
