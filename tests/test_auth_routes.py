@@ -355,3 +355,22 @@ async def test_oidc_userinfo_failure_is_the_usual_400(oidc_app, monkeypatch, ses
     assert r.status_code == 400
     assert r.json() == {"detail": "The identity provider did not return an email"}
     assert await _session_emails(session_db) == []
+
+
+async def test_oidc_userinfo_cannot_override_id_token_claims(oidc_app, monkeypatch, session_db) -> None:
+    """A claim present in the signed ID token wins: userinfo only fills gaps.
+    Here the ID token says alice is unverified; userinfo must not turn the
+    login into a verified bob."""
+    monkeypatch.setenv("VTS_OAUTH_ALLOWED_EMAILS", f"{_ALICE},bob@example.com")
+    from vts.core.config import get_settings
+    get_settings.cache_clear()
+    calls = _fake_idp(
+        monkeypatch,
+        id_claims={"sub": "u-1", "email": _ALICE, "email_verified": False},
+        userinfo={"sub": "u-1", "email": "bob@example.com", "email_verified": True},
+    )
+    r = await _callback(oidc_app)
+    assert r.status_code == 400
+    assert r.json() == {"detail": "The identity provider did not return an email"}
+    assert len(calls) == 1
+    assert await _session_emails(session_db) == []

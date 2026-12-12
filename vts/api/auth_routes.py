@@ -70,7 +70,7 @@ async def _identity_claims(settings: Settings, client, token) -> dict:
     authlib never calls the userinfo endpoint, and some generic OIDC providers
     (Okta, parts of ADFS / Azure AD B2C) put `email` / `email_verified` only
     there (vts-1hr7). So for `oidc`, when the ID token alone does not yield an
-    email, ask userinfo and merge — but only when its `sub` is the ID token's,
+    email, ask userinfo to fill the claims it lacks — but only when its `sub` is the ID token's,
     so the answer is bound to the person who just signed in. Google and Entra
     always carry the email in the ID token and keep reading it alone.
     """
@@ -94,7 +94,8 @@ async def _identity_claims(settings: Settings, client, token) -> dict:
         raise HTTPException(
             status_code=400, detail="The identity provider returned inconsistent identities"
         )
-    return {**claims, **fetched}
+    # ID-token claims win: userinfo only fills the claims the signed token lacks.
+    return {**fetched, **claims}
 
 
 @router.get("/auth/login", include_in_schema=False)

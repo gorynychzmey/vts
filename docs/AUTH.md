@@ -195,7 +195,8 @@ users cannot change their own address there, set
 **Web login, userinfo fallback.** When the ID token alone does not give an
 accepted email (the claim is missing, or `email_verified` is not `true`), vts
 calls the provider's userinfo endpoint with the access token from the login and
-reads the email from the ID-token claims merged with the userinfo answer. Some
+reads the email from the ID-token claims, with the userinfo answer filling
+only the claims the ID token lacks (ID-token claims take precedence). Some
 providers (Okta, parts of ADFS and Azure AD B2C) send the email only there.
 The userinfo answer is used only when its `sub` equals the ID token's `sub`;
 otherwise the login is refused with 400 and a warning in the log. If userinfo
