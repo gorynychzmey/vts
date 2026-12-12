@@ -369,9 +369,9 @@ async def search_corpus(
     if not vectors:
         return [], effective, 0
 
-    # A person resolves to the tasks they were identified in. Voice
-    # identification hangs off the task, so a recording whose task was deleted
-    # can never match — correctly: nothing records who spoke in it any more.
+    # A person resolves to the tasks they were identified in. The bindings
+    # also carry their recording now (vts-0ze3), but this filter still goes
+    # through the task, so a recording whose task was deleted cannot match.
     task_ids: list[uuid.UUID] | None = None
     if person and person.strip():
         from vts.db.repo import Repo

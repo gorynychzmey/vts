@@ -430,6 +430,13 @@ class MatchDecision(Base):
     source_task_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True
     )
+    # The recording this binding belongs to (vts-0ze3). Unlike source_task_id it
+    # survives the task, so a detached recording keeps its names; it goes with
+    # the recording, like the recording's transcript chunks. NULL only for rows
+    # orphaned before the column existed.
+    recording_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("recordings.id", ondelete="CASCADE"), nullable=True
+    )
     speaker_label: Mapped[str] = mapped_column(String, nullable=False)
     speaker_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("speakers.id", ondelete="SET NULL"), nullable=True
@@ -445,6 +452,7 @@ class MatchDecision(Base):
 
     __table_args__ = (
         Index("ix_match_decisions_user", "user_id"),
+        Index("ix_match_decisions_user_recording", "user_id", "recording_id"),
     )
 
 

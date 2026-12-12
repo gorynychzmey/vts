@@ -93,6 +93,11 @@ class _FakeRepo:
     async def record_decision(self, **kwargs):
         self.__dict__.setdefault("decisions", []).append(kwargs)
 
+    recording = SimpleNamespace(id=uuid.UUID("00000000-0000-0000-0000-000000000ec0"))
+
+    async def recording_for_task(self, task_id):
+        return self.recording
+
     async def get_task_by_id(self, task_id):
         return None
 
@@ -449,6 +454,8 @@ async def test_run_records_decisions_when_every_voice_matched(tmp_path: Path) ->
     assert by_label["SPEAKER_01"]["speaker_id"] == bob.id
     assert {d["outcome"] for d in repo.decisions} == {"auto_matched"}
     assert all(d["voice_sample_id"] is None for d in repo.decisions)
+    # The bindings belong to the recording the task produced (vts-0ze3).
+    assert [d["recording_id"] for d in repo.decisions] == [repo.recording.id] * 2
 
 
 async def test_run_records_nothing_while_a_voice_waits_for_a_human(tmp_path: Path) -> None:

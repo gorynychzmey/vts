@@ -34,6 +34,10 @@ RECORDING_OWNED_RELPATHS: tuple[str, ...] = (
     "outputs/summary.json",
     "summary/final.md",
     "summary/final.json",
+    # Who spoke when and who each voice is belong to the recording too
+    # (vts-0ze3). The media and the voice preview clips still go.
+    "outputs/diarization.json",
+    "outputs/speaker_matches.json",
 )
 # Every file under this directory is a prompt result and is kept as well.
 RECORDING_OWNED_DIR = "summary/results"
@@ -307,16 +311,14 @@ async def load_recording_player_blocks(
 ) -> list[dict[str, Any]]:
     """Player blocks for a recording (vts-vtma.1), which outlives its task.
 
-    Voice identification belongs to the task that produced the recording, so
-    names come through `source_task_id` and are empty once that task is gone —
-    labels then fall back to the plain speaker word, never the raw tag. The
-    same rule as `RecordingInfo.people`.
+    Voice identification belongs to the recording (vts-0ze3), so the names
+    stay when the task that produced it is deleted. A voice nobody named falls
+    back to the plain speaker word, never the raw tag. The same rule as
+    `RecordingInfo.people`.
     """
-    names: dict[str, str] = {}
-    if recording.source_task_id is not None:
-        names = await Repo(session).speaker_names_for_task(
-            recording.user_id, recording.source_task_id
-        )
+    names = await Repo(session).speaker_names_for_recording(
+        recording.user_id, recording.id
+    )
     return player_blocks_from_artifacts(
         recording.artifact_dir, language=recording_label_language(recording), names=names
     )

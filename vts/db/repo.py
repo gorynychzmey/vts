@@ -682,6 +682,18 @@ class Repo:
                 ),
             )
             self.session.add(recording)
+            await self.session.flush()
+            # Speaker bindings belong to the recording (vts-0ze3). Ones the
+            # task already made while it had none would otherwise point at no
+            # recording, and its player and listings would lose the names.
+            await self.session.execute(
+                update(MatchDecision)
+                .where(
+                    MatchDecision.source_task_id == task.id,
+                    MatchDecision.recording_id.is_(None),
+                )
+                .values(recording_id=recording.id)
+            )
 
         # A name the user gave the RECORDING is not the task's to overwrite —
         # and this runs on every re-index and at completion, so without the
@@ -1707,34 +1719,6 @@ class Repo:
                 names.append(str(name))
         return out
 
-    async def speaker_labels_for_tasks(
-        self, user_id: uuid.UUID, task_ids: list[uuid.UUID],
-    ) -> dict[uuid.UUID, dict[str, str]]:
-        """Per task, the label -> name map, for a whole page in ONE query.
-
-        The batched form of `speaker_names_for_task`. Pairing by LABEL and not
-        by position matters: a chunk records which labels spoke in it, and
-        guessing the name from their order would attach the wrong person to a
-        quote whenever a passage does not start with speaker 00.
-        """
-        if not task_ids:
-            return {}
-        stmt = (
-            select(MatchDecision.source_task_id, MatchDecision.speaker_label, Speaker.name)
-            .join(Speaker, MatchDecision.speaker_id == Speaker.id)
-            .where(
-                MatchDecision.user_id == user_id,
-                MatchDecision.source_task_id.in_(task_ids),
-            )
-            .order_by(MatchDecision.created_at.asc(), MatchDecision.id.asc())
-        )
-        out: dict[uuid.UUID, dict[str, str]] = {}
-        # Ascending order means the LATEST decision for a label wins, matching
-        # speaker_names_for_task.
-        for task_id, label, name in (await self.session.execute(stmt)).all():
-            out.setdefault(task_id, {})[str(label)] = str(name)
-        return out
-
     async def tasks_featuring_speaker(
         self, user_id: uuid.UUID, speaker_id: uuid.UUID,
     ) -> list[uuid.UUID]:
@@ -1782,6 +1766,115 @@ class Repo:
             latest[str(label)] = {
                 # A bound person whose row was deleted (speaker_id set but name
                 # None via the LEFT join) reads as unbound — the person is gone.
+                "speaker_id": str(speaker_id) if (speaker_id and name is not None) else None,
+                "name": str(name) if name is not None else None,
+                "is_noise": bool(is_noise),
+            }
+        return latest
+
+    async def speaker_names_for_recording(
+        self, user_id: uuid.UUID, recording_id: uuid.UUID,
+    ) -> dict[str, str]:
+        """Map speaker_label -> current Speaker.name for this recording.
+
+        The recording-keyed form of `speaker_names_for_task` (vts-0ze3): the
+        bindings belong to the recording, so a recording whose task was
+        deleted keeps its names. Same rules: only named people, latest decision
+        per label wins, id breaks ties.
+        """
+        stmt = (
+            select(MatchDecision.speaker_label, Speaker.name)
+            .join(Speaker, MatchDecision.speaker_id == Speaker.id)
+            .where(
+                MatchDecision.user_id == user_id,
+                MatchDecision.recording_id == recording_id,
+            )
+            .order_by(MatchDecision.created_at.asc(), MatchDecision.id.asc())
+        )
+        rows = await self.session.execute(stmt)
+        return {str(label): str(name) for label, name in rows.all()}
+
+    async def speaker_names_for_recordings(
+        self, user_id: uuid.UUID, recording_ids: list[uuid.UUID],
+    ) -> dict[uuid.UUID, list[str]]:
+        """Named people per recording, for a whole page in ONE query.
+
+        The recording-keyed form of `speaker_names_for_tasks`: a de-duplicated
+        cast list per recording, absent when nobody in it is named.
+        """
+        if not recording_ids:
+            return {}
+        stmt = (
+            select(MatchDecision.recording_id, Speaker.name)
+            .join(Speaker, MatchDecision.speaker_id == Speaker.id)
+            .where(
+                MatchDecision.user_id == user_id,
+                MatchDecision.recording_id.in_(recording_ids),
+            )
+            .order_by(MatchDecision.created_at.asc(), MatchDecision.id.asc())
+        )
+        out: dict[uuid.UUID, list[str]] = {}
+        for recording_id, name in (await self.session.execute(stmt)).all():
+            names = out.setdefault(recording_id, [])
+            if str(name) not in names:
+                names.append(str(name))
+        return out
+
+    async def speaker_labels_for_recordings(
+        self, user_id: uuid.UUID, recording_ids: list[uuid.UUID],
+    ) -> dict[uuid.UUID, dict[str, str]]:
+        """Per recording, the label -> name map, for a whole page in ONE query.
+
+        For search hits: a chunk belongs to a recording, and its labels must
+        still be named after the task that produced it is gone. Pairing by
+        LABEL and not by position matters: a chunk records which labels spoke
+        in it, and guessing the name from their order would attach the wrong
+        person to a quote whenever a passage does not start with speaker 00.
+        Latest decision per label wins.
+        """
+        if not recording_ids:
+            return {}
+        stmt = (
+            select(MatchDecision.recording_id, MatchDecision.speaker_label, Speaker.name)
+            .join(Speaker, MatchDecision.speaker_id == Speaker.id)
+            .where(
+                MatchDecision.user_id == user_id,
+                MatchDecision.recording_id.in_(recording_ids),
+            )
+            .order_by(MatchDecision.created_at.asc(), MatchDecision.id.asc())
+        )
+        out: dict[uuid.UUID, dict[str, str]] = {}
+        for recording_id, label, name in (await self.session.execute(stmt)).all():
+            out.setdefault(recording_id, {})[str(label)] = str(name)
+        return out
+
+    async def decisions_for_recording(
+        self, user_id: uuid.UUID, recording_id: uuid.UUID,
+    ) -> dict[str, dict[str, Any]]:
+        """Per-label LATEST decision for this recording: bound speaker_id, that
+        speaker's current name, and is_noise.
+
+        The recording-keyed form of `decisions_for_task`, with the same shape
+        and rules (LEFT join, so an anonymous or noise decision still appears).
+        """
+        stmt = (
+            select(
+                MatchDecision.speaker_label,
+                MatchDecision.speaker_id,
+                Speaker.name,
+                MatchDecision.is_noise,
+            )
+            .outerjoin(Speaker, MatchDecision.speaker_id == Speaker.id)
+            .where(
+                MatchDecision.user_id == user_id,
+                MatchDecision.recording_id == recording_id,
+            )
+            .order_by(MatchDecision.created_at.asc(), MatchDecision.id.asc())
+        )
+        rows = await self.session.execute(stmt)
+        latest: dict[str, dict[str, Any]] = {}
+        for label, speaker_id, name, is_noise in rows.all():
+            latest[str(label)] = {
                 "speaker_id": str(speaker_id) if (speaker_id and name is not None) else None,
                 "name": str(name) if name is not None else None,
                 "is_noise": bool(is_noise),
@@ -1890,10 +1983,18 @@ class Repo:
         self, *, user_id: uuid.UUID, source_task_id: uuid.UUID | None, speaker_label: str,
         speaker_id: uuid.UUID | None, voice_sample_id: uuid.UUID | None,
         distance: float | None, embedding_model: str, outcome: str,
-        is_noise: bool = False,
+        is_noise: bool = False, recording_id: uuid.UUID | None = None,
     ) -> MatchDecision:
+        """Store one binding of a voice label.
+
+        `recording_id` is the recording the task produced: the binding belongs
+        to it and outlives the task (vts-0ze3). The pipeline writers always pass
+        it; None is left for a task without a recording (a legacy row), whose
+        decisions `upsert_recording_for_task` attributes once one is created.
+        """
         row = MatchDecision(
-            user_id=user_id, source_task_id=source_task_id, speaker_label=speaker_label,
+            user_id=user_id, source_task_id=source_task_id, recording_id=recording_id,
+            speaker_label=speaker_label,
             speaker_id=speaker_id, voice_sample_id=voice_sample_id, distance=distance,
             embedding_model=embedding_model, outcome=outcome, is_noise=is_noise,
         )

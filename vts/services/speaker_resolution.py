@@ -79,6 +79,11 @@ async def resolve_task_speakers(
     if previews_path.exists():
         previews = json.loads(previews_path.read_text(encoding="utf-8"))
 
+    # The bindings belong to the recording the task produced, so they outlive
+    # the task (vts-0ze3). A legacy task without a recording passes None.
+    recording = await repo.recording_for_task(task_id)
+    recording_id = recording.id if recording is not None else None
+
     # Everything below runs on the ONE request-scoped `session` and is
     # committed exactly once at the end (or not at all, on error) — a
     # partial write here would leave the registry with a speaker missing
@@ -195,6 +200,7 @@ async def resolve_task_speakers(
         await repo.record_decision(
             user_id=user_id,
             source_task_id=task_id,
+            recording_id=recording_id,
             speaker_label=res.speaker_label,
             speaker_id=speaker_id,
             voice_sample_id=voice_sample_id,

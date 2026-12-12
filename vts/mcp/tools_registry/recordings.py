@@ -179,8 +179,10 @@ def register(mcp: FastMCP) -> None:
             user_id = uuid.UUID(user.id)
             repo = Repo(session)
 
-            # Voice identification hangs off the TASK, so both voice filters
-            # resolve to a set of task ids the repo then constrains on.
+            # Both voice filters resolve to a set of task ids the repo then
+            # constrains on. The bindings also carry their recording
+            # (vts-0ze3) and `people` reads them by it, but these filters still
+            # go through the task: a detached recording is not matched.
             requested_task_ids = task_ids
             task_ids = exclude_ids = None
             if person or diarized is not None:
@@ -226,15 +228,16 @@ def register(mcp: FastMCP) -> None:
             )
             total = await repo.count_recordings(user_id, **filters)
 
-            people = await repo.speaker_names_for_tasks(
-                user_id, [r.source_task_id for r in items if r.source_task_id]
+            # Names belong to the recording (vts-0ze3): a detached one keeps them.
+            people = await repo.speaker_names_for_recordings(
+                user_id, [r.id for r in items]
             )
             tags_by_recording = await repo.tags_for_recordings([r.id for r in items])
             return RecordingList(
                 items=[
                     _info(
                         r,
-                        people=people.get(r.source_task_id, []),
+                        people=people.get(r.id, []),
                         tags=[t.name for t in tags_by_recording.get(r.id, [])],
                     )
                     for r in items
@@ -422,17 +425,15 @@ def register(mcp: FastMCP) -> None:
                     entries = recording_transcript_entries(
                         recording, around_sec=around_sec, window_sec=window_sec
                     )
-                    # A voice the recording's task gave a name speaks under it;
+                    # A voice named in this recording speaks under that name;
                     # an unnamed one gets the localized speaker word, numbered
                     # by first appearance in the WHOLE recording — the label
                     # the player and the HTTP subtitles show, never the raw
-                    # SPEAKER_NN (vts-lzad). Names belong to the task, so a
-                    # recording whose task is gone has none.
-                    names: dict[str, str] = {}
-                    if recording.source_task_id is not None:
-                        names = await repo.speaker_names_for_task(
-                            recording.user_id, recording.source_task_id
-                        )
+                    # SPEAKER_NN (vts-lzad). Names belong to the recording
+                    # (vts-0ze3), so they outlive its task.
+                    names = await repo.speaker_names_for_recording(
+                        recording.user_id, recording.id
+                    )
                     labels = label_map(
                         recording_transcript_entries(recording),
                         speaker_label_word(recording_label_language(recording)),

@@ -4,10 +4,10 @@ The MCP Apps player shows a recording — the lasting object — not a task, so 
 needs the same blocks the /player page gets from a task: sentences with their
 timecodes, and a resolved speaker label instead of the raw SPEAKER_NN tag.
 
-Voice identification belongs to the task that produced the recording. While
-that task exists its names are used; once it is deleted the decisions no longer
-point anywhere, and the labels fall back to the plain speaker word — the same
-rule `RecordingInfo.people` follows.
+Voice identification belongs to the recording (vts-0ze3): each decision
+carries the recording it was made for, so the names stay when the task that
+produced the recording is deleted. A voice nobody named falls back to the plain
+speaker word — the same rule `RecordingInfo.people` follows.
 """
 from __future__ import annotations
 
@@ -71,8 +71,10 @@ async def _recording_with_named_voice(session, tmp_path, *, language="ru"):
     person = Speaker(user_id=_USER, name="Вася")
     session.add(person)
     await session.flush()
+    own = await repo.recording_for_task(task.id)
     await repo.record_decision(
-        user_id=_USER, source_task_id=task.id, speaker_label="SPEAKER_00",
+        user_id=_USER, source_task_id=task.id, recording_id=own.id,
+        speaker_label="SPEAKER_00",
         speaker_id=person.id, voice_sample_id=None, distance=None,
         embedding_model="m", outcome="manual_match", is_noise=False,
     )
@@ -97,27 +99,29 @@ async def test_a_recording_gets_the_same_blocks_as_its_task(factory, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_after_the_task_is_deleted_the_labels_fall_back(factory, tmp_path):
+async def test_detached_recording_player_blocks_show_names(factory, tmp_path):
     async with factory() as session:
         task, recording = await _recording_with_named_voice(session, tmp_path)
-        await session.delete(task)
         recording.source_task_id = None
+        await session.flush()
+        await session.delete(task)
         await session.commit()
         blocks = await load_recording_player_blocks(recording, session)
-    # The transcript is still there; only the names, which belonged to the
-    # task, are gone. Never the raw tag.
-    assert _labels(blocks) == [("Голос 1", ["Привет."]), ("Голос 2", ["Ответ."])]
+    # The task is gone; the names, which belong to the recording, stay. The
+    # unnamed voice keeps the plain speaker word, never the raw tag.
+    assert _labels(blocks) == [("Вася", ["Привет."]), ("Голос 2", ["Ответ."])]
 
 
 @pytest.mark.asyncio
 async def test_the_label_word_follows_the_recording_language(factory, tmp_path):
     async with factory() as session:
         task, recording = await _recording_with_named_voice(session, tmp_path, language="en")
-        await session.delete(task)
         recording.source_task_id = None
+        await session.flush()
+        await session.delete(task)
         await session.commit()
         blocks = await load_recording_player_blocks(recording, session)
-    assert [b["label"] for b in blocks] == ["Speaker 1", "Speaker 2"]
+    assert [b["label"] for b in blocks] == ["Вася", "Speaker 2"]
 
 
 @pytest.mark.asyncio

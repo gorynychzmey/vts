@@ -95,10 +95,8 @@ class RecordingInfo(BaseModel):
             "list is ordered by it; pass it back as before_ts/after_ts with id."
         ),
     )
-    # Resolved through the source task, because voice identification is a
-    # property of the JOB, not of the recording. So this is empty for a
-    # recording whose task was deleted, even if it was diarised then — the
-    # decisions survive but no longer point anywhere.
+    # The people named in this recording. Voice identification belongs to the
+    # recording (vts-0ze3), so a recording whose task was deleted keeps them.
     people: list[str] = Field(default_factory=list)
     # Tag names, sorted by name (case-insensitive). Empty when untagged.
     tags: list[str] = Field(default_factory=list)

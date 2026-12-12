@@ -48,8 +48,8 @@ class _Repo:
         r = self.recordings.get(recording_id)
         return r if r is not None and r.user_id == user_id else None
 
-    async def speaker_names_for_tasks(self, user_id, task_ids):
-        return {task_ids[0]: ["Вася"]}
+    async def speaker_names_for_recordings(self, user_id, recording_ids):
+        return {recording_ids[0]: ["Вася"]}
 
     async def get_task_for_user(self, user_id, task_id):
         return None  # the producing task is gone unless a test says otherwise
@@ -179,6 +179,14 @@ async def test_show_recording_returns_a_summary_and_the_first_page(client_for):
     assert "Weekly call" in text and "get_recording_transcript" in text
     # The model gets metadata, not the transcript.
     assert "sentence 0" not in text
+
+
+async def test_a_detached_recording_still_names_its_people(client_for):
+    """The names belong to the recording, not to its task (vts-0ze3)."""
+    rec = _Recording(id=uuid.uuid4(), source_task_id=None)
+    async with client_for([rec], _blocks(3)) as client:
+        data = (await client.call_tool("show_recording", {"recording_id": str(rec.id)})).structured_content
+    assert data["people"] == ["Вася"]
 
 
 async def test_a_short_transcript_fits_one_page(client_for):

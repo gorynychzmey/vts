@@ -244,10 +244,11 @@ async def test_get_recording_prompt_result_reads_the_column_not_meta(tmp_path, m
     assert "user:stale" not in str(stale.content[0].text).split("available")[-1]
 
 
-async def test_subtitles_name_the_voices_the_task_named(tmp_path, monkeypatch) -> None:
-    """A cue speaks with the person's name when the recording's task named that
-    voice, and with the localized speaker word for a voice nobody named — the
-    same label the player and the HTTP subtitles show, never SPEAKER_NN."""
+async def test_subtitles_name_the_voices_the_recording_named(tmp_path, monkeypatch) -> None:
+    """A cue speaks with the person's name when that voice of the recording was
+    named, and with the localized speaker word for a voice nobody named — the
+    same label the player and the HTTP subtitles show, never SPEAKER_NN. The
+    names belong to the recording, so a detached one keeps them (vts-0ze3)."""
     import json
     import uuid
     from contextlib import asynccontextmanager
@@ -268,18 +269,17 @@ async def test_subtitles_name_the_voices_the_task_named(tmp_path, monkeypatch) -
     ]}), encoding="utf-8")
     user = FakeUser(id=str(uuid.uuid4()))
     repo = FakeRepo()
-    task_id = uuid.uuid4()
     rec = FakeRecording(
-        id=uuid.uuid4(), user_id=uuid.UUID(user.id), source_task_id=task_id,
+        id=uuid.uuid4(), user_id=uuid.UUID(user.id), source_task_id=None,
         artifact_dir=str(tmp_path), language="ru",
     )
     repo.recordings[rec.id] = rec
 
-    async def speaker_names_for_task(user_id, tid):
-        assert tid == task_id
+    async def speaker_names_for_recording(user_id, rid):
+        assert rid == rec.id
         return {"SPEAKER_00": "Vasya"}
 
-    repo.speaker_names_for_task = speaker_names_for_task
+    repo.speaker_names_for_recording = speaker_names_for_recording
 
     @asynccontextmanager
     async def _session_cm():

@@ -173,11 +173,16 @@ class MatchSpeakersStep(Step):
             # A rerun of this step must not bury what the user saved since.
             if await repo.has_decisions_for_task(user_id, task_id):
                 return
+            # The bindings belong to the task's recording and outlive the task
+            # (vts-0ze3); a legacy task without one passes None.
+            recording = await repo.recording_for_task(task_id)
+            recording_id = recording.id if recording is not None else None
             for label, match in matches.items():
                 matched = match["outcome"] == MatchOutcome.auto and match.get("speaker_id")
                 await repo.record_decision(
                     user_id=user_id,
                     source_task_id=task_id,
+                    recording_id=recording_id,
                     speaker_label=label,
                     speaker_id=uuid.UUID(match["speaker_id"]) if matched else None,
                     voice_sample_id=None,

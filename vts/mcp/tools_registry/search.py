@@ -26,20 +26,20 @@ from vts.services.corpus_search import search_corpus
 
 
 def _named_speakers(
-    hit: Any, names_by_task: dict[Any, dict[str, str]]
+    hit: Any, names_by_recording: dict[Any, dict[str, str]]
 ) -> list[str]:
     """Speaker labels replaced by names, where a name is known.
 
-    The mapping is per-task and keyed by LABEL ("SPEAKER_03" -> "Диана"), never
+    The mapping is per-recording (vts-0ze3) and keyed by LABEL ("SPEAKER_03" -> "Диана"), never
     by position: a passage need not start with speaker 00, so pairing by order
     would put the wrong name on a quote. An unresolved label is returned
     unchanged rather than dropped — losing it would make a two-person passage
     look like a monologue.
     """
     labels = list(hit.speakers or [])
-    if not labels or not hit.source_task_id:
+    if not labels or not hit.recording_id:
         return labels
-    mapping = names_by_task.get(hit.source_task_id) or {}
+    mapping = names_by_recording.get(hit.recording_id) or {}
     if not mapping:
         return labels
     return [mapping.get(str(x), str(x)) for x in labels]
@@ -145,16 +145,16 @@ def register(mcp: FastMCP) -> None:
                 # remedy; say it plainly rather than surfacing a traceback.
                 raise ToolError(str(exc)) from exc
             base_url = str(getattr(settings, "public_base_url", "") or "")
-            # Chunks store SPEAKER_NN tags; the names live with the task that
-            # resolved the voices. Translate here so a hit says who spoke
-            # instead of handing the client a label to decode — one query for
-            # the whole page, and untranslated labels simply stay as they are
-            # (the task was deleted, or the voice was never identified).
+            # Chunks store SPEAKER_NN tags; the names live with the recording
+            # (vts-0ze3), so they outlive the task that resolved the voices.
+            # Translate here so a hit says who spoke instead of handing the
+            # client a label to decode — one query for the whole page, and a
+            # voice never identified simply keeps its label.
             from vts.db.repo import Repo
 
-            names_by_task = await Repo(session).speaker_labels_for_tasks(
+            names_by_recording = await Repo(session).speaker_labels_for_recordings(
                 uuid.UUID(user.id),
-                [h.source_task_id for h in hits if h.source_task_id],
+                list(dict.fromkeys(h.recording_id for h in hits if h.recording_id)),
             )
             skipped = max(0, int(offset))
             return SearchResult(
@@ -172,7 +172,7 @@ def register(mcp: FastMCP) -> None:
                         text=h.text,
                         start_sec=h.start_sec,
                         end_sec=h.end_sec,
-                        speakers=_named_speakers(h, names_by_task),
+                        speakers=_named_speakers(h, names_by_recording),
                         score=h.score,
                         **hit_links(
                             recording_id=h.recording_id,

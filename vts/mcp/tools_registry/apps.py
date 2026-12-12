@@ -304,12 +304,11 @@ def register(mcp: FastMCP) -> None:
             if recording is None:
                 raise HTTPException(status_code=404, detail="Recording not found")
             blocks = await load_recording_player_blocks(recording, session)
-            people: list[str] = []
-            if recording.source_task_id is not None:
-                names = await repo.speaker_names_for_tasks(
-                    recording.user_id, [recording.source_task_id]
-                )
-                people = list(names.get(recording.source_task_id, []))
+            # Names belong to the recording (vts-0ze3): a detached one keeps them.
+            names = await repo.speaker_names_for_recordings(
+                recording.user_id, [recording.id]
+            )
+            people = list(names.get(recording.id, []))
             return recording, blocks, people
 
     @mcp.tool(

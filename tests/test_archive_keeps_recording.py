@@ -63,8 +63,8 @@ def test_archive_keeps_every_recording_owned_file(tmp_path: Path) -> None:
     _populate(tmp_path)
     doomed = [
         "media/audio_16k.wav",
-        "outputs/diarization.json",
-        "outputs/speaker_matches.json",
+        "outputs/speaker_previews.json",
+        "outputs/preview_SPEAKER_00_0.wav",
         "summary/windows.json",
         "language_detection.json",
     ]
@@ -118,3 +118,23 @@ def test_archive_keeps_the_paths_the_recording_stores(tmp_path: Path) -> None:
 
     assert kept.exists()
     assert not unstored.exists()
+
+
+def test_archive_keeps_diarization_and_matches(tmp_path: Path) -> None:
+    """Who spoke when, and who each voice is, belong to the recording
+    (vts-0ze3); the media and the voice preview clips still go."""
+    kept = ["outputs/diarization.json", "outputs/speaker_matches.json"]
+    gone = [
+        "media/audio_16k.wav",
+        "outputs/preview_SPEAKER_00_0.wav",
+        "outputs/preview_SPEAKER_01_1.wav",
+        "outputs/speaker_previews.json",
+    ]
+    for rel in kept + gone:
+        _write(tmp_path, rel)
+    task = SimpleNamespace(artifact_dir=str(tmp_path))
+
+    _archive_task_artifacts(task, None)
+
+    assert [rel for rel in kept if (tmp_path / rel).is_file()] == kept
+    assert [rel for rel in gone if (tmp_path / rel).exists()] == []

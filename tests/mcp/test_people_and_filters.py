@@ -122,11 +122,11 @@ def test_speaker_labels_map_by_label_not_by_position():
     from vts.mcp.tools_registry.search import _named_speakers
 
     class _Hit:
-        source_task_id = uuid.UUID("11111111-1111-1111-1111-111111111111")
+        recording_id = uuid.UUID("11111111-1111-1111-1111-111111111111")
         speakers = ["SPEAKER_03", "SPEAKER_04", "SPEAKER_05"]
 
     mapping = {
-        _Hit.source_task_id: {
+        _Hit.recording_id: {
             "SPEAKER_03": "Диана",
             "SPEAKER_04": "Яна",
             "SPEAKER_05": "Яна",
@@ -140,19 +140,34 @@ def test_unresolved_label_is_kept_not_dropped():
     from vts.mcp.tools_registry.search import _named_speakers
 
     class _Hit:
-        source_task_id = uuid.UUID("22222222-2222-2222-2222-222222222222")
+        recording_id = uuid.UUID("22222222-2222-2222-2222-222222222222")
         speakers = ["SPEAKER_01", "SPEAKER_09"]
 
-    mapping = {_Hit.source_task_id: {"SPEAKER_01": "Диана"}}
+    mapping = {_Hit.recording_id: {"SPEAKER_01": "Диана"}}
     assert _named_speakers(_Hit(), mapping) == ["Диана", "SPEAKER_09"]
 
 
-def test_orphaned_recording_keeps_raw_labels():
-    """No task, no names — and that must not raise."""
+def test_unnamed_recording_keeps_raw_labels():
+    """Nothing named in this recording — and that must not raise."""
     from vts.mcp.tools_registry.search import _named_speakers
 
     class _Hit:
+        recording_id = uuid.UUID("33333333-3333-3333-3333-333333333333")
         source_task_id = None
         speakers = ["SPEAKER_00"]
 
     assert _named_speakers(_Hit(), {}) == ["SPEAKER_00"]
+
+
+def test_a_detached_recording_hit_is_still_named():
+    """Names belong to the recording, so a hit whose task is gone keeps them
+    (vts-0ze3)."""
+    from vts.mcp.tools_registry.search import _named_speakers
+
+    class _Hit:
+        recording_id = uuid.UUID("44444444-4444-4444-4444-444444444444")
+        source_task_id = None
+        speakers = ["SPEAKER_00"]
+
+    mapping = {_Hit.recording_id: {"SPEAKER_00": "Диана"}}
+    assert _named_speakers(_Hit(), mapping) == ["Диана"]

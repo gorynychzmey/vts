@@ -272,6 +272,16 @@ async def test_resolution_bind_new_creates_speaker_sample_and_decision(client, a
         assert len(samples) == 1
         assert samples[0].embedding_model == "ecapa"
         assert samples[0].source_task_id == task_id
+        # The binding belongs to the task's recording (vts-0ze3).
+        from sqlalchemy import select
+
+        from vts.db.models import MatchDecision
+
+        recording = await repo.recording_for_task(task_id)
+        decisions = (await session.scalars(select(MatchDecision))).all()
+        assert [(d.speaker_label, d.recording_id) for d in decisions] == [
+            ("SPEAKER_00", recording.id)
+        ]
 
     assert backend.embed_calls  # embed was actually invoked on the clip
 
