@@ -7,6 +7,7 @@
 import { resolveRecording, RecordNotFound } from "./record/load.js";
 import { initHeaderControls, renderHeader } from "./record/header.js";
 import { mountMedia } from "./record/media.js";
+import { mountTabs } from "./record/tabs.js";
 
 // Everything that belongs to the list views.
 const LIST_VIEWS = ["#view-tasks", "#view-library", ".main-tabs", "#task-form"];
@@ -35,9 +36,10 @@ function setRegions({ found }) {
   document.getElementById("record-not-found").hidden = found;
 }
 
-// Render the page from ctx = {recording, task, speakers, media, refresh}. The other
-// record/*.js modules hang their parts off this; refresh() re-reads the
-// recording and its task into the same ctx object and renders again.
+// Render the page from ctx = {recording, task, speakers, media, tabs,
+// refresh}. The other record/*.js modules hang their parts off this;
+// refresh() re-reads the recording and its task into the same ctx object and
+// renders again.
 export function mountRecordPage(ctx) {
   setRegions({ found: true });
   renderHeader(ctx);
@@ -49,6 +51,13 @@ export function mountRecordPage(ctx) {
     ctx.media.setMediaAvailable(false);
   }
   void ctx.media.loadTranscript();
+  // The strip is built once too; a re-read adds the tabs whose results
+  // appeared, drops the ones that went away and reloads the open one.
+  if (!ctx.tabs) {
+    ctx.tabs = mountTabs(ctx, document.getElementById("record-tabs"), document.getElementById("record-panels"));
+  } else {
+    ctx.tabs.refresh();
+  }
 }
 
 // The recording is unknown (or not this account's), or loading it failed.
@@ -77,6 +86,7 @@ function makeContext(found) {
     task: found.task,
     speakers: null,
     media: null,
+    tabs: null,
     async refresh() {
       const fresh = await resolveRecording(ctx.recording.id);
       ctx.recording = fresh.recording;
@@ -88,10 +98,14 @@ function makeContext(found) {
 }
 
 // A locale switch re-texts only [data-i18n] nodes (and resets the tab title);
-// the header's status and title are built in JS, so render them again.
+// the header's status and title are built in JS, so render them again, and
+// so is the vendor prompt's tab label.
 // applyI18nToPage() sets <html lang> on every switch.
 function followLocale(ctx) {
-  new MutationObserver(() => renderHeader(ctx))
+  new MutationObserver(() => {
+    renderHeader(ctx);
+    ctx.tabs?.refresh();
+  })
     .observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] });
 }
 

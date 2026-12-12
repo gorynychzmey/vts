@@ -788,12 +788,20 @@
             <p id="record-media-unavailable" class="record-media-unavailable" hidden>
               <span data-i18n="record.media_unavailable">This media is no longer available.</span>
             </p>
-            <!-- The transcript (VtsPlayerCore appends its list here). -->
-            <div id="record-panel-transcript" class="record-panel record-panel-transcript">
-              <label id="record-autoscroll" class="record-autoscroll" hidden>
-                <input type="checkbox" id="record-autoscroll-toggle" checked />
-                <span data-i18n="record.autoscroll">Autoscroll</span>
-              </label>
+            <!-- The tabs (record/tabs.js): transcript, clean text, summary,
+                 one per prompt result, log. The transcript panel is fixed
+                 markup (VtsPlayerCore appends its list to it); the other
+                 panels are added next to it as their tabs appear. -->
+            <div id="record-tabs" class="tabs record-tabs" role="tablist"></div>
+            <div id="record-panels" class="record-panels">
+              <div id="record-panel-transcript" class="record-panel record-panel-transcript"
+                   data-tab="transcript" role="tabpanel">
+                <label id="record-autoscroll" class="record-autoscroll" hidden>
+                  <input type="checkbox" id="record-autoscroll-toggle" checked />
+                  <span data-i18n="record.autoscroll">Autoscroll</span>
+                </label>
+                <p class="record-appears-after" data-i18n="record.appears_after.transcript" hidden></p>
+              </div>
             </div>
           </div>
           <aside id="record-side" class="record-side"></aside>
@@ -1851,7 +1859,8 @@
           "/static/js/record/load.js": "/static/js/record/load.js?v=__VTS_VERSION__",
           "/static/js/record/header.js": "/static/js/record/header.js?v=__VTS_VERSION__",
           "/static/js/record/deeplink.js": "/static/js/record/deeplink.js?v=__VTS_VERSION__",
-          "/static/js/record/media.js": "/static/js/record/media.js?v=__VTS_VERSION__"
+          "/static/js/record/media.js": "/static/js/record/media.js?v=__VTS_VERSION__",
+          "/static/js/record/tabs.js": "/static/js/record/tabs.js?v=__VTS_VERSION__"
         }
       }
     </script>

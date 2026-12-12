@@ -1,12 +1,15 @@
-// A small markdown renderer for prompt results (summaries, memos) in the SPA
-// recording page and the MCP summary view. It builds DOM nodes and sets text with textContent — never
-// innerHTML — so a result is shown, not executed: LLM output is data like a
-// transcript is.
+// A small markdown renderer for prompt results (summaries, memos), used by
+// the MCP summary view and by the SPA's recording page (/r/{id}, its summary
+// and prompt-result tabs). It builds DOM nodes and sets text with
+// textContent — never innerHTML — so a result is shown, not executed: LLM
+// output is data like a transcript is.
 //
 // Covers what the summary prompts produce: headings, paragraphs, bullet and
 // numbered lists (one level of nesting by indentation), block quotes, rules,
 // fenced code, and inline **bold**, *italic* / _italic_, `code`. A link shows
-// its text; the sandboxed view does not navigate.
+// its text, with the target only as a tooltip, in both places: it is never
+// an <a> and never navigates, so a javascript: or look-alike target in model
+// output cannot be followed from either page.
 var VtsMarkdown = (function() {
   // Inline spans, appended to `parent`.
   function inline(parent, text) {

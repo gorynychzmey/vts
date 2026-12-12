@@ -2425,6 +2425,111 @@ input[type="file"] {
   outline-offset: 1px;
 }
 
+/* The tabs under the media (record/tabs.js). The strip reuses the task
+   card's .tabs / .tab-btn look. Results read as documents in the same prose
+   sizes as the card's panels (vts-p4s0); clean text keeps its line breaks,
+   the log its monospace columns. */
+.record-panel[hidden],
+.record-appears-after[hidden] {
+  display: none;
+}
+
+.record-tabs {
+  margin-top: 0.75rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.record-panels {
+  margin-top: 0.75rem;
+}
+
+.record-prose,
+.record-pre {
+  font-family: var(--font-sans);
+  font-size: var(--fs-body);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.record-pre {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.record-pre.record-log {
+  font-family: var(--font-mono);
+  font-size: var(--fs-ui);
+  line-height: 1.5;
+}
+
+.record-prose > :first-child {
+  margin-top: 0;
+}
+
+/* VtsMarkdown renders "#" as <h2>: the page's title is the one above it. */
+.record-prose h2 {
+  margin: 1.2em 0 0.5em;
+  font-size: var(--fs-hero);
+  font-weight: 800;
+}
+
+.record-prose h3 {
+  margin: 1.1em 0 0.4em;
+  font-size: var(--fs-title);
+  font-weight: 700;
+}
+
+.record-prose h4,
+.record-prose h5,
+.record-prose h6 {
+  margin: 1em 0 0.3em;
+  font-size: var(--fs-body);
+  font-weight: 700;
+}
+
+.record-prose p,
+.record-prose ul,
+.record-prose ol,
+.record-prose blockquote,
+.record-prose pre {
+  margin: 0 0 0.8em;
+}
+
+.record-prose ul,
+.record-prose ol {
+  padding-left: 1.4em;
+}
+
+.record-prose blockquote {
+  padding-left: 0.8em;
+  border-left: 3px solid var(--line);
+  color: var(--ink-soft);
+}
+
+.record-prose code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-ui);
+}
+
+.record-prose pre {
+  padding: 0.6rem 0.75rem;
+  border-radius: var(--r-sm);
+  background: var(--bg-sunk);
+  white-space: pre-wrap;
+}
+
+.record-prose hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 1em 0;
+}
+
+.record-appears-after,
+.record-panel-error {
+  margin: 0.5rem 0;
+  color: var(--ink-soft);
+}
+
 /* A RECORDING is the base object: a lasting thing with artifacts. A TASK is a
    recording plus a job — progress, a status, a log, restart actions. One card
    serves both, and what is listed here is the job half, hidden when the card is

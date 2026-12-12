@@ -364,12 +364,9 @@ export async function run() {
       if (before.mini || before.position === "fixed") {
         fail(`phone audio: before scrolling the bar should sit in the page, got ${JSON.stringify(before)}`);
       }
+      // The transcript and the tab strip under the media make a phone page
+      // tall enough for the media to scroll away on its own.
       const scrolled = await page.evaluate(() => {
-        // The tabs and their content below the transcript are not on this
-        // page yet; stand in for their height so the media can scroll away.
-        const filler = document.createElement("div");
-        filler.style.height = "1200px";
-        document.getElementById("view-record").appendChild(filler);
         window.scrollTo(0, document.documentElement.scrollHeight);
         return window.scrollY;
       });
@@ -395,6 +392,9 @@ export async function run() {
       const before = await barPlace(page);
       if (before.mini || before.position === "fixed") fail(`desktop video: before scrolling it should sit in the page, got ${JSON.stringify(before)}`);
       await page.evaluate(() => {
+        // The transcript scrolls in its own box, so on a desktop the page is
+        // not tall enough for the video to scroll away; stand in for more
+        // content under it.
         const filler = document.createElement("div");
         filler.style.height = "1200px";
         document.getElementById("view-record").appendChild(filler);

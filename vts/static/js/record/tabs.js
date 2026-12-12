@@ -1,0 +1,287 @@
+// record/tabs.js — the recording page's tab strip: transcript, clean text,
+// summary, one tab per prompt result, and the log (task only).
+// ES module. It uses the classic scripts' globals (api, apiStatus,
+// apiErrorText, t, statusPred, selectedPromptRefs, isSystemPromptRef,
+// promptTabName, promptDisplayName, aboutResolvePromptName, localizeLogText,
+// bindTabsScrollHints, updateTabsScrollHints) and the shared VtsMarkdown,
+// which all exist by the time a module runs.
+//
+// The transcript panel is fixed markup that record/media.js renders into;
+// this module only shows and hides it. Results render as documents
+// (VtsMarkdown into .record-prose); clean text and the log stay preformatted.
+// Tabs are never disabled: a result that is not there yet while the task runs
+// says when it will appear.
+//
+// The page adds no history entries (spec: tabs, not history), so a switch
+// touches neither the address nor history. The last tab opened is remembered
+// per recording in localStorage, best effort.
+import { readDeepLink } from "./deeplink.js";
+
+const STORAGE_PREFIX = "vts_record_tab:";
+
+const LABEL_KEYS = {
+  transcript: "record.tab.transcript",
+  redacted: "record.tab.redacted",
+  summary: "record.tab.summary",
+  log: "record.tab.log",
+};
+
+// What a tab says while its result does not exist yet and the task runs.
+const APPEARS_AFTER_KEYS = {
+  redacted: "record.appears_after.redacted",
+  summary: "record.appears_after.summary",
+  prompt: "record.appears_after.prompt",
+};
+
+function readRemembered(recordingId) {
+  try {
+    return localStorage.getItem(STORAGE_PREFIX + recordingId);
+  } catch {
+    return null;
+  }
+}
+
+function remember(recordingId, name) {
+  try {
+    localStorage.setItem(STORAGE_PREFIX + recordingId, name);
+  } catch {
+    // Private mode or blocked storage: the page just opens on the transcript.
+  }
+}
+
+function taskRunning(ctx) {
+  return Boolean(ctx.task && statusPred.isActive(ctx.task.status));
+}
+
+// The summary tab exists once there is a summary, or while a task runs that
+// will write one (its prompts include the vendor summary).
+function wantsSummary(ctx) {
+  if (ctx.recording.has_summary) return true;
+  if (!taskRunning(ctx)) return false;
+  return selectedPromptRefs(ctx.task.options || {}).some((ref) => isSystemPromptRef(ref));
+}
+
+// The tabs the recording has now, in strip order:
+//   {name, kind, labelKey}  a built-in tab
+//   {name, kind: "prompt", ref, label}  a prompt result
+function tabSpecs(ctx) {
+  const rec = ctx.recording;
+  const specs = [{ name: "transcript", kind: "transcript" }];
+  if (rec.has_redacted || taskRunning(ctx)) specs.push({ name: "redacted", kind: "redacted" });
+  if (wantsSummary(ctx)) specs.push({ name: "summary", kind: "summary" });
+  const seen = new Set();
+  for (const entry of Array.isArray(rec.prompt_results) ? rec.prompt_results : []) {
+    const source = String((entry && entry.source) || "");
+    const id = String((entry && entry.id) || "");
+    if (!source || !id) continue;
+    const ref = { source, id };
+    // The vendor summary is the Summary tab, not a second tab beside it.
+    if (isSystemPromptRef(ref)) continue;
+    const name = promptTabName(ref);
+    if (seen.has(name)) continue;
+    seen.add(name);
+    const label = entry.name
+      ? promptDisplayName({ source, id, name: String(entry.name) })
+      : aboutResolvePromptName(source, id);
+    specs.push({ name, kind: "prompt", ref, label });
+  }
+  if (ctx.task) specs.push({ name: "log", kind: "log" });
+  for (const spec of specs) {
+    if (spec.kind !== "prompt") spec.labelKey = LABEL_KEYS[spec.kind];
+  }
+  return specs;
+}
+
+// The address a tab's content is read from.
+function contentPath(ctx, spec) {
+  const rid = encodeURIComponent(ctx.recording.id);
+  if (spec.kind === "redacted") return `/api/recordings/${rid}/text/redacted`;
+  if (spec.kind === "summary") return `/api/recordings/${rid}/text/summary`;
+  if (spec.kind === "log") return `/api/tasks/${encodeURIComponent(ctx.task.id)}/log`;
+  const { source, id } = spec.ref;
+  return `/api/recordings/${rid}/results/${encodeURIComponent(source)}/${encodeURIComponent(id)}`;
+}
+
+// Put `node` right after `prev` (first when prev is null), touching the DOM
+// only when it is not there already: moving a node resets the scroll position
+// of everything inside it, and the transcript panel holds the scrolled list.
+function place(parent, node, prev) {
+  const next = prev ? prev.nextElementSibling : parent.firstElementChild;
+  if (node === next) return;
+  parent.insertBefore(node, next);
+}
+
+// Mount the strip into `stripEl` and the panels into `panelsEl` (which holds
+// the transcript panel already); ctx = {recording, task, ...}. Returns
+//   show(name)      open a tab, as a click does (remembered); false when the
+//                   recording has no such tab
+//   refresh(name?)  re-read the tabs from ctx (results that appeared or went
+//                   away), keep the open tab when it still exists — or open
+//                   `name` — and reload the open tab's content
+export function mountTabs(ctx, stripEl, panelsEl) {
+  const transcriptPanel = panelsEl.querySelector('.record-panel[data-tab="transcript"]');
+  const transcriptNote = transcriptPanel.querySelector(".record-appears-after");
+  // name -> {spec, button, panel, loaded, generation, text}
+  const tabs = new Map();
+  let active = null;
+
+  function makeButton(spec) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "tab-btn";
+    button.setAttribute("role", "tab");
+    button.dataset.tab = spec.name;
+    button.id = `record-tab-${spec.name}`;
+    button.setAttribute("aria-controls", `record-panel-${spec.name}`);
+    button.addEventListener("click", () => show(spec.name));
+    return button;
+  }
+
+  function makePanel(spec) {
+    const panel = document.createElement("div");
+    panel.className = `record-panel record-panel-${spec.kind}`;
+    panel.id = `record-panel-${spec.name}`;
+    panel.dataset.tab = spec.name;
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-labelledby", `record-tab-${spec.name}`);
+    panel.hidden = true;
+    return panel;
+  }
+
+  function setLabel(tab) {
+    const { spec, button } = tab;
+    if (spec.labelKey) {
+      // A built-in label follows a locale switch through data-i18n.
+      button.setAttribute("data-i18n", spec.labelKey);
+      button.textContent = t(spec.labelKey);
+    } else if (button.textContent !== spec.label) {
+      // A prompt's name is the user's text: never markup, never a key.
+      button.textContent = spec.label;
+    }
+  }
+
+  function sync() {
+    const specs = tabSpecs(ctx);
+    const wanted = new Set(specs.map((s) => s.name));
+    for (const [name, tab] of tabs) {
+      if (wanted.has(name)) continue;
+      tab.button.remove();
+      if (tab.panel !== transcriptPanel) tab.panel.remove();
+      tabs.delete(name);
+    }
+    let prevButton = null;
+    let prevPanel = null;
+    for (const spec of specs) {
+      let tab = tabs.get(spec.name);
+      if (!tab) {
+        const panel = spec.kind === "transcript" ? transcriptPanel : makePanel(spec);
+        tab = { spec, button: makeButton(spec), panel, loaded: false, generation: 0, text: null };
+        tabs.set(spec.name, tab);
+      }
+      tab.spec = spec;
+      setLabel(tab);
+      place(stripEl, tab.button, prevButton);
+      place(panelsEl, tab.panel, prevPanel);
+      prevButton = tab.button;
+      prevPanel = tab.panel;
+    }
+    transcriptNote.hidden = !(taskRunning(ctx) && !ctx.recording.has_transcript);
+    bindTabsScrollHints(stripEl);
+    updateTabsScrollHints(stripEl);
+  }
+
+  // The panel's content: a document, preformatted text, or one line (not
+  // ready yet, or the error).
+  function renderPanel(tab, kind, text) {
+    let node;
+    if (kind === "note") {
+      node = document.createElement("p");
+      node.className = "record-appears-after";
+      node.setAttribute("data-i18n", text);
+      node.textContent = t(text);
+    } else if (kind === "error") {
+      node = document.createElement("p");
+      node.className = "record-panel-error";
+      node.textContent = text;
+    } else if (tab.spec.kind === "summary" || tab.spec.kind === "prompt") {
+      node = document.createElement("div");
+      node.className = "record-prose";
+      VtsMarkdown.render(node, text);
+    } else {
+      node = document.createElement("pre");
+      node.className = tab.spec.kind === "log" ? "record-pre record-log" : "record-pre";
+      node.textContent = tab.spec.kind === "log" ? localizeLogText(text) : text;
+    }
+    tab.panel.replaceChildren(node);
+  }
+
+  async function load(tab) {
+    const mine = ++tab.generation;
+    const spec = tab.spec;
+    let kind = "text";
+    let text;
+    try {
+      const body = await api(contentPath(ctx, spec));
+      text = typeof body === "string" ? body : String(body ?? "");
+    } catch (err) {
+      if (apiStatus(err) === 404 && taskRunning(ctx) && APPEARS_AFTER_KEYS[spec.kind]) {
+        kind = "note";
+        text = APPEARS_AFTER_KEYS[spec.kind];
+      } else {
+        kind = "error";
+        text = apiErrorText(err);
+      }
+    }
+    // A newer load started meanwhile, or the tab went away: not ours to paint.
+    if (mine !== tab.generation || tabs.get(spec.name) !== tab) return;
+    tab.loaded = kind === "text";
+    // Unchanged content is left as it is, so a refresh keeps the reader's
+    // scroll and selection.
+    const key = `${kind}\u0000${text}`;
+    if (key === tab.text) return;
+    tab.text = key;
+    renderPanel(tab, kind, text);
+  }
+
+  function activate(name) {
+    active = name;
+    for (const [tabName, tab] of tabs) {
+      const on = tabName === name;
+      tab.button.classList.toggle("active", on);
+      tab.button.setAttribute("aria-selected", on ? "true" : "false");
+      tab.button.tabIndex = on ? 0 : -1;
+      tab.panel.hidden = !on;
+    }
+    const tab = tabs.get(name);
+    if (tab && tab.spec.kind !== "transcript" && !tab.loaded) void load(tab);
+  }
+
+  function show(name) {
+    if (!tabs.has(name)) return false;
+    activate(name);
+    remember(ctx.recording.id, name);
+    return true;
+  }
+
+  function refresh(name) {
+    sync();
+    // What was read before may have changed (a summary regenerated, a log
+    // grown): read it again when its tab is next open, and now for the open
+    // one.
+    for (const tab of tabs.values()) tab.loaded = false;
+    const target = name && tabs.has(name) ? name : tabs.has(active) ? active : "transcript";
+    activate(target);
+  }
+
+  // The first tab: a deep link names a moment in the transcript, so it opens
+  // there whatever was remembered; otherwise the remembered tab, if the
+  // recording still has it. Neither writes the remembered tab: only a click
+  // does, so following a citation does not forget the reader's choice.
+  sync();
+  const link = readDeepLink(window.location);
+  const remembered = readRemembered(ctx.recording.id);
+  const deep = link.seconds !== null || link.cue !== null;
+  activate(!deep && remembered && tabs.has(remembered) ? remembered : "transcript");
+
+  return { show, refresh };
+}
