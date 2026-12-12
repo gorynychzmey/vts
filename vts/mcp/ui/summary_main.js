@@ -163,6 +163,18 @@
 
   function sleep(ms) { return new Promise(function(r) { setTimeout(r, ms); }); }
 
+  async function restoreAfterFailedRun() {
+    try {
+      var res = await bridge.callTool("show_summary", { recording_id: data.recording_id });
+      show(res.structuredContent || {});
+    } catch (e) {
+      closeRegen();
+    }
+    // The server may have lost the task's results; a retry stays possible
+    // while the recording's task can still re-run them.
+    if (data && data.regenerate && data.regenerate.available) $("data-regen").hidden = false;
+  }
+
   async function runRegen() {
     var refs = selectedRefs();
     if (!refs.length) return;
@@ -173,7 +185,9 @@
         recording_id: data.recording_id, prompts: refs,
       })).structuredContent || {};
     } catch (e) {
-      $("data-regen-panel").hidden = true;
+      // Refused before anything was cleared: the summary on screen is still
+      // true, so bring the Regenerate… control back next to the error.
+      closeRegen();
       setStatus(e.message || msgs.regenFailed);
       return;
     }
@@ -197,7 +211,14 @@
       }
       if (FINISHED[status]) break;
     }
-    if (status !== "completed") { setStatus(msgs.regenFailed); return; }
+    if (status !== "completed") {
+      // The run cleared the old results server-side, so show what is there
+      // now rather than the old text, and keep the Regenerate… control so
+      // the user can try again.
+      await restoreAfterFailedRun();
+      setStatus(msgs.regenFailed);
+      return;
+    }
     try {
       var res = await bridge.callTool("show_summary", { recording_id: data.recording_id });
       show(res.structuredContent || {});

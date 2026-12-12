@@ -253,7 +253,8 @@ export async function run() {
       // While it runs the old text is gone; a failed run says so.
       const { page, frame } = await start({
         result: result("system:summary", "Old summary", results, regenOk),
-        results: {}, prompts, statuses: ["running"], finalStatus: "failed", after: null,
+        results: {}, prompts, statuses: ["running"], finalStatus: "failed",
+        after: result("system:summary", "", [], regenOk).structuredContent,
       });
       await frame.click("[data-regen]");
       await frame.waitForFunction(() => document.querySelectorAll("[data-regen-prompts] input").length === 3, null, { timeout: 3000 });
@@ -266,6 +267,9 @@ export async function run() {
       }));
       if (st.status !== "Re-running the prompts failed.") fail(`a failed run: ${JSON.stringify(st.status)}`);
       if (st.md !== "") fail(`the cleared results must not linger on screen: ${JSON.stringify(st.md)}`);
+      if (await frame.evaluate(() => document.querySelector("[data-regen]").hidden)) {
+        fail("after a failed run the Regenerate… control must come back so the user can retry");
+      }
       await page.close();
     }
     {
@@ -281,6 +285,15 @@ export async function run() {
         null, { timeout: 3000 }).catch(() => {});
       const status = await frame.evaluate(() => document.querySelector("[data-status]").textContent);
       if (!status.startsWith("The task is running")) fail(`a refused re-run: ${JSON.stringify(status)}`);
+      const back = await frame.evaluate(() => ({
+        md: document.querySelector("[data-markdown]").textContent,
+        regenHidden: document.querySelector("[data-regen]").hidden,
+        regenText: document.querySelector("[data-regen]").textContent,
+        panelHidden: document.querySelector("[data-regen-panel]").hidden,
+      }));
+      if (JSON.stringify(back) !== JSON.stringify({ md: "Old summary", regenHidden: false, regenText: "Regenerate…", panelHidden: true })) {
+        fail(`after a refused re-run the summary and the control must be back: ${JSON.stringify(back)}`);
+      }
       await page.close();
     }
 
