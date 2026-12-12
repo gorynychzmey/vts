@@ -9,6 +9,7 @@ import { initHeaderControls, renderHeader } from "./record/header.js";
 import { mountMedia } from "./record/media.js";
 import { mountTabs } from "./record/tabs.js";
 import { loadSpeakers, mountSide } from "./record/side.js";
+import { mountActions } from "./record/actions.js";
 
 // Everything that belongs to the list views.
 const LIST_VIEWS = ["#view-tasks", "#view-library", ".main-tabs", "#task-form"];
@@ -38,7 +39,7 @@ function setRegions({ found }) {
 }
 
 // Render the page from ctx = {recording, task, speakers, media, side, tabs,
-// sideTabs, refresh}. The other record/*.js modules hang their parts off this;
+// actions, sideTabs, refresh}. The other record/*.js modules hang their parts off this;
 // refresh() re-reads the recording, its task and its speakers into the same
 // ctx object and renders again.
 export function mountRecordPage(ctx) {
@@ -65,6 +66,12 @@ export function mountRecordPage(ctx) {
     ctx.tabs = mountTabs(ctx, document.getElementById("record-tabs"), document.getElementById("record-panels"));
   } else {
     ctx.tabs.refresh();
+  }
+  // Share and ⋮: wired once; a re-read only changes which entries show.
+  if (!ctx.actions) {
+    ctx.actions = mountActions(ctx, document.getElementById("record-actions"));
+  } else {
+    ctx.actions.refresh();
   }
 }
 
@@ -96,6 +103,7 @@ function makeContext(found) {
     media: null,
     side: null,
     tabs: null,
+    actions: null,
     sideTabs: [],
     async refresh() {
       const [fresh, speakers] = await Promise.all([

@@ -32,7 +32,9 @@ async function prepareShareChoice(key) {
   const text = String((await source.loadText(option)) || "");
   // Ignore a result from a selection (or source) that changed while loading.
   const selected = shareOptionsEl?.querySelector('input[name="share-choice"]:checked');
-  if (shareSource?.key !== source.key || selected?.value !== key) return;
+  // By identity: two opens for the same recording build two sources, and a
+  // load for the earlier one must not fill the later dialog.
+  if (shareSource !== source || selected?.value !== key) return;
   preparedShare = { option, text };
   if (shareSubmitBtn) shareSubmitBtn.disabled = !text;
 }

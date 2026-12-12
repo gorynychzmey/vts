@@ -352,6 +352,8 @@ window.__VTS_I18N.en = {
 "record.tab.about": "About",
 "record.noise": "noise",
 "record.speakers_count": "Speakers: {n}",
+"record.action.apply_prompt": "Apply a prompt…",
+"record.name_label": "Recording name",
 "record.appears_after.transcript": "The transcript appears once the speech is recognised.",
 "record.appears_after.redacted": "The clean text appears as parts of the recording are processed.",
 "record.appears_after.summary": "The summary appears once the transcript is finished.",

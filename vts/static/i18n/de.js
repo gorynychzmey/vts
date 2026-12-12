@@ -352,6 +352,8 @@ window.__VTS_I18N.de = {
 "record.tab.about": "Info",
 "record.noise": "Rauschen",
 "record.speakers_count": "Sprecher: {n}",
+"record.action.apply_prompt": "Prompt anwenden…",
+"record.name_label": "Name der Aufnahme",
 "record.appears_after.transcript": "Das Transkript erscheint, sobald die Sprache erkannt ist.",
 "record.appears_after.redacted": "Der bereinigte Text erscheint, während Teile der Aufnahme verarbeitet werden.",
 "record.appears_after.summary": "Die Zusammenfassung erscheint, sobald das Transkript fertig ist.",

@@ -779,9 +779,25 @@
                actions slot (#record-actions) sits at the end of this row. -->
           <div class="record-title-row">
             <h2 id="record-title" class="record-title"></h2>
+            <!-- Rename in place (record/actions.js): the title hides while
+                 this is shown. -->
+            <span id="record-name-edit" class="record-name-edit" hidden>
+              <input id="record-name-input" class="record-name-input" type="text" maxlength="500"
+                     data-i18n-aria-label="record.name_label" aria-label="Recording name" />
+              <button id="record-name-ok" class="icon-btn ghost" type="button"
+                      data-i18n-title="action.save_name" data-i18n-aria-label="action.save_name">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>
+              </button>
+              <button id="record-name-cancel" class="icon-btn ghost" type="button"
+                      data-i18n-title="action.cancel_edit" data-i18n-aria-label="action.cancel_edit">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+              </button>
+            </span>
             <div id="record-title-actions" class="record-title-actions"></div>
           </div>
           <div id="record-meta" class="record-meta"></div>
+          <!-- The tag field while editing tags (record/actions.js). -->
+          <div id="record-tags-edit" class="record-tags-edit" hidden></div>
         </header>
         <div id="record-body" class="record-body record-layout" hidden>
           <div id="record-main" class="record-main">
@@ -823,7 +839,65 @@
               <div class="record-about-grid"></div>
             </section>
             <div class="record-side-section record-side-actions">
-              <div id="record-actions" class="record-actions"></div>
+              <!-- Share and ⋮ (record/actions.js); entries are shown per the
+                   recording and its task. Labels sit in inner <span>s:
+                   applyI18n sets textContent and would delete the icons. -->
+              <div id="record-actions" class="record-actions">
+                <button type="button" class="btn-text ghost record-share-btn">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="18" cy="5" r="2.5" />
+                    <circle cx="6" cy="12" r="2.5" />
+                    <circle cx="18" cy="19" r="2.5" />
+                    <path d="M8.2 10.8l7.6-4.1" />
+                    <path d="M8.2 13.2l7.6 4.1" />
+                  </svg>
+                  <span data-i18n="share.title">Share</span>
+                </button>
+                <div class="btn-menu-wrapper record-menu-wrapper">
+                  <button class="icon-btn ghost record-menu-btn" type="button"
+                          aria-haspopup="true" aria-expanded="false"
+                          title="More actions" aria-label="More actions"
+                          data-i18n-title="tasks.more_actions" data-i18n-aria-label="tasks.more_actions">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <circle cx="12" cy="5" r="1.6" />
+                      <circle cx="12" cy="12" r="1.6" />
+                      <circle cx="12" cy="19" r="1.6" />
+                    </svg>
+                  </button>
+                  <div class="btn-menu record-menu">
+                    <button class="menu-item" type="button" data-action="rename">
+                      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20h4L19.5 8.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M14.5 6.5l3 3"/></svg>
+                      <span data-i18n="menu.rename">Rename</span>
+                    </button>
+                    <button class="menu-item" type="button" data-action="tags">
+                      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg>
+                      <span data-i18n="menu.edit_tags">Edit tags</span>
+                    </button>
+                    <button class="menu-item" type="button" data-action="download">
+                      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v13"/><path d="m8 12 4 4 4-4"/><path d="M3 18h18"/></svg>
+                      <span data-i18n="menu.download_media">Download media</span>
+                    </button>
+                    <div class="menu-sep"></div>
+                    <button class="menu-item" type="button" data-action="restart">
+                      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 2.64-6.36L3 8"/><path d="M3 3v5h5"/></svg>
+                      <span data-i18n="menu.restart_summary">Restart summary</span>
+                    </button>
+                    <button class="menu-item" type="button" data-action="apply">
+                      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 4h14v16H5z"/><path d="M9 9h6M9 13h6M9 17h3"/></svg>
+                      <span data-i18n="record.action.apply_prompt">Apply a prompt…</span>
+                    </button>
+                    <div class="menu-sep"></div>
+                    <button class="menu-item" type="button" data-action="archive">
+                      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 8h18"/><path d="M5 8h14v11a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1z"/><path d="M9 12h6"/></svg>
+                      <span data-i18n="menu.archive">Archive</span>
+                    </button>
+                    <button class="menu-item danger" type="button" data-action="delete">
+                      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 7h14M9 7V5h6v2M9 10v8M15 10v8M7 7l1 12h8l1-12"/></svg>
+                      <span data-i18n="menu.delete">Delete</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
           </aside>
         </div>
@@ -1882,7 +1956,8 @@
           "/static/js/record/deeplink.js": "/static/js/record/deeplink.js?v=__VTS_VERSION__",
           "/static/js/record/media.js": "/static/js/record/media.js?v=__VTS_VERSION__",
           "/static/js/record/side.js": "/static/js/record/side.js?v=__VTS_VERSION__",
-          "/static/js/record/tabs.js": "/static/js/record/tabs.js?v=__VTS_VERSION__"
+          "/static/js/record/tabs.js": "/static/js/record/tabs.js?v=__VTS_VERSION__",
+          "/static/js/record/actions.js": "/static/js/record/actions.js?v=__VTS_VERSION__"
         }
       }
     </script>

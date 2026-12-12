@@ -108,6 +108,20 @@ function contentPath(ctx, spec) {
   return `/api/recordings/${rid}/results/${encodeURIComponent(source)}/${encodeURIComponent(id)}`;
 }
 
+// The result tabs the strip shows now, in its order — no log (diagnostics,
+// not a result) and no side sections — each with `textPath`, the address its
+// text is read from. The transcript tab renders /entries; as text it is the
+// raw transcript. record/actions.js offers these to share.
+export function resultTabs(ctx) {
+  const rid = encodeURIComponent(ctx.recording.id);
+  return tabSpecs(ctx)
+    .filter((spec) => spec.kind !== "log" && spec.kind !== "side")
+    .map((spec) => ({
+      ...spec,
+      textPath: spec.kind === "transcript" ? `/api/recordings/${rid}/text/raw` : contentPath(ctx, spec),
+    }));
+}
+
 // Put `node` right after `prev` (first when prev is null), touching the DOM
 // only when it is not there already: moving a node resets the scroll position
 // of everything inside it, and the transcript panel holds the scrolled list.

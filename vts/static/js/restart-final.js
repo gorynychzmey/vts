@@ -46,7 +46,13 @@ async function populateRestartFinalPresets() {
 // passes its own, the cards keep the default (rebuild the list).
 async function openRestartFinalDialog(task, { onDone } = {}) {
   if (!restartFinalDialog || !restartFinalSelect) {
-    restartSummary(task.id, "final_only");
+    // No dialog to pick prompts in: rebuild with the task's own. A view that
+    // passed onDone gets it after the restart; the cards keep their aftermath.
+    if (typeof onDone !== "function") {
+      await restartSummary(task.id, "final_only");
+      return;
+    }
+    if ((await restartSummaryConfirmed(task.id, "final_only")) !== null) await onDone(task.id);
     return;
   }
   restartFinalTaskId = task.id;

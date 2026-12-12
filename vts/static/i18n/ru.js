@@ -352,6 +352,8 @@ window.__VTS_I18N.ru = {
 "record.tab.about": "О записи",
 "record.noise": "шум",
 "record.speakers_count": "Спикеров: {n}",
+"record.action.apply_prompt": "Применить промпт…",
+"record.name_label": "Название записи",
 "record.appears_after.transcript": "Транскрипт появится, когда речь будет распознана.",
 "record.appears_after.redacted": "Очищенный текст появляется по мере обработки частей записи.",
 "record.appears_after.summary": "Сводка появится, когда транскрипт будет готов.",

@@ -144,7 +144,8 @@ export async function run() {
     // must be fetched under their versioned URLs (index.html's import map).
     const modules = stub.requests.filter((u) => /^\/static\/js\/record(\.js|\/)/.test(u)).sort();
     const expectedModules = [
-      "/static/js/record.js?v=verify", "/static/js/record/deeplink.js?v=verify", "/static/js/record/header.js?v=verify",
+      "/static/js/record.js?v=verify", "/static/js/record/actions.js?v=verify",
+      "/static/js/record/deeplink.js?v=verify", "/static/js/record/header.js?v=verify",
       "/static/js/record/load.js?v=verify", "/static/js/record/media.js?v=verify",
       "/static/js/record/side.js?v=verify", "/static/js/record/tabs.js?v=verify",
     ];

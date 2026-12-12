@@ -2349,6 +2349,64 @@ input[type="file"] {
   display: none;
 }
 
+/* The actions (record/actions.js): Share and ⋮ side by side, at the end of
+   the title row or at the foot of the side column. */
+.record-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.record-share-btn svg {
+  width: 1rem;
+  height: 1rem;
+  margin-right: 0.35rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+/* Entries the recording does not allow are hidden by attribute. `.btn-menu
+   .menu-item` sets its own display later in this file at the same
+   specificity, which would win over a plain [hidden] rule. */
+.btn-menu.record-menu .menu-item[hidden],
+.btn-menu.record-menu .menu-sep[hidden] {
+  display: none;
+}
+
+.record-menu.opens-up {
+  top: auto;
+  bottom: calc(100% + 0.25rem);
+}
+
+/* Rename in place of the title, and the tag field under the meta line. */
+.record-name-edit {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.record-name-edit[hidden],
+.record-tags-edit[hidden] {
+  display: none;
+}
+
+.record-name-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font: inherit;
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
+.record-tags-edit {
+  min-width: 0;
+  margin-top: 0.4rem;
+}
+
 /* The actions slot is empty until something mounts into it. */
 .record-side-actions:has(> .record-actions:empty) {
   display: none;
