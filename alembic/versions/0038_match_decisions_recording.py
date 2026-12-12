@@ -1,7 +1,8 @@
 """speaker bindings belong to the recording (vts-0ze3)
 
 Adds `match_decisions.recording_id` (FK to `recordings`, ON DELETE CASCADE)
-with an index on `(user_id, recording_id)`. A decision used to reach its
+with an index on `(recording_id, user_id)` (recording first: the FK cascade
+and every reader look up by recording). A decision used to reach its
 recording only through `source_task_id`, which is SET NULL when the task is
 deleted, so a recording that outlived its task lost every speaker name.
 Deleting the recording deletes its decisions, the same rule as its transcript
@@ -40,8 +41,8 @@ def upgrade() -> None:
         ),
     )
     op.create_index(
-        "ix_match_decisions_user_recording",
-        "match_decisions", ["user_id", "recording_id"],
+        "ix_match_decisions_recording_user",
+        "match_decisions", ["recording_id", "user_id"],
     )
     op.execute(
         "UPDATE match_decisions md SET recording_id = r.id "
@@ -51,5 +52,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index("ix_match_decisions_user_recording", table_name="match_decisions")
+    op.drop_index("ix_match_decisions_recording_user", table_name="match_decisions")
     op.drop_column("match_decisions", "recording_id")

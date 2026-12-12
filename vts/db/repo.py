@@ -1628,27 +1628,56 @@ class Repo:
         rows = await self.session.execute(stmt)
         return [(row[0], None if row[1] is None else float(row[1])) for row in rows.all()]
 
+    async def _latest_names_by_label(
+        self, user_id: uuid.UUID, key: Any, keys: list[uuid.UUID],
+    ) -> dict[uuid.UUID, dict[str, str]]:
+        """Per key (a task or a recording column), label -> current person name.
+
+        The one reduction rule every name reader shares (vts-0ze3): reduce to
+        the LATEST decision per (key, label) first — ascending created_at, id
+        breaking ties within one transaction — and only then keep the labels
+        that decision binds to a person who still exists. Dropping unnamed rows
+        before reducing (an INNER join to Speaker) would let an older binding
+        outlive a re-save as anonymous or noise. A LEFT join keeps those rows;
+        a deleted person reads as unnamed. Keys with no named label are absent.
+        """
+        if not keys:
+            return {}
+        stmt = (
+            select(key, MatchDecision.speaker_label, Speaker.name)
+            .outerjoin(Speaker, MatchDecision.speaker_id == Speaker.id)
+            .where(MatchDecision.user_id == user_id, key.in_(keys))
+            .order_by(MatchDecision.created_at.asc(), MatchDecision.id.asc())
+        )
+        latest: dict[uuid.UUID, dict[str, str | None]] = {}
+        for k, label, name in (await self.session.execute(stmt)).all():
+            latest.setdefault(k, {})[str(label)] = None if name is None else str(name)
+        out: dict[uuid.UUID, dict[str, str]] = {}
+        for k, labels in latest.items():
+            named = {label: name for label, name in labels.items() if name is not None}
+            if named:
+                out[k] = named
+        return out
+
+    @staticmethod
+    def _cast_lists(by_label: dict[uuid.UUID, dict[str, str]]) -> dict[uuid.UUID, list[str]]:
+        """Label maps -> de-duplicated cast lists: one person may hold several
+        labels, and a reader wants the cast, not the label count."""
+        return {k: list(dict.fromkeys(labels.values())) for k, labels in by_label.items()}
+
     async def speaker_names_for_task(
         self, user_id: uuid.UUID, task_id: uuid.UUID,
     ) -> dict[str, str]:
-        """Map speaker_label -> current Speaker.name for this task's matched voices.
+        """Map speaker_label -> current Speaker.name for this task's named voices.
 
-        Joining decisions to speakers means a deleted person (speaker_id SET NULL,
-        or the row gone) simply drops out — the caller renders "Голос N" for absent
-        labels. Ordered ascending so the latest decision per label wins; id breaks
-        ties between decisions written in the same transaction.
+        A label whose latest decision is anonymous or noise, or whose person was
+        deleted, is absent — the caller renders "Голос N" for it. Reduction
+        rule: `_latest_names_by_label`.
         """
-        stmt = (
-            select(MatchDecision.speaker_label, Speaker.name)
-            .join(Speaker, MatchDecision.speaker_id == Speaker.id)
-            .where(
-                MatchDecision.user_id == user_id,
-                MatchDecision.source_task_id == task_id,
-            )
-            .order_by(MatchDecision.created_at.asc(), MatchDecision.id.asc())
+        by_task = await self._latest_names_by_label(
+            user_id, MatchDecision.source_task_id, [task_id]
         )
-        rows = await self.session.execute(stmt)
-        return {str(label): str(name) for label, name in rows.all()}
+        return by_task.get(task_id, {})
 
     async def speakers_by_name(
         self, user_id: uuid.UUID, name: str,
@@ -1690,34 +1719,15 @@ class Repo:
     ) -> dict[uuid.UUID, list[str]]:
         """Named people per task, for a whole page of tasks in ONE query.
 
-        The list-shaped sibling of `speaker_names_for_task`. Listing N tasks
-        must not cost N queries, and a page of 50 would do exactly that if the
-        single-task helper were called in a loop.
-
-        Only NAMED people appear: the join to Speaker drops labels left
-        anonymous or whose person was deleted. So an empty list means "nothing
-        named here", which is also the honest answer for a task that was never
-        diarised — the caller does not have to distinguish those to render.
+        The list-shaped sibling of `speaker_names_for_task`: listing N tasks
+        must not cost N queries. Only the people the LATEST decision of some
+        label binds appear, de-duplicated; an empty (absent) entry means
+        "nothing named here", which is also the honest answer for a task that
+        was never diarised.
         """
-        if not task_ids:
-            return {}
-        stmt = (
-            select(MatchDecision.source_task_id, Speaker.name)
-            .join(Speaker, MatchDecision.speaker_id == Speaker.id)
-            .where(
-                MatchDecision.user_id == user_id,
-                MatchDecision.source_task_id.in_(task_ids),
-            )
-            .order_by(MatchDecision.created_at.asc(), MatchDecision.id.asc())
-        )
-        out: dict[uuid.UUID, list[str]] = {}
-        for task_id, name in (await self.session.execute(stmt)).all():
-            names = out.setdefault(task_id, [])
-            # De-duplicated: one person may hold several labels in one task,
-            # and a reader wants the cast list, not the label count.
-            if str(name) not in names:
-                names.append(str(name))
-        return out
+        return self._cast_lists(await self._latest_names_by_label(
+            user_id, MatchDecision.source_task_id, task_ids
+        ))
 
     async def tasks_featuring_speaker(
         self, user_id: uuid.UUID, speaker_id: uuid.UUID,
@@ -1779,20 +1789,12 @@ class Repo:
 
         The recording-keyed form of `speaker_names_for_task` (vts-0ze3): the
         bindings belong to the recording, so a recording whose task was
-        deleted keeps its names. Same rules: only named people, latest decision
-        per label wins, id breaks ties.
+        deleted keeps its names. Same rule: `_latest_names_by_label`.
         """
-        stmt = (
-            select(MatchDecision.speaker_label, Speaker.name)
-            .join(Speaker, MatchDecision.speaker_id == Speaker.id)
-            .where(
-                MatchDecision.user_id == user_id,
-                MatchDecision.recording_id == recording_id,
-            )
-            .order_by(MatchDecision.created_at.asc(), MatchDecision.id.asc())
+        by_recording = await self._latest_names_by_label(
+            user_id, MatchDecision.recording_id, [recording_id]
         )
-        rows = await self.session.execute(stmt)
-        return {str(label): str(name) for label, name in rows.all()}
+        return by_recording.get(recording_id, {})
 
     async def speaker_names_for_recordings(
         self, user_id: uuid.UUID, recording_ids: list[uuid.UUID],
@@ -1802,23 +1804,9 @@ class Repo:
         The recording-keyed form of `speaker_names_for_tasks`: a de-duplicated
         cast list per recording, absent when nobody in it is named.
         """
-        if not recording_ids:
-            return {}
-        stmt = (
-            select(MatchDecision.recording_id, Speaker.name)
-            .join(Speaker, MatchDecision.speaker_id == Speaker.id)
-            .where(
-                MatchDecision.user_id == user_id,
-                MatchDecision.recording_id.in_(recording_ids),
-            )
-            .order_by(MatchDecision.created_at.asc(), MatchDecision.id.asc())
-        )
-        out: dict[uuid.UUID, list[str]] = {}
-        for recording_id, name in (await self.session.execute(stmt)).all():
-            names = out.setdefault(recording_id, [])
-            if str(name) not in names:
-                names.append(str(name))
-        return out
+        return self._cast_lists(await self.speaker_labels_for_recordings(
+            user_id, recording_ids
+        ))
 
     async def speaker_labels_for_recordings(
         self, user_id: uuid.UUID, recording_ids: list[uuid.UUID],
@@ -1830,23 +1818,11 @@ class Repo:
         LABEL and not by position matters: a chunk records which labels spoke
         in it, and guessing the name from their order would attach the wrong
         person to a quote whenever a passage does not start with speaker 00.
-        Latest decision per label wins.
+        Reduction rule: `_latest_names_by_label`.
         """
-        if not recording_ids:
-            return {}
-        stmt = (
-            select(MatchDecision.recording_id, MatchDecision.speaker_label, Speaker.name)
-            .join(Speaker, MatchDecision.speaker_id == Speaker.id)
-            .where(
-                MatchDecision.user_id == user_id,
-                MatchDecision.recording_id.in_(recording_ids),
-            )
-            .order_by(MatchDecision.created_at.asc(), MatchDecision.id.asc())
+        return await self._latest_names_by_label(
+            user_id, MatchDecision.recording_id, recording_ids
         )
-        out: dict[uuid.UUID, dict[str, str]] = {}
-        for recording_id, label, name in (await self.session.execute(stmt)).all():
-            out.setdefault(recording_id, {})[str(label)] = str(name)
-        return out
 
     async def decisions_for_recording(
         self, user_id: uuid.UUID, recording_id: uuid.UUID,

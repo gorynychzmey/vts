@@ -143,7 +143,8 @@ async def test_recording_readers_latest_decision_wins(factory, tmp_path):
         }
         assert await repo.speaker_names_for_recordings(
             _USER, [recording.id, recording_b.id]
-        ) == {recording.id: ["Вася", "Петя"], recording_b.id: ["Вася"]}
+        # Вася was replaced by Петя on SPEAKER_00: only the current cast.
+        ) == {recording.id: ["Петя"], recording_b.id: ["Вася"]}
         assert await repo.speaker_names_for_recordings(_USER, []) == {}
         assert await repo.speaker_labels_for_recordings(
             _USER, [recording.id, recording_b.id]
@@ -152,6 +153,38 @@ async def test_recording_readers_latest_decision_wins(factory, tmp_path):
             recording_b.id: {"SPEAKER_00": "Вася"},
         }
         assert await repo.speaker_labels_for_recordings(_USER, []) == {}
+
+
+@pytest.mark.parametrize("is_noise", [False, True], ids=["anonymous", "noise"])
+async def test_recording_resave_as_anonymous_or_noise_drops_the_name(factory, tmp_path, is_noise):
+    """The latest decision per label wins even when it binds nobody: a voice
+    bound to Вася, then re-saved as anonymous or noise, is no longer Вася in
+    any recording reader."""
+    async with factory() as s:
+        repo = Repo(s)
+        task, recording = await _task_and_recording(repo, tmp_path)
+        vasya = await repo.create_speaker(_USER, "Вася")
+        petya = await repo.create_speaker(_USER, "Петя")
+        await _decide(repo, task_id=task.id, recording_id=recording.id,
+                      label="SPEAKER_00", speaker_id=vasya.id)
+        await _decide(repo, task_id=task.id, recording_id=recording.id,
+                      label="SPEAKER_01", speaker_id=petya.id)
+        await _decide(repo, task_id=task.id, recording_id=recording.id,
+                      label="SPEAKER_00", speaker_id=None, is_noise=is_noise)
+        await s.commit()
+
+        assert await repo.speaker_names_for_recording(_USER, recording.id) == {
+            "SPEAKER_01": "Петя"
+        }
+        assert await repo.speaker_names_for_recordings(_USER, [recording.id]) == {
+            recording.id: ["Петя"]
+        }
+        assert await repo.speaker_labels_for_recordings(_USER, [recording.id]) == {
+            recording.id: {"SPEAKER_01": "Петя"}
+        }
+        assert (await repo.decisions_for_recording(_USER, recording.id))["SPEAKER_00"] == {
+            "speaker_id": None, "name": None, "is_noise": is_noise,
+        }
 
 
 async def test_a_recreated_recording_adopts_its_tasks_unattributed_decisions(factory, tmp_path):
@@ -323,9 +356,9 @@ def test_backfill_attributes_existing_decisions(chain):
     assert [r["delete_rule"] for r in fk] == ["CASCADE"]
     index = _sql([(
         "SELECT indexdef FROM pg_indexes WHERE tablename = 'match_decisions' "
-        "AND indexname = 'ix_match_decisions_user_recording'", {},
+        "AND indexname = 'ix_match_decisions_recording_user'", {},
     )])
-    assert len(index) == 1 and "(user_id, recording_id)" in index[0]["indexdef"]
+    assert len(index) == 1 and "(recording_id, user_id)" in index[0]["indexdef"]
 
     # Down: the column goes, the rows stay.
     command.downgrade(cfg, BEFORE)

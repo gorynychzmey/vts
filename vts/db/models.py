@@ -452,7 +452,7 @@ class MatchDecision(Base):
 
     __table_args__ = (
         Index("ix_match_decisions_user", "user_id"),
-        Index("ix_match_decisions_user_recording", "user_id", "recording_id"),
+        Index("ix_match_decisions_recording_user", "recording_id", "user_id"),
     )
 
 
