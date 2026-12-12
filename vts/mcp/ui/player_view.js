@@ -43,18 +43,11 @@ var VtsPlayerView = (function() {
 
   var msgs = MSGS.en;
 
-  // Theme, colours and language from the host. Returns the messages for the
-  // host's language, for callers with strings of their own.
+  // Theme, colours and language from the host. Returns the host's language,
+  // for callers with strings of their own.
   function applyHostContext(ctx) {
-    var lang = String((ctx && ctx.locale) || navigator.language || "en").slice(0, 2).toLowerCase();
+    var lang = VtsHostContext.apply(ctx);
     msgs = MSGS[lang] || MSGS.en;
-    if (ctx && ctx.theme) document.documentElement.setAttribute("data-theme", ctx.theme);
-    var vars = ctx && ctx.styles && ctx.styles.variables;
-    if (vars) {
-      for (var name in vars) {
-        if (name.indexOf("--") === 0) document.documentElement.style.setProperty(name, vars[name]);
-      }
-    }
     return lang;
   }
 

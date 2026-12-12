@@ -24,54 +24,42 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+# In every view, ahead of its own scripts: the host bridge and the host-context
+# handling (theme, CSS variables, language) all views share.
+_COMMON_JS = (_HERE / "bridge.js", _HERE / "host_context.js")
+
+
+def _assemble(shell: str, js_files: tuple[Path, ...]) -> str:
+    """One self-contained document: `shell` with the shared stylesheet and the
+    common scripts plus `js_files` inlined at its placeholders."""
+    js = "\n".join(_read(p) for p in (*_COMMON_JS, *js_files))
+    values = {"CSS": _read(_HERE / "player.css"), "JS": js}
+    return _PLACEHOLDER.sub(lambda m: values[m.group(1)], _read(_HERE / shell))
+
+
 @lru_cache(maxsize=1)
 def player_view_html() -> str:
     """The `ui://vts/player` document. Static: data arrives over the bridge,
     never baked in, so a host can cache and pre-check it."""
-    js = "\n".join(
-        _read(p)
-        for p in (
-            _PLAYER_CORE,
-            _HERE / "bridge.js",
-            _HERE / "player_view.js",
-            _HERE / "player_main.js",
-        )
-    )
-    values = {"CSS": _read(_HERE / "player.css"), "JS": js}
-    return _PLACEHOLDER.sub(lambda m: values[m.group(1)], _read(_HERE / "player.html"))
+    return _assemble("player.html", (_PLAYER_CORE, _HERE / "player_view.js", _HERE / "player_main.js"))
 
 
 @lru_cache(maxsize=1)
 def search_view_html() -> str:
     """The `ui://vts/search` document: search results, each opening the same
     player as `ui://vts/player` inside the view."""
-    js = "\n".join(
-        _read(p)
-        for p in (
-            _PLAYER_CORE,
-            _HERE / "bridge.js",
-            _HERE / "player_view.js",
-            _HERE / "search_main.js",
-        )
-    )
-    values = {"CSS": _read(_HERE / "player.css"), "JS": js}
-    return _PLACEHOLDER.sub(lambda m: values[m.group(1)], _read(_HERE / "search.html"))
+    return _assemble("search.html", (_PLAYER_CORE, _HERE / "player_view.js", _HERE / "search_main.js"))
 
 
 @lru_cache(maxsize=1)
 def summary_view_html() -> str:
     """The `ui://vts/summary` document: a recording's prompt results,
     rendered from markdown in the view."""
-    js = "\n".join(_read(p) for p in (_HERE / "bridge.js", _SHARED / "markdown.js", _HERE / "summary_main.js"))
-    values = {"CSS": _read(_HERE / "player.css"), "JS": js}
-    return _PLACEHOLDER.sub(lambda m: values[m.group(1)], _read(_HERE / "summary.html"))
+    return _assemble("summary.html", (_SHARED / "markdown.js", _HERE / "summary_main.js"))
 
 
 @lru_cache(maxsize=1)
 def speakers_view_html() -> str:
     """The `ui://vts/speakers` document: a recording's voices, to listen to
     and say who each one is."""
-    js = "\n".join(_read(p) for p in (_HERE / "bridge.js", _HERE / "speakers_main.js"))
-    values = {"CSS": _read(_HERE / "player.css"), "JS": js}
-    return _PLACEHOLDER.sub(lambda m: values[m.group(1)], _read(_HERE / "speakers.html"))
-
+    return _assemble("speakers.html", (_HERE / "speakers_main.js",))

@@ -38,12 +38,8 @@
   function setStatus(text) { $("data-status").textContent = text || ""; }
 
   function applyHostContext() {
-    var ctx = bridge.hostContext || {};
-    var lang = String(ctx.locale || navigator.language || "en").slice(0, 2).toLowerCase();
+    var lang = VtsHostContext.apply(bridge.hostContext);
     msgs = MSGS[lang] || MSGS.en;
-    if (ctx.theme) document.documentElement.setAttribute("data-theme", ctx.theme);
-    var vars = ctx.styles && ctx.styles.variables;
-    if (vars) for (var k in vars) if (k.indexOf("--") === 0) document.documentElement.style.setProperty(k, vars[k]);
     $("data-regen").textContent = msgs.regen;
     $("data-regen-run").textContent = msgs.run;
     $("data-regen-cancel").textContent = msgs.cancel;
