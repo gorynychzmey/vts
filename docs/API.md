@@ -217,18 +217,19 @@ the query (by person, dates or `recording_id`) instead of paging further.
 | | addressed by | when the media is gone (archived) or the task deleted |
 |---|---|---|
 | `GET /api/recordings/{id}/transcript?around_sec=` | recording | **works** |
-| `/player/{recording_id}?t=` | recording | **shows the transcript** with the cited sentence marked, without media |
+| `/r/{recording_id}?t=` | recording | **shows the transcript** with the cited sentence marked, without media |
 
 Read a passage through the RECORDING: it owns its artifacts, so the transcript
 answers whether or not the job that produced it still exists. `around_sec`
 returns just the passage around that second — showing one quote in context
 should not mean loading a two-hour transcript.
 
-The player link is for a person to WATCH the moment. `/player/{id}` takes a
-recording id or a task id. The media belongs to the task, so once it is gone —
-typically after the task is archived, which keeps the transcript — the page
-shows the transcript alone, with the cited sentence marked. The same holds
-when the task has been deleted. `/player/{task_id}?t=` links keep working.
+The recording page link is for a person to WATCH the moment. `/r/{id}` takes
+a recording id or a task id. Once the media is gone — typically after the task
+is archived, which keeps the transcript — the page shows the transcript alone,
+with the cited sentence marked. The same holds when the task has been deleted.
+Older `/player/{id}?t=` links redirect to `/r/{id}` with their query, so they
+keep working.
 
 `recording_id` is the identifier to store — it outlives the task.
 

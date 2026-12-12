@@ -13,8 +13,8 @@ export class RecordNotFound extends Error {
 
 const isNotFound = (err) => apiStatus(err) === 404;
 
-// `id` is a task id or a recording id, resolved the way /player/{id} always
-// was: the recording a task produced first, then a recording by its own id.
+// `id` is a task id or a recording id, resolved as the old player resolved
+// it: the recording a task produced first, then a recording by its own id.
 // The task is null for a recording whose task is gone (detached).
 export async function resolveRecording(id) {
   const key = encodeURIComponent(id);

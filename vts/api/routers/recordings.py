@@ -399,7 +399,7 @@ async def get_recording_transcript_endpoint(
     # The docstring becomes the OpenAPI operation description, capped at 300
     # chars for ChatGPT Actions (tests/test_openapi_spec.py), so the rationale
     # lives here: a recording keeps its own artifacts, which is what makes this
-    # answer when /player/{task_id} would 404. The window is what expanding a
+    # answer when a task-addressed read would 404. The window is what expanding a
     # search hit needs — showing one quote in context should not mean loading a
     # two-hour transcript.
     repo = Repo(session)

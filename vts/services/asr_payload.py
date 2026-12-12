@@ -14,7 +14,7 @@ can be rebuilt from the pair:
 
 Both are kept because the two real consumers read DIFFERENT granularities:
 `merge_entries` walks `segments[].words[]` (token level) to attribute speakers,
-while the /player page and the subtitles walk `segments[].start/end/text`
+while the players and the subtitles walk `segments[].start/end/text`
 (sentence level). Dropping either breaks a shipped feature.
 
 The third axis named in the task — the speaker-change timeline — is NOT built

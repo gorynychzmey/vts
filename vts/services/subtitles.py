@@ -5,7 +5,7 @@ format: unlike SRT it carries the speaker natively as a voice tag
 (`<v Name>text`), which players understand, so speakers survive the export
 instead of being glued into the sentence.
 
-Input is the same block structure the /player page already builds
+Input is the same block structure the players render
 (`build_player_blocks`): blocks carry a resolved display `label` — the registry
 name or "Voice N", never the raw SPEAKER_NN tag — and the sentences inside them
 carry their own absolute timings. One source of truth feeds both views, so a

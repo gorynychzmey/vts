@@ -1,10 +1,11 @@
 """MCP Apps views (io.modelcontextprotocol/ui): the HTML resources a host
 renders in a sandboxed iframe next to a tool's result.
 
-Each view is assembled like the /player page: real .html/.css/.js files,
+Each view is assembled from real .html/.css/.js files,
 inlined into one self-contained document when the resource is read, with no
 bundler (spec: docs/superpowers/specs/2026-11-12-mcp-apps-design.md, 4.2.1).
-The player view shares its rendering and seeking with /player through
+The player view shares its rendering and seeking with the SPA's recording
+page through
 vts/static/shared/player_core.js.
 """
 from __future__ import annotations

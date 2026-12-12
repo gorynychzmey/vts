@@ -399,24 +399,19 @@ async def test_a_request_may_override_the_configured_threshold(factory):
 
 @pytest.mark.asyncio
 async def test_a_hit_carries_enough_to_build_a_deep_link(factory):
-    """A citation has to be followable, and the player is addressed by TASK.
+    """A citation has to be followable.
 
-    Search returns `recording_id` as the stable identifier — correctly, since
-    the recording outlives its task. But /player/{task_id} is what exists, so a
-    result that carried only the recording id could not be linked to at all.
-
-    So a hit also carries `source_task_id` (null once the task is gone) plus
-    the start time, which is what `?t=` needs. When it IS null the citation is
-    still valid as evidence — the passage and its timecode are real — it simply
-    cannot be opened in a player any more, and the caller can see that rather
-    than building a broken URL.
+    Search returns `recording_id` as the stable identifier, since the recording
+    outlives its task, and the start time, which is what `?t=` needs. A hit
+    also carries `source_task_id` (null once the task is gone), so a caller
+    can tell a passage whose job still exists from one whose job is gone.
     """
     async with factory() as session:
         recording = await _seed(session, [0.90])
         hit = (await search_chunks(session, _USER, _query(), threshold=0.5))[0]
         assert hit.source_task_id == recording.source_task_id
         assert hit.source_task_id is not None
-        # Everything /player/{task}?t= needs.
+        # Everything a ?t= link needs.
         assert hit.start_sec == 0.0
 
 

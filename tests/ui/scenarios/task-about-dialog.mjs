@@ -148,13 +148,13 @@ export async function run() {
     });
     if (info.language !== "russian") failures.push(`language wrong: ${JSON.stringify(info.language)}`);
     if (!info.prompts.includes("My memo")) failures.push(`prompts missing user name: ${JSON.stringify(info.prompts)}`);
-    // Title link: <a> to OUR player when media is available (vts-at8), not the
-    // source URL. The original URL is the separate .about-source-url link.
+    // Title link: <a> to the recording page when media is available (vts-at8,
+    // vts-0ze3), not the source URL. The original URL is the separate .about-source-url link.
     if (info.titleTag !== "A") failures.push(`title is not an <a> link (got ${info.titleTag})`);
     if (info.titleText !== "About me") failures.push(`title text wrong: ${JSON.stringify(info.titleText)}`);
-    if (!info.titleHref.includes("/player/")) failures.push(`title href not player: ${JSON.stringify(info.titleHref)}`);
+    if (!/^\/r\/[^/?]+$/.test(info.titleHref)) failures.push(`title href not the recording page: ${JSON.stringify(info.titleHref)}`);
     // Player glyph in the About dialog, mirroring the card (vts-u6w #1): the
-    // title itself carries the /player/ href (asserted above) and the glyph
+    // title itself carries the /r/ href (asserted above) and the glyph
     // sits inside it as the affordance.
     if (info.playerBtnHidden) failures.push("About player glyph hidden (media is present)");
     if (!info.playerGlyphInLink) failures.push("About player glyph should sit inside the title link, as on the card");

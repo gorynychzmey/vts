@@ -207,11 +207,12 @@ export async function run() {
       await page.click(`${sel} .tab-subtitles-btn`);
       await expectPanel(sel, "transcript", c["text/raw"], `${label} (back to text)`);
 
-      // The player is opened by the recording, not by a task that may be gone.
+      // The recording page is opened by the recording, not by a task that may
+      // be gone, and the link says it came from the library.
       const href = await page.evaluate((s) =>
         document.querySelector(s)?.querySelector(".task-link")?.getAttribute("href") || "", sel);
-      if (!href.endsWith(`/player/${rid}`)) {
-        failures.push(`${label}: the title links ${JSON.stringify(href)}, expected /player/${rid}`);
+      if (href !== `/r/${rid}?from=library`) {
+        failures.push(`${label}: the title links ${JSON.stringify(href)}, expected /r/${rid}?from=library`);
       }
 
       // Share: the plain transcript while the tab shows subtitles, and the

@@ -729,8 +729,8 @@ class MergeTranscriptStep(Step):
                 await reindex_task(session, task_row, ctx.settings)
                 await session.commit()
 
-        # Universal "transcript is whole again" signal (vts-at8): the /player
-        # page and the main SPA both re-fetch on this rather than owning ad-hoc
+        # Universal "transcript is whole again" signal (vts-at8): the recording
+        # page and the task cards both re-fetch on this rather than owning ad-hoc
         # refresh logic. Also fired after rerender_transcript on resolve/save.
         await ctx.bus.publish_event(
             user_id=st.user_id,

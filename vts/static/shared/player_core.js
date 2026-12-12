@@ -1,4 +1,4 @@
-// Player core shared by the SPA recording page, the /player page and the MCP
+// Player core shared by the SPA recording page and the MCP
 // Apps player view (vts-vtma.1). It renders the two-level transcript and wires it to a media
 // element: click and keyboard seek, the playing-line highlight, autoscroll and
 // its pause on a manual scroll, and positioning on a cited moment.
@@ -55,7 +55,7 @@ var VtsPlayerCore = (function() {
     var programmaticScrollTimer = null;
     var programmaticScrollEnds = 0; // hard cap, ms timestamp
     // The cited moment survives a re-render: a transcript that arrives or
-    // grows after the link was followed (a live rebuild on /player, the next
+    // grows after the link was followed (a live rebuild on the recording page, the next
     // page in the MCP view) must still show the passage the link named.
     var cited = null;        // {cue, seconds} as last asked for
     var citedPlaced = false; // its sentence has been found and scrolled to

@@ -6,6 +6,9 @@
 // available, asks for no media, offers no autoscroll, and a click on a
 // sentence throws nothing.
 //
+// A sentence's text is shown as text: markup in a transcript (ported from
+// test_player_page's escaping test) renders literally and runs nothing.
+//
 // player-transcript-only's third case (a page without the transcript-only
 // flag shows nothing but the message) has no counterpart: the recording page
 // always shows a recording's transcript.
@@ -19,9 +22,12 @@ const DETACHED_ID = "0d0d0d0d-4444-4222-8333-000000000001";
 const ARCHIVED_ID = "0d0d0d0d-4444-4222-8333-000000000002";
 const TASK_ID = "7c7c7c7c-0000-4000-8000-000000000001";
 
+const HOSTILE = '<img src=x onerror="window.__pwned=1"><script>window.__pwned=2</script>';
 const BLOCKS = [{
   label: "Speaker 1",
-  sentences: [[0, 0], [1, 12.5], [2, 30]].map(([i, s]) => ({ start: s, text: `sentence ${i}` })),
+  sentences: [[0, 0], [1, 12.5], [2, 30]].map(([i, s]) => ({
+    start: s, text: i === 2 ? `sentence 2 ${HOSTILE}` : `sentence ${i}`,
+  })),
 }];
 
 const TASK = {
@@ -58,9 +64,15 @@ export async function run() {
           media: !!document.querySelector("#view-record audio, #view-record video"),
           note: visible(note) ? note.textContent.trim() : null,
           autoscroll: visible(document.getElementById("record-autoscroll")),
+          hostile: document.querySelector('.cue[data-cue="2"]')?.textContent ?? null,
+          markup: document.querySelectorAll("#record-panel-transcript img, #record-panel-transcript script").length,
+          pwned: window.__pwned ?? null,
         };
       });
-      const expected = { cues: 3, cited: "1", media: false, note: "This media is no longer available.", autoscroll: false };
+      const expected = {
+        cues: 3, cited: "1", media: false, note: "This media is no longer available.", autoscroll: false,
+        hostile: `sentence 2 ${HOSTILE}`, markup: 0, pwned: null,
+      };
       if (JSON.stringify(state) !== JSON.stringify(expected)) {
         failures.push(`${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(state)}`);
       }

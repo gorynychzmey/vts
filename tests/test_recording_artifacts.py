@@ -195,7 +195,7 @@ async def test_the_endpoint_still_works_after_the_task_is_deleted(
 ):
     """The reason this endpoint exists.
 
-    Expanding a search hit used to mean linking to /player/{task_id}, which
+    Expanding a search hit used to mean linking to the task's player, which
     404s once the task is gone — a library result depending on a job that may
     have been cleaned up long ago. Reading through the recording does not.
     """

@@ -191,9 +191,9 @@ default is calibrated rather than picked — see
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#corpus-search-threshold) for the
 measurements and how to re-calibrate on your own corpus.
 
-`source_task_id` plus `start_sec` build a deep link —
-`/player/{task}?t={start_sec}` opens the recording at that passage with it
-highlighted. That is what makes a citation checkable in one click.
+`recording_id` plus `start_sec` build a deep link —
+`/r/{recording_id}?t={start_sec}` opens the recording page at that passage with
+it highlighted. That is what makes a citation checkable in one click.
 
 **The same search is an MCP tool** (`search_transcripts`), with identical
 threshold and rules — both go through one function, so they cannot drift apart.

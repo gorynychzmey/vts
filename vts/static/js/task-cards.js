@@ -66,7 +66,7 @@ function createRuntime(task) {
     promptRefs: selectedPromptRefs((task.options || {})),
     redactedReady: Boolean(task.redacted_path),
     mediaReady: Boolean(task.media_path),
-    // Set only on a library card: whether /player has anything to show. A task
+    // Set only on a library card: whether the recording page has anything to show. A task
     // card leaves it unset and follows mediaReady (vts-lzad).
     playerReady: typeof task.player_ready === "boolean" ? task.player_ready : undefined,
     // Set only on a library card: the recording it shows, which addresses its
@@ -448,9 +448,13 @@ function renderTaskTitle(taskEl) {
   // A library card's player also opens without media: the page then shows the
   // recording's transcript, which archiving keeps (vts-lzad).
   const playerReady = typeof runtime.playerReady === "boolean" ? runtime.playerReady : mediaReady;
-  // A library card opens the player by its recording, which /player/{id}
-  // accepts and which outlives the task (vts-lzad).
-  const playerHref = buildPath(`/player/${encodeURIComponent(cardRecordingId(taskEl) || runtime.id)}`);
+  // The recording page takes a task id or a recording id. A library card opens
+  // it by its recording, which outlives the task (vts-lzad), and says it came
+  // from the library so the page's way back names the Library (vts-0ze3).
+  const libraryRecordingId = cardRecordingId(taskEl);
+  const playerHref = libraryRecordingId
+    ? buildPath(`/r/${encodeURIComponent(libraryRecordingId)}?from=library`)
+    : buildPath(`/r/${encodeURIComponent(runtime.id)}`);
 
   const linkLabel = hasName ? runtime.displayName : (isUpload ? uploadName : runtime.sourceUrl);
   // Into the inner span, NOT the anchor: the anchor also holds the player glyph,
@@ -461,9 +465,11 @@ function renderTaskTitle(taskEl) {
   if (playerReady) {
     elements.linkEl.href = playerHref;
     elements.linkEl.target = "_blank";
-    elements.linkEl.rel = "noopener";
+    // "opener", not "noopener": the recording page's "Close tab" hands focus
+    // back to this list through window.opener (same origin, spec item 7).
+    elements.linkEl.rel = "opener";
     elements.linkEl.classList.remove("expired");
-    elements.linkEl.setAttribute("data-tooltip", t("tasks.open_player"));
+    elements.linkEl.setAttribute("data-tooltip", t("tasks.open_recording"));
   } else {
     elements.linkEl.removeAttribute("href");
     elements.linkEl.removeAttribute("target");
@@ -484,6 +490,7 @@ function renderTaskTitle(taskEl) {
   if (elements.playerBtn) {
     if (playerReady) {
       elements.playerBtn.href = playerHref;
+      elements.playerBtn.rel = "opener";
       elements.playerBtn.classList.remove("hidden");
     } else {
       elements.playerBtn.removeAttribute("href");

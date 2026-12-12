@@ -3,9 +3,9 @@
 // This is the case that motivated reading passages through the RECORDING. The
 // player used to be addressed by task and 404'd once the task was gone, so a
 // hit that offered only that link was a dead end for exactly the recordings the
-// library exists to keep. The expander must still work, and the player link
-// must address the RECORDING — /player/{id} takes a recording id and serves a
-// transcript-only page when the task is gone (vts-lzad).
+// library exists to keep. The expander must still work, and the link must
+// address the RECORDING — the recording page takes a recording id and shows
+// the transcript when the task is gone (vts-lzad, vts-0ze3).
 import { startStubServer, launch, openPage } from "../harness.mjs";
 
 export const name = "library-hit-orphan";
@@ -68,7 +68,7 @@ export async function run() {
       const el = document.querySelector("#library-hits-list .library-hit");
       if (!el) return null;
       return {
-        playerHref: el.querySelector("a[href*='/player/']")?.getAttribute("href") || "",
+        playerHref: el.querySelector(".library-hit-link")?.getAttribute("href") || "",
         hasExpand: Boolean(el.querySelector(".library-hit-expand")),
       };
     });
@@ -77,9 +77,9 @@ export async function run() {
       failures.push("the search produced no hit at all");
       return failures;
     }
-    if (!shape.playerHref.endsWith(`/player/${REC_ID}?t=120`)) {
+    if (shape.playerHref !== `/r/${REC_ID}?t=120&from=library`) {
       failures.push(
-        `the player link is ${JSON.stringify(shape.playerHref)}, expected /player/${REC_ID}?t=120 — ` +
+        `the player link is ${JSON.stringify(shape.playerHref)}, expected /r/${REC_ID}?t=120&from=library — ` +
         `a hit whose task is gone still has its recording`
       );
     }

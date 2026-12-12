@@ -78,7 +78,7 @@ def test_a_hit_offers_both_links_by_recording():
         "/transcript?around_sec=754&window_sec=60"
     )
     assert live["player_url"] == (
-        "https://vts.example/player/11111111-1111-1111-1111-111111111111?t=754"
+        "https://vts.example/r/11111111-1111-1111-1111-111111111111?t=754"
     )
 
 
@@ -92,7 +92,7 @@ def test_links_are_relative_when_no_base_url_is_configured():
         start_sec=5.0,
         base_url=None,
     )
-    assert links["player_url"] == "/player/11111111-1111-1111-1111-111111111111?t=5"
+    assert links["player_url"] == "/r/11111111-1111-1111-1111-111111111111?t=5"
     assert links["transcript_url"].startswith("/api/recordings/")
 
 

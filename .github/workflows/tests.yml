@@ -118,12 +118,11 @@ jobs:
           echo "$changed" | sed 's/^/  /'
 
           # tests/ui/** is included so a change to the harness or a scenario is
-          # itself verified, not just changes to the app it drives. The /player
-          # page is not under vts/static/: its assets live in vts/api/_templates/
-          # and are assembled by vts/api/routers/artifacts.py, and without these
-          # two a player change skipped the browser suite entirely. The MCP Apps
-          # views (vts/mcp/ui/) share the player core and are driven there too.
-          if echo "$changed" | grep -qE '^(vts/static/|tests/ui/|vts/api/_templates/|vts/api/routers/artifacts\.py|vts/mcp/ui/)'; then
+          # itself verified, not just changes to the app it drives. The
+          # recording page and the player core live under vts/static/; the MCP
+          # Apps views (vts/mcp/ui/) are assembled outside it but share the
+          # player core and are driven there too.
+          if echo "$changed" | grep -qE '^(vts/static/|tests/ui/|vts/mcp/ui/)'; then
             echo "ui=true" >> "$GITHUB_OUTPUT"
           else
             echo "ui=false" >> "$GITHUB_OUTPUT"

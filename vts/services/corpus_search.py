@@ -64,11 +64,9 @@ class SearchHit:
     # The stable identifier callers should hold on to. NOT the task id: a task
     # can be deleted, and the recording is what lasts (vts-8w1r).
     recording_id: uuid.UUID
-    # The task the recording came from, or None once it has been deleted. Only
-    # here so a caller can build /player/{task}?t= — the player is addressed by
-    # task, while `recording_id` is the identifier that lasts. A null means the
-    # evidence is still valid but no longer openable in a player, which the
-    # caller can show instead of producing a dead link.
+    # The task the recording came from, or None once it has been deleted. A
+    # caller opens the passage by `recording_id` (the recording page takes it
+    # with ?t=), so a null only says the job that produced it is gone.
     source_task_id: uuid.UUID | None
     title: str | None
     text: str

@@ -1,7 +1,7 @@
 """The player core and the markdown renderer live once, under vts/static/shared/.
 
-The SPA loads them as classic scripts; the MCP views and the server-rendered
-/player page inline the same files, so there is a single source.
+The SPA loads them as classic scripts and the MCP views inline the same
+files, so there is a single source.
 """
 from __future__ import annotations
 
@@ -18,7 +18,8 @@ _SHARED = _ROOT / "static" / "shared"
 def test_shared_assets_live_in_static_only():
     assert (_SHARED / "player_core.js").is_file()
     assert (_SHARED / "markdown.js").is_file()
-    assert not (_ROOT / "api" / "_templates" / "player_core.js").exists()
+    # The server-rendered player and its template copies are gone (vts-0ze3).
+    assert not (_ROOT / "api" / "_templates").exists()
     assert not (_ROOT / "mcp" / "ui" / "markdown.js").exists()
 
 

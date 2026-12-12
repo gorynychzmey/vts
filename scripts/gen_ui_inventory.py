@@ -157,8 +157,10 @@ def load_frontend_calls() -> set[str]:
     from vts.frontend_sources import frontend_js_source  # noqa: PLC0415
 
     # The app's scripts in load order, wherever index.html says they are.
+    # `/r/<id>` links count as calls of the recording page; a bare "/r/"
+    # (a path prefix test) does not.
     src = frontend_js_source()
-    raw = re.findall(r"""["'`](/(?:api|auth|share|player|_share_inbox)[^"'`\s]*)""", src)
+    raw = re.findall(r"""["'`](/(?:(?:api|auth|share|_share_inbox)|r/(?=[^"'`\s]))[^"'`\s]*)""", src)
     calls = set()
     for item in raw:
         path = re.sub(r"\$\{[^}]*\}", "{}", item)
@@ -489,10 +491,15 @@ CAPABILITIES: list[Cap] = [
     {
         "entity": "Task artefact",
         "action": "Play media alongside transcript",
-        "label": "tasks.open_player",
-        "endpoints": ["GET /player/{item_id}", "GET /api/tasks/{task_id}/transcript-entries"],
-        "screen": "Standalone player page opened from the task card, a library card or a search hit (task or recording id)",
-        "states": "media + transcript present",
+        "label": "tasks.open_recording",
+        "endpoints": [
+            "GET /r/{item_id}",
+            "GET /player/{item_id}",
+            "GET /api/recordings/{recording_id}/entries",
+            "GET /api/recordings/{recording_id}/media",
+        ],
+        "screen": "Recording page (`/r/{id}`, task or recording id) opened in a new tab from the task card title or menu, a library card or a search hit; the old `/player/{id}` address redirects there",
+        "states": "media or transcript present",
     },
     {
         "entity": "Task artefact",

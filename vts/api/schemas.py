@@ -602,8 +602,8 @@ class SearchHitOut(BaseModel):
 
     chunk_id: UUID
     recording_id: UUID
-    # For building /player/{task}?t=; null once the task is deleted, which
-    # means the passage is still real but no longer openable in a player.
+    # The task the recording came from; null once the task is deleted. The
+    # passage still opens on the recording page, which takes `recording_id`.
     source_task_id: UUID | None = None
     title: str | None = None
     text: str

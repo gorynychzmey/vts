@@ -1,4 +1,4 @@
-"""Two-level transcript for the /player page (vts-u6w).
+"""Two-level transcript for the players (vts-u6w).
 
 The player keeps the transcript's existing BLOCK structure — an ASR segment for
 undiarized audio, a speaker turn for diarized — but exposes the SENTENCES inside
@@ -61,7 +61,7 @@ def build_player_blocks(
     names: dict[str, str] | None = None,
     label_word: str = "Speaker",
 ) -> list[dict[str, Any]]:
-    """Blocks with clickable sentences for the /player page.
+    """Blocks with clickable sentences for the players.
 
     Returns one dict per block:
       {start, end, text, speaker, label, sentences: [{start, end, text}]}

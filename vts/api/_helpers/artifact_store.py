@@ -222,7 +222,7 @@ def _reset_final_summary_artifacts(task: Task) -> None:
 def _load_transcript_entries(artifact_dir: str | None) -> list[dict[str, Any]]:
     """Read outputs/transcript.json and return its `entries` list (each
     {start, end, text, speaker}), or [] when absent/malformed. Powers the
-    clickable transcript on the /player page (vts-at8)."""
+    clickable transcript of the players (vts-at8)."""
     if not artifact_dir:
         return []
     path = Path(artifact_dir) / "outputs" / "transcript.json"
@@ -238,7 +238,7 @@ def _load_transcript_entries(artifact_dir: str | None) -> list[dict[str, Any]]:
 def _load_raw_segments(artifact_dir: str | None) -> list[dict[str, Any]]:
     """Read asr/segments_raw.json's `segments` list (each carries the chunk
     offset + the inner ASR segments with per-sentence timings), or [] when
-    absent. Powers the sentence-level split on the /player page (vts-u6w)."""
+    absent. Powers the players' sentence-level split (vts-u6w)."""
     if not artifact_dir:
         return []
     path = Path(artifact_dir) / "asr" / "segments_raw.json"
@@ -264,7 +264,8 @@ def player_blocks_from_artifacts(
 
     Knows nothing about tasks or recordings: the callers below resolve where
     the files are, which language labels the voices, and which voices have
-    names. Both players (/player and the MCP view) render exactly this shape.
+    names. Both players (the recording page and the MCP view) render exactly
+    this shape.
     """
     from vts.services.diarization.merge import speaker_label_word
     from vts.services.player_transcript import build_player_blocks
@@ -284,7 +285,7 @@ def shown_player_blocks(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """What a player renders and nothing more: the resolved label and each
     sentence's start and text. The raw SPEAKER_NN tag stays on the server — a
     client should never have to decode it — and the payload stays small. Used
-    by /player and by the MCP player view alike."""
+    by the MCP player view."""
     return [
         {
             "label": block.get("label") or "",

@@ -1,5 +1,5 @@
-// vts-at8 / VOS-111: the task title always opens OUR player (uploads AND
-// link tasks) when media is available; a dedicated ▶ player icon makes it
+// vts-at8 / VOS-111: the task title always opens the recording page (uploads
+// AND link tasks; vts-0ze3) when media is available; a dedicated ▶ player icon makes it
 // discoverable; the original URL is a real clickable link shown under the
 // title; media gone -> name unclickable + expired badge, but original link
 // stays; a non-http source_url (javascript:) must NOT become a clickable href
@@ -8,7 +8,7 @@ import { startStubServer, launch, openPage, isVisible, computed } from "../harne
 
 export const name = "task-player-link-affordance";
 
-// Link task, media present -> name + ▶ icon -> /player; source URL is a link.
+// Link task, media present -> name + ▶ icon -> /r/; source URL is a link.
 const LINK_READY = {
   id: "10000000-0000-0000-0000-000000000001",
   source_url: "https://example.com/watch?v=abc",
@@ -90,12 +90,12 @@ export async function run() {
     }
     const [ready, expired, xss, upload] = cards;
 
-    // 1) LINK_READY: name -> /player, ▶ visible -> /player, original url linked.
-    if (!ready.linkHref.includes("/player/")) failures.push(`link-ready title href not player: ${ready.linkHref}`);
+    // 1) LINK_READY: name -> /r/, ▶ visible -> /r/, original url linked.
+    if (ready.linkHref !== `/r/${LINK_READY.id}`) failures.push(`link-ready title href not the recording page: ${ready.linkHref}`);
     if (ready.linkExpired) failures.push("link-ready title marked expired");
     if (ready.playerHidden) failures.push("link-ready ▶ player icon hidden");
-    if (!ready.playerHref.includes("/player/")) failures.push(`link-ready ▶ href not player: ${ready.playerHref}`);
-    if (ready.playerTitleI18n !== "tasks.open_player") failures.push(`▶ tooltip i18n key wrong: ${ready.playerTitleI18n}`);
+    if (ready.playerHref !== `/r/${LINK_READY.id}`) failures.push(`link-ready ▶ href not the recording page: ${ready.playerHref}`);
+    if (ready.playerTitleI18n !== "tasks.open_recording") failures.push(`▶ tooltip i18n key wrong: ${ready.playerTitleI18n}`);
     if (ready.sourceHref !== "https://example.com/watch?v=abc") failures.push(`link-ready source href wrong: ${ready.sourceHref}`);
     if (ready.sourceHidden) failures.push("link-ready original-url line hidden (should always show for link tasks)");
 
@@ -113,7 +113,7 @@ export async function run() {
     }
 
     // 4) UPLOAD_READY: name -> player, ▶ visible, source line hidden (file://).
-    if (!upload.linkHref.includes("/player/")) failures.push(`upload title href not player: ${upload.linkHref}`);
+    if (upload.linkHref !== `/r/${UPLOAD_READY.id}`) failures.push(`upload title href not the recording page: ${upload.linkHref}`);
     if (upload.playerHidden) failures.push("upload ▶ player icon hidden");
     if (upload.sourceHref) failures.push(`upload source has href (no original url for file://): ${upload.sourceHref}`);
     if (!upload.sourceHidden) failures.push("upload original-url line shown without a display name");

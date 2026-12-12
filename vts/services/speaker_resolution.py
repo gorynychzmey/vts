@@ -230,7 +230,7 @@ async def resolve_task_speakers(
     bus = RedisBus(redis, settings)
     # Universal "transcript is whole again" signal (vts-at8): resolve/save
     # re-rendered the transcript with new speaker names / noise flags, so
-    # the /player page and any other SPA tab re-fetch it live. Mirrors the
+    # the recording page and any other SPA tab re-fetch it live. Mirrors the
     # event MergeTranscriptStep fires on first assembly.
     await bus.publish_event(
         user_id=str(user_id),

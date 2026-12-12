@@ -483,8 +483,8 @@ function renderTaskAboutDialog(task) {
   const runtime = { stats, baseStatus: String(task.status || "") };
   const q = (sel) => taskAboutDialog.querySelector(sel);
 
-  // Heading is the task's own name. Like the card's .task-link it points at the
-  // local player when media is available (uploads AND link tasks alike).
+  // Heading is the task's own name. Like the card's .task-link it opens the
+  // recording page when media is available (uploads AND link tasks alike).
   const sourceUrl = task.source_url || "";
   const isUpload = sourceUrl.startsWith("file://");
   const uploadName = isUpload ? sourceUrl.slice("file://".length) : "";
@@ -497,9 +497,10 @@ function renderTaskAboutDialog(task) {
   else titleEl.textContent = titleLabel;
   const mediaReady = Boolean(task.media_path);
   if (mediaReady) {
-    titleEl.href = buildPath(`/player/${encodeURIComponent(task.id)}`);
+    titleEl.href = buildPath(`/r/${encodeURIComponent(task.id)}`);
     titleEl.target = "_blank";
-    titleEl.rel = "noopener";
+    // Keeps window.opener for the recording page's "Close tab" (vts-0ze3).
+    titleEl.rel = "opener";
   } else {
     titleEl.removeAttribute("href");
   }

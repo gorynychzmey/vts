@@ -54,10 +54,10 @@ def hit_links(
     """The two ways to follow a hit, both addressed by the recording.
 
     * `transcript_url` reads the passage as JSON — the one for an assistant.
-    * `player_url` opens that second on the player page for a person. Since
-      vts-lzad the player takes a recording id, so the link lasts as long as
-      the recording: while its task exists the page plays the media, and once
-      the task is gone it shows the transcript with the cited sentence marked.
+    * `player_url` opens that second on the recording page for a person
+      (vts-0ze3). It is addressed by the recording, so the link lasts as long
+      as the recording: the page plays the media while there is some and
+      marks the cited sentence in the transcript either way.
     """
     root = (base_url or "").rstrip("/")
     at = int(float(start_sec or 0))
@@ -65,7 +65,7 @@ def hit_links(
         f"{root}/api/recordings/{recording_id}/transcript"
         f"?around_sec={at}&window_sec=60"
     )
-    player = f"{root}/player/{recording_id}?t={at}"
+    player = f"{root}/r/{recording_id}?t={at}"
     return {"transcript_url": transcript, "player_url": player}
 
 
@@ -106,10 +106,10 @@ def register(mcp: FastMCP) -> None:
           expand a quote, or call `get_recording_transcript` with the hit's
           `recording_id` and `around_sec`. It keeps working after the job that
           produced the recording has been deleted.
-        * `player_url` opens that second on the player page for a person. It
-          plays the media while the producing task exists; after that the
-          page shows the transcript only, never a dead link. Offer it as
-          given — do not construct it yourself.
+        * `player_url` opens that second on the recording page for a person.
+          It plays the media while there is some; after that the page shows
+          the transcript only, never a dead link. Offer it as given —
+          do not construct it yourself.
 
         Narrow WHERE to look before relevance is judged:
 

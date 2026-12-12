@@ -238,18 +238,18 @@ export async function run() {
       if (!el) return null;
       return {
         text: el.querySelector(".library-hit-text")?.textContent || "",
-        // A citation must not depend on the TASK: /player/{task} 404s once the
-        // task is deleted, and a library result is about the recording.
-        playerLink: Boolean(el.querySelector("a[href*='/player/']")),
-        playerHref: el.querySelector("a[href*='/player/']")?.getAttribute("href") || "",
+        // A citation must not depend on the TASK: a task-addressed link dies
+        // once the task is deleted, and a library result is about the recording.
+        playerLink: Boolean(el.querySelector(".library-hit-link")),
+        playerHref: el.querySelector(".library-hit-link")?.getAttribute("href") || "",
         hasExpand: Boolean(el.querySelector(".library-hit-expand")),
         // Two ways to follow one hit, so they read as a pair of equals.
         bothAreIcons: Boolean(el.querySelector(".library-hit-actions .icon-btn.library-hit-expand"))
           && Boolean(el.querySelector(".library-hit-actions a.icon-btn")),
         // Following a citation must not throw away the search that found it.
-        opensInNewTab: el.querySelector("a[href*='/player/']")?.getAttribute("target") === "_blank",
+        opensInNewTab: el.querySelector(".library-hit-link")?.getAttribute("target") === "_blank",
         tooltips: Boolean(el.querySelector(".library-hit-expand")?.getAttribute("title"))
-          && Boolean(el.querySelector("a[href*='/player/']")?.getAttribute("title")),
+          && Boolean(el.querySelector(".library-hit-link")?.getAttribute("title")),
       };
     });
     if (!hit) {
@@ -261,10 +261,10 @@ export async function run() {
       // passage — and only the second survives the task's deletion.
       if (!hit.playerLink) {
         failures.push("no player link on a hit whose task is alive");
-      } else if (!hit.playerHref.endsWith(`/player/${REC_ID}?t=754`)) {
+      } else if (hit.playerHref !== `/r/${REC_ID}?t=754&from=library`) {
         // By recording even while the task is alive (vts-lzad): the link
         // must not change meaning, or die, when the task is deleted.
-        failures.push(`the player link is ${JSON.stringify(hit.playerHref)}, expected /player/${REC_ID}?t=754`);
+        failures.push(`the player link is ${JSON.stringify(hit.playerHref)}, expected /r/${REC_ID}?t=754&from=library`);
       }
       if (!hit.hasExpand) failures.push("no way to see the passage in its transcript");
       if (!hit.bothAreIcons) {

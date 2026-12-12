@@ -6,7 +6,8 @@ ones: `/api/recordings/{id}/text/{variant}`, `/entries`, `/subtitles`,
 responses but resolve the task's recording and serve exactly what the
 recording endpoint serves — a twin answers byte for byte the same.
 
-`/player/{id}` takes either a task id or a recording id.
+The recording page (`/r/{id}`) reads these routes; `/player/{id}` only
+redirects there (tests/test_player_redirect.py).
 """
 from __future__ import annotations
 
@@ -257,7 +258,6 @@ async def test_another_users_recording_is_invisible(authed_app, client, tmp_path
     for suffix in ("text/raw", "entries", "subtitles", "results/user/p1"):
         r = await client.get(f"/api/recordings/{recording_id}/{suffix}")
         assert r.status_code == 404, (suffix, r.status_code)
-    assert (await client.get(f"/player/{recording_id}")).status_code == 404
 
 
 @pytest.mark.asyncio
@@ -266,90 +266,6 @@ async def test_unknown_variant_is_rejected(authed_app, client, tmp_path):
     _task_id, recording_id = await _seed(factory, tmp_path)
     r = await client.get(f"/api/recordings/{recording_id}/text/log")
     assert r.status_code == 422
-
-
-# ------------------------------------------------------------------ player
-
-def _embedded_blocks(html: str) -> list[dict]:
-    start = html.index('<script type="application/json" id="vts-player-blocks">')
-    start = html.index(">", start) + 1
-    end = html.index("</script>", start)
-    return json.loads(html[start:end])
-
-
-@pytest.mark.asyncio
-async def test_player_by_recording_id_uses_its_tasks_media_and_live_wiring(
-    authed_app, client, tmp_path
-):
-    _app, factory = authed_app
-    task_id, recording_id = await _seed(factory, tmp_path, with_media=True)
-
-    r = await client.get(f"/player/{recording_id}")
-    assert r.status_code == 200, r.text
-    assert [s["text"] for b in _embedded_blocks(r.text) for s in b["sentences"]] == [
-        "Hello there", "world",
-    ]
-    assert f'src="/api/tasks/{task_id}/media"' in r.text
-    assert "EventSource" in r.text
-    assert json.dumps(str(task_id)) in r.text
-    assert str(recording_id) not in r.text
-
-
-@pytest.mark.asyncio
-async def test_player_by_recording_id_without_a_task_shows_the_transcript_only(
-    authed_app, client, tmp_path
-):
-    _app, factory = authed_app
-    from vts.db.models import Recording, Task
-
-    task_id, recording_id = await _seed(factory, tmp_path, with_media=True)
-    async with factory() as session:
-        recording = await session.get(Recording, recording_id)
-        recording.source_task_id = None
-        await session.delete(await session.get(Task, task_id))
-        await session.commit()
-
-    r = await client.get(f"/player/{recording_id}?t=1.5")
-    assert r.status_code == 200, r.text
-    assert "<video" not in r.text and "<audio" not in r.text
-    assert "EventSource" not in r.text
-    assert [s["text"] for b in _embedded_blocks(r.text) for s in b["sentences"]] == [
-        "Hello there", "world",
-    ]
-    assert "data-media-unavailable data-transcript-only" in r.text
-
-
-@pytest.mark.asyncio
-async def test_player_by_task_id_with_a_deep_link_is_unchanged(authed_app, client, tmp_path):
-    _app, factory = authed_app
-    task_id, _recording_id = await _seed(factory, tmp_path, with_media=True)
-
-    r = await client.get(f"/player/{task_id}?t=1.5")
-    assert r.status_code == 200, r.text
-    assert f'src="/api/tasks/{task_id}/media"' in r.text
-    assert "EventSource" in r.text
-    assert "<p class=\"media-unavailable\"" not in r.text
-    assert len(_embedded_blocks(r.text)) == 2
-
-
-@pytest.mark.asyncio
-async def test_player_for_an_unknown_id_is_404(client):
-    assert (await client.get(f"/player/{uuid.uuid4()}")).status_code == 404
-
-
-# ------------------------------------------------------------- search link
-
-def test_search_hits_link_the_player_by_recording():
-    from vts.mcp.tools_registry.search import hit_links
-
-    links = hit_links(
-        recording_id="11111111-1111-1111-1111-111111111111",
-        start_sec=754.0,
-        base_url="https://vts.example",
-    )
-    assert links["player_url"] == (
-        "https://vts.example/player/11111111-1111-1111-1111-111111111111?t=754"
-    )
 
 
 # --------------------------------------------- label language during the run

@@ -1,7 +1,7 @@
 """Player blocks addressed by RECORDING (vts-vtma.1).
 
 The MCP Apps player shows a recording — the lasting object — not a task, so it
-needs the same blocks the /player page gets from a task: sentences with their
+needs the same blocks the recording page gets for it: sentences with their
 timecodes, and a resolved speaker label instead of the raw SPEAKER_NN tag.
 
 Voice identification belongs to the recording (vts-0ze3): each decision
@@ -135,3 +135,58 @@ async def test_a_recording_without_a_transcript_has_no_blocks(factory, tmp_path)
         recording = await repo.upsert_recording_for_task(task)
         await session.commit()
         assert await load_recording_player_blocks(recording, session) == []
+
+
+# ------------------------------------- ported from the server-rendered player
+# The recording page (vts-0ze3) shows `recording.title` and the blocks of
+# `/api/recordings/{id}/entries`; these held for the old /player page and
+# still hold for what the new page reads.
+
+@pytest.mark.asyncio
+async def test_an_archived_recording_keeps_its_blocks(factory, tmp_path):
+    """Archiving removes the task's media and keeps what the recording owns,
+    so the page still has the transcript to mark a citation in (vts-lzad)."""
+    from vts.api._helpers.artifact_store import _archive_task_artifacts
+
+    async with factory() as session:
+        task, recording = await _recording_with_named_voice(session, tmp_path)
+        (tmp_path / "media").mkdir()
+        (tmp_path / "media" / "audio.original.mp3").write_bytes(b"\x00\x00")
+        _archive_task_artifacts(task, recording)
+        assert not (tmp_path / "media").exists(), "archiving should remove the media"
+        blocks = await load_recording_player_blocks(recording, session)
+    assert _labels(blocks) == [("Вася", ["Привет."]), ("Голос 2", ["Ответ."])]
+
+
+_ON24 = (
+    "https://event.on24.com/eventRegistration/console/apollox/"
+    "mainEvent?simulive=y&eventid=5433815&sessionid=1&key=334551E715C9E8DA"
+)
+
+
+@pytest.mark.asyncio
+async def test_a_recording_is_named_by_its_title_not_its_url_tail(factory, tmp_path):
+    """The old player headed a webinar "mainEvent?simulive=y&…" while the
+    recording had a proper title (vts-kb4z); an upload is named by its
+    decoded file name; a rename by hand wins."""
+    from vts.api._helpers.recordings import rename_recording
+
+    async with factory() as session:
+        repo = Repo(session)
+        webinar = await repo.create_task(
+            user_id=_USER, source_url=_ON24, options={}, artifact_dir=str(tmp_path),
+            source_title="Lay the Foundation for Scaling AI Agents",
+        )
+        upload = await repo.create_task(
+            user_id=_USER, source_url="file://meeting%202026.m4a", options={},
+            artifact_dir=str(tmp_path),
+        )
+        upload.source_title = None
+        named = await repo.upsert_recording_for_task(webinar)
+        uploaded = await repo.upsert_recording_for_task(upload)
+        await session.commit()
+        assert named.title == "Lay the Foundation for Scaling AI Agents"
+        assert uploaded.title == "meeting 2026.m4a"
+        await rename_recording(session, named, "My name for it")
+        await session.commit()
+        assert named.title == "My name for it"

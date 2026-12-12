@@ -701,8 +701,8 @@ function renderLibraryHits(query, hits) {
     text.textContent = hit.text || "";
     row.append(text);
 
-    // Expand the passage IN PLACE, from the recording. Linking only to
-    // /player/{task}?t= was the obvious move and the wrong one: it 404'd once
+    // Expand the passage IN PLACE, from the recording. Linking only to the
+    // old task-addressed player was the obvious move and the wrong one: it 404'd once
     // the task was deleted, which made a library result depend on a job that
     // may be long gone. The transcript belongs to the recording, so that is
     // where it is read from.
@@ -748,22 +748,24 @@ function renderLibraryHits(query, hits) {
       }
     });
     actions.append(expand);
-    // Watching the moment sits beside the expander. The player is opened by
-    // the RECORDING (vts-lzad): /player/{id} takes a recording id, plays the
-    // media while the task has it, and falls back to the transcript with the
-    // cited sentence marked once the task is gone — so the link never dies.
+    // Watching the moment sits beside the expander. The recording page is
+    // opened by the RECORDING (vts-lzad): it plays the media while there is
+    // some and shows the transcript with the cited sentence marked either
+    // way, so the link never dies. from=library makes its way back name the
+    // Library (vts-0ze3).
     if (hit.recording_id) {
       const link = document.createElement("a");
       link.className = "icon-btn ghost library-hit-link";
       link.href = buildPath(
-        `/player/${encodeURIComponent(hit.recording_id)}?t=${encodeURIComponent(
+        `/r/${encodeURIComponent(hit.recording_id)}?t=${encodeURIComponent(
           String(Math.floor(hit.start_sec || 0))
-        )}`
+        )}&from=library`
       );
-      // A new tab, like every other player link in the app: following a
-      // citation should not throw away the search you ran to find it.
+      // A new tab, like every other recording link in the app: following a
+      // citation should not throw away the search you ran to find it. The tab
+      // keeps window.opener for the page's "Close tab".
       link.target = "_blank";
-      link.rel = "noopener";
+      link.rel = "opener";
       link.title = t("library.open_in_player");
       link.setAttribute("aria-label", t("library.open_in_player"));
       link.innerHTML =

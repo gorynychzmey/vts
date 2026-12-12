@@ -3,7 +3,7 @@
 // ([data-title], [data-meta], [data-media-host], [data-status],
 // [data-transcript-host]). Data arrives through the bridge — the
 // show_recording result, then app_player_blocks pages and an app_media_url
-// link — instead of fetch and SSE as on the /player page.
+// link — instead of fetch and SSE as on the SPA's recording page.
 //
 // Mounted by player_main.js for ui://vts/player, and by the search view when
 // a hit is opened, so both show a recording the same way.
