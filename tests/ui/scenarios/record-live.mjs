@@ -126,7 +126,11 @@ export async function run() {
       if (nf && !nf.hidden) return "not-found";
       return location.pathname !== `/r/${tid}` ? location.pathname : false;
     }, TASK_ID, { timeout: 5000 }).then((h) => h.jsonValue(), () => "timeout");
-    if (opened !== `/r/${REC_ID}`) fail(`opened by the task id: expected /r/${REC_ID}, got ${JSON.stringify(opened)}`);
+    if (opened !== `/r/${REC_ID}`) {
+      // Nothing after this can work on a page that did not open.
+      fail(`opened by the task id: expected /r/${REC_ID}, got ${JSON.stringify(opened)}`);
+      return failures;
+    }
     if (count(`/api/recordings/by-task/${TASK_ID}`) !== 1) {
       fail(`by-task lookups: expected 1, got ${count(`/api/recordings/by-task/${TASK_ID}`)}`);
     }

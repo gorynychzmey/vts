@@ -146,6 +146,8 @@ function makeContext(found) {
         ctx.live?.markGone();
         ctx.task = null;
         ctx.deleted = true;
+        // Its media went with it.
+        ctx.media?.setMediaAvailable(false);
         mountRecordPage(ctx, { reload: false });
         return;
       }

@@ -750,9 +750,10 @@ async def test_a_queued_task_resolves_to_its_unlisted_recording(authed_app, clie
     _app, session_factory = authed_app
     async with session_factory() as session:
         repo = Repo(session)
+        # A fresh task: its artifact directory does not exist yet.
         task = await repo.create_task(
             user_id=uuid.UUID(_TEST_USER_ID), source_url="https://example.com/v",
-            options={}, artifact_dir=str(tmp_path),
+            options={}, artifact_dir=str(tmp_path / "not-yet"),
         )
         await session.commit()
         task_id = task.id
@@ -771,6 +772,13 @@ async def test_a_queued_task_resolves_to_its_unlisted_recording(authed_app, clie
     assert body["state"] == "processing"
     assert body["has_transcript"] is False
     assert body["listed_at"] is None
+    assert body["has_media"] is False
+
+    # The page reads the speakers before its first render: a recording with
+    # no artifacts at all answers them too, as "not diarized".
+    speakers = await client.get(f"/api/recordings/{recording_id}/speakers")
+    assert speakers.status_code == 200, speakers.text
+    assert speakers.json()["diarized"] is False
 
 
 @pytest.mark.asyncio

@@ -168,8 +168,8 @@ export async function run() {
       }));
       const expected = { log: false, strip: false, cues: 4, transcriptShown: true, notFound: false };
       if (JSON.stringify(after) !== JSON.stringify(expected)) fail(`after deleted: ${JSON.stringify(after)}, expected ${JSON.stringify(expected)}`);
-      const gone = await deletedState(page);
-      const expectedGone = { notice: "This recording was deleted.", actions: false };
+      const gone = { ...(await deletedState(page)), media: await page.evaluate(() => document.querySelectorAll("audio, video").length) };
+      const expectedGone = { notice: "This recording was deleted.", actions: false, media: 0 };
       if (JSON.stringify(gone) !== JSON.stringify(expectedGone)) fail(`after deleted (recording gone): ${JSON.stringify(gone)}, expected ${JSON.stringify(expectedGone)}`);
       // One re-read (the recording and its speakers), which found it gone.
       await page.waitForTimeout(500);
