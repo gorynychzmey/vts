@@ -428,3 +428,20 @@ def test_real_oidc_proxy_uses_id_token_claims(monkeypatch) -> None:
     assert p._uses_alternate_verification() is True
     assert p._token_validator.audience == "o-id"
     assert p.required_scopes == ["openid", "email", "profile"]
+
+
+@pytest.mark.parametrize("scopes", ["email profile", "openidemail profile", "OpenID email", ""])
+def test_oidc_scopes_without_openid_are_rejected(scopes) -> None:
+    """vts-1hr7: without `openid` there is no ID token, so no verified `sub`
+    to check the userinfo answer against and no identity at all."""
+    with pytest.raises(AuthConfigError) as exc:
+        validate_auth_settings(_oidc(oidc_scopes=scopes))
+    assert str(exc.value) == (
+        f"VTS_OIDC_SCOPES={scopes!r} does not include 'openid'; "
+        "an OpenID Connect login needs it, e.g. 'openid email profile'"
+    )
+
+
+@pytest.mark.parametrize("scopes", ["openid", "email openid", "  openid   email  "])
+def test_oidc_scopes_with_openid_are_accepted(scopes) -> None:
+    validate_auth_settings(_oidc(oidc_scopes=scopes))

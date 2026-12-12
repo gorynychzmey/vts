@@ -34,7 +34,7 @@ All keys take `VTS_` env overrides. Defaults match
 | `oidc_discovery_url` | `VTS_OIDC_DISCOVERY_URL` | `null` | `oidc`: the provider's `.well-known/openid-configuration` URL. |
 | `oidc_client_id` | `VTS_OIDC_CLIENT_ID` | `null` | `oidc`: client ID. |
 | `oidc_client_secret` | `VTS_OIDC_CLIENT_SECRET` | `null` | `oidc`: client secret. |
-| `oidc_email_claim` | `VTS_OIDC_EMAIL_CLAIM` | `email` | `oidc`: ID-token claim that holds the user's email. |
+| `oidc_email_claim` | `VTS_OIDC_EMAIL_CLAIM` | `email` | `oidc`: claim that holds the user's email (ID token; the web login also reads userinfo). |
 | `oidc_scopes` | `VTS_OIDC_SCOPES` | `openid email profile` | `oidc`: scopes requested at login (web and MCP). |
 | `oidc_trust_unverified_email` | `VTS_OIDC_TRUST_UNVERIFIED_EMAIL` | `false` | `oidc`: accept an email the provider has not marked `email_verified`. See [Generic OIDC](#generic-oidc-keycloak--authentik). |
 | `oauth_allowed_domains` | `VTS_OAUTH_ALLOWED_DOMAINS` | `[]` | Right-hand side of `@`, case-insensitive. |
@@ -155,8 +155,10 @@ Authentik has been recorded yet.
 
 1. Create a **confidential** client (authorization-code flow) at the provider
    with both redirect URIs from [Redirect URIs](#redirect-uris).
-2. Make sure the ID token carries the user's email, in `email` or in a claim
-   you name with `VTS_OIDC_EMAIL_CLAIM`, **and** `email_verified: true`.
+2. Make sure the provider returns the user's email, in `email` or in a claim
+   you name with `VTS_OIDC_EMAIL_CLAIM`, **and** `email_verified: true` —
+   in the ID token for MCP to work, in the ID token or the userinfo
+   response for the web login (see below).
    Disable user-editable email at the provider (in Keycloak: realm
    **User profile** → `email` not editable by users), otherwise anyone could
    set an allow-listed address on their own account.
@@ -180,6 +182,8 @@ VTS_OAUTH_ALLOWED_EMAILS=alice@example.com
 No quotes around `VTS_OIDC_SCOPES`: container env files (`podman --env-file`,
 `docker --env-file`) keep quotes literally, and the scope list would start
 with `"openid`.
+`VTS_OIDC_SCOPES` must include `openid`; startup stops with an error naming
+the variable otherwise.
 
 The user is the value of the configured claim, trimmed and lower-cased. The
 email is accepted only when the token says `email_verified` is `true`; a
@@ -188,9 +192,23 @@ and an MCP call with 401. If your provider never sends `email_verified` and
 users cannot change their own address there, set
 `VTS_OIDC_TRUST_UNVERIFIED_EMAIL=true` to skip that check.
 
+**Web login, userinfo fallback.** When the ID token alone does not give an
+accepted email (the claim is missing, or `email_verified` is not `true`), vts
+calls the provider's userinfo endpoint with the access token from the login and
+reads the email from the ID-token claims merged with the userinfo answer. Some
+providers (Okta, parts of ADFS and Azure AD B2C) send the email only there.
+The userinfo answer is used only when its `sub` equals the ID token's `sub`;
+otherwise the login is refused with 400 and a warning in the log. If userinfo
+also has no accepted email, or the request fails, the login fails with the same
+400 as above.
+
 MCP uses the same client: FastMCP requests `VTS_OIDC_SCOPES` and reads the
 identity from the verified **ID token** (audience = the client ID), so the
 access token may be opaque.
+MCP has **no** userinfo fallback: it reads the email and `email_verified`
+from the ID token alone, so with a provider that sends them only from
+userinfo, the web login works and MCP calls answer 401. For MCP, configure the
+provider to put both claims into the ID token.
 
 Two consequences for MCP clients: every request re-verifies that ID token, so
 the provider's ID-token lifetime should be at least the access-token lifetime

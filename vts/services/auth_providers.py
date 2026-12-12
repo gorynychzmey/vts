@@ -84,6 +84,13 @@ def validate_auth_settings(settings: Settings) -> None:
             )
     if provider == "oidc" and _blank(settings.oidc_email_claim):
         raise AuthConfigError("VTS_OIDC_EMAIL_CLAIM is empty; expected a claim name such as 'email'")
+    if provider == "oidc" and "openid" not in settings.oidc_scopes.split():
+        # Without it the provider issues no ID token: no verified `sub` to bind
+        # the userinfo answer to, and MCP (verify_id_token) cannot work at all.
+        raise AuthConfigError(
+            f"VTS_OIDC_SCOPES={settings.oidc_scopes!r} does not include 'openid'; "
+            "an OpenID Connect login needs it, e.g. 'openid email profile'"
+        )
 
 
 def client_credentials(settings: Settings) -> tuple[str, str]:

@@ -62,6 +62,41 @@ def _safe_next(value: str | None) -> str:
     return value
 
 
+async def _identity_claims(settings: Settings, client, token) -> dict:
+    """The claims to read the user's email from after the code exchange.
+
+    authlib puts the verified ID-token claims in token["userinfo"]; the
+    top-level token fields are OAuth response metadata, not identity claims.
+    authlib never calls the userinfo endpoint, and some generic OIDC providers
+    (Okta, parts of ADFS / Azure AD B2C) put `email` / `email_verified` only
+    there (vts-1hr7). So for `oidc`, when the ID token alone does not yield an
+    email, ask userinfo and merge — but only when its `sub` is the ID token's,
+    so the answer is bound to the person who just signed in. Google and Entra
+    always carry the email in the ID token and keep reading it alone.
+    """
+    claims = dict(token.get("userinfo") or {})
+    if settings.auth_provider != "oidc" or email_from_claims(settings, claims):
+        return claims
+    id_sub = claims.get("sub")
+    if not isinstance(id_sub, str) or not id_sub:
+        # No ID token (or one without sub): nothing to bind userinfo to.
+        logger.warning("OIDC login: the ID token has no sub; userinfo not consulted")
+        return claims
+    try:
+        fetched = dict(await client.userinfo(token=token))
+    except Exception as exc:
+        logger.warning("OIDC userinfo request failed: %s", exc)
+        return claims
+    if fetched.get("sub") != id_sub:
+        logger.warning(
+            "OIDC login refused: the userinfo sub does not match the ID token sub"
+        )
+        raise HTTPException(
+            status_code=400, detail="The identity provider returned inconsistent identities"
+        )
+    return {**claims, **fetched}
+
+
 @router.get("/auth/login", include_in_schema=False)
 async def auth_login(request: Request):
     settings = get_settings()
@@ -90,9 +125,8 @@ async def auth_callback(request: Request):
         # internals to an unauthenticated caller is a needless leak (vts-1ec).
         logger.warning("OAuth exchange failed: %s", exc)
         raise HTTPException(status_code=400, detail="OAuth exchange failed") from exc
-    # authlib puts the verified ID-token claims in token["userinfo"]; the
-    # top-level token fields are OAuth response metadata, not identity claims.
-    email = email_from_claims(settings, token.get("userinfo") or {})
+    claims = await _identity_claims(settings, client, token)
+    email = email_from_claims(settings, claims)
     if not email:
         raise HTTPException(status_code=400, detail="The identity provider did not return an email")
     if not is_email_allowed(
