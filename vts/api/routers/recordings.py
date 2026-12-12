@@ -47,7 +47,7 @@ from vts.api.schemas import (
 )
 from vts.core.config import Settings
 from vts.db.models import Recording, Tag
-from vts.db.repo import Repo
+from vts.db.repo import RecordingFilters, Repo
 from vts.services.auth import AuthenticatedUser, resolve_user_from_request
 from vts.services.corpus_search import search_corpus
 from vts.services.speaker_resolution import recording_speakers_view
@@ -155,18 +155,18 @@ async def list_recordings(
     offset = max(0, int(offset))
     repo = Repo(session)
     user_id = uuid.UUID(user.id)
-    filters = {
-        "q": q, "created_from": created_from, "created_to": created_to,
-        "task_ids": task_id or None,
-        "tags": tag_filter_or_none(tag), "tag_match": tag_match,
-    }
+    filters = RecordingFilters(
+        q=q, created_from=created_from, created_to=created_to,
+        task_ids=task_id or None,
+        tags=tag_filter_or_none(tag), tag_match=tag_match,
+    )
     items = await repo.list_recordings(
         user_id, limit=limit, offset=offset, before=before, after=after,
-        order=order, **filters,
+        order=order, filters=filters,
     )
     # Counted with the SAME filters, so the number beside the heading describes
     # the result set rather than the corpus.
-    total = await repo.count_recordings(user_id, **filters)
+    total = await repo.count_recordings(user_id, filters=filters)
     tags = await repo.tags_for_recordings([r.id for r in items])
     return RecordingListOut(
         items=[_serialize(r, tags.get(r.id)) for r in items], total=int(total or 0),

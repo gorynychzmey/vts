@@ -21,7 +21,7 @@ from fastmcp import FastMCP
 from sqlalchemy import func, select
 
 from vts.db.models import MatchDecision, Recording, Speaker
-from vts.db.repo import Repo
+from vts.db.repo import RecordingFilters, Repo
 from vts.db.session import get_db_session_factory
 from vts.mcp.auth import mcp_authenticate
 from vts.mcp.annotations import DESTRUCTIVE, READ_ONLY, UPDATE
@@ -214,19 +214,19 @@ def register(mcp: FastMCP) -> None:
                 if not task_ids:
                     return RecordingList(items=[], total=0)
 
-            filters = {
-                "q": q, "created_from": created_from, "created_to": created_to,
-                "task_ids": task_ids, "exclude_task_ids": exclude_ids,
-                "tags": tag_filter_or_none(tags), "tag_match": tag_match,
-            }
+            filters = RecordingFilters(
+                q=q, created_from=created_from, created_to=created_to,
+                task_ids=task_ids, exclude_task_ids=exclude_ids,
+                tags=tag_filter_or_none(tags), tag_match=tag_match,
+            )
             items = await repo.list_recordings(
                 user_id,
                 limit=max(1, min(int(limit), 200)),
                 offset=max(0, int(offset)),
                 before=before, after=after, order=order,
-                **filters,
+                filters=filters,
             )
-            total = await repo.count_recordings(user_id, **filters)
+            total = await repo.count_recordings(user_id, filters=filters)
 
             # Names belong to the recording (vts-0ze3): a detached one keeps them.
             people = await repo.speaker_names_for_recordings(

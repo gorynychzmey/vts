@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Literal
 
@@ -105,6 +106,24 @@ def _tag_clause(
 
     clauses = [has(k) for k in keys]
     return and_(*clauses) if tag_match == "all" else or_(*clauses)
+
+
+@dataclass(frozen=True)
+class RecordingFilters:
+    """What narrows the recording library, built once by the caller and handed
+    to both the page query and the count so the two cannot disagree.
+
+    The keyset cursors (`before` / `after`) are deliberately not part of it:
+    they position a page, and the count never takes them.
+    """
+
+    q: str | None = None
+    created_from: datetime | None = None
+    created_to: datetime | None = None
+    task_ids: list[uuid.UUID] | None = None
+    exclude_task_ids: list[uuid.UUID] | None = None
+    tags: list[str] | None = None
+    tag_match: Literal["all", "any"] = "all"
 
 
 class Repo:
@@ -715,16 +734,10 @@ class Repo:
     def _apply_recording_filters(
         self,
         stmt: Any,
+        filters: RecordingFilters,
         *,
-        q: str | None = None,
-        created_from: datetime | None = None,
-        created_to: datetime | None = None,
-        task_ids: list[uuid.UUID] | None = None,
-        exclude_task_ids: list[uuid.UUID] | None = None,
         before: tuple[datetime, uuid.UUID] | None = None,
         after: tuple[datetime, uuid.UUID] | None = None,
-        tags: list[str] | None = None,
-        tag_match: Literal["all", "any"] = "all",
     ) -> Any:
         """The one place recording filters are expressed.
 
@@ -747,24 +760,24 @@ class Repo:
             stmt = stmt.where(key < tuple_(*before))
         if after is not None:
             stmt = stmt.where(key > tuple_(*after))
-        if q:
-            stmt = stmt.where(Recording.title.ilike(f"%{q.strip()}%"))
-        if created_from is not None:
-            stmt = stmt.where(Recording.created_at >= created_from)
-        if created_to is not None:
-            stmt = stmt.where(Recording.created_at <= created_to)
-        if task_ids is not None:
-            stmt = stmt.where(Recording.source_task_id.in_(task_ids))
-        if exclude_task_ids:
+        if filters.q:
+            stmt = stmt.where(Recording.title.ilike(f"%{filters.q.strip()}%"))
+        if filters.created_from is not None:
+            stmt = stmt.where(Recording.created_at >= filters.created_from)
+        if filters.created_to is not None:
+            stmt = stmt.where(Recording.created_at <= filters.created_to)
+        if filters.task_ids is not None:
+            stmt = stmt.where(Recording.source_task_id.in_(filters.task_ids))
+        if filters.exclude_task_ids:
             stmt = stmt.where(
                 or_(
                     Recording.source_task_id.is_(None),
-                    Recording.source_task_id.notin_(exclude_task_ids),
+                    Recording.source_task_id.notin_(filters.exclude_task_ids),
                 )
             )
-        if tags:
+        if filters.tags:
             stmt = stmt.where(
-                _tag_clause(tags, tag_match, lambda rec: rec.id == Recording.id)
+                _tag_clause(filters.tags, filters.tag_match, lambda rec: rec.id == Recording.id)
             )
         return stmt
 
@@ -774,16 +787,10 @@ class Repo:
         limit: int = 100,
         offset: int = 0,
         *,
-        q: str | None = None,
-        created_from: datetime | None = None,
-        created_to: datetime | None = None,
-        task_ids: list[uuid.UUID] | None = None,
-        exclude_task_ids: list[uuid.UUID] | None = None,
+        filters: RecordingFilters | None = None,
         before: tuple[datetime, uuid.UUID] | None = None,
         after: tuple[datetime, uuid.UUID] | None = None,
         order: str = "desc",
-        tags: list[str] | None = None,
-        tag_match: Literal["all", "any"] = "all",
     ) -> list["Recording"]:
         """A user's recordings in library order (`listed_at`, newest first by
         default), narrowed in the QUERY. `before` / `after` are keyset cursors;
@@ -795,9 +802,7 @@ class Repo:
         """
         stmt = self._apply_recording_filters(
             select(Recording).where(Recording.user_id == user_id),
-            q=q, created_from=created_from, created_to=created_to,
-            task_ids=task_ids, exclude_task_ids=exclude_task_ids,
-            before=before, after=after, tags=tags, tag_match=tag_match,
+            filters or RecordingFilters(), before=before, after=after,
         )
         if order == "asc":
             ordering = (Recording.listed_at.asc(), Recording.id.asc())
@@ -810,26 +815,18 @@ class Repo:
         self,
         user_id: uuid.UUID,
         *,
-        q: str | None = None,
-        created_from: datetime | None = None,
-        created_to: datetime | None = None,
-        task_ids: list[uuid.UUID] | None = None,
-        exclude_task_ids: list[uuid.UUID] | None = None,
-        tags: list[str] | None = None,
-        tag_match: Literal["all", "any"] = "all",
+        filters: RecordingFilters | None = None,
     ) -> int:
         """How many recordings match, ignoring paging.
 
         Counting the corpus while listing a filtered page produces "showing 1
-        of 3", which is why this takes the same arguments.
+        of 3", which is why this takes the same filters.
         """
         stmt = self._apply_recording_filters(
             select(func.count()).select_from(Recording).where(
                 Recording.user_id == user_id
             ),
-            q=q, created_from=created_from, created_to=created_to,
-            task_ids=task_ids, exclude_task_ids=exclude_task_ids,
-            tags=tags, tag_match=tag_match,
+            filters or RecordingFilters(),
         )
         return int((await self.session.scalar(stmt)) or 0)
 

@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tests._db import ensure_pgvector, make_test_engine
 from vts.db.base import Base
 from vts.db.models import Recording, User
-from vts.db.repo import Repo
+from vts.db.repo import RecordingFilters, Repo
 
 _USER = uuid.UUID("00000000-0000-0000-0000-0000000000b7")
 
@@ -68,7 +68,7 @@ async def test_name_filter_runs_in_the_query_not_over_one_page(db_session):
     await _seed(db_session, user_id)
     repo = Repo(db_session)
     # limit=1 makes the "only what is loaded" bug impossible to miss.
-    found = await repo.list_recordings(user_id, limit=1, offset=0, q="Лекция")
+    found = await repo.list_recordings(user_id, limit=1, offset=0, filters=RecordingFilters(q="Лекция"))
     assert [r.title for r in found] == ["Лекция"]
 
 
@@ -78,7 +78,7 @@ async def test_count_matches_the_filter_not_the_corpus(db_session):
     user_id = _USER
     await _seed(db_session, user_id)
     repo = Repo(db_session)
-    assert await repo.count_recordings(user_id, q="Лекция") == 1
+    assert await repo.count_recordings(user_id, filters=RecordingFilters(q="Лекция")) == 1
     assert await repo.count_recordings(user_id) == 3
 
 
@@ -87,7 +87,7 @@ async def test_name_filter_is_case_insensitive_and_partial(db_session):
     user_id = _USER
     await _seed(db_session, user_id)
     repo = Repo(db_session)
-    found = await repo.list_recordings(user_id, limit=50, q="яно")
+    found = await repo.list_recordings(user_id, limit=50, filters=RecordingFilters(q="яно"))
     assert [r.title for r in found] == ["Интервью с Яной"]
 
 
@@ -99,8 +99,8 @@ async def test_date_bounds_are_inclusive_and_independent(db_session):
     made = await _seed(db_session, user_id)
     repo = Repo(db_session)
     cut = made[1].created_at
-    since = await repo.list_recordings(user_id, limit=50, created_from=cut)
-    until = await repo.list_recordings(user_id, limit=50, created_to=cut)
+    since = await repo.list_recordings(user_id, limit=50, filters=RecordingFilters(created_from=cut))
+    until = await repo.list_recordings(user_id, limit=50, filters=RecordingFilters(created_to=cut))
     assert len(since) == 2 and len(until) == 2      # the boundary row is in both
     assert len(since) + len(until) == 4             # 3 rows, one counted twice
 
