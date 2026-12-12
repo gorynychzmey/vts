@@ -103,6 +103,9 @@ export function mountActions(ctx, slotEl) {
   const tagsHost = document.getElementById("record-tags-edit");
 
   function refresh() {
+    // A deleted recording has nothing left to share or act on.
+    slotEl.hidden = Boolean(ctx.deleted);
+    if (ctx.deleted) menu.classList.remove("open");
     const allowed = menuEntries(ctx);
     menu.querySelectorAll("[data-action]").forEach((item) => {
       item.hidden = !allowed[item.dataset.action];
@@ -242,7 +245,7 @@ export function mountActions(ctx, slotEl) {
 
   async function act(name, item) {
     const action = ACTIONS[name];
-    if (!action || !menuEntries(ctx)[name]) return;
+    if (!action || ctx.deleted || !menuEntries(ctx)[name]) return;
     try {
       await action(item);
     } catch (err) {

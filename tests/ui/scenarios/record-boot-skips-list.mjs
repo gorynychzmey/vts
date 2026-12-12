@@ -12,6 +12,9 @@
 //     falls through to /api/recordings/<id>.
 //  4. ?as_user=… with empty storage: every API call carries it, and it is not
 //     written to storage (it belongs to this tab).
+//  4b. ?as_user=B that /api/me rejects, with A in storage: the page falls
+//     back to the admin's own view and storage still holds A (other tabs
+//     act as A; the rejected B was this tab's only).
 //  5. A stored "library" main view does not load the library here.
 //  6. ?from=library names the library in the back link.
 //  7. An unknown id shows the not-found block with the back link, no error.
@@ -51,7 +54,13 @@ const FLAGS = {
 // The by-task lookup finds the recording only for its own task (any other
 // id is an unknown GET: 404); /api/recordings, the library listing, answers
 // empty (and is flagged by the request checks).
-function onRequest(req, res, { path }) {
+function onRequest(req, res, { path, query }) {
+  if (path === "/api/me" && new URLSearchParams(query).get("as_user") === "rejected@y") {
+    res.statusCode = 403;
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ detail: "Forbidden" }));
+    return true;
+  }
   if (path !== "/api/recordings" && path !== `/api/recordings/by-task/${TASK_ID}`) return false;
   res.setHeader("Content-Type", "application/json");
   res.end(JSON.stringify(path === "/api/recordings" ? { items: [], total: 0 } : RECORDING));
@@ -275,6 +284,28 @@ export async function run() {
     }
     if (asUser.errors.length) failures.push(`as_user: errors: ${asUser.errors.join("; ")}`);
     await asUser.page.close();
+
+    // ---- 4b. ?as_user rejected, another user in storage ----
+    stub.requests.length = 0;
+    const rejected = await openRecordPage(browser, `${stub.baseUrl}/r/${TASK_ID}?as_user=rejected@y`, {
+      allowStatus: (p, st) => allow404(p, st) || (p === "/api/me" && st === 403),
+      init: () => { try { localStorage.setItem("vts_as_user", "stored@x"); } catch { /* none */ } },
+    });
+    await waitForHeader(rejected.page);
+    const rejectedState = await rejected.page.evaluate(() => ({
+      stored: localStorage.getItem("vts_as_user"), actingAs: state.actingAs,
+      title: document.getElementById("record-title")?.textContent.trim(),
+    }));
+    const expectedRejected = { stored: "stored@x", actingAs: "", title: "Weekly sync" };
+    if (JSON.stringify(rejectedState) !== JSON.stringify(expectedRejected)) {
+      failures.push(`rejected as_user: expected ${JSON.stringify(expectedRejected)}, got ${JSON.stringify(rejectedState)}`);
+    }
+    const meCalls = stub.requests.filter((u) => pathOf(u) === "/api/me");
+    if (JSON.stringify(meCalls) !== JSON.stringify(["/api/me?as_user=rejected%40y", "/api/me"])) {
+      failures.push(`rejected as_user: /api/me calls ${JSON.stringify(meCalls)}`);
+    }
+    if (rejected.errors.length) failures.push(`rejected as_user: errors: ${rejected.errors.join("; ")}`);
+    await rejected.page.close();
 
     // ---- 5. stored library view; 6. ?from=library ----
     stub.requests.length = 0;

@@ -2383,8 +2383,17 @@ input[type="file"] {
 
 .record-name-edit[hidden],
 .record-name-error[hidden],
-.record-tags-edit[hidden] {
+.record-tags-edit[hidden],
+.record-deleted[hidden],
+.record-actions[hidden] {
   display: none;
+}
+
+/* A recording deleted while its page is open: one line under the title. */
+.record-deleted {
+  margin: 0 0 0.4rem;
+  color: var(--ink-soft);
+  font-size: var(--fs-meta);
 }
 
 .record-name-input {
@@ -2401,7 +2410,8 @@ input[type="file"] {
 }
 
 /* The actions slot is empty until something mounts into it. */
-.record-side-actions:has(> .record-actions:empty) {
+.record-side-actions:has(> .record-actions:empty),
+.record-side-actions:has(> .record-actions[hidden]) {
   display: none;
 }
 

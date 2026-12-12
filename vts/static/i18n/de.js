@@ -340,6 +340,7 @@ window.__VTS_I18N.de = {
 "record.close_tab": "Tab schließen",
 "record.not_found": "Aufnahme nicht gefunden.",
 "record.not_found_hint": "Sie wurde vielleicht gelöscht oder gehört zu einem anderen Konto.",
+"record.deleted": "Diese Aufnahme wurde gelöscht.",
 "record.autoscroll": "Auto-Scrollen",
 "record.media_unavailable": "Dieses Medium ist nicht mehr verfügbar.",
 "record.tab.transcript": "Transkript",

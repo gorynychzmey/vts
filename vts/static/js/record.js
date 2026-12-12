@@ -40,7 +40,7 @@ function setRegions({ found }) {
 }
 
 // Render the page from ctx = {recording, task, speakers, media, side, tabs,
-// actions, live, sideTabs, refresh, render}. The other record/*.js modules
+// actions, live, sideTabs, deleted, refresh, render}. The other record/*.js modules
 // hang their parts off this; refresh() re-reads the recording, its task and
 // its speakers into the same ctx object and renders again; render() renders
 // what ctx holds. With reload: false nothing is read again (the recording is
@@ -48,6 +48,7 @@ function setRegions({ found }) {
 export function mountRecordPage(ctx, { reload = true } = {}) {
   setRegions({ found: true });
   renderHeader(ctx);
+  document.getElementById("record-deleted").hidden = !ctx.deleted;
   // The media and the player are built once; a re-read tells them whether
   // the recording has media now (gone: archived, deleted; there: a running
   // task downloaded it) and reloads the transcript.
@@ -117,6 +118,8 @@ function makeContext(found) {
     actions: null,
     live: null,
     sideTabs: [],
+    // A re-read found the recording gone (deleted elsewhere).
+    deleted: false,
     // Bumped by every render and every re-read: a re-read whose answer comes
     // back after either is older than what the page shows and is dropped
     // (a task deleted while the read was in flight stays deleted).
@@ -137,11 +140,12 @@ function makeContext(found) {
       } catch (err) {
         if (!(err instanceof RecordNotFound)) throw err;
         if (mine !== ctx.generation) return;
-        // The recording went with its task: keep what the page shows, as a
-        // recording without a task, rather than a "not found" page; and
-        // stop re-reading it on every event.
+        // The recording went with its task: keep what the page shows,
+        // readable, rather than a "not found" page, say it was deleted and
+        // take the actions away; and stop re-reading it on every event.
         ctx.live?.markGone();
         ctx.task = null;
+        ctx.deleted = true;
         mountRecordPage(ctx, { reload: false });
         return;
       }

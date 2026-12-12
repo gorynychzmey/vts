@@ -14,7 +14,8 @@
 //   task_status, step    re-read the recording and the task (ctx.refresh),
 //                        coalesced; archived / canceled take the media away
 //                        at once; deleted turns the page into a detached
-//                        recording (no log, no task actions, no strip)
+//                        recording (no log, no task actions, no strip), and
+//                        one re-read finds out whether the recording went too
 //   transcript_segment_text  streams into the transcript panel until the
 //                        transcript has blocks
 //   segment_summary_text the clean text, one window at a time: the event
@@ -193,12 +194,16 @@ export function mountLive(ctx) {
   }
 
   // The task was deleted: what the page already shows stays (the transcript,
-  // the open tab), the task's parts go. Its events are ignored from now on;
-  // the recording may have outlived it, so a reconnect still re-reads.
+  // the open tab), the task's parts go. Its events are ignored from now on.
+  // One re-read tells the two deletes apart: a cleanup leaves the recording
+  // (the page stays a recording without a task, and a reconnect still
+  // re-reads), a user's Delete takes it too (record.js marks the page
+  // deleted).
   function detach() {
     stopFollowing();
     ctx.task = null;
     ctx.render({ reload: false });
+    scheduleRefresh();
   }
 
   onServerEvent("task_status", (payload) => {

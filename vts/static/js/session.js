@@ -7,8 +7,13 @@ async function loadMe() {
     me = await api("/api/me");
   } catch (error) {
     if (state.actingAs) {
+      // Forget the rejected user in storage only if it came from there: a
+      // recording page's ?as_user= is this tab's alone, and the admin's
+      // stored choice belongs to the other tabs.
+      if (localStorage.getItem("vts_as_user") === state.actingAs) {
+        localStorage.removeItem("vts_as_user");
+      }
       state.actingAs = "";
-      localStorage.removeItem("vts_as_user");
       me = await api("/api/me");
     } else {
       throw error;

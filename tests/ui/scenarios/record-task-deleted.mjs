@@ -1,24 +1,25 @@
 // The task goes away under an open recording page (vts-0ze3).
 //
-//  1. task_status "deleted": the page becomes a recording without a task —
-//     no Log tab, no task actions in ⋮ (Restart, Apply, Archive, Delete), no
-//     progress strip — and keeps the transcript, without reading anything
-//     again and without a page error. Events for that task are ignored from
-//     then on, and a reconnect that finds the recording gone too keeps the
-//     page as it is instead of showing "not found".
+//  1. task_status "deleted" (a user's Delete: the recording goes too): the
+//     page drops the task's parts — no Log tab, no progress strip — reads
+//     the recording once, finds it gone, says "This recording was deleted."
+//     and hides Share and ⋮; the transcript stays readable, no page error,
+//     no "not found". Events for that task are ignored from then on, and a
+//     reconnect reads nothing.
 //  2. task_status "canceled" (ported from player-behaviour): the media goes,
 //     the transcript stays, a click on a sentence plays nothing.
 //  3. A delete as the server does it: the task is set "canceled", then the
 //     task and its recording are gone. The re-read finds nothing, and the
-//     page turns into the same recording without a task (no Log tab, no
-//     task actions) rather than "not found".
+//     page turns into the same deleted recording (no Log tab, the notice,
+//     no actions) rather than "not found".
 //  4. A re-read in flight when task_status "canceled" arrives answers from
 //     before the cancel (running, has media). That answer is stale: the
 //     media stays off (never asked for again), and the strip goes at once,
 //     before any re-read lands.
-//  5. task_status "deleted" for a task whose recording lives on: events of
-//     the task are ignored, but a reconnect still re-reads the recording
-//     and shows what changed while the stream was down.
+//  5. task_status "deleted" for a task whose recording lives on (cleanup):
+//     the page stays a recording without a task — no notice, Share and ⋮
+//     stay; events of the task are ignored, but a reconnect still re-reads
+//     the recording and shows what changed while the stream was down.
 import { launch } from "../harness.mjs";
 import { startRecordServer, openRecordPage, waitUntil } from "../record-stub.mjs";
 import { silentWav, recording, recordApi, answerLookup, statusFlags } from "../record-media-fixture.mjs";
@@ -123,6 +124,14 @@ export async function run() {
   });
   const pathOf = (u) => u.split("?")[0];
   const browser = await launch();
+  // The deleted notice and the actions slot, as the reader sees them.
+  const deletedState = (page) => page.evaluate(() => ({
+    notice: document.querySelector("#record-deleted:not([hidden])")?.textContent.trim() ?? null,
+    actions: (() => {
+      const el = document.getElementById("record-actions");
+      return Boolean(el) && getComputedStyle(el).display !== "none" && el.getClientRects().length > 0;
+    })(),
+  }));
   const menuEntries = (page) => page.evaluate(() => Array.from(document.querySelectorAll("#record-actions .record-menu [data-action]"))
     .filter((el) => !el.hidden).map((el) => el.dataset.action));
   try {
@@ -147,6 +156,9 @@ export async function run() {
       const requestsBefore = stub.requests.length;
       stub.push("task_status", { task_id: DEL_TASK, data: { status: "deleted" } });
       await page.waitForFunction(() => !document.getElementById("record-tab-log"), null, { timeout: 3000 }).catch(() => {});
+      const noticeShown = await page.waitForFunction(() => !document.getElementById("record-deleted").hidden, null, { timeout: 3000 })
+        .then(() => true, () => false);
+      if (!noticeShown) fail("after deleted (recording gone): no deleted notice");
       const after = await page.evaluate(() => ({
         log: !!document.getElementById("record-tab-log"),
         strip: !document.getElementById("record-progress").hidden,
@@ -156,31 +168,35 @@ export async function run() {
       }));
       const expected = { log: false, strip: false, cues: 4, transcriptShown: true, notFound: false };
       if (JSON.stringify(after) !== JSON.stringify(expected)) fail(`after deleted: ${JSON.stringify(after)}, expected ${JSON.stringify(expected)}`);
-      const entriesAfter = await menuEntries(page);
-      const taskOnly = entriesAfter.filter((a) => ["restart", "apply", "archive", "delete"].includes(a));
-      if (taskOnly.length) fail(`⋮ still offers task actions after the delete: ${JSON.stringify(entriesAfter)}`);
-      // Nothing is read again for a recording that may be gone.
+      const gone = await deletedState(page);
+      const expectedGone = { notice: "This recording was deleted.", actions: false };
+      if (JSON.stringify(gone) !== JSON.stringify(expectedGone)) fail(`after deleted (recording gone): ${JSON.stringify(gone)}, expected ${JSON.stringify(expectedGone)}`);
+      // One re-read (the recording and its speakers), which found it gone.
       await page.waitForTimeout(500);
-      const reads = stub.requests.slice(requestsBefore).map(pathOf).filter((p) => p.startsWith("/api/") && p !== "/api/events");
-      if (reads.length) fail(`the delete read again: ${JSON.stringify(reads)}`);
+      const reads = stub.requests.slice(requestsBefore).map(pathOf).filter((p) => p.startsWith("/api/") && p !== "/api/events").sort();
+      const expectedReads = [`/api/recordings/${DEL_ID}`, `/api/recordings/${DEL_ID}/speakers`];
+      if (JSON.stringify(reads) !== JSON.stringify(expectedReads)) fail(`the delete's re-read: ${JSON.stringify(reads)}, expected ${JSON.stringify(expectedReads)}`);
+      const readsCount = stub.requests.length;
       // Later events for the deleted task are ignored.
       stub.push("transcript_updated", { task_id: DEL_TASK });
       stub.push("step", { task_id: DEL_TASK, data: { name: "diarize", status: "running" } });
       await page.waitForTimeout(600);
-      const readsAfter = stub.requests.slice(requestsBefore).map(pathOf).filter((p) => p.startsWith("/api/") && p !== "/api/events");
+      const readsAfter = stub.requests.slice(readsCount).map(pathOf).filter((p) => p.startsWith("/api/") && p !== "/api/events");
       if (readsAfter.length) fail(`events for the deleted task still read: ${JSON.stringify(readsAfter)}`);
-      // A reconnect finds the recording gone too: the page stays as it is.
+      // A reconnect reads nothing for a recording found gone; the page stays.
       const connections = stub.eventConnections();
       stub.dropEvents();
       if (!(await waitUntil(() => stub.eventConnections() > connections, 6000))) fail("the page did not reconnect");
-      await waitUntil(() => stub.requests.slice(requestsBefore).some((u) => pathOf(u) === `/api/recordings/${DEL_ID}`), 3000);
-      await page.waitForTimeout(500);
+      await page.waitForTimeout(700);
+      const readsResync = stub.requests.slice(readsCount).map(pathOf).filter((p) => p.startsWith("/api/") && p !== "/api/events");
+      if (readsResync.length) fail(`a reconnect re-read a recording found gone: ${JSON.stringify(readsResync)}`);
       const resynced = await page.evaluate(() => ({
         cues: document.querySelectorAll("#record-panel-transcript .cue").length,
         notFound: !document.getElementById("record-not-found").hidden,
         log: !!document.getElementById("record-tab-log"),
+        notice: !document.getElementById("record-deleted").hidden,
       }));
-      if (JSON.stringify(resynced) !== JSON.stringify({ cues: 4, notFound: false, log: false })) {
+      if (JSON.stringify(resynced) !== JSON.stringify({ cues: 4, notFound: false, log: false, notice: true })) {
         fail(`after a reconnect with the recording gone: ${JSON.stringify(resynced)}`);
       }
       if (errors.length) fail(`deleted: ${errors.join("; ")}`);
@@ -253,8 +269,10 @@ export async function run() {
       }));
       const expected = { log: false, strip: false, cues: 4, notFound: false, media: 0, lists: 1 };
       if (JSON.stringify(state) !== JSON.stringify(expected)) fail(`deleted by the server: ${JSON.stringify(state)}, expected ${JSON.stringify(expected)}`);
-      const taskOnly = (await menuEntries(page)).filter((a) => ["restart", "apply", "archive", "delete"].includes(a));
-      if (taskOnly.length) fail(`deleted by the server: ⋮ still offers ${JSON.stringify(taskOnly)}`);
+      const goneState = await deletedState(page);
+      if (JSON.stringify(goneState) !== JSON.stringify({ notice: "This recording was deleted.", actions: false })) {
+        fail(`deleted by the server: ${JSON.stringify(goneState)}, expected the deleted notice and no actions`);
+      }
       if (mediaReads() !== mediaBefore) fail(`deleted by the server: the gone media was asked for again (${mediaBefore} -> ${mediaReads()})`);
       // Gone is gone: later events for that task read nothing.
       const after = stub.requests.length;
@@ -323,9 +341,20 @@ export async function run() {
       await page.waitForFunction(() => document.querySelectorAll("#record-panel-transcript .cue").length === 4
         && !!document.getElementById("record-tab-log"), null, { timeout: 5000 }).catch(() => {});
       if (!(await waitUntil(() => stub.eventConnections() > connections, 5000))) fail("the fifth page opened no event stream");
+      const survReads = () => stub.requests.filter((u) => pathOf(u) === `/api/recordings/${SURV_ID}`).length;
+      const survReadsBefore = survReads();
       survTaskGone = true;
       stub.push("task_status", { task_id: SURV_TASK, data: { status: "deleted" } });
       await page.waitForFunction(() => !document.getElementById("record-tab-log"), null, { timeout: 3000 }).catch(() => {});
+      // The delete's re-read finds the recording: the detached page as before.
+      if (!(await waitUntil(() => survReads() > survReadsBefore, 3000))) fail("the delete of a surviving recording's task did not re-read it");
+      await page.waitForTimeout(300);
+      const detached = await deletedState(page);
+      if (JSON.stringify(detached) !== JSON.stringify({ notice: null, actions: true })) {
+        fail(`a surviving recording after its task's delete: ${JSON.stringify(detached)}, expected no notice and the actions`);
+      }
+      const detachedEntries = (await menuEntries(page)).filter((a) => ["restart", "apply", "archive", "delete"].includes(a));
+      if (detachedEntries.length) fail(`a surviving recording: ⋮ still offers task actions ${JSON.stringify(detachedEntries)}`);
       // While the stream is down the transcript changes.
       const before = stub.eventConnections();
       stub.dropEvents();

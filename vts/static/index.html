@@ -797,6 +797,11 @@
           </div>
           <!-- Why a rename was refused; the editor stays open. -->
           <p id="record-name-error" class="record-name-error" role="alert" hidden></p>
+          <!-- The recording was deleted while the page was open (record.js):
+               what is shown stays readable, the actions go. -->
+          <p id="record-deleted" class="record-deleted" role="status" hidden>
+            <span data-i18n="record.deleted">This recording was deleted.</span>
+          </p>
           <div id="record-meta" class="record-meta"></div>
           <!-- The tag field while editing tags (record/actions.js). -->
           <div id="record-tags-edit" class="record-tags-edit" hidden></div>
