@@ -102,7 +102,8 @@ async def test_a_signed_link_plays_and_seeks(media_app, client):
 async def test_without_a_signature_nothing_is_served(media_app, client):
     _app, recording, _key = media_app
     r = await client.get(f"/api/recordings/{recording.id}/media")
-    assert r.status_code in (404, 422)
+    # Without a signature the route asks for a session; with none, 401, not media.
+    assert r.status_code == 401
     assert not r.content.startswith(bytes(range(16)))
 
 
