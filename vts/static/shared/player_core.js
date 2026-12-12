@@ -151,7 +151,8 @@ var VtsPlayerCore = (function() {
       // What only a reader does turns autoscroll off at once, even while our
       // own scroll is in flight: its scroll events alone cannot be told apart.
       list.addEventListener("wheel", readerScrolls, { passive: true });
-      list.addEventListener("touchstart", readerScrolls, { passive: true });
+      // A drag, not a touch: a tap on a sentence is a pick.
+      list.addEventListener("touchmove", readerScrolls, { passive: true });
       // A press on the list itself is its scrollbar; one on a sentence is a pick.
       list.addEventListener("pointerdown", function(e) {
         if (e.target === list) readerScrolls();

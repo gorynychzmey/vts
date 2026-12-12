@@ -2,6 +2,8 @@
 // player-behaviour (the server-rendered /player page):
 //
 //  1. Clicking a sentence seeks there and plays; Enter and Space seek too.
+//     Picking a sentence (click, Enter, Space, a touch tap) keeps
+//     autoscroll on; ArrowDown in the transcript turns it off.
 //  2. Playback highlights exactly one sentence, visibly, and moves with it.
 //  3. Autoscroll starts on and follows playback; a manual scroll of the
 //     transcript switches it off (playback then leaves the scroll alone);
@@ -144,6 +146,47 @@ export async function run() {
       if (Math.abs(k - 14) > 0.5) fail(`Space on cue 7 (starts 14 s): currentTime=${k}`);
       await stopPlayback(page);
       if (errors.length) fail(`click/keyboard: ${errors.join("; ")}`);
+      await page.close();
+    }
+
+    // ---- 1b. picking a sentence keeps autoscroll; scroll keys turn it off ----
+    {
+      const { page, errors } = await open();
+      await page.click('.cue[data-cue="10"]');
+      await stopPlayback(page);
+      if (!(await toggleChecked(page))) fail("a click on a sentence switched autoscroll off");
+      await page.focus('.cue[data-cue="5"]');
+      await page.keyboard.press("Enter");
+      await stopPlayback(page);
+      if (!(await toggleChecked(page))) fail("Enter on a sentence switched autoscroll off");
+      await page.focus('.cue[data-cue="7"]');
+      await page.keyboard.press(" ");
+      await stopPlayback(page);
+      if (!(await toggleChecked(page))) fail("Space on a sentence switched autoscroll off");
+      await page.keyboard.press("ArrowDown");
+      await page.waitForTimeout(100);
+      if (await toggleChecked(page)) fail("ArrowDown in the transcript should switch autoscroll off");
+      if (errors.length) fail(`pick keeps autoscroll: ${errors.join("; ")}`);
+      await page.close();
+    }
+    {
+      // A tap on a touch screen is a pick too, not a scroll.
+      const page = await browser.newPage({ viewport: { width: 390, height: 700 }, hasTouch: true, isMobile: true });
+      const errors = [];
+      page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
+      await page.goto(`${stub.baseUrl}/r/${REC_ID}`, { waitUntil: "load" });
+      await page.waitForFunction(() => {
+        const m = document.querySelector("#record-media-slot audio");
+        return m && m.readyState >= 1 && document.querySelectorAll(".cue").length === 40;
+      }, null, { timeout: 8000 }).catch(() => fail("touch: the audio and the 40 sentences never came up"));
+      await page.locator('.cue[data-cue="6"]').tap({ timeout: 3000 });
+      await page.waitForFunction((s) => Math.abs(document.querySelector(s).currentTime - 12) < 0.5, audio, { timeout: 3000 })
+        .catch(() => {});
+      const t = await currentTime(page);
+      await stopPlayback(page);
+      if (Math.abs(t - 12) > 0.5) fail(`touch: a tap on cue 6 (starts 12 s) did not seek: currentTime=${t}`);
+      if (!(await toggleChecked(page))) fail("touch: a tap on a sentence switched autoscroll off");
+      if (errors.length) fail(`touch: ${errors.join("; ")}`);
       await page.close();
     }
 
