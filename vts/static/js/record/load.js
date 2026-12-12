@@ -13,24 +13,20 @@ export class RecordNotFound extends Error {
 
 const isNotFound = (err) => apiStatus(err) === 404;
 
-// `id` is a task id or a recording id, resolved as the old player resolved
-// it: the recording a task produced first, then a recording by its own id.
-// The task is null for a recording whose task is gone (detached).
-export async function resolveRecording(id) {
-  const key = encodeURIComponent(id);
-  let recording = null;
-  const byTask = await api(`/api/recordings?task_id=${key}&limit=1`);
-  if (byTask && Array.isArray(byTask.items) && byTask.items[0]) {
-    recording = byTask.items[0];
-  } else {
-    try {
-      recording = await api(`/api/recordings/${key}`);
-    } catch (err) {
-      if (isNotFound(err)) throw new RecordNotFound(id);
-      throw err;
-    }
+// A recording read, or null for a 404 (and for an answer that is not a
+// recording); any other failure is thrown as it came.
+async function readRecording(path) {
+  try {
+    const recording = await api(path);
+    return recording && recording.id ? recording : null;
+  } catch (err) {
+    if (isNotFound(err)) return null;
+    throw err;
   }
-  if (!recording || !recording.id) throw new RecordNotFound(id);
+}
+
+// The recording's task, or null for a recording whose task is gone (detached).
+async function withTask(recording) {
   let task = null;
   if (recording.source_task_id) {
     try {
@@ -40,4 +36,25 @@ export async function resolveRecording(id) {
     }
   }
   return { recording, task };
+}
+
+// `id` is a task id or a recording id, resolved as the old player resolved
+// it: the recording a task produced first, then a recording by its own id.
+// The task lookup is not the library listing: a task has its recording from
+// the moment it is created, but the library lists it only once it has text,
+// so a queued task would otherwise open as "not found".
+export async function resolveRecording(id) {
+  const key = encodeURIComponent(id);
+  const recording = (await readRecording(`/api/recordings/by-task/${key}`))
+    || (await readRecording(`/api/recordings/${key}`));
+  if (!recording) throw new RecordNotFound(id);
+  return withTask(recording);
+}
+
+// Read a recording already resolved, by its own id: what a re-read of the
+// page uses (the id is known to be a recording id, so no task lookup first).
+export async function reloadRecording(recordingId) {
+  const recording = await readRecording(`/api/recordings/${encodeURIComponent(recordingId)}`);
+  if (!recording) throw new RecordNotFound(recordingId);
+  return withTask(recording);
 }

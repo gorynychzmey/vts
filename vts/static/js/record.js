@@ -4,7 +4,7 @@
 // classic scripts' globals (state, api, bootstrapCommon, loadUserContext,
 // connectEvents, recordPageId, …), which all exist by the time a module runs;
 // nothing in the classic scripts depends on this module.
-import { resolveRecording, RecordNotFound } from "./record/load.js";
+import { resolveRecording, reloadRecording, RecordNotFound } from "./record/load.js";
 import { initHeaderControls, renderHeader } from "./record/header.js";
 import { mediaAvailable, mountMedia } from "./record/media.js";
 import { mountTabs } from "./record/tabs.js";
@@ -131,7 +131,7 @@ function makeContext(found) {
       let speakers;
       try {
         [fresh, speakers] = await Promise.all([
-          resolveRecording(ctx.recording.id),
+          reloadRecording(ctx.recording.id),
           loadSpeakers(ctx.recording.id),
         ]);
       } catch (err) {

@@ -2,7 +2,7 @@
 // recording, shows #view-record with its header, and never loads the task list
 // or the library. Checked here:
 //
-//  1. /r/<task id>: the page asks only the task_id lookup, canonicalises the
+//  1. /r/<task id>: the page asks only the by-task lookup, canonicalises the
 //     address to /r/<recording id>, names the recording in the header and the
 //     tab title, and shows the task status, duration and tags in the meta line.
 //  2. A task_status event for a task this page does not show starts no
@@ -48,14 +48,13 @@ const FLAGS = {
   },
 };
 
-// The task_id lookup finds the recording only for its own task; any other
-// /api/recordings call answers empty (and is flagged by the request checks).
-function onRequest(req, res, { path, query }) {
-  if (path !== "/api/recordings") return false;
-  const params = new URLSearchParams(query);
-  const items = params.get("task_id") === TASK_ID ? [RECORDING] : [];
+// The by-task lookup finds the recording only for its own task (any other
+// id is an unknown GET: 404); /api/recordings, the library listing, answers
+// empty (and is flagged by the request checks).
+function onRequest(req, res, { path }) {
+  if (path !== "/api/recordings" && path !== `/api/recordings/by-task/${TASK_ID}`) return false;
   res.setHeader("Content-Type", "application/json");
-  res.end(JSON.stringify({ items, total: items.length }));
+  res.end(JSON.stringify(path === "/api/recordings" ? { items: [], total: 0 } : RECORDING));
   return true;
 }
 
@@ -88,7 +87,7 @@ function listCalls(requests) {
   return requests.filter((u) => {
     const p = pathOf(u);
     if (p === "/api/tasks" || p === "/api/tasks/count") return true;
-    if (p === "/api/recordings") return !/[?&]task_id=/.test(u);
+    if (p === "/api/recordings") return true;
     return false;
   });
 }
@@ -135,9 +134,9 @@ export async function run() {
     if (JSON.stringify(header) !== JSON.stringify(expected)) {
       failures.push(`header: expected ${JSON.stringify(expected)}, got ${JSON.stringify(header)}`);
     }
-    const lookups = stub.requests.filter((u) => pathOf(u) === "/api/recordings");
-    if (JSON.stringify(lookups) !== JSON.stringify([`/api/recordings?task_id=${TASK_ID}&limit=1`])) {
-      failures.push(`recording lookups: expected only the task_id lookup, got ${JSON.stringify(lookups)}`);
+    const lookups = stub.requests.filter((u) => /^\/api\/recordings(\/by-task\/[^/]*|\/[^/]*)?$/.test(pathOf(u)));
+    if (JSON.stringify(lookups) !== JSON.stringify([`/api/recordings/by-task/${TASK_ID}`])) {
+      failures.push(`recording lookups: expected only the by-task lookup, got ${JSON.stringify(lookups)}`);
     }
     if (listCalls(stub.requests).length) failures.push(`a list booted: ${JSON.stringify(listCalls(stub.requests))}`);
     // Static files are cached as immutable: the modules record.js imports
@@ -236,9 +235,9 @@ export async function run() {
         id: recordPageId(), path: location.pathname,
         title: document.getElementById("record-title")?.textContent.trim(),
       }));
-      const lookup = stub.requests.filter((u) => pathOf(u) === "/api/recordings")[0];
-      if (lookup !== `/api/recordings?task_id=${form.id}&limit=1`) {
-        failures.push(`${form.label}: expected lookup task_id=${form.id}, got ${JSON.stringify(lookup)}`);
+      const lookup = stub.requests.filter((u) => pathOf(u).startsWith("/api/recordings/by-task/"))[0];
+      if (lookup !== `/api/recordings/by-task/${form.id}`) {
+        failures.push(`${form.label}: expected lookup by-task/${form.id}, got ${JSON.stringify(lookup)}`);
       }
       if (got.path !== `/r/${REC_ID}` || got.id !== REC_ID || got.title !== "Weekly sync") {
         failures.push(`${form.label}: expected /r/${REC_ID} showing "Weekly sync", got ${JSON.stringify(got)}`);

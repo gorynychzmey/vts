@@ -1,6 +1,9 @@
 // The recording page follows its running task live (vts-0ze3, spec "Decided
 // with Victor" item 2; anti-goal "losing the live view of a running task").
 //
+//  0. Opened by the TASK id while the library lists nothing for it (a task
+//     has no text yet, so its recording is unlisted): the page finds the
+//     recording through the by-task lookup and canonicalises the address.
 //  1. A running task with no transcript and no media yet: the strip says
 //     "Step 6 of 8: Segment transcription", "no longer available" is not
 //     shown for media still to come. transcribe_progress grows the bar. A
@@ -78,6 +81,7 @@ export async function run() {
     onRequest: (req, res, { path }) => {
       if (req.method !== "GET") return false;
       if (path === `/api/recordings/${REC_ID}`) { json(res, rec); return true; }
+      if (path === `/api/recordings/by-task/${TASK_ID}`) { json(res, rec); return true; }
       if (path === `/api/tasks/${TASK_ID}`) { json(res, task); return true; }
       if (path === `/api/recordings/${REC_ID}/entries`) {
         if (entries) json(res, { blocks: entries });
@@ -100,7 +104,7 @@ export async function run() {
 
   const browser = await launch();
   try {
-    const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${REC_ID}`, {
+    const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${TASK_ID}`, {
       // Not there yet while the task runs.
       allowStatus: (p, s) => s === 404 && /\/(entries|text\/(redacted|summary))$/.test(p),
     });
@@ -115,8 +119,19 @@ export async function run() {
       };
     });
 
-    // ---- 1. the strip ----
+    // ---- 0. opened by the task id ----
     if (!(await waitUntil(() => stub.eventConnections() >= 1, 5000))) fail("the page opened no event stream");
+    const opened = await page.waitForFunction((tid) => {
+      const nf = document.getElementById("record-not-found");
+      if (nf && !nf.hidden) return "not-found";
+      return location.pathname !== `/r/${tid}` ? location.pathname : false;
+    }, TASK_ID, { timeout: 5000 }).then((h) => h.jsonValue(), () => "timeout");
+    if (opened !== `/r/${REC_ID}`) fail(`opened by the task id: expected /r/${REC_ID}, got ${JSON.stringify(opened)}`);
+    if (count(`/api/recordings/by-task/${TASK_ID}`) !== 1) {
+      fail(`by-task lookups: expected 1, got ${count(`/api/recordings/by-task/${TASK_ID}`)}`);
+    }
+
+    // ---- 1. the strip ----
     await page.waitForFunction(() => !document.getElementById("record-progress").hidden, null, { timeout: 5000 })
       .catch(() => {});
     const before = await strip();

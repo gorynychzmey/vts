@@ -153,7 +153,9 @@ export async function waitUntil(cond, ms) {
 // that waits for networkidle, which a page holding the event stream open never
 // reaches. A failed request is reported with its path (by the response
 // listener) rather than as Chromium's bare "Failed to load resource" line;
-// `allowStatus(path, status)` returns true for one the scenario expects.
+// `allowStatus(path, status)` returns true for one the scenario expects. A 404
+// from /api/recordings/by-task/<id> is always expected: the page asks it first
+// for every id, and a recording id is not a task id.
 export async function openRecordPage(browser, url, { viewport = { width: 1100, height: 700 }, allowStatus = () => false, init } = {}) {
   const page = await browser.newPage({ viewport });
   const errors = [];
@@ -165,6 +167,7 @@ export async function openRecordPage(browser, url, { viewport = { width: 1100, h
   });
   page.on("response", (r) => {
     const p = new URL(r.url()).pathname;
+    if (r.status() === 404 && p.startsWith("/api/recordings/by-task/")) return;
     if (r.status() >= 400 && !allowStatus(p, r.status())) errors.push(`HTTP ${r.status()}: ${p}`);
   });
   if (init) await page.addInitScript(init);

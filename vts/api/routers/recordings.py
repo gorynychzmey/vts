@@ -173,6 +173,25 @@ async def list_recordings(
     )
 
 
+@router.get("/api/recordings/by-task/{task_id}", response_model=RecordingOut)
+async def get_recording_by_task(
+    task_id: uuid.UUID,
+    user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session_dep),
+) -> RecordingOut:
+    """The recording a task produced, whether or not it is listed yet.
+
+    The library listing (`?task_id=`) skips recordings without text, but a
+    task has its recording from the moment it is created; the recording page
+    opens a queued task through this. 404 for another user's task, or a task
+    with no recording."""
+    repo = Repo(session)
+    recording = await repo.recording_for_user_task(uuid.UUID(user.id), task_id)
+    if recording is None:
+        raise HTTPException(status_code=404, detail="Recording not found")
+    return _serialize(recording, await load_recording_tags(repo, recording))
+
+
 @router.get("/api/recordings/{recording_id}", response_model=RecordingOut)
 async def get_recording(
     recording_id: uuid.UUID,

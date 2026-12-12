@@ -1112,6 +1112,20 @@ class Repo:
             select(Recording).where(Recording.source_task_id == task_id)
         )
 
+    async def recording_for_user_task(
+        self, user_id: uuid.UUID, task_id: uuid.UUID
+    ) -> Recording | None:
+        """The recording a task of this user produced, listed or not.
+
+        Unlike the library listing this does not skip unlisted recordings: a
+        queued task already has one, and the recording page opens it by the
+        task id before any text exists (vts-0ze3)."""
+        return await self.session.scalar(
+            select(Recording).where(
+                Recording.source_task_id == task_id, Recording.user_id == user_id
+            )
+        )
+
     async def recordings_for_tasks(
         self, task_ids: list[uuid.UUID]
     ) -> dict[uuid.UUID, Recording]:

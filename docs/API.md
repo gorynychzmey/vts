@@ -73,6 +73,9 @@ What gets exposed (everything under `/api/tasks`, `/api/recordings`,
   tasks. The MCP tool `list_recordings` takes the same parameters
   (`task_ids` for the task filter).
 - `GET /api/recordings/{id}` — one recording
+- `GET /api/recordings/by-task/{task_id}` — the recording a task produced,
+  listed or not (a task has its recording from the moment it is created);
+  404 for another user's task
 - `GET /api/recordings/{id}/text/{variant}` — the recording's text:
   `raw` (transcript), `redacted` (processed transcript) or `summary`, with the
   paginated modes described below

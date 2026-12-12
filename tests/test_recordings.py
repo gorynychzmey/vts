@@ -736,3 +736,60 @@ async def test_prompt_results_survive_the_task(factory, tmp_path):
     async with factory() as session:
         stored = await session.get(Recording, rec_id)
         assert [r["name"] for r in stored.prompt_results] == ["Memo"]
+
+
+# ------------------------------------------ the recording a task id names
+
+@pytest.mark.asyncio
+async def test_a_queued_task_resolves_to_its_unlisted_recording(authed_app, client, tmp_path):
+    # The recording page opens a task id the moment the task exists (vts-0ze3):
+    # the recording is created with the task but is unlisted until text lands,
+    # so the library filter cannot find it. The by-task lookup must.
+    from tests.conftest import _TEST_USER_ID
+
+    _app, session_factory = authed_app
+    async with session_factory() as session:
+        repo = Repo(session)
+        task = await repo.create_task(
+            user_id=uuid.UUID(_TEST_USER_ID), source_url="https://example.com/v",
+            options={}, artifact_dir=str(tmp_path),
+        )
+        await session.commit()
+        task_id = task.id
+        recording = await repo.recording_for_task(task_id)
+        recording_id = recording.id
+        assert recording.listed_at is None
+
+    listed = await client.get(f"/api/recordings?task_id={task_id}")
+    assert listed.json()["items"] == []
+
+    r = await client.get(f"/api/recordings/by-task/{task_id}")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["id"] == str(recording_id)
+    assert body["source_task_id"] == str(task_id)
+    assert body["state"] == "processing"
+    assert body["has_transcript"] is False
+    assert body["listed_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_by_task_lookup_hides_another_users_task(authed_app, client, tmp_path):
+    from vts.db.models import User
+
+    _app, session_factory = authed_app
+    other = uuid.uuid4()
+    async with session_factory() as session:
+        session.add(User(id=other, username="someone-else"))
+        await session.flush()
+        task = await Repo(session).create_task(
+            user_id=other, source_url="https://example.com/secret",
+            options={}, artifact_dir=str(tmp_path),
+        )
+        await session.commit()
+        foreign_task = task.id
+
+    r = await client.get(f"/api/recordings/by-task/{foreign_task}")
+    assert r.status_code == 404
+    unknown = await client.get(f"/api/recordings/by-task/{uuid.uuid4()}")
+    assert unknown.status_code == 404
