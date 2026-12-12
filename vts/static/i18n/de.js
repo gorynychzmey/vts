@@ -316,7 +316,6 @@ window.__VTS_I18N.de = {
 "library.searching": "Suche läuft…",
 "library.search_failed": "Suche fehlgeschlagen.",
 "library.clear_search": "Zurücksetzen",
-"library.open_in_player": "Im Player öffnen",
 "library.show_context": "Im Transkript anzeigen",
 "library.hide_context": "Einklappen",
 "library.loading_context": "Wird geladen…",

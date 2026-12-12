@@ -4,7 +4,7 @@
 
 Every user-facing capability in VTS: what it acts on, what you can do, which states it moves through, which endpoint serves it, and where it lives in the interface. Rows are derived from the FastAPI route table, `vts/static/index.html`, the app scripts in `vts/static/js/`, `vts/static/i18n/en.js`, the `StrEnum`s in `vts/db/models.py`, and the Alembic migrations — nothing here is written from memory.
 
-**Counts:** 63 capabilities · 121 routes (90 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 495 English UI strings.
+**Counts:** 63 capabilities · 121 routes (90 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 494 English UI strings.
 
 ## Capabilities by entity
 
@@ -38,7 +38,7 @@ Every user-facing capability in VTS: what it acts on, what you can do, which sta
 | Read task log | Log | any | `GET /api/tasks/{task_id}/log` | Task card — Log tab |
 | Copy / download open tab | Download the open tab's content as a file | tab has content | — | Tab toolbar (`.tab-copy-btn`, `.tab-save-btn`) — client-side, no endpoint |
 | Download original media | Download the original media file | media present | `GET /api/tasks/{task_id}/media` | Task card toolbar; hidden once the retention policy expires the file (`tasks.media_expired_badge`) |
-| Play media alongside transcript | Open recording | media or transcript present | `GET /r/{item_id}`<br>`GET /player/{item_id}`<br>`GET /api/recordings/{recording_id}/entries`<br>`GET /api/recordings/{recording_id}/media` | Recording page (`/r/{id}`, task or recording id) opened in a new tab from the task card title or menu, a library card or a search hit; the old `/player/{id}` address redirects there |
+| Play media alongside transcript | Open recording | any (media, transcript and results appear as they exist) | `GET /r/{item_id}`<br>`GET /player/{item_id}`<br>`GET /api/recordings/{recording_id}/entries`<br>`GET /api/recordings/{recording_id}/media` | Recording page (`/r/{id}`, task or recording id) opened in a new tab from the task card title or menu, a library card or a search hit; the old `/player/{id}` address redirects there |
 | Fetch a single prompt result | — | result exists | `GET /api/tasks/{task_id}/results/{source}/{ref}` | Backing endpoint for the Summary tab result selector — not a screen of its own |
 
 ### Recording

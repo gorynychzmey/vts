@@ -162,7 +162,9 @@ export async function run() {
     const expired = await page.evaluate(() =>
       [...document.querySelectorAll(".task")].map((c) => ({
         status: c.querySelector(".task-status")?.textContent.trim() || "",
-        hasMedia: !!c.querySelector(".task-link[href]"),
+        // From the card's own runtime: since vts-0ze3 every title links to
+        // the recording page, so an href no longer says the media is there.
+        hasMedia: Boolean(c._runtime && c._runtime.mediaReady),
         note: !c.querySelector(".task-expired")?.classList.contains("hidden"),
       }))
     );
@@ -181,20 +183,26 @@ export async function run() {
       failures.push("no task shows the media-deleted note — the fixture no longer covers it");
     }
 
-    // ---- 1d. A name with no media must not pretend to be a link -----------
-    // The underline lives on the inner .task-link-text, so clearing it on the
-    // ANCHOR alone (which is what .task-link.expired:hover did) left the name
-    // underlining on hover — it read as clickable while nothing happens on
-    // click. Checked on hover, because that is the only state it appears in.
-    for (const [sel, label, shouldLink] of [
-      [".task .task-link.expired", "a task without media", false],
-      [".task .task-link:not(.expired)", "a task with media", true],
+    // ---- 1d. Every name is a link to its recording page --------------------
+    // Until vts-0ze3 a name with no media was NOT a link, and this check made
+    // sure it did not look like one (no underline on hover). The recording page
+    // now shows a recording without media too, so both kinds of card link and
+    // must read as links on hover. The task ids mark which card is which.
+    const ids = await page.evaluate(() =>
+      [...document.querySelectorAll("#view-tasks .task")].map((c) => ({
+        id: c.dataset.taskId, media: Boolean(c._runtime && c._runtime.mediaReady),
+      })));
+    const without = ids.find((c) => !c.media);
+    const withMedia = ids.find((c) => c.media);
+    for (const [card, label, shouldLink] of [
+      [without, "a task without media", true],
+      [withMedia, "a task with media", true],
     ]) {
-      const exists = await page.$(sel);
-      if (!exists) {
+      if (!card) {
         failures.push(`${label}: no card in that state — this check is vacuous`);
         continue;
       }
+      const sel = `#view-tasks .task[data-task-id="${card.id}"] .task-link`;
       await page.hover(sel);
       await page.waitForTimeout(150);
       const state = await page.evaluate((s) => {

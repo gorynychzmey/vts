@@ -66,9 +66,6 @@ function createRuntime(task) {
     promptRefs: selectedPromptRefs((task.options || {})),
     redactedReady: Boolean(task.redacted_path),
     mediaReady: Boolean(task.media_path),
-    // Set only on a library card: whether the recording page has anything to show. A task
-    // card leaves it unset and follows mediaReady (vts-lzad).
-    playerReady: typeof task.player_ready === "boolean" ? task.player_ready : undefined,
     // Set only on a library card: the recording it shows, which addresses its
     // content and its player (vts-lzad). A task card has none.
     recordingId: String(task.recording_id || ""),
@@ -440,14 +437,11 @@ function renderTaskTitle(taskEl) {
   const hasName = Boolean(runtime.displayName);
   const isUpload = typeof runtime.sourceUrl === "string" && runtime.sourceUrl.startsWith("file://");
   const uploadName = isUpload ? runtime.sourceUrl.slice("file://".length) : "";
-  // Our local player works for uploads AND downloaded-by-link tasks alike:
-  // _find_media_file just checks for the media file on disk. When the media is
-  // gone (TTL / archive / not-yet-downloaded), there's nothing to play — the
-  // name goes unclickable + "expired", matching what uploads already did.
+  // The name always opens the recording page (vts-0ze3): the page serves a
+  // recording with or without media, finished or still processing — it plays
+  // what there is and fills in live. Missing media is said by the meta line
+  // ("media deleted"), not by taking the link away.
   const mediaReady = Boolean(runtime.mediaReady);
-  // A library card's player also opens without media: the page then shows the
-  // recording's transcript, which archiving keeps (vts-lzad).
-  const playerReady = typeof runtime.playerReady === "boolean" ? runtime.playerReady : mediaReady;
   // The recording page takes a task id or a recording id. A library card opens
   // it by its recording, which outlives the task (vts-lzad), and says it came
   // from the library so the page's way back names the Library (vts-0ze3).
@@ -462,45 +456,26 @@ function renderTaskTitle(taskEl) {
   const linkTextEl = elements.linkEl.querySelector(".task-link-text");
   if (linkTextEl) linkTextEl.textContent = linkLabel;
   else elements.linkEl.textContent = linkLabel;
-  if (playerReady) {
-    elements.linkEl.href = playerHref;
-    elements.linkEl.target = "_blank";
-    // "opener", not "noopener": the recording page's "Close tab" hands focus
-    // back to this list through window.opener (same origin, spec item 7).
-    elements.linkEl.rel = "opener";
-    elements.linkEl.classList.remove("expired");
-    elements.linkEl.setAttribute("data-tooltip", t("tasks.open_recording"));
-  } else {
-    elements.linkEl.removeAttribute("href");
-    elements.linkEl.removeAttribute("target");
-    elements.linkEl.removeAttribute("rel");
-    elements.linkEl.classList.add("expired");
-    // Without media the name is not a link, so "open the transcript player" is
-    // a promise the card cannot keep — it was still offering it on hover, on an
-    // element nothing happens when you click. applyI18n sets this attribute
-    // from data-i18n-title on every render, so it has to be removed HERE rather
-    // than in the markup; the meta line now carries "media deleted" instead.
-    elements.linkEl.removeAttribute("data-tooltip");
-  }
+  elements.linkEl.href = playerHref;
+  elements.linkEl.target = "_blank";
+  // "opener", not "noopener": the recording page's "Close tab" hands focus
+  // back to this list through window.opener (same origin, spec item 7).
+  elements.linkEl.rel = "opener";
+  elements.linkEl.setAttribute("data-tooltip", t("tasks.open_recording"));
 
   // The player lives in the task menu (redesign v2). It used to be an icon next
   // to the title for discoverability (vts-at8); the design moved it into the
   // menu, where it gets a readable label instead of a bare glyph — the same
   // trade the other five actions made.
   if (elements.playerBtn) {
-    if (playerReady) {
-      elements.playerBtn.href = playerHref;
-      elements.playerBtn.rel = "opener";
-      elements.playerBtn.classList.remove("hidden");
-    } else {
-      elements.playerBtn.removeAttribute("href");
-      elements.playerBtn.classList.add("hidden");
-    }
+    elements.playerBtn.href = playerHref;
+    elements.playerBtn.rel = "opener";
+    elements.playerBtn.classList.remove("hidden");
   }
 
-  // The glyph inside the title marks the name as playable — shown on exactly the
-  // same condition that makes the name a link at all.
-  elements.linkEl.querySelector(".player-glyph")?.classList.toggle("hidden", !playerReady);
+  // The glyph inside the title marks the name as a link to the recording page,
+  // which it always is.
+  elements.linkEl.querySelector(".player-glyph")?.classList.remove("hidden");
 
   if (elements.expiredEl) {
     // "Media deleted" only for a task that FINISHED and no longer has its file.

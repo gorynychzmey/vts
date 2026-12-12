@@ -316,7 +316,6 @@ window.__VTS_I18N.en = {
 "library.searching": "Searching…",
 "library.search_failed": "Search failed.",
 "library.clear_search": "Clear",
-"library.open_in_player": "Open in player",
 "library.show_context": "Show in transcript",
 "library.hide_context": "Hide",
 "library.loading_context": "Loading…",

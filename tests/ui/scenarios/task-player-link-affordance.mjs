@@ -1,9 +1,14 @@
-// vts-at8 / VOS-111: the task title always opens the recording page (uploads
-// AND link tasks; vts-0ze3) when media is available; a dedicated ▶ player icon makes it
-// discoverable; the original URL is a real clickable link shown under the
-// title; media gone -> name unclickable + expired badge, but original link
-// stays; a non-http source_url (javascript:) must NOT become a clickable href
-// (vts-dcc self-XSS guard).
+// vts-at8 / VOS-111: the task title opens the recording page (uploads AND link
+// tasks); a ▶ menu entry does the same; the original URL is a real clickable
+// link shown under the title; a non-http source_url (javascript:) must NOT
+// become a clickable href (vts-dcc self-XSS guard).
+//
+// Since vts-0ze3 the title and the menu entry link to /r/{id} whether or not
+// the media is still there: the recording page shows a recording without
+// media too. The media-gone card used to assert the OPPOSITE (no href,
+// .expired, ▶ hidden); that gate is gone on purpose, and the card now asserts
+// the link stays, while its original link and the "media deleted" note
+// (checked in card-and-form-compaction) still say the media is gone.
 import { startStubServer, launch, openPage, isVisible, computed } from "../harness.mjs";
 
 export const name = "task-player-link-affordance";
@@ -20,7 +25,7 @@ const LINK_READY = {
   progress: {}, stats: {},
 };
 
-// Link task, media gone -> name unclickable + expired; source link stays.
+// Link task, media gone -> name and ▶ still open the recording page; source link stays.
 const LINK_EXPIRED = {
   id: "20000000-0000-0000-0000-000000000002",
   source_url: "https://example.com/watch?v=gone",
@@ -99,14 +104,16 @@ export async function run() {
     if (ready.sourceHref !== "https://example.com/watch?v=abc") failures.push(`link-ready source href wrong: ${ready.sourceHref}`);
     if (ready.sourceHidden) failures.push("link-ready original-url line hidden (should always show for link tasks)");
 
-    // 2) LINK_EXPIRED: name unclickable + expired; ▶ hidden; source link stays.
-    if (expired.linkHref) failures.push(`expired title still has href: ${expired.linkHref}`);
-    if (!expired.linkExpired) failures.push("expired title not marked .expired");
-    if (!expired.playerHidden) failures.push("expired ▶ icon shown (media gone)");
+    // 2) LINK_EXPIRED: the media is gone, the recording page is not — name and
+    //    ▶ still link to it; source link stays.
+    if (expired.linkHref !== `/r/${LINK_EXPIRED.id}`) failures.push(`media-gone title href not the recording page: ${expired.linkHref}`);
+    if (expired.linkExpired) failures.push("media-gone title still marked .expired (not a link)");
+    if (expired.playerHidden) failures.push("media-gone ▶ menu entry hidden");
+    if (expired.playerHref !== `/r/${LINK_EXPIRED.id}`) failures.push(`media-gone ▶ href not the recording page: ${expired.playerHref}`);
     if (expired.sourceHref !== "https://example.com/watch?v=gone") failures.push(`expired source href wrong: ${expired.sourceHref}`);
 
-    // 3) LINK_XSS: no javascript: href anywhere.
-    if (xss.linkHref) failures.push(`xss title has href (should be none, media gone): ${xss.linkHref}`);
+    // 3) LINK_XSS: no javascript: href anywhere — the title is our own page.
+    if (xss.linkHref !== `/r/${LINK_XSS.id}`) failures.push(`xss title href is not the recording page: ${xss.linkHref}`);
     if (xss.sourceHref) failures.push(`xss source has javascript: href (vts-dcc): ${xss.sourceHref}`);
     if (xss.sourceText !== "javascript:alert(document.cookie)") {
       // text is fine; only the href must be absent. Just sanity that it renders.

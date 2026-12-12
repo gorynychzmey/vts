@@ -152,9 +152,6 @@ function recordingAsTask(recording) {
     redacted_path: recording.has_redacted ? "present" : null,
     summary_path: recording.has_summary ? "present" : null,
     media_path: recording.has_media ? "present" : null,
-    // Makes the title a player link; the player is addressed by the recording
-    // and shows the transcript alone once the media is gone.
-    player_ready: Boolean(recording.has_media || recording.has_transcript),
     // A user prompt's result ("Memo") is a tab too. These are snapshotted onto
     // the recording, so they are here even when the task is long gone.
     options: {
@@ -766,8 +763,8 @@ function renderLibraryHits(query, hits) {
       // keeps window.opener for the page's "Close tab".
       link.target = "_blank";
       link.rel = "opener";
-      link.title = t("library.open_in_player");
-      link.setAttribute("aria-label", t("library.open_in_player"));
+      link.title = t("tasks.open_recording");
+      link.setAttribute("aria-label", t("tasks.open_recording"));
       link.innerHTML =
         '<svg viewBox="0 0 24 24" aria-hidden="true">' +
         '<path d="M8 5v14l11-7z" /></svg>';

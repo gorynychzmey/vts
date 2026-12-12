@@ -316,7 +316,6 @@ window.__VTS_I18N.ru = {
 "library.searching": "Ищем…",
 "library.search_failed": "Поиск не удался.",
 "library.clear_search": "Сбросить",
-"library.open_in_player": "Открыть в плеере",
 "library.show_context": "Показать в транскрипте",
 "library.hide_context": "Свернуть",
 "library.loading_context": "Загружаем…",

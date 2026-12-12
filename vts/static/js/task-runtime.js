@@ -483,8 +483,8 @@ function renderTaskAboutDialog(task) {
   const runtime = { stats, baseStatus: String(task.status || "") };
   const q = (sel) => taskAboutDialog.querySelector(sel);
 
-  // Heading is the task's own name. Like the card's .task-link it opens the
-  // recording page when media is available (uploads AND link tasks alike).
+  // Heading is the task's own name. Like the card's .task-link it always opens
+  // the recording page, with or without media (vts-0ze3).
   const sourceUrl = task.source_url || "";
   const isUpload = sourceUrl.startsWith("file://");
   const uploadName = isUpload ? sourceUrl.slice("file://".length) : "";
@@ -495,16 +495,11 @@ function renderTaskAboutDialog(task) {
   const titleTextEl = titleEl.querySelector(".task-link-text");
   if (titleTextEl) titleTextEl.textContent = titleLabel;
   else titleEl.textContent = titleLabel;
-  const mediaReady = Boolean(task.media_path);
-  if (mediaReady) {
-    titleEl.href = buildPath(`/r/${encodeURIComponent(task.id)}`);
-    titleEl.target = "_blank";
-    // Keeps window.opener for the recording page's "Close tab" (vts-0ze3).
-    titleEl.rel = "opener";
-  } else {
-    titleEl.removeAttribute("href");
-  }
-  q(".about-player-btn")?.classList.toggle("hidden", !mediaReady);
+  titleEl.href = buildPath(`/r/${encodeURIComponent(task.id)}`);
+  titleEl.target = "_blank";
+  // Keeps window.opener for the recording page's "Close tab" (vts-0ze3).
+  titleEl.rel = "opener";
+  q(".about-player-btn")?.classList.remove("hidden");
 
   // Subtitle: the files this recording was built from — only for a genuine
   // multi-file set. With one file the heading already IS that filename, so

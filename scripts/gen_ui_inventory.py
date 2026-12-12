@@ -499,7 +499,7 @@ CAPABILITIES: list[Cap] = [
             "GET /api/recordings/{recording_id}/media",
         ],
         "screen": "Recording page (`/r/{id}`, task or recording id) opened in a new tab from the task card title or menu, a library card or a search hit; the old `/player/{id}` address redirects there",
-        "states": "media or transcript present",
+        "states": "any (media, transcript and results appear as they exist)",
     },
     {
         "entity": "Task artefact",
