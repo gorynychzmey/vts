@@ -49,6 +49,7 @@ var VtsPlayerCore = (function() {
     var active = null;
     var programmaticScroll = false;
     var programmaticScrollTimer = null;
+    var programmaticScrollEnds = 0; // hard cap, ms timestamp
     // The cited moment survives a re-render: a transcript that arrives or
     // grows after the link was followed (a live rebuild on /player, the next
     // page in the MCP view) must still show the passage the link named.
@@ -59,15 +60,26 @@ var VtsPlayerCore = (function() {
       return list ? list.querySelectorAll(".cue") : [];
     }
 
+    // How long our own scroll may last at most, however long its events go
+    // on: past it, scroll events are the reader's again.
+    var PROGRAMMATIC_SCROLL_CAP_MS = 1000;
+
+    function endProgrammaticScroll() {
+      if (programmaticScrollTimer) clearTimeout(programmaticScrollTimer);
+      programmaticScrollTimer = null;
+      programmaticScroll = false;
+    }
+
     // Our scroll is over once its events have stopped for a moment. A smooth
     // scroll across a long transcript runs for several hundred milliseconds,
     // so a fixed delay from its start would end too early and take the rest
-    // of the animation for the reader's gesture.
+    // of the animation for the reader's gesture. Capped, so a gesture that
+    // keeps the events coming cannot stretch it.
     function settleProgrammaticScroll() {
       if (programmaticScrollTimer) clearTimeout(programmaticScrollTimer);
-      programmaticScrollTimer = setTimeout(function() {
-        programmaticScroll = false;
-      }, 150);
+      var left = programmaticScrollEnds - Date.now();
+      if (left <= 0) { endProgrammaticScroll(); return; }
+      programmaticScrollTimer = setTimeout(endProgrammaticScroll, Math.min(150, left));
     }
 
     function scrollCueToCenter(cue) {
@@ -75,9 +87,20 @@ var VtsPlayerCore = (function() {
       // Mark this scroll as ours so the scroll listener doesn't treat the
       // smooth-scroll's own events as a user gesture.
       programmaticScroll = true;
+      programmaticScrollEnds = Date.now() + PROGRAMMATIC_SCROLL_CAP_MS;
       settleProgrammaticScroll();
       cue.scrollIntoView({ block: "center", behavior: "smooth" });
     }
+
+    // The reader took over: autoscroll off, whatever our own scroll is doing.
+    function readerScrolls() {
+      endProgrammaticScroll();
+      if (autoToggle && autoToggle.checked) autoToggle.checked = false;
+    }
+
+    // Keys that scroll the list. Enter and Space on a sentence pick it
+    // instead, so Space counts only on the list itself.
+    var SCROLL_KEYS = { ArrowUp: 1, ArrowDown: 1, PageUp: 1, PageDown: 1, Home: 1, End: 1 };
 
     function autoscrollOn() {
       return !autoToggle || autoToggle.checked;
@@ -120,10 +143,21 @@ var VtsPlayerCore = (function() {
       list.className = "transcript";
       list.addEventListener("scroll", function() {
         // Our own smooth-scroll fires scroll events too; ignore those, and
-        // keep ignoring until they stop.
+        // keep ignoring until they stop (or the cap is reached).
         if (programmaticScroll) { settleProgrammaticScroll(); return; }
         // A genuine user scroll turns autoscroll off.
-        if (autoToggle && autoToggle.checked) autoToggle.checked = false;
+        readerScrolls();
+      });
+      // What only a reader does turns autoscroll off at once, even while our
+      // own scroll is in flight: its scroll events alone cannot be told apart.
+      list.addEventListener("wheel", readerScrolls, { passive: true });
+      list.addEventListener("touchstart", readerScrolls, { passive: true });
+      // A press on the list itself is its scrollbar; one on a sentence is a pick.
+      list.addEventListener("pointerdown", function(e) {
+        if (e.target === list) readerScrolls();
+      });
+      list.addEventListener("keydown", function(e) {
+        if (SCROLL_KEYS[e.key] || (e.key === " " && e.target === list)) readerScrolls();
       });
       container.appendChild(list);
       return list;

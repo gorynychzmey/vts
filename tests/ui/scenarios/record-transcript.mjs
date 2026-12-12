@@ -6,6 +6,8 @@
 //  3. Autoscroll starts on and follows playback; a manual scroll of the
 //     transcript switches it off (playback then leaves the scroll alone);
 //     ticking it again brings the playing sentence back.
+//     A wheel gesture during the page's own (in-flight) autoscroll still
+//     switches it off.
 //  4. Media that fails to load: the media goes, the "unavailable" note shows,
 //     the transcript stays, and a click does not start the removed media.
 //  5. The autoscroll label follows the language chosen in the app.
@@ -225,6 +227,25 @@ export async function run() {
       // The page's own re-read is not the reader scrolling.
       if (!(await toggleChecked(page))) fail("reconnect: autoscroll was switched off by the page's own re-read");
       if (errors.length) fail(`reconnect: ${errors.join("; ")}`);
+      await page.close();
+    }
+
+    // ---- 3b. a wheel during the page's own scroll still turns autoscroll off ----
+    {
+      const { page, errors } = await open();
+      const box = await page.locator(".transcript").boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      // Start a long autoscroll, then scroll by hand while it is in flight.
+      await seekTo(page, 78);
+      await page.waitForFunction(() => document.querySelector(".transcript").scrollTop > 0, null, { timeout: 2000 })
+        .catch(() => {});
+      for (let i = 0; i < 6; i++) {
+        await page.mouse.wheel(0, -120);
+        await page.waitForTimeout(30);
+      }
+      await page.waitForTimeout(300);
+      if (await toggleChecked(page)) fail("a wheel gesture during an in-flight autoscroll should switch autoscroll off");
+      if (errors.length) fail(`wheel during autoscroll: ${errors.join("; ")}`);
       await page.close();
     }
 
