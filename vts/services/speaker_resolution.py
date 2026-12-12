@@ -22,12 +22,14 @@ from fastapi import HTTPException
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vts.api._helpers.artifact_store import recording_label_language
 from vts.api._helpers.serialization import can_resolve_speakers_task
 from vts.core.config import Settings
-from vts.db.models import TaskStatus
+from vts.db.models import Recording, TaskStatus
 from vts.db.repo import Repo
 from vts.pipeline.rerender import rerender_transcript
 from vts.pipeline.steps.transcription import effective_language
+from vts.services.diarization.merge import label_map, speaker_label_word, speaker_shares
 from vts.services.indexing import reindex_task
 from vts.services.redis_bus import RedisBus
 
@@ -367,3 +369,61 @@ def preview_counts(artifact_dir: str | None) -> dict[str, int]:
         return {}
     return {str(k): len(v) for k, v in previews.items() if isinstance(v, list)}
 
+
+
+def _speaker_segments(outputs: Path) -> list[dict[str, Any]]:
+    """Segments (start/end/speaker) naming a speaker, in time order.
+
+    `diarization.json` is the source of truth; a recording archived before the
+    archive kept it only has `transcript.json` entries, which carry the same
+    three keys.
+    """
+    def usable(items: Any) -> list[dict[str, Any]]:
+        out = []
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict) or item.get("speaker") is None:
+                continue
+            try:
+                float(item["start"]), float(item["end"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            out.append(item)
+        return out
+
+    for name, key in (("diarization.json", "segments"), ("transcript.json", "entries")):
+        try:
+            payload = json.loads((outputs / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        segments = usable(payload.get(key) if isinstance(payload, dict) else None)
+        if segments:
+            return segments
+    return []
+
+
+async def recording_speakers_view(repo: Repo, user_id: uuid.UUID, recording: Recording) -> dict:
+    """The recording page's speakers column: who spoke, how much, under which
+    name. Built from the recording alone, so it answers the same after the
+    task that produced it is gone."""
+    segments = _speaker_segments(Path(str(recording.artifact_dir or "")) / "outputs")
+    if not segments:
+        return {"diarized": False, "speakers": []}
+    shares = speaker_shares(segments)
+    labels = label_map(
+        [{"speaker": s["speaker"]} for s in segments],
+        speaker_label_word(recording_label_language(recording)),
+    )
+    names = await repo.speaker_names_for_recording(user_id, recording.id)
+    decisions = await repo.decisions_for_recording(user_id, recording.id)
+    speakers = [
+        {
+            "label": label,
+            "display_label": display,
+            "name": names.get(label),
+            "share": shares.get(label),
+            "is_noise": bool(decisions.get(label, {}).get("is_noise")),
+            "order": order,
+        }
+        for order, (label, display) in enumerate(labels.items())
+    ]
+    return {"diarized": True, "speakers": speakers}

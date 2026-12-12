@@ -37,6 +37,7 @@ from vts.api.deps import get_current_user, get_session_dep, get_settings_dep
 from vts.api.schemas import (
     RecordingListOut,
     RecordingOut,
+    RecordingSpeakersOut,
     RecordingTranscriptOut,
     SearchHitOut,
     SearchResultOut,
@@ -49,6 +50,7 @@ from vts.db.models import Recording, Tag
 from vts.db.repo import Repo
 from vts.services.auth import AuthenticatedUser, resolve_user_from_request
 from vts.services.corpus_search import search_corpus
+from vts.services.speaker_resolution import recording_speakers_view
 from vts.services.recording_artifacts import (
     RecordingArtifactMissing,
     _artifact_path,
@@ -183,6 +185,19 @@ async def get_recording(
     if recording is None:
         raise HTTPException(status_code=404, detail="Recording not found")
     return _serialize(recording, await load_recording_tags(repo, recording))
+
+
+@router.get("/api/recordings/{recording_id}/speakers", response_model=RecordingSpeakersOut)
+async def get_recording_speakers(
+    recording_id: uuid.UUID,
+    user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session_dep),
+) -> dict[str, Any]:
+    """Names, display labels, shares, noise and order of a recording's voices.
+    Works after the originating task has been deleted."""
+    repo = Repo(session)
+    recording = await recording_for_user_or_404(repo, uuid.UUID(user.id), recording_id)
+    return await recording_speakers_view(repo, uuid.UUID(user.id), recording)
 
 
 @router.get("/api/recordings/{recording_id}/media", include_in_schema=False)

@@ -37,6 +37,20 @@ class PromptDetailOut(BaseModel):
     editable: bool
 
 
+class RecordingSpeakerOut(BaseModel):
+    label: str  # raw diarization label, e.g. "SPEAKER_00"
+    display_label: str  # "Голос 1" / "Speaker 1", numbered as in the transcript
+    name: str | None = None  # the bound person's current name; None when unbound
+    share: float | None = None  # 0..1 of diarized (or transcript) time
+    is_noise: bool = False
+    order: int  # first-appearance index; drives the colour
+
+
+class RecordingSpeakersOut(BaseModel):
+    diarized: bool  # False: the page shows no speakers column
+    speakers: list[RecordingSpeakerOut] = []
+
+
 class SystemPromptTextOut(BaseModel):
     system_prompt: str
 
