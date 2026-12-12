@@ -158,6 +158,58 @@ export async function run() {
       const probe = stub.requests.filter((u) => pathOf(u) === `/api/tasks/${OTHER_TASK}`);
       if (probe.length) failures.push(`task_status for another task started a newer-task lookup: ${JSON.stringify(probe)}`);
     }
+    // A locale switch re-texts the header built in JS; the list's repaint
+    // hooks that run with it must not trip over the missing list.
+    // In the header menu; it opens no dialog, so not openFromHeaderMenu()
+    // (which waits for one).
+    await a.page.click("#header-menu-btn");
+    await a.page.click("#locale-toggle-btn", { timeout: 3000 });
+    await a.page
+      .waitForFunction(() => document.documentElement.lang !== "en", null, { timeout: 3000 })
+      .catch(() => {});
+    await a.page.waitForTimeout(200);
+    const switched = await a.page.evaluate(() => ({
+      lang: document.documentElement.lang,
+      title: document.getElementById("record-title")?.textContent.trim(),
+      tab: document.title,
+      status: document.querySelector("#record-meta .record-status")?.textContent.trim(),
+      back: document.getElementById("record-back")?.textContent.trim(),
+      close: document.getElementById("record-close")?.textContent.trim(),
+    }));
+    const expectedSwitch = {
+      lang: "ru", title: "Weekly sync", tab: "Weekly sync", status: "завершено",
+      back: "← Задачи", close: "Закрыть вкладку",
+    };
+    if (JSON.stringify(switched) !== JSON.stringify(expectedSwitch)) {
+      failures.push(`after a locale switch: expected ${JSON.stringify(expectedSwitch)}, got ${JSON.stringify(switched)}`);
+    }
+
+    // recordPageId() on every form the server's UUID parser takes, and on
+    // ones it rejects.
+    const ids = await a.page.evaluate((id) => {
+      const out = {};
+      const undashed = id.replaceAll("-", "");
+      const partly = id.slice(0, 13) + id.slice(14);
+      for (const p of [
+        `/r/${id}`, `/r/${id.toUpperCase()}/`, `/r/${undashed}`, `/r/%7B${id}%7D`, `/r/urn:uuid:${id}`,
+        `/r/${partly}`, `/r/%7B${undashed}%7D`, `/r/URN:UUID:${id}`, `/r/${id}x`, "/r/", "/",
+      ]) {
+        history.replaceState(null, "", p);
+        out[p] = recordPageId();
+      }
+      return out;
+    }, REC_ID);
+    const undashedRec = REC_ID.replaceAll("-", "");
+    const partlyRec = REC_ID.slice(0, 13) + REC_ID.slice(14);
+    const expectedIds = {
+      [`/r/${REC_ID}`]: REC_ID, [`/r/${REC_ID.toUpperCase()}/`]: REC_ID, [`/r/${undashedRec}`]: REC_ID,
+      [`/r/%7B${REC_ID}%7D`]: REC_ID, [`/r/urn:uuid:${REC_ID}`]: REC_ID,
+      [`/r/${partlyRec}`]: "", [`/r/%7B${undashedRec}%7D`]: "", [`/r/URN:UUID:${REC_ID}`]: "",
+      [`/r/${REC_ID}x`]: "", "/r/": "", "/": "",
+    };
+    if (JSON.stringify(ids) !== JSON.stringify(expectedIds)) {
+      failures.push(`recordPageId(): expected ${JSON.stringify(expectedIds)}, got ${JSON.stringify(ids)}`);
+    }
     if (a.errors.length) failures.push(`errors on /r/<task id>: ${a.errors.join("; ")}`);
     await a.page.close();
 
@@ -165,6 +217,8 @@ export async function run() {
     const forms = [
       { label: "upper-case recording id", url: `/r/${REC_ID.toUpperCase()}`, id: REC_ID },
       { label: "undashed task id", url: `/r/${TASK_ID.replaceAll("-", "")}`, id: TASK_ID },
+      { label: "braced task id", url: `/r/%7B${TASK_ID}%7D`, id: TASK_ID },
+      { label: "urn task id", url: `/r/urn:uuid:${TASK_ID}`, id: TASK_ID },
     ];
     for (const form of forms) {
       stub.requests.length = 0;

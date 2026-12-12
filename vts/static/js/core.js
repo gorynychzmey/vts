@@ -415,17 +415,26 @@ function isHttpUrl(value) {
 // The same shell serves both views; a record URL boots the recording page's
 // module instead of the task list (start.js), and a few shared paths (user
 // switch, reconnect) behave differently there.
-// The server's /r/{uuid} route takes a UUID in any case, dashed or as 32 hex
-// digits; the id comes back in one form (lower case, dashed), the form the API
-// and the canonical address use.
+// The server's /r/{uuid} route takes the forms its UUID parser does: hex
+// digits in any case, dashed or as 32 digits, and the dashed form in braces or
+// after "urn:uuid:". The id comes back in one form (lower case, dashed), the
+// form the API and the canonical address use.
 function recordPageId() {
-  const match = /^\/r\/([0-9a-f]{8})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{12})\/?$/i
-    .exec(window.location.pathname);
+  const segment = /^\/r\/([^/]+)\/?$/.exec(window.location.pathname);
+  if (!segment) return "";
+  let raw;
+  try {
+    raw = decodeURIComponent(segment[1]); // braces arrive as %7B…%7D
+  } catch {
+    return "";
+  }
+  const hex = "[0-9a-fA-F]";
+  const dashed = `(${hex}{8})-(${hex}{4})-(${hex}{4})-(${hex}{4})-(${hex}{12})`;
+  const match =
+    new RegExp(`^(?:${dashed}|\\{${dashed}\\}|urn:uuid:${dashed})$`).exec(raw) ||
+    new RegExp(`^(${hex}{8})(${hex}{4})(${hex}{4})(${hex}{4})(${hex}{12})$`).exec(raw);
   if (!match) return "";
-  const parts = match.slice(1).map((part) => part.toLowerCase());
-  // All dashes or none: a UUID with some of them is not one the server takes.
-  const dashes = (match[0].match(/-/g) || []).length;
-  return dashes === 0 || dashes === 4 ? parts.join("-") : "";
+  return match.slice(1).filter(Boolean).join("-").toLowerCase();
 }
 
 function buildPath(path) {

@@ -1,7 +1,7 @@
 // record/header.js — the recording page's header: title, meta line, the way
 // back to the list and "Close tab".
 // ES module. It uses the classic scripts' globals (t, statusText,
-// displayNameFor, formatDuration, buildTagChip).
+// setTaskStatusAppearance, displayNameFor, formatDuration, buildTagChip).
 
 // Which list the page was opened from: the link says so (?from=library),
 // the task list otherwise.
@@ -59,13 +59,14 @@ export function initHeaderControls() {
 // task; a detached recording says whether it ended complete.
 function statusChip(ctx) {
   const chip = document.createElement("span");
-  chip.className = "task-status record-status";
   if (ctx.task && ctx.task.status) {
-    const status = String(ctx.task.status);
-    chip.classList.add(`status-${status}`);
-    chip.textContent = statusText(status);
+    // The cards' own helper: it also words a queued or waiting task's place.
+    const position = Number.isFinite(ctx.task.queue_position) ? ctx.task.queue_position : null;
+    setTaskStatusAppearance(chip, String(ctx.task.status), position, ctx.task.queue || null);
+    chip.classList.add("record-status");
     return chip;
   }
+  chip.className = "task-status record-status";
   const life = String(ctx.recording.state || "");
   if (life === "complete") {
     chip.classList.add("status-completed");
