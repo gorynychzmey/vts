@@ -47,7 +47,7 @@ from vts.api.schemas import (
 from vts.core.config import Settings
 from vts.db.models import Recording, Tag
 from vts.db.repo import Repo
-from vts.services.auth import AuthenticatedUser
+from vts.services.auth import AuthenticatedUser, resolve_user_from_request
 from vts.services.corpus_search import search_corpus
 from vts.services.recording_artifacts import (
     RecordingArtifactMissing,
@@ -188,20 +188,27 @@ async def get_recording(
 @router.get("/api/recordings/{recording_id}/media", include_in_schema=False)
 async def get_recording_media(
     recording_id: uuid.UUID,
-    u: uuid.UUID,
-    exp: int,
-    sig: str,
+    request: Request,
+    u: uuid.UUID | None = None,
+    exp: int | None = None,
+    sig: str | None = None,
     session: AsyncSession = Depends(get_session_dep),
     settings: Settings = Depends(get_settings_dep),
 ) -> FileResponse:
-    """A recording's media through a signed link (vts-vtma.3).
+    """A recording's media: normal session auth, or a signed link (vts-vtma.3).
 
-    No session: the MCP player view plays this from the host's sandboxed
-    iframe, which carries neither our cookie nor a bearer token. The link
-    authorises itself instead — signed for this recording and user, valid for
-    minutes, issued only by the app_media_url tool after the normal per-user
-    check. Ownership is still checked here against `u`, so a link is useless
-    for another user's recording even with a valid signature.
+    Without `u`, `exp` and `sig` the caller is resolved like any other API
+    request (session, bearer token, admin `as_user`) and gets their own
+    recording; this is what the SPA recording page plays.
+
+    With any of them present the signed path applies, exactly as for the MCP
+    player view: that view plays from the host's sandboxed iframe, which
+    carries neither our cookie nor a bearer token, so the link authorises
+    itself. It is signed for this recording and user, valid for minutes, and
+    issued only by the app_media_url tool after the normal per-user check.
+    Ownership is still checked against `u`, so a link is useless for another
+    user's recording even with a valid signature. No session is consulted on
+    this path, and a partial set of parameters is a refusal, not a fallback.
 
     Every refusal is the same 404, so a probe cannot tell a bad signature from
     a missing recording.
@@ -210,9 +217,16 @@ async def get_recording_media(
     from vts.services.media_urls import media_signing_key, verify_media_signature
 
     not_found = HTTPException(status_code=404, detail="Media not available")
-    if not verify_media_signature(media_signing_key(settings), recording_id, u, exp, sig):
-        raise not_found
-    recording = await Repo(session).get_recording_for_user(u, recording_id)
+    if u is None and exp is None and sig is None:
+        user = await resolve_user_from_request(request, session, settings)
+        owner_id = uuid.UUID(user.id)
+    else:
+        if u is None or exp is None or sig is None:
+            raise not_found
+        if not verify_media_signature(media_signing_key(settings), recording_id, u, exp, sig):
+            raise not_found
+        owner_id = u
+    recording = await Repo(session).get_recording_for_user(owner_id, recording_id)
     if recording is None:
         raise not_found
     media_file = _find_media_file(recording.artifact_dir)
@@ -221,7 +235,7 @@ async def get_recording_media(
     return FileResponse(
         path=str(media_file),
         media_type=media_content_type(media_file),
-        # The link is personal and short-lived; nothing in between should keep it.
+        # Personal media; nothing shared in between should keep it.
         headers={"Cache-Control": "private, max-age=600"},
     )
 
