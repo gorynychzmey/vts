@@ -58,7 +58,7 @@ from vts.db.repo import Repo
 from vts.metrics.step_weights import SEED_FINAL_SUMMARY_FALLBACK, SEED_STEP_WEIGHTS
 from vts.services import task_status as _ts
 from vts.services.auth import AuthenticatedUser
-from vts.services.tags import keep_own_tags, preset_tag_ids
+from vts.services.tags import keep_own_tags, visible_preset_options
 from vts.services.push import (
     SubscriptionPayload,
     delete_subscription,
@@ -281,12 +281,15 @@ async def delete_prompt_endpoint(
     return Response(status_code=204)
 
 
-def _user_preset_out(row, own_tag_ids: set[str]) -> PresetOut:
-    """A user preset with only the tag ids that are still this user's tags:
+async def _user_preset_outs(repo: Repo, user_id: uuid.UUID, rows) -> list[PresetOut]:
+    """User presets with only the tag ids that are still this user's tags:
     a deleted tag is skipped on read, before the next save removes it."""
-    tags = [t for t in preset_tag_ids(row.options) if t in own_tag_ids]
-    return PresetOut(source="user", id=str(row.id), name=row.name,
-                     options=PresetOptions(**{**row.options, "tags": tags}), editable=True)
+    visible = await visible_preset_options(repo, user_id, rows)
+    return [
+        PresetOut(source="user", id=str(row.id), name=row.name,
+                  options=PresetOptions(**options), editable=True)
+        for row, options in zip(rows, visible)
+    ]
 
 
 @router.get("/api/presets", response_model=list[PresetOut])
@@ -300,8 +303,7 @@ async def list_presets_endpoint(user: AuthenticatedUser = Depends(get_current_us
     repo = Repo(session)
     user_id = uuid.UUID(user.id)
     rows = await repo.list_presets(user_id)
-    own = await repo.own_tag_ids(user_id, [t for r in rows for t in preset_tag_ids(r.options)])
-    out.extend(_user_preset_out(row, own) for row in rows)
+    out.extend(await _user_preset_outs(repo, user_id, rows))
     return out
 
 
@@ -314,7 +316,8 @@ async def create_preset_endpoint(payload: PresetCreateRequest,
     options = await keep_own_tags(repo, user_id, payload.options.model_dump())
     row = await repo.create_preset(user_id, payload.name.strip(), options)
     await session.commit()
-    return _user_preset_out(row, set(options["tags"]))
+    (out,) = await _user_preset_outs(repo, user_id, [row])
+    return out
 
 
 @router.patch("/api/presets/{preset_id}", response_model=PresetOut)
@@ -331,7 +334,8 @@ async def update_preset_endpoint(preset_id: uuid.UUID, payload: PresetUpdateRequ
     if row is None:
         raise HTTPException(status_code=404, detail="Preset not found")
     await session.commit()
-    return _user_preset_out(row, await repo.own_tag_ids(user_id, preset_tag_ids(row.options)))
+    (out,) = await _user_preset_outs(repo, user_id, [row])
+    return out
 
 
 @router.delete("/api/presets/{preset_id}", status_code=204)
