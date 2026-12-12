@@ -40,26 +40,26 @@ export function twoSpeakers() {
   };
 }
 
-// Four voices, one of them noise, and a marginal one first: SPEAKER_00 is
-// first in the diarization (order 0, "Speaker 1" in the list) but was folded
-// away before the transcript was built, so the transcript numbers its voices
-// without it — its first block reads "Speaker 2" while it is SPEAKER_02, which
-// the list calls "Speaker 3". Colours must follow the raw label, not the text.
+// Four voices, one of them noise, and a marginal one first. Colours follow
+// the raw label (block.speaker), and the label texts agree with the list.
 export const LONG_NAME = "Alexandra-Konstantina Wolkenkratzer-Oberhausen-Schwarzenberg";
+// Ordered and numbered as /speakers answers (vts-0ze3): the stored
+// transcript's voices first, then SPEAKER_00, a marginal voice that spoke
+// first but was folded away before the transcript was numbered.
 export function fourSpeakers() {
   return {
     diarized: true,
     speakers: [
-      { label: "SPEAKER_00", display_label: "Speaker 1", name: null, share: 0.03, is_noise: false, order: 0 },
-      { label: "SPEAKER_01", display_label: "Speaker 2", name: LONG_NAME, share: 0.5, is_noise: false, order: 1 },
-      { label: "SPEAKER_02", display_label: "Speaker 3", name: null, share: 0.37, is_noise: false, order: 2 },
-      { label: "SPEAKER_03", display_label: "Speaker 4", name: null, share: 0.1, is_noise: true, order: 3 },
+      { label: "SPEAKER_01", display_label: "Speaker 1", name: LONG_NAME, share: 0.5, is_noise: false, order: 0 },
+      { label: "SPEAKER_02", display_label: "Speaker 2", name: null, share: 0.37, is_noise: false, order: 1 },
+      { label: "SPEAKER_03", display_label: "Speaker 3", name: null, share: 0.1, is_noise: true, order: 2 },
+      { label: "SPEAKER_00", display_label: "Speaker 4", name: null, share: 0.03, is_noise: false, order: 3 },
     ],
   };
 }
 
-// Blocks for fourSpeakers(): labelled as the transcript numbers them (without
-// the marginal voice), each carrying its raw label. 30 blocks x 2 sentences,
+// Blocks for fourSpeakers(): labelled as the transcript numbers them (the same
+// numbering as the list), each carrying its raw label. 30 blocks x 2 sentences,
 // one sentence every 2 s.
 export function fourSpeakerBlocks() {
   const turns = [

@@ -105,38 +105,6 @@ def _find_step_status(task: Task, step_name: str) -> StepStatus | None:
             return step.status
     return None
 
-def _speaker_ordering_entries(outputs: Path, matches: dict) -> list[dict]:
-    """Entries in first-appearance order for label_map, so the dialog's
-    display_label matches the transcript's "Голос N" numbering (bug #2).
-
-    Prefer diarization.json segments — they cover EVERY speaker in first-spoke
-    order, including ones the transcript dropped as noise, so a noise speaker
-    still gets a stable number. Fall back to transcript.json entries, then to
-    the matches keys (so a label always gets some ordering). label_map only
-    reads each item's "speaker", so a bare {"speaker": label} list suffices.
-    """
-    diar_path = outputs / "diarization.json"
-    if diar_path.exists():
-        try:
-            diar = json.loads(diar_path.read_text(encoding="utf-8"))
-            segments = diar.get("segments") if isinstance(diar, dict) else None
-            if isinstance(segments, list) and segments:
-                return [{"speaker": s.get("speaker")} for s in segments
-                        if isinstance(s, dict) and s.get("speaker") is not None]
-        except (OSError, json.JSONDecodeError):
-            pass
-    transcript_path = outputs / "transcript.json"
-    if transcript_path.exists():
-        try:
-            payload = json.loads(transcript_path.read_text(encoding="utf-8"))
-            entries = payload.get("entries") if isinstance(payload, dict) else None
-            if isinstance(entries, list) and entries:
-                return [{"speaker": e.get("speaker")} for e in entries
-                        if isinstance(e, dict) and e.get("speaker") is not None]
-        except (OSError, json.JSONDecodeError):
-            pass
-    return [{"speaker": label} for label in matches]
-
 def _processing_seconds_for_task(task: Task) -> int | None:
     # Sum each step's own duration rather than the span from the first step's
     # start to the last step's finish. A task can sit paused / awaiting input

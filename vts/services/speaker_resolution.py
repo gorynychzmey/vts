@@ -29,9 +29,10 @@ from vts.db.models import Recording, TaskStatus
 from vts.db.repo import Repo
 from vts.pipeline.rerender import rerender_transcript
 from vts.pipeline.steps.transcription import effective_language
-from vts.services.diarization.merge import label_map, speaker_label_word, speaker_shares
+from vts.services.diarization.merge import speaker_label_word, speaker_shares
 from vts.services.indexing import reindex_task
 from vts.services.redis_bus import RedisBus
+from vts.services.voice_labels import voice_display_labels
 
 
 # A fragment this close to one the person already has is that same fragment.
@@ -261,8 +262,6 @@ async def speaker_matches_view(
     Shared by GET /api/tasks/{task_id}/speaker-matches and the MCP speaker
     view, so both show the same decisions, display labels and current names.
     """
-    from vts.api._helpers.serialization import _speaker_ordering_entries
-
     outputs = Path(task.artifact_dir) / "outputs"
     path = outputs / "speaker_matches.json"
     if not path.exists():
@@ -276,25 +275,19 @@ async def speaker_matches_view(
 
     # Enrich each match with (a) the operator's LATEST saved decision, so a
     # reopened dialog shows the real binding rather than the stale auto-match
-    # (bug #1), and (b) a display_label numbered exactly like the transcript
-    # ("Голос N" by first appearance over the FULL diarization, incl. noise),
-    # so the dialog and the transcript agree (bug #2). Both are additive —
-    # existing fields are untouched.
-    from vts.services.diarization.merge import label_map, speaker_label_word
-
+    # (bug #1), and (b) a display_label numbered exactly like the stored
+    # transcript text (bug #2, vts-0ze3): the transcript's voices first, then
+    # voices it left out (marginal or noise) in diarization order — see
+    # voice_display_labels. Both are additive — existing fields are untouched.
     decisions = await repo.decisions_for_task(user_id, task.id)
 
-    # Display labels: number by first appearance across the diarization
-    # segments (every speaker, including noise), so a speaker excluded from
-    # the transcript text still has a stable "Голос N". Fall back to the
-    # transcript entries, then to the matches keys, if diarization.json is
-    # unreadable.
     language = effective_language(
         task.options if isinstance(task.options, dict) else {},
         {"outputs": outputs},
     )
-    ordering_entries = _speaker_ordering_entries(outputs, matches)
-    display = label_map(ordering_entries, speaker_label_word(language))
+    display = voice_display_labels(
+        outputs, speaker_label_word(language), extra_labels=matches.keys()
+    )
 
     # Candidate names were frozen into speaker_matches.json at match time, so
     # a person renamed since then would render under the stale name. Reconcile
@@ -405,13 +398,18 @@ async def recording_speakers_view(repo: Repo, user_id: uuid.UUID, recording: Rec
     """The recording page's speakers column: who spoke, how much, under which
     name. Built from the recording alone, so it answers the same after the
     task that produced it is gone."""
-    segments = _speaker_segments(Path(str(recording.artifact_dir or "")) / "outputs")
+    outputs = Path(str(recording.artifact_dir or "")) / "outputs"
+    segments = _speaker_segments(outputs)
     if not segments:
         return {"diarized": False, "speakers": []}
     shares = speaker_shares(segments)
-    labels = label_map(
-        [{"speaker": s["speaker"]} for s in segments],
+    # Numbered (and ordered) like the stored transcript text, so a row reads
+    # the same "Speaker N" as that voice's transcript blocks (vts-0ze3).
+    diarized = [s["speaker"] for s in segments]
+    labels = voice_display_labels(
+        outputs,
         speaker_label_word(recording_label_language(recording)),
+        extra_labels=diarized,
     )
     names = await repo.speaker_names_for_recording(user_id, recording.id)
     decisions = await repo.decisions_for_recording(user_id, recording.id)
@@ -424,6 +422,8 @@ async def recording_speakers_view(repo: Repo, user_id: uuid.UUID, recording: Rec
             "is_noise": bool(decisions.get(label, {}).get("is_noise")),
             "order": order,
         }
-        for order, (label, display) in enumerate(labels.items())
+        for order, (label, display) in enumerate(
+            (label, display) for label, display in labels.items() if label in diarized
+        )
     ]
     return {"diarized": True, "speakers": speakers}

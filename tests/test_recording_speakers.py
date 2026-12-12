@@ -130,13 +130,31 @@ async def test_other_users_recording_is_404(authed_app, client, tmp_path):
     assert r.status_code == 404
 
 
+_MATCH = {"outcome": "miss", "speaker_id": None, "distance": None,
+          "share": 0.3, "seconds": 3.0, "noise": False, "candidates": []}
+
+
+def _write_matches(root, labels):
+    (root / "outputs" / "speaker_matches.json").write_text(
+        json.dumps({label: dict(_MATCH) for label in labels}), encoding="utf-8"
+    )
+
+
+def _vtt_voices(vtt: str) -> list[str]:
+    import re
+    return re.findall(r"<v ([^>]+)>", vtt)
+
+
 @pytest.mark.asyncio
-async def test_transcript_blocks_join_the_list_by_raw_label(authed_app, client, tmp_path):
-    """The recording page colours a transcript block by its speaker's row in
-    this list. The join is the raw label: a voice dropped as marginal before
-    the transcript was built is still first in the diarization, so the
-    transcript numbers its voices one lower than the list does and the label
-    text cannot be the key (vts-0ze3)."""
+async def test_marginal_first_speaker_numbering_agrees(authed_app, client, tmp_path):
+    """One voice, one number on every surface of a recording (vts-0ze3).
+
+    A marginal voice speaks first, so the pipeline folds it away before it
+    numbers the stored transcript: the transcript's "Speaker 1" is SPEAKER_01.
+    The player blocks, the subtitles, the speakers list and the voice dialog
+    must all say the same; the dropped voice gets the next number after the
+    transcript's voices.
+    """
     _app, factory = authed_app
     diarization = [
         {"start": 0.0, "end": 1.0, "speaker": "SPEAKER_00"},
@@ -147,15 +165,66 @@ async def test_transcript_blocks_join_the_list_by_raw_label(authed_app, client, 
         {"start": 1.0, "end": 30.0, "text": "a", "speaker": "SPEAKER_01"},
         {"start": 30.0, "end": 40.0, "text": "b", "speaker": "SPEAKER_02"},
     ]
-    _task, rid = await _seed(factory, tmp_path, diarization=diarization, entries=entries, decide=False)
+    task_id, rid = await _seed(factory, tmp_path, diarization=diarization, entries=entries, decide=False)
+    _write_matches(tmp_path, ["SPEAKER_00", "SPEAKER_01", "SPEAKER_02"])
 
     listed = (await client.get(f"/api/recordings/{rid}/speakers")).json()["speakers"]
     blocks = (await client.get(f"/api/recordings/{rid}/entries")).json()["blocks"]
-    by_label = {row["label"]: row for row in listed}
+    vtt = (await client.get(f"/api/recordings/{rid}/subtitles")).text
+    dialog = (await client.get(f"/api/tasks/{task_id}/speaker-matches")).json()
 
-    assert [b["speaker"] for b in blocks] == ["SPEAKER_01", "SPEAKER_02"]
-    assert all(b["speaker"] in by_label for b in blocks)
-    assert [by_label[b["speaker"]]["order"] for b in blocks] == [1, 2]
-    # The texts disagree, which is why they are not the key.
-    assert [b["label"] for b in blocks] == ["Speaker 1", "Speaker 2"]
-    assert [by_label[b["speaker"]]["display_label"] for b in blocks] == ["Speaker 2", "Speaker 3"]
+    want = {"SPEAKER_01": "Speaker 1", "SPEAKER_02": "Speaker 2", "SPEAKER_00": "Speaker 3"}
+    assert {row["label"]: row["display_label"] for row in listed} == want
+    assert [row["label"] for row in listed] == ["SPEAKER_01", "SPEAKER_02", "SPEAKER_00"]
+    assert [row["order"] for row in listed] == [0, 1, 2]
+    assert {label: entry["display_label"] for label, entry in dialog.items()} == want
+    assert [(b["speaker"], b["label"]) for b in blocks] == [
+        ("SPEAKER_01", "Speaker 1"), ("SPEAKER_02", "Speaker 2"),
+    ]
+    assert _vtt_voices(vtt) == ["Speaker 1", "Speaker 2"]
+
+
+@pytest.mark.asyncio
+async def test_noise_resave_numbering_follows_rerendered_text(authed_app, client, tmp_path):
+    """Marking the first voice as noise re-renders the transcript without it,
+    and the re-rendered text renumbers the rest. The speakers list and the
+    dialog follow that text; the noise voice keeps a number after them."""
+    from vts.db.repo import Repo
+    from vts.pipeline.rerender import rerender_transcript
+
+    _app, factory = authed_app
+    diarization = [
+        {"start": 0.0, "end": 10.0, "speaker": "SPEAKER_00"},
+        {"start": 10.0, "end": 30.0, "speaker": "SPEAKER_01"},
+        {"start": 30.0, "end": 40.0, "speaker": "SPEAKER_02"},
+    ]
+    entries = [{**seg, "text": t} for seg, t in zip(diarization, ["n", "a", "b"])]
+    task_id, rid = await _seed(factory, tmp_path, diarization=diarization, entries=entries, decide=False)
+    _write_matches(tmp_path, ["SPEAKER_00", "SPEAKER_01", "SPEAKER_02"])
+
+    async with factory() as session:
+        repo = Repo(session)
+        await repo.record_decision(
+            user_id=_USER, source_task_id=task_id, recording_id=rid,
+            speaker_label="SPEAKER_00", speaker_id=None, voice_sample_id=None,
+            distance=None, embedding_model="m", outcome="noise", is_noise=True,
+        )
+        await session.commit()
+    async with factory() as session:
+        task_row = await Repo(session).get_task_by_id(task_id)
+        await rerender_transcript(task_row, session, language="en")
+
+    text = (tmp_path / "outputs" / "transcript.txt").read_text(encoding="utf-8")
+    assert text == "Speaker 1: a\n\nSpeaker 2: b"
+
+    listed = (await client.get(f"/api/recordings/{rid}/speakers")).json()["speakers"]
+    dialog = (await client.get(f"/api/tasks/{task_id}/speaker-matches")).json()
+    blocks = (await client.get(f"/api/recordings/{rid}/entries")).json()["blocks"]
+
+    want = {"SPEAKER_01": "Speaker 1", "SPEAKER_02": "Speaker 2", "SPEAKER_00": "Speaker 3"}
+    assert {row["label"]: row["display_label"] for row in listed} == want
+    assert {label: entry["display_label"] for label, entry in dialog.items()} == want
+    assert [(b["speaker"], b["label"]) for b in blocks] == [
+        ("SPEAKER_01", "Speaker 1"), ("SPEAKER_02", "Speaker 2"),
+    ]
+    assert [row["is_noise"] for row in listed] == [False, False, True]

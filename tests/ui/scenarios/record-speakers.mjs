@@ -1,14 +1,13 @@
 // The recording page's speakers column (vts-0ze3) on a desktop:
 //
-//  1. Four speakers, one of them noise: exactly four rows, in diarization
-//     order, each with its name (or "Speaker N"), its share as a whole
-//     percent, and the noise row dimmed and marked as noise.
-//  2. One colour per speaker, the same in the list and in the transcript:
-//     a speaker's dot and its transcript block labels resolve to the token
-//     --speaker-((order % 8) + 1); noise uses --speaker-neutral. The first
-//     voice in the diarization was dropped before the transcript was built,
-//     so the transcript's "Speaker 2" is the list's "Speaker 3": a match by
-//     the label text would paint it in the wrong colour.
+//  1. Four speakers, one of them noise: exactly four rows, in the order the
+//     API gives (the transcript's voices first, then the marginal voice the
+//     transcript dropped), each with its name (or "Speaker N"), its share as
+//     a whole percent, and the noise row dimmed and marked as noise.
+//  2. One voice, one label and one colour: a transcript block's label text
+//     is the list's label for the same raw label (one numbering per
+//     recording), and a speaker's dot and its block labels resolve to the
+//     token --speaker-((order % 8) + 1); noise uses --speaker-neutral.
 //  3. The meta line counts the speakers who are not noise.
 //  4. About lists the recording's facts, its source as a link; the actions
 //     slot (#record-actions) sits in the column.
@@ -74,37 +73,43 @@ export async function run() {
       opacity: getComputedStyle(row).opacity,
     })));
     const names = rows.map((r) => r.name);
-    const wantNames = ["Speaker 1", LONG_NAME, "Speaker 3", "Speaker 4"];
+    const wantNames = [LONG_NAME, "Speaker 2", "Speaker 3", "Speaker 4"];
     if (JSON.stringify(names) !== JSON.stringify(wantNames)) fail(`rows: expected ${JSON.stringify(wantNames)}, got ${JSON.stringify(names)}`);
     const shares = rows.map((r) => r.share);
-    if (JSON.stringify(shares) !== JSON.stringify(["3%", "50%", "37%", "10%"])) fail(`shares: got ${JSON.stringify(shares)}`);
+    if (JSON.stringify(shares) !== JSON.stringify(["50%", "37%", "10%", "3%"])) fail(`shares: got ${JSON.stringify(shares)}`);
     const noise = rows.map((r) => r.noise);
-    if (JSON.stringify(noise) !== JSON.stringify([false, false, false, true])) fail(`noise flags: got ${JSON.stringify(noise)}`);
-    if (rows[3] && rows[3].noiseText !== "noise") fail(`the noise row should say "noise", got ${JSON.stringify(rows[3].noiseText)}`);
-    if (rows[3] && !(Number(rows[3].opacity) < 1)) fail(`the noise row should be dimmed, opacity ${rows[3]?.opacity}`);
+    if (JSON.stringify(noise) !== JSON.stringify([false, false, true, false])) fail(`noise flags: got ${JSON.stringify(noise)}`);
+    if (rows[2] && rows[2].noiseText !== "noise") fail(`the noise row should say "noise", got ${JSON.stringify(rows[2].noiseText)}`);
+    if (rows[2] && !(Number(rows[2].opacity) < 1)) fail(`the noise row should be dimmed, opacity ${rows[2]?.opacity}`);
 
     // 2. Colours: list and transcript agree, and both are the right token.
     const tok = {};
-    for (const t of ["--speaker-1", "--speaker-2", "--speaker-3", "--speaker-neutral"]) tok[t] = await tokenColour(page, t);
+    for (const t of ["--speaker-1", "--speaker-2", "--speaker-4", "--speaker-neutral"]) tok[t] = await tokenColour(page, t);
     if (new Set(Object.values(tok)).size !== 4) fail(`the tokens should be four different colours, got ${JSON.stringify(tok)}`);
-    const wantDots = [tok["--speaker-1"], tok["--speaker-2"], tok["--speaker-3"], tok["--speaker-neutral"]];
+    const wantDots = [tok["--speaker-1"], tok["--speaker-2"], tok["--speaker-neutral"], tok["--speaker-4"]];
     if (JSON.stringify(rows.map((r) => r.dot)) !== JSON.stringify(wantDots)) {
       fail(`dots: expected ${JSON.stringify(wantDots)}, got ${JSON.stringify(rows.map((r) => r.dot))}`);
     }
     const labels = await page.evaluate(() => [...document.querySelectorAll("#record-panel-transcript .block-label")]
       .slice(0, 3).map((el) => ({ text: el.textContent, colour: getComputedStyle(el).color })));
     const wantLabels = [
-      { text: LONG_NAME, colour: tok["--speaker-2"] },
-      { text: "Speaker 2", colour: tok["--speaker-3"] },
+      { text: LONG_NAME, colour: tok["--speaker-1"] },
+      { text: "Speaker 2", colour: tok["--speaker-2"] },
       { text: "Speaker 3", colour: tok["--speaker-neutral"] },
     ];
     if (JSON.stringify(labels) !== JSON.stringify(wantLabels)) {
       fail(`transcript labels: expected ${JSON.stringify(wantLabels)}, got ${JSON.stringify(labels)}`);
     }
-    // The list's second row and the first block are the same person.
-    if (rows[1] && labels[0] && rows[1].dot !== labels[0].colour) {
-      fail(`row 2's dot ${rows[1].dot} and block 1's label ${labels[0].colour} should match`);
-    }
+    // Joined by raw label (the DOM does not carry it, the fixture does): each
+    // block's label text and colour are its speaker's row's name and dot.
+    const rowIndex = Object.fromEntries(fourSpeakers().speakers.map((sp, i) => [sp.label, i]));
+    fourSpeakerBlocks().slice(0, 3).forEach((block, j) => {
+      const row = rows[rowIndex[block.speaker]];
+      const got = labels[j];
+      if (!row || !got) return fail(`no row or block for ${block.speaker}`);
+      if (got.text !== row.name) fail(`${block.speaker}: block label "${got.text}" should read as its row, "${row.name}"`);
+      if (got.colour !== row.dot) fail(`${block.speaker}: block colour ${got.colour} should be its row's dot ${row.dot}`);
+    });
 
     // 3. The meta line.
     const count = await page.evaluate(() => {
@@ -151,7 +156,7 @@ export async function run() {
 
     // 6. Marked as noise meanwhile; the page re-reads after a reconnect.
     speakersNow = fourSpeakers();
-    speakersNow.speakers[2].is_noise = true;
+    speakersNow.speakers[1].is_noise = true;
     const asked = () => stub.requests.filter((u) => u.split("?")[0] === `/api/recordings/${REC_ID}/speakers`).length;
     const before = asked();
     stub.dropEvents();
