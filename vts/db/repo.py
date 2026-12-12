@@ -2207,7 +2207,9 @@ class Repo:
                 normalize_tag_name(raw)
                 valid.append(raw)
             except TagNameError:
-                odd.append(raw)
+                # A NUL can never be stored, and Postgres rejects it in a query.
+                if "\x00" not in raw:
+                    odd.append(raw)
         removed = await self.resolve_tags(recording.user_id, valid, create=False)
         removed_ids = {t.id for t in removed}
         if odd:

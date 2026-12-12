@@ -281,7 +281,7 @@ async def test_tag_recording_remove_works_for_a_stored_odd_name(mcp_client, fact
         await s.commit()
     async with mcp_client as client:
         r = await client.call_tool(
-            "tag_recording", {"recording_id": str(alpha), "remove": [odd, "nope\u200b"]}
+            "tag_recording", {"recording_id": str(alpha), "remove": [odd, "nope\u200b", "a\x00b"]}
         )
         assert r.is_error is False
     async with factory() as s:
