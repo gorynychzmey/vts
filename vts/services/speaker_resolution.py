@@ -41,6 +41,16 @@ from vts.services.voice_labels import voice_display_labels
 SAME_FRAGMENT_MAX_DISTANCE = 0.05
 
 
+def _parse_id(field: str, value: str) -> uuid.UUID:
+    """A client-supplied id, or the endpoint's 422 when it is not one."""
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        raise HTTPException(
+            status_code=422, detail=f"{field} is not a valid id: {value!r}"
+        ) from None
+
+
 async def resolve_task_speakers(
     session: AsyncSession,
     *,
@@ -103,14 +113,14 @@ async def resolve_task_speakers(
         elif res.action == "bind_existing":
             if not res.speaker_id:
                 raise HTTPException(status_code=422, detail="speaker_id is required for bind_existing")
-            sp = await repo.get_speaker(user_id, uuid.UUID(res.speaker_id))
+            sp = await repo.get_speaker(user_id, _parse_id("speaker_id", res.speaker_id))
             if sp is None:
                 raise HTTPException(status_code=404, detail=f"Speaker not found: {res.speaker_id}")
             speaker_id = sp.id
         elif res.action == "accept_auto":
             if not res.speaker_id:
                 raise HTTPException(status_code=422, detail="speaker_id is required for accept_auto")
-            sp = await repo.get_speaker(user_id, uuid.UUID(res.speaker_id))
+            sp = await repo.get_speaker(user_id, _parse_id("speaker_id", res.speaker_id))
             if sp is None:
                 raise HTTPException(status_code=404, detail=f"Speaker not found: {res.speaker_id}")
             speaker_id = sp.id
@@ -119,9 +129,15 @@ async def resolve_task_speakers(
         else:
             raise HTTPException(status_code=422, detail=f"Unknown action: {res.action}")
 
-        voice_sample_id: uuid.UUID | None = (
-            uuid.UUID(res.voice_sample_id) if res.voice_sample_id else None
-        )
+        voice_sample_id: uuid.UUID | None = None
+        if res.voice_sample_id:
+            # Without add_fragment this id is stored on the decision as sent,
+            # so it must name one of this user's own fragments.
+            voice_sample_id = _parse_id("voice_sample_id", res.voice_sample_id)
+            if await repo.get_voice_sample(user_id, voice_sample_id) is None:
+                raise HTTPException(
+                    status_code=404, detail=f"Voice sample not found: {res.voice_sample_id}"
+                )
 
         # Rollback: if this label was previously resolved (in an earlier
         # save of this same awaiting_input dialog) and that decision added a

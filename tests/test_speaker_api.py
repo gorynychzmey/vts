@@ -1407,3 +1407,157 @@ async def test_rebinding_never_deletes_a_fragment_another_task_contributed(clien
         kept = await repo.list_voice_samples(uuid.UUID(a_id))
         assert [s.source_task_id for s in kept] == [first_task]
         assert len(await repo.list_voice_samples(uuid.UUID(b_id))) == 1
+
+
+# ---------------------------------------------------------------------------
+# Resolution input validation (vts-mqgb)
+# ---------------------------------------------------------------------------
+
+
+async def _other_users_voice_sample(factory) -> str:
+    """A voice sample owned by a different user than the authenticated one."""
+    from vts.db.repo import Repo
+
+    async with factory() as session:
+        repo = Repo(session)
+        other = await repo.get_or_create_user(f"other-{uuid.uuid4().hex[:8]}")
+        speaker = await repo.create_speaker(other.id, "Someone else")
+        sample = await repo.add_voice_sample(
+            speaker_id=speaker.id, embedding=[0.3] * 256, embedding_model="ecapa",
+            audio=b"OTHERAUDIO", audio_format="wav", duration_sec=2.0, source_task_id=None,
+        )
+        await session.commit()
+        return str(sample.id)
+
+
+async def _decisions_for(factory, task_id):
+    from sqlalchemy import select
+
+    from vts.db.models import MatchDecision
+
+    async with factory() as session:
+        return (
+            await session.scalars(
+                select(MatchDecision).where(MatchDecision.source_task_id == task_id)
+            )
+        ).all()
+
+
+@pytest.mark.asyncio
+async def test_resolution_rejects_another_users_voice_sample(client, authed_app, tmp_path):
+    """With add_fragment=false the client's voice_sample_id is stored as is on
+    the decision; one belonging to another user must be refused, not linked."""
+    app, factory = authed_app
+    task_id, _clip = await _seed_task_with_preview(factory, tmp_path)
+    _override_diarization_backend(app, _FakeDiarizationBackend())
+    foreign_sample_id = await _other_users_voice_sample(factory)
+
+    r = await client.post(
+        f"/api/tasks/{task_id}/speakers",
+        json={
+            "resolutions": [
+                {
+                    "speaker_label": "SPEAKER_00",
+                    "action": "leave_anonymous",
+                    "add_fragment": False,
+                    "voice_sample_id": foreign_sample_id,
+                    "outcome": "left_anonymous",
+                }
+            ],
+            "continue_task": False,
+        },
+    )
+    assert r.status_code == 404, r.text
+    assert r.json()["detail"] == f"Voice sample not found: {foreign_sample_id}"
+    assert await _decisions_for(factory, task_id) == []
+
+
+@pytest.mark.asyncio
+async def test_resolution_keeps_the_users_own_voice_sample(client, authed_app, tmp_path):
+    """The ownership check must not refuse a sample the user does own."""
+    app, factory = authed_app
+    task_id, _clip = await _seed_task_with_preview(factory, tmp_path)
+    _override_diarization_backend(app, _FakeDiarizationBackend())
+
+    from vts.db.repo import Repo
+
+    async with factory() as session:
+        repo = Repo(session)
+        speaker = await repo.create_speaker(uuid.UUID(_TEST_USER_ID), "Own")
+        sample = await repo.add_voice_sample(
+            speaker_id=speaker.id, embedding=[0.3] * 256, embedding_model="ecapa",
+            audio=b"OWNAUDIO", audio_format="wav", duration_sec=2.0, source_task_id=None,
+        )
+        await session.commit()
+        speaker_id, sample_id = speaker.id, sample.id
+
+    r = await client.post(
+        f"/api/tasks/{task_id}/speakers",
+        json={
+            "resolutions": [
+                {
+                    "speaker_label": "SPEAKER_00",
+                    "action": "bind_existing",
+                    "speaker_id": str(speaker_id),
+                    "add_fragment": False,
+                    "voice_sample_id": str(sample_id),
+                    "outcome": "confirmed",
+                }
+            ],
+            "continue_task": False,
+        },
+    )
+    assert r.status_code == 200, r.text
+    decisions = await _decisions_for(factory, task_id)
+    assert [(d.speaker_id, d.voice_sample_id) for d in decisions] == [(speaker_id, sample_id)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["bind_existing", "accept_auto"])
+async def test_resolution_malformed_speaker_id_422s(client, authed_app, tmp_path, action):
+    app, factory = authed_app
+    task_id, _clip = await _seed_task_with_preview(factory, tmp_path)
+    _override_diarization_backend(app, _FakeDiarizationBackend())
+
+    r = await client.post(
+        f"/api/tasks/{task_id}/speakers",
+        json={
+            "resolutions": [
+                {
+                    "speaker_label": "SPEAKER_00",
+                    "action": action,
+                    "speaker_id": "not-a-uuid",
+                    "add_fragment": False,
+                    "outcome": "confirmed",
+                }
+            ],
+            "continue_task": False,
+        },
+    )
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == "speaker_id is not a valid id: 'not-a-uuid'"
+
+
+@pytest.mark.asyncio
+async def test_resolution_malformed_voice_sample_id_422s(client, authed_app, tmp_path):
+    app, factory = authed_app
+    task_id, _clip = await _seed_task_with_preview(factory, tmp_path)
+    _override_diarization_backend(app, _FakeDiarizationBackend())
+
+    r = await client.post(
+        f"/api/tasks/{task_id}/speakers",
+        json={
+            "resolutions": [
+                {
+                    "speaker_label": "SPEAKER_00",
+                    "action": "leave_anonymous",
+                    "add_fragment": False,
+                    "voice_sample_id": "nope",
+                    "outcome": "left_anonymous",
+                }
+            ],
+            "continue_task": False,
+        },
+    )
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == "voice_sample_id is not a valid id: 'nope'"
