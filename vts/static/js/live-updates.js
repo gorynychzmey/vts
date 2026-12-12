@@ -256,117 +256,137 @@ function refreshAboutLive(taskId, { status } = {}) {
   renderAboutSteps(aboutDialogTask);
 }
 
-function patchTaskProgress(taskId, phase, payload) {
+// ---- runtime views ----
+//
+// A task's live state is a `runtime` object: the card keeps one on its element
+// (taskEl._runtime), and another view of the same task (the recording page)
+// keeps its own. The progress patchers below apply each event to every target,
+// so a second view follows progress without a card on screen.
+
+const runtimeViews = new Map(); // task id -> Set of {runtime, render}
+
+// Add a view of a task's progress. `view.runtime` has the card runtime's
+// shape (see task-runtime.js); `view.render()` runs after each patch.
+// Returns the function that removes the view again.
+function registerRuntimeView(taskId, view) {
+  const id = String(taskId);
+  let views = runtimeViews.get(id);
+  if (!views) {
+    views = new Set();
+    runtimeViews.set(id, views);
+  }
+  views.add(view);
+  return () => {
+    const current = runtimeViews.get(id);
+    if (!current) return;
+    current.delete(view);
+    if (!current.size) runtimeViews.delete(id);
+  };
+}
+
+// Everything showing this task's progress: its card, if one is rendered, then
+// every registered view.
+function runtimeTargets(taskId) {
+  const targets = [];
   const taskEl = findTaskEl(taskId);
-  if (!taskEl || !taskEl._runtime) {
-    return;
+  if (taskEl && taskEl._runtime) {
+    targets.push({ runtime: taskEl._runtime, render: () => renderTaskRuntime(taskEl) });
   }
-  const runtime = taskEl._runtime;
-  const stepPhase = String(phase || "");
-  // specific status, not a group: only a running task emits download progress.
-  if (!runtime.currentStepName && runtime.baseStatus === "running") {
-    runtime.currentStepName = "download";
+  const views = runtimeViews.get(String(taskId));
+  if (views) views.forEach((view) => targets.push(view));
+  return targets;
+}
+
+function patchTaskProgress(taskId, phase, payload) {
+  for (const { runtime, render } of runtimeTargets(taskId)) {
+    const stepPhase = String(phase || "");
+    // specific status, not a group: only a running task emits download progress.
+    if (!runtime.currentStepName && runtime.baseStatus === "running") {
+      runtime.currentStepName = "download";
+    }
+    runtime.download.phase = stepPhase;
+    if (stepPhase === "video") {
+      runtime.download.video = normalizeProgress(payload.progress);
+      runtime.download.hasVideo = true;
+    } else if (stepPhase === "audio") {
+      runtime.download.audio = normalizeProgress(payload.progress);
+      runtime.download.hasAudio = true;
+    }
+    const mediaTitle = typeof payload.media_title === "string" ? payload.media_title.trim() : "";
+    const mediaFilename = typeof payload.media_filename === "string" ? payload.media_filename.trim() : "";
+    // Discovered media metadata only fills an empty name — a user rename
+    // (e.g. while the task was queued) must survive, same rule as the backend.
+    if (!runtime.displayName) {
+      runtime.displayName = mediaTitle || mediaFilename;
+    }
+    render();
   }
-  runtime.download.phase = stepPhase;
-  if (stepPhase === "video") {
-    runtime.download.video = normalizeProgress(payload.progress);
-    runtime.download.hasVideo = true;
-  } else if (stepPhase === "audio") {
-    runtime.download.audio = normalizeProgress(payload.progress);
-    runtime.download.hasAudio = true;
-  }
-  const mediaTitle = typeof payload.media_title === "string" ? payload.media_title.trim() : "";
-  const mediaFilename = typeof payload.media_filename === "string" ? payload.media_filename.trim() : "";
-  // Discovered media metadata only fills an empty name — a user rename
-  // (e.g. while the task was queued) must survive, same rule as the backend.
-  if (!runtime.displayName) {
-    runtime.displayName = mediaTitle || mediaFilename;
-  }
-  renderTaskRuntime(taskEl);
 }
 
 function patchSegmentProgress(taskId, current, total) {
-  const taskEl = findTaskEl(taskId);
-  if (!taskEl || !taskEl._runtime) {
-    return;
+  for (const { runtime, render } of runtimeTargets(taskId)) {
+    runtime.segment.current = Number(current) || 0;
+    runtime.segment.total = Number(total) || 0;
+    // specific status, not a group: only a running task emits segment progress.
+    if (runtime.baseStatus === "running" && !runtime.currentStepName) {
+      runtime.currentStepName = "segment_audio";
+    }
+    render();
   }
-  const runtime = taskEl._runtime;
-  runtime.segment.current = Number(current) || 0;
-  runtime.segment.total = Number(total) || 0;
-  // specific status, not a group: only a running task emits segment progress.
-  if (runtime.baseStatus === "running" && !runtime.currentStepName) {
-    runtime.currentStepName = "segment_audio";
-  }
-  renderTaskRuntime(taskEl);
 }
 
 function patchTaskPhase(taskId, phase, status) {
-  const taskEl = findTaskEl(taskId);
-  if (!taskEl || !taskEl._runtime) {
-    return;
+  for (const { runtime, render } of runtimeTargets(taskId)) {
+    const phaseName = String(phase || "").toLowerCase();
+    const phaseStatus = String(status || "").toLowerCase();
+    if (phaseStatus === "running" && (phaseName === "video" || phaseName === "audio") && !runtime.currentStepName) {
+      runtime.currentStepName = "download";
+    }
+    runtime.mediaPhase = phaseStatus === "running" ? phaseName : "";
+    render();
   }
-  const runtime = taskEl._runtime;
-  const phaseName = String(phase || "").toLowerCase();
-  const phaseStatus = String(status || "").toLowerCase();
-  if (phaseStatus === "running" && (phaseName === "video" || phaseName === "audio") && !runtime.currentStepName) {
-    runtime.currentStepName = "download";
-  }
-  runtime.mediaPhase = phaseStatus === "running" ? phaseName : "";
-  renderTaskRuntime(taskEl);
 }
 
 function patchLlamaModelProgress(taskId, status) {
-  const taskEl = findTaskEl(taskId);
-  if (!taskEl || !taskEl._runtime) {
-    return;
+  for (const { runtime, render } of runtimeTargets(taskId)) {
+    runtime.llamaStatus = status === "loading" ? "loading" : status === "ready" ? "ready" : "idle";
+    if (runtime.llamaStatus === "loading" && !runtime.currentStepName) {
+      runtime.currentStepName = "prepare_llama_model";
+      runtime.currentStepStartedAt = Date.now();
+    }
+    render();
   }
-  const runtime = taskEl._runtime;
-  runtime.llamaStatus = status === "loading" ? "loading" : status === "ready" ? "ready" : "idle";
-  if (runtime.llamaStatus === "loading" && !runtime.currentStepName) {
-    runtime.currentStepName = "prepare_llama_model";
-    runtime.currentStepStartedAt = Date.now();
-  }
-  renderTaskRuntime(taskEl);
 }
 
 function patchTranscribeProgress(taskId, current, total) {
-  const taskEl = findTaskEl(taskId);
-  if (!taskEl || !taskEl._runtime) {
-    return;
+  for (const { runtime, render } of runtimeTargets(taskId)) {
+    runtime.transcribe.current = Number(current) || 0;
+    runtime.transcribe.total = Number(total) || 0;
+    render();
   }
-  const runtime = taskEl._runtime;
-  runtime.transcribe.current = Number(current) || 0;
-  runtime.transcribe.total = Number(total) || 0;
-  renderTaskRuntime(taskEl);
 }
 
 function patchSummaryProgress(taskId, current, total) {
-  const taskEl = findTaskEl(taskId);
-  if (!taskEl || !taskEl._runtime) {
-    return;
+  for (const { runtime, render } of runtimeTargets(taskId)) {
+    runtime.summary.current = Number(current) || 0;
+    runtime.summary.total = Number(total) || 0;
+    render();
   }
-  const runtime = taskEl._runtime;
-  runtime.summary.current = Number(current) || 0;
-  runtime.summary.total = Number(total) || 0;
-  renderTaskRuntime(taskEl);
 }
 
 function patchDiarizeProgress(taskId, step, current, total) {
-  const taskEl = findTaskEl(taskId);
-  if (!taskEl || !taskEl._runtime) {
-    return;
+  for (const { runtime, render } of runtimeTargets(taskId)) {
+    // The step matters: only "embeddings" carries a total, so the render branch
+    // reads it to decide between a percentage and a running indicator.
+    runtime.diarize.step = String(step || "");
+    runtime.diarize.current = Number(current) || 0;
+    runtime.diarize.total = Number(total) || 0;
+    if (runtime.diarize.step === "embeddings" && runtime.diarize.total > 0) {
+      const reached = Math.min(1, runtime.diarize.current / runtime.diarize.total);
+      runtime.diarize.peak = Math.max(runtime.diarize.peak || 0, reached);
+    }
+    render();
   }
-  const runtime = taskEl._runtime;
-  // The step matters: only "embeddings" carries a total, so the render branch
-  // reads it to decide between a percentage and a running indicator.
-  runtime.diarize.step = String(step || "");
-  runtime.diarize.current = Number(current) || 0;
-  runtime.diarize.total = Number(total) || 0;
-  if (runtime.diarize.step === "embeddings" && runtime.diarize.total > 0) {
-    const reached = Math.min(1, runtime.diarize.current / runtime.diarize.total);
-    runtime.diarize.peak = Math.max(runtime.diarize.peak || 0, reached);
-  }
-  renderTaskRuntime(taskEl);
 }
 
 function appendStreamingText(taskId, readyFlag, panelKey, promptKey, text, separator) {
@@ -482,6 +502,33 @@ async function refreshQueuePositions() {
   }
 }
 
+// ---- server event registry ----
+//
+// Listeners a view adds for server-sent events. connectEvents() creates a new
+// EventSource on every reconnect, so a listener added to one source directly
+// would go silent after the first drop; these are attached to every source.
+
+const serverEventHandlers = []; // {type, listener}
+const eventsResyncHandlers = [];
+
+function serverEventListener(handler) {
+  return (event) => handler(JSON.parse(event.data));
+}
+
+// Call `handler(payload)` with the parsed JSON of every `type` event, on the
+// current stream and on every one after a reconnect.
+function onServerEvent(type, handler) {
+  const entry = { type: String(type), listener: serverEventListener(handler) };
+  serverEventHandlers.push(entry);
+  if (state.eventSource) state.eventSource.addEventListener(entry.type, entry.listener);
+}
+
+// Call `handler()` after the stream reconnects, to re-read what events may
+// have been missed while it was down (see resyncAfterReconnect).
+function onEventsResync(handler) {
+  eventsResyncHandlers.push(handler);
+}
+
 function connectEvents() {
   if (state.eventSource) {
     state.eventSource.close();
@@ -494,6 +541,9 @@ function connectEvents() {
     url.searchParams.set("dev_user", state.authUser);
   }
   state.eventSource = new EventSource(url.toString(), { withCredentials: false });
+  serverEventHandlers.forEach(({ type, listener }) => {
+    state.eventSource.addEventListener(type, listener);
+  });
 
   state.eventSource.addEventListener("server_version", (event) => {
     const payload = JSON.parse(event.data);

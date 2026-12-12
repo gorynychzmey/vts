@@ -411,6 +411,15 @@ function isHttpUrl(value) {
   return typeof value === "string" && /^https?:\/\//i.test(value);
 }
 
+// The recording id when this page is the recording page (/r/{id}), else "".
+// The same shell serves both views; a record URL boots the recording page's
+// module instead of the task list (start.js), and a few shared paths (user
+// switch, reconnect) behave differently there.
+function recordPageId() {
+  const match = /^\/r\/([0-9a-f-]{36})\/?$/.exec(window.location.pathname);
+  return match ? match[1] : "";
+}
+
 function buildPath(path) {
   const url = new URL(path, window.location.origin);
   if (state.actingAs) {

@@ -173,7 +173,17 @@ function findTaskEl(taskId) {
 // approach refreshTaskInPlace() already uses for a single task — and pull in
 // anything created while we were disconnected via the existing loadNewer()
 // path, which prepends rather than rebuilds.
+//
+// Views that registered with onEventsResync() re-read their own state first.
+// A recording page has no task list, so it stops there.
 async function resyncAfterReconnect() {
+  // Each on its own: one failing (sync or async) must not stop the others.
+  eventsResyncHandlers.forEach((handler) => {
+    void Promise.resolve()
+      .then(() => handler())
+      .catch((err) => console.warn("resync handler failed", err));
+  });
+  if (recordPageId()) return;
   const cards = Array.from(document.querySelectorAll(".task"));
   if (!cards.length) {
     // Nothing on screen to preserve, so the cheap path is also the correct

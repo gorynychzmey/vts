@@ -1,12 +1,18 @@
 // bootstrap.js — bootstrap(): the start-up sequence (called from start.js).
 // Classic script: shares the global scope with the files index.html loads before it.
 
-async function bootstrap() {
+// The start-up steps every view of the page shares: the task list here, and
+// the recording page's module, which calls it too.
+async function bootstrapCommon() {
   await ensureI18nLoaded();
   applyI18nToPage();
   syncLocaleControl();
-  renderFilterTypeSegments();
   setVersionLabel(BUILD_VERSION);
+}
+
+async function bootstrap() {
+  await bootstrapCommon();
+  renderFilterTypeSegments();
   syncSummaryToggle();
   syncSourceType();
   applySharedUrlIfAny();

@@ -46,7 +46,8 @@ export async function startStubServer(overrides = {}) {
       res.end(JSON.stringify(url in api ? api[url] : {}));
       return;
     }
-    let f = url === "/" ? "/index.html" : url.replace("/static/", "/");
+    // The recording page (/r/{id}) is the same shell, as the server serves it.
+    let f = url === "/" || url.startsWith("/r/") ? "/index.html" : url.replace("/static/", "/");
     const fp = path.join(STATIC_DIR, f);
     if (!fp.startsWith(STATIC_DIR) || !fs.existsSync(fp)) { res.statusCode = 404; res.end("nf"); return; }
     // Binary assets (fonts, icons) must not be round-tripped through a string:
@@ -79,7 +80,8 @@ export async function launch() {
 // of the page can pass its own: the task menu opens below the form, and the form
 // grows as options are added, so at 700px the menu lands off-screen and clicks
 // fail with "element is outside of the viewport" rather than any real bug.
-export async function openPage(browser, baseUrl, viewport = { width: 1100, height: 700 }) {
+// `path` opens another view of the same shell, e.g. "/r/<recording id>".
+export async function openPage(browser, baseUrl, viewport = { width: 1100, height: 700 }, path = "/") {
   const page = await browser.newPage({ viewport });
   const errors = [];
   page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
@@ -88,7 +90,9 @@ export async function openPage(browser, baseUrl, viewport = { width: 1100, heigh
       errors.push("console.error: " + m.text());
     }
   });
-  await page.goto(baseUrl, { waitUntil: "networkidle" });
+  // A caller may pass a baseUrl that already carries a query (?share_pending=…);
+  // the default path keeps it as it is.
+  await page.goto(path === "/" ? baseUrl : new URL(path, baseUrl).toString(), { waitUntil: "networkidle" });
   await page.waitForTimeout(300);
   return { page, errors };
 }

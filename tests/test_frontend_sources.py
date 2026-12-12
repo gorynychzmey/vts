@@ -93,7 +93,64 @@ def test_any_script_tag_form_is_seen() -> None:
 
 
 def test_every_app_file_is_loaded() -> None:
-    """A file in js/ that index.html does not load is dead code or a forgotten tag."""
-    on_disk = sorted(p.name for p in (STATIC / "js").glob("*.js"))
-    loaded = sorted(p.name for p in frontend_script_paths())
+    """A file in js/ that index.html does not load is dead code or a forgotten tag.
+
+    Recursive: the recording page is an ES module whose imports live in a
+    subdirectory, so a flat glob would not see a forgotten file there.
+    """
+    js = STATIC / "js"
+    on_disk = sorted(p.relative_to(js).as_posix() for p in js.rglob("*.js"))
+    loaded = sorted(p.relative_to(js).as_posix() for p in frontend_script_paths())
     assert on_disk == loaded
+
+
+def test_module_imports_are_followed(tmp_path) -> None:
+    """A module's static relative imports are app code too, loaded after it.
+
+    The browser fetches what a `type="module"` script imports; a reader that
+    only followed `<script>` tags would skip every imported file. Each file is
+    listed once, right after the first importer that reaches it.
+    """
+    js = tmp_path / "js"
+    (js / "record").mkdir(parents=True)
+    (js / "core.js").write_text("// classic\n", encoding="utf-8")
+    (js / "record.js").write_text(
+        'import { a } from "./record/dep.js";\n'
+        "import './record/side.js';\n"
+        'import { b } from "./record/dep.js";\n'
+        'import x from "https://example.invalid/x.js";\n'
+        '// import "./record/commented.js";\n'
+        "export const c = a + b;\n",
+        encoding="utf-8",
+    )
+    (js / "record" / "dep.js").write_text(
+        'import "./leaf.js";\nexport { z } from "../shared.js";\nexport const a = 1, b = 2;\n',
+        encoding="utf-8",
+    )
+    (js / "record" / "leaf.js").write_text("export {};\n", encoding="utf-8")
+    (js / "record" / "side.js").write_text("export {};\n", encoding="utf-8")
+    (js / "shared.js").write_text("export const z = 0;\n", encoding="utf-8")
+    html = (
+        '<script src="/static/js/core.js?v=1"></script>\n'
+        '<script type="module" src="/static/js/record.js?v=1"></script>\n'
+    )
+    paths = frontend_script_paths(html, static=tmp_path)
+    assert [p.relative_to(tmp_path).as_posix() for p in paths] == [
+        "js/core.js",
+        "js/record.js",
+        "js/record/dep.js",
+        "js/record/leaf.js",
+        "js/shared.js",
+        "js/record/side.js",
+    ]
+
+
+def test_missing_module_import_is_an_error(tmp_path) -> None:
+    """An import of a file that does not exist fails loudly, like a missing tag."""
+    import pytest
+
+    js = tmp_path / "js"
+    js.mkdir()
+    (js / "record.js").write_text('import "./gone.js";\n', encoding="utf-8")
+    with pytest.raises(RuntimeError, match="gone.js"):
+        frontend_script_paths('<script type="module" src="/static/js/record.js"></script>', static=tmp_path)

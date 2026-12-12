@@ -32,16 +32,45 @@ _SRC_ATTR = re.compile(r'\bsrc="/static/([^"?]+)(?:\?[^"]*)?"', re.I)
 _COMMENT = re.compile(r"<!--.*?-->", re.S)
 
 
-def frontend_script_paths(html: str | None = None) -> list[Path]:
+# A static import or re-export with a relative specifier, at the start of a
+# line (so a commented-out `// import "./x.js"` is not followed):
+#   import { a } from "./x.js";   import "./x.js";   export { a } from "../x.js";
+# Bare and absolute specifiers (a CDN URL) are not app files and are skipped.
+_MODULE_IMPORT = re.compile(
+    r"""^[ \t]*(?:import|export)\b[^;"'`]*?["'](\.{1,2}/[^"']+)["']""",
+    re.M,
+)
+_TYPE_MODULE = re.compile(r"""\btype\s*=\s*["']?module\b""", re.I)
+
+
+def _with_imports(path: Path, static: Path, seen: set[Path], out: list[Path]) -> None:
+    """Append `path`, then every file it imports (depth first), each once."""
+    if path in seen:
+        return
+    seen.add(path)
+    out.append(path)
+    for spec in _MODULE_IMPORT.findall(path.read_text(encoding="utf-8")):
+        dep = (path.parent / spec).resolve()
+        if not dep.is_file():
+            raise RuntimeError(f"{path.relative_to(static)} imports {spec}, which does not exist")
+        _with_imports(dep, static, seen, out)
+
+
+def frontend_script_paths(html: str | None = None, *, static: Path = STATIC) -> list[Path]:
     """The app's scripts under vts/static, in index.html load order.
 
-    `html` overrides index.html (for tests). Commented-out tags are not loaded
-    by the browser and are ignored here too.
+    `html` overrides index.html and `static` the directory it resolves
+    against (both for tests). Commented-out tags are not loaded by the browser
+    and are ignored here too. A `type="module"` script brings in its static
+    relative imports, recursively: each imported file follows its first
+    importer, once.
     """
+    static = static.resolve()
     if html is None:
-        html = (STATIC / "index.html").read_text(encoding="utf-8")
+        html = (static / "index.html").read_text(encoding="utf-8")
     html = _COMMENT.sub("", html)
     paths: list[Path] = []
+    seen: set[Path] = set()
     for tag in _SCRIPT_TAG.findall(html):
         src = _SRC_ATTR.search(tag)
         if not src:
@@ -49,10 +78,14 @@ def frontend_script_paths(html: str | None = None) -> list[Path]:
         rel = src.group(1)
         if rel in _NOT_APP:
             continue
-        path = STATIC / rel
+        path = static / rel
         if not path.is_file():
             raise RuntimeError(f"index.html loads /static/{rel}, which does not exist")
-        paths.append(path)
+        if _TYPE_MODULE.search(tag):
+            _with_imports(path, static, seen, paths)
+        elif path not in seen:
+            seen.add(path)
+            paths.append(path)
     if not paths:
         raise RuntimeError("index.html loads no app scripts — has the script tag format changed?")
     return paths

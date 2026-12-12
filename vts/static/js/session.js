@@ -69,16 +69,29 @@ async function applyAdminUser() {
     state.actingAs = selected;
     localStorage.setItem("vts_as_user", state.actingAs);
   }
-  await refreshAll();
+  await reloadForUser();
 }
 
 async function resetAdminUser() {
   state.actingAs = "";
   localStorage.removeItem("vts_as_user");
+  await reloadForUser();
+}
+
+// After a user switch: the task list reloads in place; a recording page goes to
+// the list, since the recording it shows may not belong to the new user.
+async function reloadForUser() {
+  if (recordPageId()) {
+    location.assign("/");
+    return;
+  }
   await refreshAll();
 }
 
-async function refreshAll() {
+// The per-user context every view needs: who is signed in, the admin panel,
+// status predicates, tags and prompts. refreshAll() starts with it; the
+// recording page calls it on its own.
+async function loadUserContext() {
   await checkServerVersion();
   await loadMe();
   await loadAdminPanel();
@@ -95,7 +108,6 @@ async function refreshAll() {
   tagsCache = [];
   tagsLoadedOk = false;
   await loadTags();
-  pruneTagFilters();
   // Prompts, delivery and presets are PER-USER, and refreshAll() is what runs on
   // an impersonation change — so they have to reload here. They used to be
   // bootstrap-only: switching user (or dropping impersonation) reloaded the task
@@ -104,6 +116,13 @@ async function refreshAll() {
   // Before loadTasks(): a task's finalize step labels resolve through
   // promptsCache, so a stale cache renders the wrong names on first paint.
   await loadPrompts();
+}
+
+async function refreshAll() {
+  await loadUserContext();
+  // The list filters keep only tags this user has (and are saved); list
+  // state, so not part of the shared context.
+  pruneTagFilters();
   // Variants come with the adapters, and they are PER-USER too: the list
   // includes this user's own prompts. Loading only the entities left
   // deliveryState.variants empty everywhere except the delivery manager
