@@ -1,5 +1,5 @@
-// Player core shared by the /player page and the MCP Apps player view
-// (vts-vtma.1). It renders the two-level transcript and wires it to a media
+// Player core shared by the SPA recording page, the /player page and the MCP
+// Apps player view (vts-vtma.1). It renders the two-level transcript and wires it to a media
 // element: click and keyboard seek, the playing-line highlight, autoscroll and
 // its pause on a manual scroll, and positioning on a cited moment.
 //

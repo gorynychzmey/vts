@@ -51,6 +51,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+_SHARED_ASSET_DIR = Path(__file__).resolve().parent.parent.parent / "static" / "shared"
 _TEMPLATE_DIR = Path(__file__).resolve().parent.parent / "_templates"
 
 
@@ -64,6 +65,12 @@ def _template(name: str) -> str:
     literal from this module.
     """
     return (_TEMPLATE_DIR / name).read_text(encoding="utf-8")
+
+
+@lru_cache(maxsize=1)
+def _shared_player_core() -> str:
+    """The player core, one file shared with the SPA and the MCP views."""
+    return (_SHARED_ASSET_DIR / "player_core.js").read_text(encoding="utf-8")
 
 
 _PLAYER_MEDIA_UNAVAILABLE_MSG = {
@@ -180,7 +187,7 @@ def _player_page_html(
             )
         )
 
-    js = _template("player_core.js") + "\n" + _template("player.js").replace(
+    js = _shared_player_core() + "\n" + _template("player.js").replace(
         "/*__LIVE_SCRIPT__*/", live_script
     )
     # One pass over the shell: inserted text is never scanned again, so a

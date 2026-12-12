@@ -17,7 +17,12 @@ STATIC = Path(__file__).resolve().parent / "static"
 # Loaded by index.html but not the app's own code: a shared helper and the
 # WebMCP bridge have their own checks. (Locale dictionaries are fetched at run
 # time, not tagged.)
-_NOT_APP = {"status-predicates.js", "webmcp.js"}
+_NOT_APP = {
+    "status-predicates.js",
+    "webmcp.js",
+    "shared/player_core.js",
+    "shared/markdown.js",
+}
 
 # Any <script> tag with a /static/ src, whatever other attributes it carries
 # (type="module", defer): matching only the bare `<script src=...>` form would

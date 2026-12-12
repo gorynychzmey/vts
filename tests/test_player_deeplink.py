@@ -27,11 +27,12 @@ def _player_js() -> str:
 
     import vts.api.routers.artifacts as artifacts
 
-    templates = Path(artifacts.__file__).resolve().parent.parent / "_templates"
-    return "\n".join(
-        (templates / name).read_text(encoding="utf-8")
-        for name in ("player_core.js", "player.js")
+    api = Path(artifacts.__file__).resolve().parent.parent
+    files = (
+        api.parent / "static" / "shared" / "player_core.js",
+        api / "_templates" / "player.js",
     )
+    return "\n".join(p.read_text(encoding="utf-8") for p in files)
 
 
 def test_the_player_reads_a_time_from_the_url():

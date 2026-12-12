@@ -1,5 +1,5 @@
-// A small markdown renderer for prompt results (summaries, memos) in the MCP
-// summary view. It builds DOM nodes and sets text with textContent — never
+// A small markdown renderer for prompt results (summaries, memos) in the SPA
+// recording page and the MCP summary view. It builds DOM nodes and sets text with textContent — never
 // innerHTML — so a result is shown, not executed: LLM output is data like a
 // transcript is.
 //

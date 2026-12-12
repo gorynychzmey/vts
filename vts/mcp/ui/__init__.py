@@ -5,7 +5,7 @@ Each view is assembled like the /player page: real .html/.css/.js files,
 inlined into one self-contained document when the resource is read, with no
 bundler (spec: docs/superpowers/specs/2026-11-12-mcp-apps-design.md, 4.2.1).
 The player view shares its rendering and seeking with /player through
-vts/api/_templates/player_core.js.
+vts/static/shared/player_core.js.
 """
 from __future__ import annotations
 
@@ -14,7 +14,8 @@ from functools import lru_cache
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
-_PLAYER_CORE = _HERE.parent.parent / "api" / "_templates" / "player_core.js"
+_SHARED = _HERE.parent.parent / "static" / "shared"
+_PLAYER_CORE = _SHARED / "player_core.js"
 _PLACEHOLDER = re.compile(r"__(CSS|JS)__")
 
 
@@ -60,7 +61,7 @@ def search_view_html() -> str:
 def summary_view_html() -> str:
     """The `ui://vts/summary` document: a recording's prompt results,
     rendered from markdown in the view."""
-    js = "\n".join(_read(p) for p in (_HERE / "bridge.js", _HERE / "markdown.js", _HERE / "summary_main.js"))
+    js = "\n".join(_read(p) for p in (_HERE / "bridge.js", _SHARED / "markdown.js", _HERE / "summary_main.js"))
     values = {"CSS": _read(_HERE / "player.css"), "JS": js}
     return _PLACEHOLDER.sub(lambda m: values[m.group(1)], _read(_HERE / "summary.html"))
 
