@@ -209,10 +209,24 @@ def segment_raw_payload(segment: Any) -> dict[str, Any]:
     the fix are corrected without a migration.
     """
     decomposed = getattr(segment, "payload", None)
-    if isinstance(decomposed, dict) and (decomposed.get("tokens") or decomposed.get("sentences")):
+    if _carries_decomposed(decomposed):
         return realign_word_times(recompose_raw_json(decomposed))
     raw = getattr(segment, "raw_json", None)
     return realign_word_times(raw) if isinstance(raw, dict) else {}
+
+
+def _carries_decomposed(payload: Any) -> bool:
+    return isinstance(payload, dict) and bool(payload.get("tokens") or payload.get("sentences"))
+
+
+def segment_has_raw_payload(segment: Any) -> bool:
+    """Whether `segment_raw_payload` would return something — answered from the
+    stored columns, without recomposing or realigning anything. Recomposing
+    always yields a non-empty payload and realigning never empties one."""
+    if _carries_decomposed(getattr(segment, "payload", None)):
+        return True
+    raw = getattr(segment, "raw_json", None)
+    return isinstance(raw, dict) and bool(raw)
 
 
 def _letters(text: str) -> str:

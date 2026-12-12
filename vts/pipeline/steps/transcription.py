@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from vts.db.repo import Repo
-from vts.services.asr_payload import segment_raw_payload
+from vts.services.asr_payload import segment_has_raw_payload, segment_raw_payload
 from vts.services.indexing import reindex_task
 from vts.services.source_timeline import source_offset
 from vts.services.diarization.merge import (
@@ -407,7 +407,7 @@ class TranscribeSegmentsStep(Step):
                 continue
             # Either stored form counts as done. Testing raw_json alone would
             # re-transcribe every segment once the legacy column is cleared.
-            if segment_raw_payload(seg):
+            if segment_has_raw_payload(seg):
                 continue
             missing.append(spec)
         if not missing:
@@ -460,7 +460,7 @@ class TranscribeSegmentsStep(Step):
                 continue
             # Either stored form counts as done. Testing raw_json alone would
             # re-transcribe every segment once the legacy column is cleared.
-            if segment_raw_payload(seg):
+            if segment_has_raw_payload(seg):
                 continue
             missing.append(spec)
         if not missing:
@@ -599,20 +599,26 @@ class TranscribeSegmentsStep(Step):
         asr_dir.mkdir(parents=True, exist_ok=True)
         write_json(
             asr_dir / "segments_raw.json",
-            {
-                "segments": [
-                    {
-                        "segment_index": int(seg.segment_index),
-                        "start": float(seg.start_sec),
-                        "end": float(seg.end_sec),
-                        "raw_json": segment_raw_payload(seg),
-                    }
-                    for seg in all_segments
-                    if segment_raw_payload(seg)
-                ]
-            },
+            _segments_raw_document(all_segments),
         )
         return True
+
+
+def _segments_raw_document(segments: list[Any]) -> dict[str, Any]:
+    """The `asr/segments_raw.json` body: each segment's payload, once, skipping
+    segments that have none."""
+    return {
+        "segments": [
+            {
+                "segment_index": int(seg.segment_index),
+                "start": float(seg.start_sec),
+                "end": float(seg.end_sec),
+                "raw_json": payload,
+            }
+            for seg in segments
+            if (payload := segment_raw_payload(seg))
+        ]
+    }
 
 
 class MergeTranscriptStep(Step):
