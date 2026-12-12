@@ -67,30 +67,32 @@ def downgrade_all_result_entries(entries: Any) -> list[dict[str, Any]]:
     return _downgrade_entries(entries, lambda e: True)
 
 
-def clear_all_finalize_results(artifact_dir: str | None) -> list[dict[str, Any]]:
-    """Delete every finalize result file; return the emptied result index.
+def remove_finalize_result_files(artifact_dir: str | None) -> None:
+    """Delete every finalize result file of a task's artifact directory.
 
     Removes custom result files (summary/results/*) and the system summary
-    (summary/final.* + outputs/summary.*). The caller writes the returned
-    (empty) index and clears the summary path through the repo setters.
+    (summary/final.* + outputs/summary.*). Deletion cannot be undone, so the
+    caller empties the result index and the summary path and COMMITS that
+    first, then calls this (vts-my36): a commit that failed after the files
+    were gone would leave a completed task pointing at missing files.
     """
-    artifact_root = Path(artifact_dir) if artifact_dir else None
-    if artifact_root is not None:
-        summary_dir = artifact_root / "summary"
-        outputs_dir = artifact_root / "outputs"
-        # custom result files
-        results_dir = summary_dir / "results"
-        if results_dir.exists():
-            for p in results_dir.glob("*"):
-                try:
-                    p.unlink()
-                except OSError:
-                    pass
-        # system summary files
-        for p in (summary_dir / "final.md", summary_dir / "final.json",
-                  outputs_dir / "summary.md", outputs_dir / "summary.json"):
+    if not artifact_dir:
+        return
+    artifact_root = Path(artifact_dir)
+    summary_dir = artifact_root / "summary"
+    outputs_dir = artifact_root / "outputs"
+    # custom result files
+    results_dir = summary_dir / "results"
+    if results_dir.exists():
+        for p in results_dir.glob("*"):
             try:
                 p.unlink()
             except OSError:
                 pass
-    return []
+    # system summary files
+    for p in (summary_dir / "final.md", summary_dir / "final.json",
+              outputs_dir / "summary.md", outputs_dir / "summary.json"):
+        try:
+            p.unlink()
+        except OSError:
+            pass

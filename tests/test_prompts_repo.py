@@ -172,26 +172,25 @@ async def test_delete_steps_by_name(session):
 
 
 # ---------------------------------------------------------------------------
-# clear_all_finalize_results test (pure-function, no DB)
+# remove_finalize_result_files test (pure-function, no DB)
 # ---------------------------------------------------------------------------
 
 
 from pathlib import Path
-from vts.services.prompt_results import clear_all_finalize_results
+from vts.services.prompt_results import remove_finalize_result_files
 
 
-def test_clear_all_finalize_results(tmp_path):
+def test_remove_finalize_result_files(tmp_path):
     summary = tmp_path / "summary"; (summary / "results").mkdir(parents=True)
     outputs = tmp_path / "outputs"; outputs.mkdir()
     (summary / "final.md").write_text("s")
     (summary / "results" / "user__a.md").write_text("a")
     (outputs / "summary.md").write_text("s")
-    assert clear_all_finalize_results(str(tmp_path)) == []
+    remove_finalize_result_files(str(tmp_path))
     assert not (summary / "final.md").exists()
     assert not (summary / "results" / "user__a.md").exists()
     assert not (outputs / "summary.md").exists()
-    # The caller writes the returned (empty) index and clears the summary path.
 
 
-def test_clear_all_finalize_results_without_a_directory():
-    assert clear_all_finalize_results(None) == []
+def test_remove_finalize_result_files_without_a_directory():
+    assert remove_finalize_result_files(None) is None

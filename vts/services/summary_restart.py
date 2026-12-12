@@ -14,12 +14,18 @@ worker has no business importing the API layer to reach it.
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 from vts.api._helpers.artifact_store import _reset_summary_artifacts, _reset_summary_steps
 from vts.db.models import Task, TaskStatus
 from vts.db.repo import Repo
-from vts.services.prompt_results import downgrade_all_result_entries
+from vts.services.prompt_results import (
+    downgrade_all_result_entries,
+    remove_finalize_result_files,
+)
+
+logger = logging.getLogger(__name__)
 
 # Statuses in which a WorkerPool coroutine is actually holding the task, i.e.
 # the task is in `WorkerPool._active` and `reap` will eventually see it. Only
@@ -86,17 +92,19 @@ async def restart_final_with_prompts(
     summary, ...).
 
     ``prompts`` are refs: [{"source": "system"|"user", "id": ...}], non-empty.
+
+    Same order as ``reset_task_for_summary_restart``: DB first, files after
+    the commit (vts-my36).
     """
     from vts.api._helpers.artifact_store import _rebuild_finalize_tail
     from vts.api._helpers.serialization import can_restart_final_summary_task
-    from vts.services.prompt_results import clear_all_finalize_results
-
     if not prompts:
         raise ValueError("prompts must not be empty")
     if not can_restart_final_summary_task(task):
         raise SummaryRestartRefused(f"cannot_restart_final:{task.status.value}")
     new_refs = [{"source": p["source"], "id": p["id"]} for p in prompts]
-    await repo.set_task_prompt_results(task, clear_all_finalize_results(task.artifact_dir))
+    artifact_dir = task.artifact_dir
+    await repo.set_task_prompt_results(task, [])
     new_options = dict(task.options or {})
     new_options["prompts"] = new_refs
     task.options = new_options
@@ -105,5 +113,15 @@ async def restart_final_with_prompts(
     await repo.set_task_summary_progress(task, 0, 0)
     await repo.set_task_status(task, TaskStatus.queued)
     await repo.session.commit()
+    # Committed: the DB says "queued" with an empty result index, so a failed
+    # removal only leaves stale files for the re-run to overwrite. Log it and
+    # carry on; raising here would report a failure for a restart that happened.
+    try:
+        await asyncio.to_thread(remove_finalize_result_files, artifact_dir)
+    except Exception:
+        logger.warning(
+            "restart_final: removing old result files of task %s failed",
+            task.id, exc_info=True,
+        )
     await bus.notify_queued()
     return "queued"
