@@ -15,8 +15,9 @@
 // task (the same reach as the library and task cards):
 //   Rename, Edit tags        always
 //   Download media           the recording has media
-//   Restart summary,
-//   Apply a prompt…,
+//   Restart summary          the task's capabilities.can_restart_summary
+//   Apply a prompt…          the task's capabilities.can_restart_final_summary
+//                            (the cards ask the same flags)
 //   Archive                  a task that is finished and not archived
 //   Delete                   a task
 import { closeTab, recordingName, renderHeader } from "./header.js";
@@ -69,14 +70,14 @@ export function recordShareSource(ctx) {
 // Which entries the menu shows for ctx = {recording, task}.
 export function menuEntries(ctx) {
   const status = String((ctx.task && ctx.task.status) || "");
-  const live = Boolean(ctx.task) && statusPred.isFinished(status) && status !== "archived";
+  const archivable = Boolean(ctx.task) && statusPred.isFinished(status) && status !== "archived";
   return {
     rename: true,
     tags: true,
     download: Boolean(ctx.recording.has_media),
-    restart: live,
-    apply: live,
-    archive: live,
+    restart: Boolean(ctx.task) && statusPred.canRestartSummary(ctx.task),
+    apply: Boolean(ctx.task) && statusPred.canRestartFinalSummary(ctx.task),
+    archive: archivable,
     delete: Boolean(ctx.task),
   };
 }
@@ -93,6 +94,12 @@ export function mountActions(ctx, slotEl) {
   const nameInput = document.getElementById("record-name-input");
   const nameOk = document.getElementById("record-name-ok");
   const nameCancel = document.getElementById("record-name-cancel");
+  const nameError = document.getElementById("record-name-error");
+
+  function showNameError(text) {
+    nameError.textContent = text || "";
+    nameError.hidden = !text;
+  }
   const tagsHost = document.getElementById("record-tags-edit");
 
   function refresh() {
@@ -119,6 +126,7 @@ export function mountActions(ctx, slotEl) {
     nameInput.value = recordingName(ctx.recording);
     nameInput.disabled = false;
     nameOk.disabled = false;
+    showNameError("");
     title.hidden = true;
     nameEdit.hidden = false;
     nameInput.focus();
@@ -126,6 +134,7 @@ export function mountActions(ctx, slotEl) {
   }
   function endRename() {
     renaming = false;
+    showNameError("");
     nameEdit.hidden = true;
     title.hidden = false;
   }
@@ -139,8 +148,9 @@ export function mountActions(ctx, slotEl) {
       endRename();
       renderHeader(ctx);
     } catch (err) {
-      // Keep the editor open so the user can retry or cancel.
+      // Keep the editor open so the user can retry or cancel, and say why.
       console.error("rename failed", err);
+      showNameError(apiErrorText(err));
       nameInput.disabled = false;
       nameOk.disabled = false;
       nameInput.focus();

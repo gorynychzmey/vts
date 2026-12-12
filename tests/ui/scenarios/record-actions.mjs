@@ -16,6 +16,10 @@
 //     false, task archived) the media element is gone, the transcript is
 //     still there, and the menu offers Rename, Edit tags, Delete. A rename
 //     then still sends exactly one PATCH (the actions are mounted once).
+//  8. Restart and Apply follow the task's capabilities, as on the cards: a
+//     finished task whose capabilities say no offers neither (but still
+//     Archive). A rename the server refuses keeps the editor open and says
+//     why under it.
 //  7. Delete confirmed on a tab opened directly: one DELETE /api/tasks with
 //     that id, then the list at "/".
 import { launch } from "../harness.mjs";
@@ -29,6 +33,9 @@ const RUN_ID = "0e0e0e0e-3333-4222-8333-000000000002";
 const DET_ID = "0e0e0e0e-3333-4222-8333-000000000003";
 const DONE_TASK = "0e0e0e0e-3333-4222-8333-0000000000a1";
 const RUN_TASK = "0e0e0e0e-3333-4222-8333-0000000000a2";
+const NOCAP_ID = "0e0e0e0e-3333-4222-8333-000000000004";
+const NOCAP_TASK = "0e0e0e0e-3333-4222-8333-0000000000a4";
+const NO_RESTART = { can_restart_summary: false, can_restart_final_summary: false };
 
 const ALL = ["rename", "tags", "download", "restart", "apply", "archive", "delete"];
 
@@ -67,8 +74,11 @@ export async function run() {
   let doneTaskStatus = "completed";
 
   const api = recordApi(
-    [done, recording(RUN_ID, { source_task_id: RUN_TASK, state: "processing" }), recording(DET_ID)],
-    { [DONE_ID]: blocks(), [RUN_ID]: blocks(), [DET_ID]: blocks() },
+    [
+      done, recording(RUN_ID, { source_task_id: RUN_TASK, state: "processing" }), recording(DET_ID),
+      recording(NOCAP_ID, { source_task_id: NOCAP_TASK }),
+    ],
+    { [DONE_ID]: blocks(), [RUN_ID]: blocks(), [DET_ID]: blocks(), [NOCAP_ID]: blocks() },
   );
   api["/api/status-config"] = {
     status_flags: {
@@ -78,7 +88,9 @@ export async function run() {
     },
   };
   api["/api/presets"] = [];
-  api[`/api/tasks/${RUN_TASK}`] = { id: RUN_TASK, status: "running", options: {} };
+  api[`/api/tasks/${RUN_TASK}`] = { id: RUN_TASK, status: "running", options: {}, capabilities: NO_RESTART };
+  // Finished, yet nothing to restart: the capabilities and "finished" disagree.
+  api[`/api/tasks/${NOCAP_TASK}`] = { id: NOCAP_TASK, status: "completed", options: {}, capabilities: NO_RESTART };
   api[`/api/recordings/${DONE_ID}/text/raw`] = "the raw transcript";
   api[`/api/recordings/${DONE_ID}/text/summary`] = "the summary";
   api[`/api/recordings/${DONE_ID}/subtitles`] = "WEBVTT";
@@ -98,12 +110,20 @@ export async function run() {
         return true;
       }
       if (req.method === "GET" && path === `/api/tasks/${DONE_TASK}`) {
-        json(res, { id: DONE_TASK, status: doneTaskStatus, options: {} });
+        const can = doneTaskStatus === "completed";
+        json(res, {
+          id: DONE_TASK, status: doneTaskStatus, options: {},
+          capabilities: { can_restart_summary: can, can_restart_final_summary: can },
+        });
         return true;
       }
       if (req.method === "GET") return false;
       const body = await readBody(req);
       writes.push({ method: req.method, path, body });
+      if (req.method === "PATCH" && path === `/api/recordings/${NOCAP_ID}`) {
+        json(res, { detail: "Name is too long" }, 422);
+        return true;
+      }
       if (req.method === "PATCH" && path === `/api/recordings/${DONE_ID}`) {
         done.title = body.display_name;
         done.title_is_custom = true;
@@ -310,11 +330,24 @@ export async function run() {
     for (const [id, label, want] of [
       [RUN_ID, "running", ["rename", "tags", "download", "delete"]],
       [DET_ID, "detached", ["rename", "tags", "download"]],
+      [NOCAP_ID, "finished, no restart", ["rename", "tags", "download", "archive", "delete"]],
     ]) {
       const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
       const { page, errors } = await newPage(context);
       await page.goto(`${stub.baseUrl}/r/${id}`, { waitUntil: "load" });
-      if (await ready(page, label)) await checkMatrix(page, label, want);
+      if (await ready(page, label)) {
+        await checkMatrix(page, label, want);
+        if (id === NOCAP_ID && (await choose(page, "refused rename", "rename"))) {
+          await page.fill("#record-name-input", "x".repeat(20), { timeout: 2000 }).catch(() => fail("refused rename: no input"));
+          await page.press("#record-name-input", "Enter", { timeout: 2000 }).catch(() => fail("refused rename: could not press Enter"));
+          const said = await page.waitForFunction(
+            () => document.getElementById("record-name-error")?.textContent === "Name is too long"
+              && !document.getElementById("record-name-error").hidden,
+            null, { timeout: 3000 }).then(() => true, () => false);
+          if (!said) fail("refused rename: the server's reason is not shown under the name");
+          if (await page.isHidden("#record-name-input")) fail("refused rename: the editor closed");
+        }
+      }
       if (errors.length) fail(`${label}: ${errors.join("; ")}`);
       await context.close();
     }

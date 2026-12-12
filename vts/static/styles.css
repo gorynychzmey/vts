@@ -2389,7 +2389,14 @@ input[type="file"] {
   min-width: 0;
 }
 
+.record-name-error {
+  margin: 0 0 0.4rem;
+  color: var(--danger-ink);
+  font-size: var(--fs-meta);
+}
+
 .record-name-edit[hidden],
+.record-name-error[hidden],
 .record-tags-edit[hidden] {
   display: none;
 }
