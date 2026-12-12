@@ -273,6 +273,26 @@ export function mountTabs(ctx, stripEl, panelsEl) {
     activate(target);
   }
 
+  // The WAI-ARIA tabs pattern: only the open tab is in the Tab order, so the
+  // arrows (wrapping), Home and End move between tabs, and the tab they reach
+  // opens (automatic activation; every panel loads lazily and cheaply).
+  stripEl.addEventListener("keydown", (event) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const buttons = [...stripEl.querySelectorAll(".tab-btn")];
+    const at = buttons.indexOf(document.activeElement);
+    if (at < 0 || !buttons.length) return;
+    let to;
+    if (event.key === "ArrowRight") to = (at + 1) % buttons.length;
+    else if (event.key === "ArrowLeft") to = (at - 1 + buttons.length) % buttons.length;
+    else if (event.key === "Home") to = 0;
+    else if (event.key === "End") to = buttons.length - 1;
+    else return;
+    event.preventDefault();
+    const button = buttons[to];
+    show(button.dataset.tab);
+    button.focus();
+  });
+
   // The first tab: a deep link names a moment in the transcript, so it opens
   // there whatever was remembered; otherwise the remembered tab, if the
   // recording still has it. Neither writes the remembered tab: only a click

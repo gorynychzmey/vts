@@ -22,6 +22,8 @@
 //     coming back keeps its autoscroll on.
 //  8. While the task runs, the clean text and summary tabs exist before their
 //     results do and say when they appear; the log tab shows the task log.
+//  9. The strip works by keyboard: arrows (wrapping), Home and End move
+//     focus and open the tab they reach.
 import { launch } from "../harness.mjs";
 import { startRecordServer, openRecordPage } from "../record-stub.mjs";
 import { silentWav, recording, recordApi, answerLookup } from "../record-media-fixture.mjs";
@@ -262,6 +264,40 @@ export async function run() {
       }));
       if (!state.autoscroll || state.cues !== 40) fail(`back on the transcript: expected autoscroll on and 40 sentences, got ${JSON.stringify(state)}`);
       if (errors.length) fail(`history: ${errors.join("; ")}`);
+      await page.close();
+    }
+
+    // 9: the strip by keyboard (WAI-ARIA tabs, automatic activation): Tab
+    //    lands on the open tab, the arrows move focus and open the tab they
+    //    reach, End goes to the last, ArrowRight on the last wraps around.
+    {
+      const { page, errors } = await open(`/r/${REC_ID}`);
+      const where = () => page.evaluate(() => {
+        const el = document.activeElement;
+        const panels = [...document.querySelectorAll("#record-panels > .record-panel")]
+          .filter((p) => !p.hidden).map((p) => p.dataset.tab);
+        return { focus: el && el.closest("#record-tabs") ? el.dataset.tab : null, panels };
+      });
+      await page.focus('#record-tabs .tab-btn[aria-selected="true"]');
+      const steps = [
+        ["ArrowRight", "redacted"],
+        ["End", "prompt_user-u1"],
+        ["ArrowRight", "transcript"],
+        ["ArrowLeft", "prompt_user-u1"],
+        ["Home", "transcript"],
+      ];
+      for (const [key, want] of steps) {
+        await page.keyboard.press(key);
+        const got = await where();
+        if (got.focus !== want || JSON.stringify(got.panels) !== JSON.stringify([want])) {
+          fail(`keyboard ${key}: expected focus and the shown panel on ${want}, got ${JSON.stringify(got)}`);
+        }
+      }
+      // Tab from the strip leaves it: only the open tab is in the tab order.
+      const tabbable = await page.evaluate(() =>
+        [...document.querySelectorAll("#record-tabs .tab-btn")].filter((b) => b.tabIndex === 0).map((b) => b.dataset.tab));
+      if (JSON.stringify(tabbable) !== '["transcript"]') fail(`keyboard: expected only the open tab tabbable, got ${JSON.stringify(tabbable)}`);
+      if (errors.length) fail(`keyboard: ${errors.join("; ")}`);
       await page.close();
     }
 
