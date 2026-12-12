@@ -56,7 +56,10 @@ async function openStreaming(browser, url) {
     errors.push("console.error: " + m.text());
   });
   page.on("response", (r) => {
-    if (r.status() >= 400) errors.push(`HTTP ${r.status()}: ${new URL(r.url()).pathname}`);
+    const p = new URL(r.url()).pathname;
+    // The recording page asks by task id first; a recording id 404s there.
+    if (r.status() === 404 && p.startsWith("/api/recordings/by-task/")) return;
+    if (r.status() >= 400) errors.push(`HTTP ${r.status()}: ${p}`);
   });
   // Not networkidle: the held-open event stream keeps the network busy.
   await page.goto(url, { waitUntil: "load" });
@@ -94,9 +97,9 @@ export async function run() {
       "/api/delivery-targets": [],
       "/api/progress-weights": {},
       "/api/uploads/config": {},
-      // What the recording page asks for on /r/<id>: not found by task id,
-      // found by its own id (a detached recording, so no task to read).
-      "/api/recordings": { items: [], total: 0 },
+      // What the recording page asks for on /r/<id>: not found by task id
+      // (/api/recordings/by-task/<id> is an unknown GET: 404), found by its
+      // own id (a detached recording, so no task to read).
       [`/api/recordings/${RECORDING_ID}`]: {
         id: RECORDING_ID, source_task_id: null, title: "Weekly sync", tags: [], state: "complete",
         created_at: "2026-12-12T10:00:00Z", updated_at: "2026-12-12T10:00:00Z",
