@@ -44,7 +44,7 @@ export async function run() {
   const fail = (msg) => failures.push(msg);
   const delRec = recording(DEL_ID, { source_task_id: DEL_TASK, state: "processing" });
   const canRec = recording(CAN_ID, { source_task_id: CAN_TASK, state: "processing" });
-  const goneRec = recording(GONE_ID, { source_task_id: GONE_TASK, state: "processing", has_media: false });
+  const goneRec = recording(GONE_ID, { source_task_id: GONE_TASK, state: "processing" });
   const tasks = {
     [DEL_TASK]: {
       id: DEL_TASK, status: "running", options: { prompts: [] }, steps: [],
@@ -63,6 +63,7 @@ export async function run() {
     media: {
       [`/api/recordings/${DEL_ID}/media`]: silentWav(20),
       [`/api/recordings/${CAN_ID}/media`]: silentWav(20),
+      [`/api/recordings/${GONE_ID}/media`]: silentWav(20),
     },
     onRequest: (req, res, { path }) => {
       if (req.method !== "GET") return false;
@@ -156,8 +157,11 @@ export async function run() {
       }, null, { timeout: 5000 }).catch(() => {});
       if (!(await waitUntil(() => stub.eventConnections() >= 2, 5000))) fail("the second page opened no event stream");
       await page.evaluate(() => { window.__removedMedia = document.querySelector("#record-media-slot audio"); });
+      // A canceled task's media file stays on disk, so the recording still
+      // says has_media: the page must not bring the media back on its re-read.
       tasks[CAN_TASK].status = "canceled";
-      canRec.has_media = false;
+      const canReads = () => stub.requests.filter((u) => u.split("?")[0] === `/api/tasks/${CAN_TASK}`).length;
+      const canReadsBefore = canReads();
       stub.push("task_status", { task_id: CAN_TASK, data: { status: "canceled" } });
       await page.waitForFunction(() => !document.querySelector("#record-media-slot audio"), null, { timeout: 3000 })
         .catch(() => {});
@@ -168,6 +172,14 @@ export async function run() {
       }));
       const expected = { media: 0, note: "This media is no longer available.", cues: 4 };
       if (JSON.stringify(state) !== JSON.stringify(expected)) fail(`canceled: ${JSON.stringify(state)}, expected ${JSON.stringify(expected)}`);
+      // The re-read the event asked for has landed, and changed nothing.
+      if (!(await waitUntil(() => canReads() > canReadsBefore, 3000))) fail("canceled: the event did not re-read the task");
+      await page.waitForTimeout(300);
+      const reread = await page.evaluate(() => ({
+        media: document.querySelectorAll("audio, video").length,
+        lists: document.querySelectorAll("#record-panel-transcript .transcript").length,
+      }));
+      if (reread.media !== 0 || reread.lists !== 1) fail(`canceled: the re-read brought the media back ${JSON.stringify(reread)}`);
       await page.locator("#record-panel-transcript .cue").nth(2).click({ timeout: 2000 });
       const played = await page.waitForFunction(() => window.__removedMedia && !window.__removedMedia.paused,
         null, { timeout: 1000 }).then(() => true, () => false);
@@ -183,9 +195,12 @@ export async function run() {
         allowStatus: (p, s) => s === 404 && goneGone && p.includes(GONE_ID),
       });
       await page.waitForFunction(() => document.querySelectorAll("#record-panel-transcript .cue").length === 4
-        && !!document.getElementById("record-tab-log"), null, { timeout: 5000 }).catch(() => {});
+        && !!document.getElementById("record-tab-log")
+        && document.querySelector("#record-media-slot audio")?.readyState >= 1, null, { timeout: 5000 }).catch(() => {});
       if (!(await waitUntil(() => stub.eventConnections() > connections, 5000))) fail("the third page opened no event stream");
+      const mediaReads = () => stub.requests.filter((u) => u.split("?")[0] === `/api/recordings/${GONE_ID}/media`).length;
       goneGone = true;
+      const mediaBefore = mediaReads();
       stub.push("task_status", { task_id: GONE_TASK, data: { status: "canceled" } });
       await page.waitForFunction(() => !document.getElementById("record-tab-log"), null, { timeout: 3000 }).catch(() => {});
       await page.waitForTimeout(300);
@@ -194,11 +209,14 @@ export async function run() {
         strip: !document.getElementById("record-progress").hidden,
         cues: document.querySelectorAll("#record-panel-transcript .cue").length,
         notFound: !document.getElementById("record-not-found").hidden,
+        media: document.querySelectorAll("audio, video").length,
+        lists: document.querySelectorAll("#record-panel-transcript .transcript").length,
       }));
-      const expected = { log: false, strip: false, cues: 4, notFound: false };
+      const expected = { log: false, strip: false, cues: 4, notFound: false, media: 0, lists: 1 };
       if (JSON.stringify(state) !== JSON.stringify(expected)) fail(`deleted by the server: ${JSON.stringify(state)}, expected ${JSON.stringify(expected)}`);
       const taskOnly = (await menuEntries(page)).filter((a) => ["restart", "apply", "archive", "delete"].includes(a));
       if (taskOnly.length) fail(`deleted by the server: ⋮ still offers ${JSON.stringify(taskOnly)}`);
+      if (mediaReads() !== mediaBefore) fail(`deleted by the server: the gone media was asked for again (${mediaBefore} -> ${mediaReads()})`);
       if (errors.length) fail(`deleted by the server: ${errors.join("; ")}`);
       await page.close();
     }

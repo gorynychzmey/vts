@@ -194,6 +194,9 @@ export async function run() {
     entries = blocks("first");
 
     // ---- 4. media appears ----
+    // The reader has scrolled the transcript: the re-mount keeps the place.
+    await page.evaluate(() => { document.querySelector("#record-panel-transcript .transcript").scrollTop = 250; });
+    await page.waitForTimeout(200);
     rec.has_media = true;
     task.steps.find((s) => s.name === "transcribe_segments").status = "completed";
     task.steps.push({ name: "diarize", status: "running" });
@@ -210,8 +213,12 @@ export async function run() {
       lists: document.querySelectorAll("#record-panel-transcript .transcript").length,
       cues: document.querySelectorAll("#record-panel-transcript .cue").length,
       step: document.querySelector("#record-progress .record-progress-step").textContent,
+      top: document.querySelector("#record-panel-transcript .transcript")?.scrollTop ?? null,
     }));
-    const expectMounted = { media: 1, slotHidden: false, noteHidden: true, toggleHidden: false, lists: 1, cues: 40, step: "Step 7 of 8: Speaker detection" };
+    const expectMounted = {
+      media: 1, slotHidden: false, noteHidden: true, toggleHidden: false, lists: 1, cues: 40,
+      step: "Step 7 of 8: Speaker detection", top: 250,
+    };
     if (JSON.stringify(mounted) !== JSON.stringify(expectMounted)) {
       fail(`media appearing: ${JSON.stringify(mounted)}, expected ${JSON.stringify(expectMounted)}`);
     }
@@ -298,8 +305,9 @@ export async function run() {
     await page.waitForTimeout(500);
     const readsBeforeArchive = taskReads();
     await page.evaluate(() => { window.__removedMedia = document.querySelector("#record-media-slot audio"); });
+    // The recording still says has_media (the files may outlive the
+    // archive): the page goes by the status and does not bring it back.
     task.status = "archived";
-    rec.has_media = false;
     stub.push("task_status", { task_id: TASK_ID, data: { status: "archived" } });
     await page.waitForFunction(() => !document.querySelector("#record-media-slot audio"), null, { timeout: 3000 })
       .catch(() => {});

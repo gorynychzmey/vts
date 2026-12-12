@@ -9,6 +9,16 @@ import { speakerClass, speakersKey } from "./side.js";
 // at all, as a page URL has) plays in a <video>.
 const AUDIO_EXTENSIONS = new Set(["m4a", "mp3", "wav", "ogg", "opus", "flac", "aac"]);
 
+// A task archived or canceled takes the media off the page whatever files
+// are left (a canceled task's media file is still on disk): the page shows
+// the recording without media, as it does when the event arrives.
+const MEDIA_GONE_STATUSES = new Set(["archived", "canceled"]);
+
+export function mediaAvailable(ctx) {
+  if (!ctx.recording.has_media) return false;
+  return !(ctx.task && MEDIA_GONE_STATUSES.has(String(ctx.task.status || "")));
+}
+
 export function mediaKind(sourceUrl) {
   const path = String(sourceUrl || "").split(/[?#]/)[0];
   const m = /\.([a-z0-9]+)$/i.exec(path);
@@ -119,7 +129,7 @@ export function mountMedia(ctx, slotEl) {
     watchScroll();
   }
 
-  if (ctx.recording.has_media) media = makeMediaElement();
+  if (mediaAvailable(ctx)) media = makeMediaElement();
   player = makePlayer();
   if (media) showMedia();
   else showUnavailable();
@@ -144,7 +154,7 @@ export function mountMedia(ctx, slotEl) {
 
   // Only a change remounts: media that failed to load is not retried on
   // every re-read that still says the recording has media.
-  let available = Boolean(ctx.recording.has_media);
+  let available = mediaAvailable(ctx);
   function setMediaAvailable(next) {
     const now = Boolean(next);
     if (!now) showUnavailable();

@@ -6,7 +6,7 @@
 // nothing in the classic scripts depends on this module.
 import { resolveRecording, RecordNotFound } from "./record/load.js";
 import { initHeaderControls, renderHeader } from "./record/header.js";
-import { mountMedia } from "./record/media.js";
+import { mediaAvailable, mountMedia } from "./record/media.js";
 import { mountTabs } from "./record/tabs.js";
 import { loadSpeakers, mountSide } from "./record/side.js";
 import { mountActions } from "./record/actions.js";
@@ -51,10 +51,11 @@ export function mountRecordPage(ctx, { reload = true } = {}) {
   // The media and the player are built once; a re-read tells them whether
   // the recording has media now (gone: archived, deleted; there: a running
   // task downloaded it) and reloads the transcript.
+  // Without a reload, what ctx says about the media is as old as the page.
   if (!ctx.media) {
     ctx.media = mountMedia(ctx, document.getElementById("record-media-slot"));
-  } else {
-    ctx.media.setMediaAvailable(Boolean(ctx.recording.has_media));
+  } else if (reload) {
+    ctx.media.setMediaAvailable(mediaAvailable(ctx));
   }
   if (reload) void ctx.media.loadTranscript();
   // The side column decides which of its sections are tabs, so it goes
@@ -116,10 +117,16 @@ function makeContext(found) {
     actions: null,
     live: null,
     sideTabs: [],
+    // Bumped by every render and every re-read: a re-read whose answer comes
+    // back after either is older than what the page shows and is dropped
+    // (a task deleted while the read was in flight stays deleted).
+    generation: 0,
     render(options) {
+      ctx.generation += 1;
       mountRecordPage(ctx, options);
     },
     async refresh() {
+      const mine = ++ctx.generation;
       let fresh;
       let speakers;
       try {
@@ -129,12 +136,14 @@ function makeContext(found) {
         ]);
       } catch (err) {
         if (!(err instanceof RecordNotFound)) throw err;
+        if (mine !== ctx.generation) return;
         // The recording went with its task: keep what the page shows, as a
         // recording without a task, rather than a "not found" page.
         ctx.task = null;
         mountRecordPage(ctx, { reload: false });
         return;
       }
+      if (mine !== ctx.generation) return;
       ctx.recording = fresh.recording;
       ctx.task = fresh.task;
       // A re-read that cannot read the speakers keeps the ones shown: losing
