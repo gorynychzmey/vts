@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import urllib.parse
+import uuid
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Request
@@ -29,6 +30,7 @@ from fastapi.responses import (
     HTMLResponse,
     PlainTextResponse,
     RedirectResponse,
+    Response,
 )
 
 from vts import __version__
@@ -41,8 +43,13 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-@router.get("/", include_in_schema=False, response_class=HTMLResponse)
-async def root(request: Request) -> HTMLResponse:
+def _spa_shell(request: Request) -> Response:
+    """The SPA shell, or a redirect to login that keeps the whole URL.
+
+    Shared by `/` and `/r/{id}`: the recording page is a client-side route,
+    so the server answers with the same HTML. The login redirect carries the
+    query string too, so `?t=...&from=...` survives the round trip.
+    """
     if get_settings().oauth_enabled:
         session_data = getattr(request, "session", None) or {}
         if not isinstance(session_data, dict):
@@ -56,14 +63,27 @@ async def root(request: Request) -> HTMLResponse:
             or (session_data.get("email") or "").strip()
         )
         if not has_session:
-            import urllib.parse
+            target = request.url.path
+            if request.url.query:
+                target += "?" + request.url.query
             return RedirectResponse(
-                url=f"/auth/login?next={urllib.parse.quote(request.url.path, safe='')}",
+                url=f"/auth/login?next={urllib.parse.quote(target, safe='')}",
                 status_code=302,
             )
     template = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     content = template.replace("__VTS_VERSION__", __version__)
     return HTMLResponse(content=content, headers=NO_CACHE_HEADERS)
+
+
+@router.get("/", include_in_schema=False, response_class=HTMLResponse)
+async def root(request: Request) -> Response:
+    return _spa_shell(request)
+
+
+@router.get("/r/{item_id}", include_in_schema=False, response_class=HTMLResponse)
+async def recording_page(item_id: uuid.UUID, request: Request) -> Response:
+    return _spa_shell(request)
+
 
 @router.get("/manifest.webmanifest", include_in_schema=False)
 async def manifest() -> FileResponse:
