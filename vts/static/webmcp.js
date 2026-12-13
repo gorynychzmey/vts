@@ -172,9 +172,26 @@
     },
     {
       name: "delete_task", title: "Delete task", annotations: destructive,
-      description: "Permanently delete one task, its recording, artifacts, and searchable transcript. Confirm with the user first.",
+      description: "Permanently delete the recording a task belongs to, with every run, artifact, and searchable transcript. A task without a recording is deleted alone. Confirm with the user first.",
       inputSchema: { type: "object", properties: { task_id: { type: "string", format: "uuid" } }, required: ["task_id"], additionalProperties: false },
-      execute(input, options) { return jsonRequest("/api/tasks", "DELETE", { task_ids: [input.task_id] }, options?.signal); },
+      // DELETE /api/tasks forgets one run and keeps the recording, its files
+      // and its search chunks (vts-6ybt). This tool promises "delete
+      // everything", as the server MCP tool and the UI's Delete do: the
+      // task's recording goes through its own delete; only a task without a
+      // recording (404) is deleted as a task.
+      async execute(input, options) {
+        const signal = options?.signal;
+        let recording = null;
+        try {
+          recording = await api(`/api/recordings/by-task/${encodeURIComponent(input.task_id)}`, { signal });
+        } catch (err) {
+          if (apiStatus(err) !== 404) throw err;
+        }
+        if (recording?.id) {
+          return api(`/api/recordings/${encodeURIComponent(recording.id)}`, { method: "DELETE", signal });
+        }
+        return jsonRequest("/api/tasks", "DELETE", { task_ids: [input.task_id] }, signal);
+      },
     },
     {
       name: "rename_recording", title: "Rename recording", annotations: update,

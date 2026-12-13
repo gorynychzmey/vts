@@ -25,6 +25,7 @@ from vts.db.models import (
     AsrSegment,
     MatchDecision,
     Recording,
+    RecordingState,
     RecordingTag,
     Step,
     Tag,
@@ -172,6 +173,7 @@ async def test_deleting_a_run_keeps_a_listed_recording_and_its_files(authed_app,
         task = await _first_run(s, artifact_dir, listed=True)
         s.add_all(_segments(task.recording_id, task.id))
         s.add(Step(task_id=task.id, name="transcribe"))
+        (await s.get(Recording, task.recording_id)).state = RecordingState.complete
         await s.commit()
         task_id, recording_id = task.id, task.recording_id
 
@@ -181,6 +183,9 @@ async def test_deleting_a_run_keeps_a_listed_recording_and_its_files(authed_app,
         recording = await s.get(Recording, recording_id)
         assert recording is not None, "deleting a run deleted the recording"
         assert recording.source_task_id is None
+        # Its results are whole; forgetting the run that made them says
+        # nothing about them.
+        assert recording.state == RecordingState.complete
         assert await _count(s, Task) == 0
         assert await _count(s, Step) == 0
         assert await _count(s, AsrSegment, AsrSegment.recording_id == recording_id) == 3
@@ -203,6 +208,7 @@ async def test_deleting_the_current_run_clears_source_task(
     async with factory() as s:
         first = await _first_run(s, artifact_dir, listed=True)
         second = await _second_run(s, first.recording_id, current=True)
+        (await s.get(Recording, first.recording_id)).state = RecordingState.complete
         await s.commit()
         first_id, second_id, recording_id = first.id, second.id, first.recording_id
         assert (await s.get(Recording, recording_id)).source_task_id == second_id
@@ -215,11 +221,62 @@ async def test_deleting_the_current_run_clears_source_task(
         recording = await s.get(Recording, recording_id)
         assert recording is not None
         assert recording.source_task_id is None
+        assert recording.state == RecordingState.complete
         assert recording.options == options_before
         assert (await s.scalars(select(Task.id))).all() == [first_id]
     assert _tree(artifact_dir) == [
         "media.m4a", "outputs/summary.md", "outputs/transcript.txt",
     ]
+
+
+@pytest.mark.asyncio
+async def test_deleting_an_archived_run_keeps_the_recording_complete(
+    authed_app, client, tmp_path,
+):
+    """An archived run is finished: there is nothing to cancel, so deleting it
+    must not relabel the recording's complete results as incomplete."""
+    _app, factory = authed_app
+    artifact_dir = tmp_path / "rec"
+    _seed_files(artifact_dir)
+    async with factory() as s:
+        first = await _first_run(s, artifact_dir, listed=True)
+        first.status = TaskStatus.archived
+        (await s.get(Recording, first.recording_id)).state = RecordingState.complete
+        await s.commit()
+        first_id, recording_id = first.id, first.recording_id
+
+    assert await _delete_tasks(client, first_id) == {str(first_id): "deleted"}
+
+    async with factory() as s:
+        assert (await s.get(Recording, recording_id)).state == RecordingState.complete
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_running_run_cancels_it_and_leaves_the_recording_state(
+    authed_app, client, tmp_path,
+):
+    """A run still going is told to stop (the worker must not keep writing into
+    a directory whose run is gone), but the delete itself leaves the
+    recording's state as it was."""
+    app, factory = authed_app
+    artifact_dir = tmp_path / "rec"
+    _seed_files(artifact_dir)
+    async with factory() as s:
+        first = await _first_run(s, artifact_dir, listed=True)
+        second = await _second_run(s, first.recording_id, current=False)
+        second.status = TaskStatus.running
+        (await s.get(Recording, first.recording_id)).state = RecordingState.processing
+        await s.commit()
+        first_id, second_id, recording_id = first.id, second.id, first.recording_id
+
+    assert await _delete_tasks(client, second_id) == {str(second_id): "deleted"}
+
+    cancels = [k for k in app.state.redis.store if k.endswith(":cancel")]
+    assert len(cancels) == 1 and cancels[0].endswith(f"task:{second_id}:cancel")
+    async with factory() as s:
+        recording = await s.get(Recording, recording_id)
+        assert recording.state == RecordingState.processing
+        assert (await s.scalars(select(Task.id))).all() == [first_id]
 
 
 @pytest.mark.asyncio

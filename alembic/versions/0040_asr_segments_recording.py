@@ -22,8 +22,9 @@ The upgrade refuses, rather than drops rows, if two runs of one recording
 hold the same index.
 
 Downgrade: a row whose run was deleted goes back to the recording's current
-run (`recordings.source_task_id`); if the recording has none, the downgrade
-refuses rather than delete the row, since `task_id` was NOT NULL before.
+run (`recordings.source_task_id`), else to its newest run (`tasks.recording_id`);
+if the recording has no run left, the downgrade refuses rather than delete the
+row, since `task_id` was NOT NULL before.
 
 Revision ID: 0040_asr_segments_recording
 Revises: 0039_tasks_recording
@@ -97,14 +98,22 @@ def downgrade() -> None:
         "UPDATE asr_segments a SET task_id = r.source_task_id "
         "FROM recordings r WHERE a.task_id IS NULL AND r.id = a.recording_id"
     )
+    # The current run was deleted too (pointer NULL): any run of the recording
+    # will do, since segment indexes are unique per recording; the newest one.
+    op.execute(
+        "UPDATE asr_segments a SET task_id = ("
+        "SELECT t.id FROM tasks t WHERE t.recording_id = a.recording_id "
+        "ORDER BY t.created_at DESC, t.id DESC LIMIT 1) "
+        "WHERE a.task_id IS NULL AND a.recording_id IS NOT NULL"
+    )
     stranded = bind.execute(sa.text(
         "SELECT count(*) FROM asr_segments WHERE task_id IS NULL"
     )).scalar_one()
     if stranded:
         raise RuntimeError(
-            f"{stranded} asr segment(s) have no task to return to (their run and "
-            "their recording's current run are gone); task_id cannot become NOT NULL "
-            "again without deleting them, so nothing was changed"
+            f"{stranded} asr segment(s) have no task to return to (their run is "
+            "deleted and their recording has no run left); task_id cannot become "
+            "NOT NULL again without deleting them, so nothing was changed"
         )
 
     op.drop_constraint("asr_segments_task_id_fkey", "asr_segments", type_="foreignkey")

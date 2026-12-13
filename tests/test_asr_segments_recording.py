@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -135,8 +136,6 @@ async def test_second_run_overwrites_same_index(factory, tmp_path):
                    AsrSegment.text, AsrSegment.task_id, AsrSegment.raw_json)
         )).all()
         assert rows == [(recording.id, 0, "second run", second.id, _RAW_B)]
-        assert await Repo(s).has_segment(recording.id, 0) is True
-        assert await Repo(s).has_segment(recording.id, 1) is False
 
 
 async def test_clearing_a_recording_takes_every_run_s_rows_and_nothing_else(factory, tmp_path):
@@ -410,11 +409,45 @@ def test_migration_moves_segments_onto_the_recording(chain, capsys):
     _sql([("DELETE FROM tasks WHERE id = :id", {"id": ids["task"]})])
     assert _segments()[ids["s0"]] == (None, ids["rec"])
 
-    # Down: rows whose run is gone go back to the recording's current run when
-    # it has one; none here (the run was deleted, so the recording has no
-    # current run), so the downgrade refuses rather than delete them.
-    with pytest.raises(Exception, match="no task to return to"):
+    # Down: rows whose run is gone go back to the recording's current run, else
+    # to its newest run; the recording has no run left here, so the downgrade
+    # refuses rather than delete them.
+    with pytest.raises(Exception, match="their recording has no run left"):
         command.downgrade(cfg, BEFORE)
+
+
+def test_migration_downgrade_returns_orphans_to_the_newest_run(chain):
+    """The current run was deleted (pointer NULL) but older runs remain: the
+    rows go to the newest of them instead of blocking the downgrade."""
+    cfg = chain
+    command.upgrade(cfg, BEFORE)
+    ids = {k: uuid.uuid4() for k in ("task", "rec", "bare", "s0", "s1", "legacy")}
+    _seed_before(ids)
+    command.upgrade(cfg, HEAD)
+    older, newer = uuid.uuid4(), uuid.uuid4()
+    run = (
+        "INSERT INTO tasks (id, user_id, source_url, status, artifact_dir, options, "
+        "created_at, updated_at, recording_id) VALUES (:id, :u, 'https://example.com/x', "
+        "'completed', '/a', CAST('{}' AS json), :at, :at, :r)"
+    )
+    _sql([
+        (run, {"id": older, "u": MIG_USER, "r": ids["rec"],
+               "at": datetime(2026, 1, 1, tzinfo=timezone.utc)}),
+        (run, {"id": newer, "u": MIG_USER, "r": ids["rec"],
+               "at": datetime(2026, 2, 1, tzinfo=timezone.utc)}),
+        # The current run goes: its rows lose their task, the pointer goes NULL.
+        ("DELETE FROM tasks WHERE id = :id", {"id": ids["task"]}),
+    ])
+    assert _sql([("SELECT source_task_id FROM recordings WHERE id = :r", {"r": ids["rec"]})]) == [
+        {"source_task_id": None}
+    ]
+    assert _segments()[ids["s0"]] == (None, ids["rec"])
+
+    command.downgrade(cfg, BEFORE)
+    rows = _sql([("SELECT id, task_id FROM asr_segments", {})])
+    assert {r["id"]: r["task_id"] for r in rows} == {
+        ids["s0"]: newer, ids["s1"]: newer, ids["legacy"]: ids["bare"],
+    }
 
 
 def test_migration_downgrade_then_upgrade(chain):

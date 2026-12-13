@@ -13,7 +13,7 @@ This complements the server-side MCP endpoint; it does not replace it.
 | `list_recordings` | `GET /api/recordings` |
 | `list_people` | `GET /api/speakers` |
 | `submit_video` | `POST /api/tasks` |
-| `delete_task` | `DELETE /api/tasks` |
+| `delete_task` | `GET /api/recordings/by-task/{task_id}`, then `DELETE /api/recordings/{id}`; `DELETE /api/tasks` for a task without a recording |
 | `rename_recording` | `PATCH /api/recordings/{id}` |
 | `list_prompts`, `create_prompt`, `update_prompt`, `delete_prompt` | `/api/prompts` |
 | `list_presets`, `create_preset`, `update_preset`, `delete_preset` | `/api/presets` |
@@ -22,6 +22,11 @@ This complements the server-side MCP endpoint; it does not replace it.
 `list_recordings` also takes `tags` (names) and `tag_match` (`all` or `any`), and
 `submit_video` takes `tags`, mirroring the HTTP parameters of the same meaning
 (see "Tags" in `docs/API.md`).
+
+`delete_task` deletes everything, as the server-side tool and the UI's Delete
+do: the recording the task belongs to, with every run, file and search chunk.
+`DELETE /api/tasks` alone would forget only that one run and keep the
+recording, so the tool uses it only for a task that has no recording.
 
 The adapter deliberately calls the same HTTP API as the web UI. Consequently,
 cookie authentication, development authentication, administrator impersonation,

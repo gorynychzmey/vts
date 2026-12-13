@@ -320,8 +320,8 @@ CAPABILITIES: list[Cap] = [
         "action": "Delete",
         "label": "action.delete",
         "endpoints": ["DELETE /api/tasks"],
-        "screen": "Task card toolbar (confirm: `confirm.delete`)",
-        "states": "any -> gone",
+        "screen": "Task card toolbar, only for a legacy task without a recording (confirm: `confirm.delete`)",
+        "states": "forgets one run; the recording, its files and its search chunks stay",
     },
     {
         "entity": "Task",
@@ -431,6 +431,22 @@ CAPABILITIES: list[Cap] = [
         "endpoints": ["GET /api/recordings/{recording_id}"],
         "screen": "Library tab — recording card",
         "states": "owner-scoped, 404 otherwise",
+    },
+    {
+        "entity": "Recording",
+        "action": "Open the recording of a task",
+        "label": "",
+        "endpoints": ["GET /api/recordings/by-task/{task_id}"],
+        "screen": "Recording page opened by a task id; the WebMCP `delete_task` tool",
+        "states": "listed or not; 404 for another user's task or a task without a recording",
+    },
+    {
+        "entity": "Recording",
+        "action": "Delete everything",
+        "label": "action.delete",
+        "endpoints": ["DELETE /api/recordings/{recording_id}"],
+        "screen": "Task card toolbar and recording page (confirm: `confirm.delete`); the `delete_task` MCP and WebMCP tools",
+        "states": "any -> gone, with every run, file, ASR segment and search chunk",
     },
     {
         "entity": "Task artefact",

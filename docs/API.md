@@ -59,7 +59,9 @@ What gets exposed (everything under `/api/tasks`, `/api/recordings`,
 - `GET /api/tasks/{id}` — status / progress
 - `GET /api/tasks/{id}/transcript|summary|media` — fetch artifacts
 - `POST /api/tasks/pause|resume|archive|restart_summary` — task control
-- `DELETE /api/tasks` — batch delete
+- `DELETE /api/tasks` — batch delete of runs: each id forgets one processing
+  run; its recording stays with its files and search chunks. To delete
+  everything, use `DELETE /api/recordings/{id}`
 - `GET /api/tasks/{id}/subtitles` — the transcript as a WebVTT track
 - `GET /api/recordings` — the library of recordings. Each recording carries
   `state`: `processing` (still being produced), `complete` (finished) or
@@ -76,6 +78,9 @@ What gets exposed (everything under `/api/tasks`, `/api/recordings`,
 - `GET /api/recordings/by-task/{task_id}` — the recording a task produced,
   listed or not (a task has its recording from the moment it is created);
   404 for another user's task
+- `DELETE /api/recordings/{id}` — delete the recording and everything it
+  holds: every run, its files, ASR segments, search chunks, speaker bindings
+  and tags
 - `GET /api/recordings/{id}/text/{variant}` — the recording's text:
   `raw` (transcript), `redacted` (processed transcript) or `summary`, with the
   paginated modes described below

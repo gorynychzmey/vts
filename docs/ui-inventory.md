@@ -4,7 +4,7 @@
 
 Every user-facing capability in VTS: what it acts on, what you can do, which states it moves through, which endpoint serves it, and where it lives in the interface. Rows are derived from the FastAPI route table, `vts/static/index.html`, the app scripts in `vts/static/js/`, `vts/static/i18n/en.js`, the `StrEnum`s in `vts/db/models.py`, and the Alembic migrations — nothing here is written from memory.
 
-**Counts:** 63 capabilities · 123 routes (92 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 495 English UI strings.
+**Counts:** 65 capabilities · 123 routes (92 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 495 English UI strings.
 
 ## Capabilities by entity
 
@@ -21,7 +21,7 @@ Every user-facing capability in VTS: what it acts on, what you can do, which sta
 | Pause | Pause processing after the current step | queued/running -> paused | `POST /api/tasks/pause` | Task card toolbar |
 | Resume | Resume processing from where it stopped | paused/failed/awaiting_input -> queued | `POST /api/tasks/resume` | Task card toolbar |
 | Archive (drop media, keep text) | Archive: remove from the list and delete media; transcript and summary are kept | -> archived | `POST /api/tasks/archive` | Task card toolbar (confirm: `confirm.archive`) |
-| Delete | Delete the task and all its files — cannot be undone | any -> gone | `DELETE /api/tasks` | Task card toolbar (confirm: `confirm.delete`) |
+| Delete | Delete the task and all its files — cannot be undone | forgets one run; the recording, its files and its search chunks stay | `DELETE /api/tasks` | Task card toolbar, only for a legacy task without a recording (confirm: `confirm.delete`) |
 | Restart summary (full / final only) | Restart summary… | completed -> queued | `POST /api/tasks/{task_id}/restart_summary` | Task card toolbar + `#restart-final-dialog` for the final-only variant |
 | Watch live progress | Overall progress | queued/waiting/running | `GET /api/events`<br>`GET /api/tasks/queue-positions`<br>`GET /api/progress-weights` | Task card progress bars (overall + current step); SSE stream, polled queue positions |
 | Stage files before upload (add, reorder, remove) | Drop files here or pick them from disk | - | — | New Task card — `#file-drop`; the staging list is client-side, the upload itself uses `/api/uploads/*` |
@@ -52,6 +52,8 @@ Every user-facing capability in VTS: what it acts on, what you can do, which sta
 | Edit tags | Edit tags | replaces the recording's whole set by names; missing tags are created | `PUT /api/tasks/{task_id}/tags`<br>`PUT /api/recordings/{recording_id}/tags` | Task and library card menu — “Edit tags” swaps the card's `.task-tags` row for the tag field |
 | Search the corpus | — | returns nothing below the relevance threshold, never the nearest passages | `GET /api/search` | API and the search_transcripts MCP tool (no page yet) |
 | Open a recording | Library | owner-scoped, 404 otherwise | `GET /api/recordings/{recording_id}` | Library tab — recording card |
+| Open the recording of a task | — | listed or not; 404 for another user's task or a task without a recording | `GET /api/recordings/by-task/{task_id}` | Recording page opened by a task id; the WebMCP `delete_task` tool |
+| Delete everything | Delete the task and all its files — cannot be undone | any -> gone, with every run, file, ASR segment and search chunk | `DELETE /api/recordings/{recording_id}` | Task card toolbar and recording page (confirm: `confirm.delete`); the `delete_task` MCP and WebMCP tools |
 
 ### Tag
 
@@ -255,8 +257,6 @@ Machine-facing routes — the OAuth authorisation-server endpoints that MCP clie
 
 Routes not claimed by any capability above (each is a documentation gap):
 
-- `GET /api/recordings/by-task/{task_id}`
-- `DELETE /api/recordings/{recording_id}`
 - `GET /api/recordings/{recording_id}/speaker-previews/{speaker_label}/{index}/audio`
 - `GET /api/recordings/{recording_id}/speakers`
 - `GET /api/tasks/count`

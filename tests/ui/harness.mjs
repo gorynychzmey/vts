@@ -43,7 +43,16 @@ export async function startStubServer(overrides = {}) {
       res.setHeader("Content-Type", "application/json");
       // Write calls: return a 200 stub so submit/POST flows complete.
       if (req.method !== "GET") { res.end(JSON.stringify({ status: "ok" })); return; }
-      res.end(JSON.stringify(url in api ? api[url] : {}));
+      // A `{ __status: N, ... }` value answers with that status (e.g. a 404),
+      // the rest of the object as the body.
+      const value = url in api ? api[url] : {};
+      if (value && typeof value === "object" && "__status" in value) {
+        const { __status, ...body } = value;
+        res.statusCode = __status;
+        res.end(JSON.stringify(body));
+        return;
+      }
+      res.end(JSON.stringify(value));
       return;
     }
     // The recording page (/r/{id}) is the same shell, as the server serves it.

@@ -317,14 +317,17 @@ def test_backfill_without_a_pointer_takes_the_newest_run(chain):
     }
 
 
-def test_migration_keys_equal_the_application_list():
+def test_migration_key_list_is_frozen():
+    """0041 is frozen on purpose: it snapshots what the order keys were when
+    it ran, and must not follow later changes to ORDER_OPTION_KEYS."""
     import importlib.util
-
-    from vts.services.recording_meta import ORDER_OPTION_KEYS
 
     spec = importlib.util.spec_from_file_location(
         "mig0041", ROOT / "alembic" / "versions" / "0041_recordings_options.py"
     )
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    assert tuple(mod._ORDER_KEYS) == tuple(ORDER_OPTION_KEYS)
+    assert mod._ORDER_KEYS == (
+        "language", "audio_only", "transcript", "diarize",
+        "speaker_no_manual_stop", "prompts", "delivery",
+    )

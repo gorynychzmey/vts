@@ -9,6 +9,8 @@ export async function run() {
     "/api/recordings/rec-1/transcript": { recording_id: "rec-1", content: "full text" },
     "/api/recordings": { items: [{ id: "rec-1" }], total: 1 },
     "/api/speakers": [{ id: "person-1", name: "Test Person" }],
+    "/api/recordings/by-task/task-1": { id: "rec-9" },
+    "/api/recordings/by-task/legacy-task": { __status: 404, detail: "Recording not found" },
   });
   const browser = await launch();
   try {
@@ -69,6 +71,19 @@ export async function run() {
           submit: Object.keys(byName.submit_video.inputSchema.properties),
           submitTags: byName.submit_video.inputSchema.properties.tags,
         },
+        // delete_task means "delete everything": the task's recording goes
+        // (with every run, file and search chunk); only a task without a
+        // recording is deleted as a task (vts-6ybt).
+        deletes: await (async () => {
+          const writes = () => window.__apiCalls.filter((c) => c.method !== "GET")
+            .map((c) => ({ url: c.url, method: c.method, body: c.body }));
+          window.__apiCalls.length = 0;
+          await byName.delete_task.execute({ task_id: "task-1" }, { signal: controller.signal });
+          const withRecording = writes();
+          window.__apiCalls.length = 0;
+          await byName.delete_task.execute({ task_id: "legacy-task" }, { signal: controller.signal });
+          return { withRecording, legacy: writes() };
+        })(),
         renamed: await byName.rename_recording.execute({ recording_id: "rec-1", display_name: "New name" }, { signal: controller.signal }),
       };
     });
@@ -99,6 +114,14 @@ export async function run() {
     if (!result.schemas.list.includes("tags") || !result.schemas.list.includes("tag_match")) failures.push(`list_recordings schema: ${result.schemas.list}`);
     if (!result.schemas.submit.includes("tags")) failures.push(`submit_video schema: ${result.schemas.submit}`);
     if (result.schemas.listTags?.items?.type !== "string" || result.schemas.submitTags?.items?.type !== "string") failures.push("tags schema is not an array of strings");
+    const wantRecordingDelete = [{ url: "/api/recordings/rec-9", method: "DELETE", body: null }];
+    if (JSON.stringify(result.deletes.withRecording) !== JSON.stringify(wantRecordingDelete)) {
+      failures.push(`delete_task with a recording sent: ${JSON.stringify(result.deletes.withRecording)}`);
+    }
+    const wantTaskDelete = [{ url: "/api/tasks", method: "DELETE", body: JSON.stringify({ task_ids: ["legacy-task"] }) }];
+    if (JSON.stringify(result.deletes.legacy) !== JSON.stringify(wantTaskDelete)) {
+      failures.push(`delete_task without a recording sent: ${JSON.stringify(result.deletes.legacy)}`);
+    }
     if (result.renamed.status !== "ok") failures.push("rename did not reuse recording endpoint");
   } catch (error) {
     failures.push(String(error));

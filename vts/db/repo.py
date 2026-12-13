@@ -697,6 +697,21 @@ class Repo:
         await self.session.flush()
         await self._sync_recording_state(task.id, status)
 
+    async def cancel_run_before_delete(self, task: Task) -> None:
+        """Mark a run about to be deleted as canceled, if it is still going.
+
+        A finished run has nothing to cancel and keeps its status. Either way
+        the recording's state is left alone (vts-6ybt): deleting a run forgets
+        its history, it says nothing about the results the recording holds,
+        so it must not relabel complete results as incomplete.
+        """
+        if task_status.is_finished(task.status):
+            return
+        task.status = TaskStatus.canceled
+        task.awaiting_step = None
+        task.updated_at = utcnow()
+        await self.session.flush()
+
     async def set_awaiting_input(self, task: Task, step: str) -> None:
         task.status = TaskStatus.awaiting_input
         task.awaiting_step = step
@@ -743,13 +758,6 @@ class Repo:
         step.status = status
         step.message = message
         await self.session.flush()
-
-    async def has_segment(self, recording_id: uuid.UUID, segment_index: int) -> bool:
-        stmt = select(AsrSegment.id).where(
-            AsrSegment.recording_id == recording_id, AsrSegment.segment_index == segment_index
-        )
-        row = await self.session.scalar(stmt)
-        return row is not None
 
     async def add_asr_segment(
         self,

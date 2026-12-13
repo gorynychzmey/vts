@@ -716,6 +716,8 @@ async def delete_tasks(
     redis: Redis = Depends(get_redis),
     settings: Settings = Depends(get_settings_dep),
 ) -> BatchResultOut:
+    """Forgets one run per id; the recording stays with its files and search
+    chunks (use DELETE /api/recordings/{id} to delete everything)."""
     repo = Repo(session)
     tasks = await repo.get_tasks_for_user(uuid.UUID(user.id), request.task_ids)
     task_map = {task.id: task for task in tasks}
@@ -750,7 +752,7 @@ async def delete_tasks(
             *[bus.request_cancel(t.id) for t in tasks_to_delete],
         )
         for task in tasks_to_delete:
-            await repo.set_task_status(task, TaskStatus.canceled)
+            await repo.cancel_run_before_delete(task)
             # One run goes; its recording stays with its files and segments,
             # unless the run left nothing behind (vts-6ybt). Deleting
             # everything is DELETE /api/recordings/{id}. The directory comes

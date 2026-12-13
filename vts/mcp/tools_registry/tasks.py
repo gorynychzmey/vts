@@ -20,7 +20,6 @@ from vts.api._helpers.recordings import (
     delete_task as delete_run,
     recording_of_task,
 )
-from vts.db.models import TaskStatus
 from vts.db.repo import Repo
 from vts.db.session import get_db_session_factory
 from vts.mcp.auth import mcp_authenticate
@@ -237,7 +236,7 @@ def register(mcp: FastMCP) -> None:
                 # go out from under a worker that is still running the task.
                 try:
                     await bus.request_cancel(task.id)
-                    await repo.set_task_status(task, TaskStatus.canceled)
+                    await repo.cancel_run_before_delete(task)
                 except Exception:  # noqa: BLE001 - cancellation is best-effort
                     logger.warning(
                         "task.delete could not cancel task_id=%s before deleting; "
