@@ -89,10 +89,14 @@ Victor's model, decided in this brainstorm:
    awaiting_input, failed. A task **leaves Processing when it completes
    successfully or when the user cancels it.** A failed task stays until
    reprocessed (or deleted): failure implies a retry; a cancelled run has
-   nothing left to do but be deleted, so it does not stay. A cancelled run's
-   recording appears in the Library (state "incomplete") only if the run had
-   produced content; otherwise nothing is listed and the task remains only in
-   the run history.
+   nothing left to do but be deleted, so it does not stay. Three cancel cases
+   (Victor):
+   - a **new** task cancelled before leaving anything → **no recording**
+     appears anywhere;
+   - a **new** task cancelled after leaving some artifacts → a recording
+     appears in the Library marked **"incomplete"**;
+   - a **reprocessing** run cancelled → the recording returns to its
+     **previous version** in full (see "Versions").
 2. A completed recording goes to the **Library marked "New"**.
 3. Rows: two-line (mock-up B). One action button only where the user is
    expected to act: Pause / Resume, "Resolve voices (N)", Retry after an
@@ -168,13 +172,16 @@ Victor's model, decided in this brainstorm:
     speaker bindings snapshot, and — before re-transcription — the ASR
     segments as compact JSON) are **copied into a versions folder** of the
     recording. Not shown in the UI in this delivery.
+19. **Consistency during a reprocessing run (Victor):** the recording shows
+    only **this run's** state — what it took over unchanged (stages before
+    "Start from…") and what it has recomputed so far; outputs not yet
+    recomputed show "appears after …", never the old version mixed in.
+    **If the run fails or is cancelled, the previous version is shown again in
+    full** (restored from the version copy). This applies to the page, the
+    Library row, search and the MCP read tools alike.
 
 ## Builder's calls (Victor may correct)
 
-- **During a reprocessing run** the current results stay readable (Library
-  row, page, search, MCP read tools); each step replaces its own output when
-  it completes. **If the run fails or is canceled**, the results it replaced
-  are restored from the version copy: a recording is never left empty.
 - **"Send again" unchecked:** targets newly added in the dialog still get
   their first delivery; earlier targets get nothing. **Checked:** every
   target gets the result again (no per-variant change detection).
