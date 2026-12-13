@@ -90,11 +90,15 @@ async def _merge(repo: Repo, task: Task, settings: Any) -> tuple[dict[str, Any],
     """The transcript payload MergeTranscriptStep would write today, or None
     when the task has no usable diarization. Mirrors that step: change both
     together."""
+    # The segments are the recording's (vts-6ybt); a legacy task without
+    # one has none to merge.
+    if task.recording_id is None:
+        return None
     outputs = Path(task.artifact_dir) / "outputs"
     entries: list[dict[str, Any]] = []
     merged_tokens: list[str] = []
     raw_json_by_index: dict[int, dict[str, Any]] = {}
-    for segment in await repo.get_task_segments(task.id):
+    for segment in await repo.get_recording_segments(task.recording_id):
         text = segment.text.strip()
         if not text:
             continue

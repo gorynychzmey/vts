@@ -709,6 +709,11 @@ class TaskProcessor:
         donor_recording = await repo.recording_for_task(donor.id)
         if donor_recording is None or not donor_recording.transcript_path:
             raise RuntimeError(f"donor {donor.id} has no recording with a transcript")
+        # Checked before anything is copied: a raise after the CoW copy would
+        # leave the donor's files in this task's directory for the fallback
+        # pipeline to run over (vts-6ybt).
+        if donor.recording_id is None or task.recording_id is None:
+            raise RuntimeError("donor clone needs both runs linked to a recording")
 
         logger.info(
             "cloning from donor task %s (user %s) -> task %s (user %s)",
@@ -772,8 +777,6 @@ class TaskProcessor:
             session.add(step)
 
         # Copy ASR segments: the donor recording's, onto this run's recording.
-        if donor.recording_id is None or task.recording_id is None:
-            raise RuntimeError("donor clone needs both runs linked to a recording")
         await repo.clone_asr_segments(donor.recording_id, task.recording_id, task_id=task.id)
 
         # The recording's derived fields (title, duration from the cloned

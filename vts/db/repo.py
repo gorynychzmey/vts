@@ -802,6 +802,13 @@ class Repo:
         # task is linked to the recording it now has.
         recording.source_task_id = task.id
         task.recording_id = recording.id
+        # A legacy task's own segments come along: left with recording_id
+        # NULL, they would be unreadable, and once the task went, unreachable.
+        await self.session.execute(
+            update(AsrSegment)
+            .where(AsrSegment.task_id == task.id, AsrSegment.recording_id.is_(None))
+            .values(recording_id=recording.id)
+        )
 
         # The recording's segments, whichever run wrote them: a run that
         # reused them still knows the length (vts-6ybt).

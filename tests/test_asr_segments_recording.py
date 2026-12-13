@@ -525,3 +525,79 @@ async def test_each_step_gets_the_run_s_recording_and_a_legacy_task_is_linked_fi
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
     await engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# Fix round 1
+# ---------------------------------------------------------------------------
+
+
+def _remerge_module():
+    import importlib.util
+
+    path = ROOT / "scripts" / "remerge_transcripts.py"
+    spec = importlib.util.spec_from_file_location("remerge_transcripts_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+async def test_remerge_script_reads_the_recording_s_segments(factory, tmp_path):
+    """scripts/remerge_transcripts.py mirrors MergeTranscriptStep and must
+    read the same segments it does: the recording's, including rows an
+    earlier run wrote."""
+    remerge = _remerge_module()
+    async with factory() as s:
+        repo = Repo(s)
+        first = await _first_run(repo, tmp_path)
+        await _write(repo, first, 0, "first run", _RAW_A, end=1.0)
+        await s.commit()
+        second = await repo.create_task_for_recording(
+            await repo.recording_for_task(first.id), {"language": "en"}
+        )
+        await s.commit()
+        outputs = Path(second.artifact_dir) / "outputs"
+        outputs.mkdir(parents=True)
+        (outputs / "diarization.json").write_text(json.dumps({"segments": [
+            {"start": 0.0, "end": 1.0, "speaker": "SPEAKER_00"},
+        ]}), encoding="utf-8")
+        settings = SimpleNamespace(diarization_min_words=1, diarization_min_seconds=0.0)
+
+        result = await remerge._merge(repo, second, settings)
+        assert result is not None
+        payload, language = result
+        assert payload["raw_text"] == "first run"
+        assert [e["text"] for e in payload["entries"]] == ["first run"]
+
+        # A legacy task without a recording has no segments to merge.
+        second.recording_id = None
+        assert await remerge._merge(repo, second, settings) is None
+
+
+async def test_linking_a_legacy_task_adopts_its_own_segments(factory, tmp_path):
+    """A task older than the recording link that gets a recording takes its
+    NULL-recording rows along; another legacy task's rows stay where they are."""
+    async with factory() as s:
+        repo = Repo(s)
+        legacy = await _first_run(repo, tmp_path, "a")
+        other = await _first_run(repo, tmp_path, "b")
+        await s.execute(text("UPDATE tasks SET recording_id = NULL"))
+        await s.execute(delete(Recording))
+        for task, name in ((legacy, "mine"), (other, "theirs")):
+            s.add(AsrSegment(task_id=task.id, recording_id=None, segment_index=0,
+                             start_sec=0.0, end_sec=7.5, text=name, raw_json={}))
+        await s.commit()
+
+    async with factory() as s:
+        repo = Repo(s)
+        legacy = await s.get(Task, legacy.id)
+        recording = await repo.upsert_recording_for_task(legacy)
+        await s.commit()
+        assert recording.duration_sec == 7.5
+
+    async with factory() as s:
+        rows = (await s.execute(
+            select(AsrSegment.text, AsrSegment.task_id, AsrSegment.recording_id)
+            .order_by(AsrSegment.text)
+        )).all()
+        assert rows == [("mine", legacy.id, recording.id), ("theirs", other.id, None)]
