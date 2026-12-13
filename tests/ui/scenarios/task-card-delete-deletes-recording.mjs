@@ -8,7 +8,8 @@
 //
 //  A. Two runs of one recording are on screen. Deleting one card sends exactly
 //     one DELETE /api/recordings/<rec> and no DELETE /api/tasks, and both
-//     cards go: the recording took every run with it.
+//     cards go: the recording took every run with it. The recording's Library
+//     card goes too, although its source_task_id is the OTHER run.
 //  B. A legacy task without a recording still goes through DELETE /api/tasks,
 //     with its own id.
 //  C. deleteTaskConfirmed(id, recordingId) resolves false on a 404 (nothing was
@@ -69,6 +70,14 @@ export async function run() {
   // The newer run first: the list is newest first.
   let rows = [task(RUN_NEW, 0, REC), task(RUN_OLD, 1, REC), task(LEGACY, 2, null)];
   const deletes = []; // [path, body] of every DELETE
+  // The Library shows REC under its CURRENT run, RUN_NEW; the card deleted
+  // below is RUN_OLD's, so matching by the clicked task id cannot find it.
+  const libraryRows = () => (rows.some((t) => t.recording_id === REC) ? [{
+    id: REC, source_task_id: RUN_NEW, title: "Recorded talk", source_url: "http://x/0",
+    created_at: "2026-12-13T10:00:00Z", updated_at: "2026-12-13T10:00:00Z",
+    listed_at: "2026-12-13T10:00:00Z", duration_sec: 600, language: "ru", state: "ready",
+    has_transcript: true, has_summary: false, has_redacted: false, prompt_results: [],
+  }] : []);
   const streams = [];
 
   const server = http.createServer((req, res) => {
@@ -109,6 +118,11 @@ export async function run() {
           res.statusCode = 404;
           res.end(JSON.stringify({ detail: "Recording not found" }));
         });
+        return;
+      }
+      if (rawPath === "/api/recordings" && req.method === "GET") {
+        const items = libraryRows();
+        res.end(JSON.stringify({ items, total: items.length }));
         return;
       }
       if (rawPath === "/api/tasks" && req.method === "GET") {
@@ -152,6 +166,17 @@ export async function run() {
     await page.waitForSelector(`[data-task-id="${LEGACY}"]`, { timeout: 8000 });
     await page.waitForTimeout(500);
 
+    // Load the Library once, then come back: its card must follow the delete.
+    await clickReal(page, '.main-tab[data-view="library"]');
+    const libraryLoaded = await page.waitForSelector(
+      `#library-list [data-recording-id="${REC}"]`, { timeout: 5000 },
+    ).then(() => true).catch(() => false);
+    if (!libraryLoaded) {
+      failures.push("setup: the Library never showed the recording; the Library check proves nothing");
+    }
+    await clickReal(page, '.main-tab[data-view="tasks"]');
+    await page.waitForTimeout(200);
+
     // --- A. a run of a recording: the recording's delete -------------------
     if (!await deleteCard(page, RUN_OLD)) {
       failures.push("the older run's card is still on screen after deleting it");
@@ -162,6 +187,10 @@ export async function run() {
       RUN_NEW, { timeout: 4000 },
     ).then(() => true).catch(() => false);
     if (!siblingGone) failures.push("A: the other run of the deleted recording is still on screen");
+    const libraryCard = await page.evaluate(
+      (rid) => Boolean(document.querySelector(`#library-list [data-recording-id="${rid}"]`)), REC,
+    );
+    if (libraryCard) failures.push("A: the deleted recording's Library card is still there");
     const a = deletes.splice(0);
     const wantA = [[`/api/recordings/${REC}`, ""]];
     if (JSON.stringify(a) !== JSON.stringify(wantA)) {

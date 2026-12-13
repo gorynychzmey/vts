@@ -90,8 +90,12 @@ async function removeTask(taskId, recordingId = "") {
   if (deleted) {
     dropLibraryCardForTask(taskId);
     // A recording's delete takes EVERY run of it (vts-6ybt): the other runs'
-    // cards on screen describe rows that are gone.
-    if (recordingId) dropOtherRunCards(taskId, recordingId);
+    // cards on screen describe rows that are gone, and the Library card is
+    // found by the recording — its source_task_id may be another run, or none.
+    if (recordingId) {
+      dropLibraryCardForTask(recordingId);
+      dropOtherRunCards(taskId, recordingId);
+    }
   }
   // Drop the one card instead of loadTasks(). loadTasks() is loadFirstPage(),
   // which blanks the list and re-fetches ONE page: a user standing in the

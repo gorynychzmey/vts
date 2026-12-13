@@ -191,9 +191,12 @@ async def test_deleting_a_run_keeps_a_listed_recording_and_its_files(authed_app,
 
 
 @pytest.mark.asyncio
-async def test_deleting_the_current_run_moves_source_task_to_the_previous_run(
+async def test_deleting_the_current_run_clears_source_task(
     authed_app, client, tmp_path,
 ):
+    """The files and `recordings.options` are the deleted run's results, which
+    overwrote the older run's: pointing at the older run would mislabel them.
+    NULL until the next run writes results; the options stay."""
     _app, factory = authed_app
     artifact_dir = tmp_path / "rec"
     _seed_files(artifact_dir)
@@ -203,13 +206,16 @@ async def test_deleting_the_current_run_moves_source_task_to_the_previous_run(
         await s.commit()
         first_id, second_id, recording_id = first.id, second.id, first.recording_id
         assert (await s.get(Recording, recording_id)).source_task_id == second_id
+        options_before = (await s.get(Recording, recording_id)).options
+        assert options_before, "setup: the current run left no options snapshot"
 
     assert await _delete_tasks(client, second_id) == {str(second_id): "deleted"}
 
     async with factory() as s:
         recording = await s.get(Recording, recording_id)
         assert recording is not None
-        assert recording.source_task_id == first_id
+        assert recording.source_task_id is None
+        assert recording.options == options_before
         assert (await s.scalars(select(Task.id))).all() == [first_id]
     assert _tree(artifact_dir) == [
         "media.m4a", "outputs/summary.md", "outputs/transcript.txt",
@@ -244,11 +250,11 @@ async def test_deleting_an_older_run_deletes_only_that_run(authed_app, client, t
 
 
 @pytest.mark.asyncio
-async def test_deleting_the_source_run_while_a_newer_run_is_queued_moves_the_pointer(
+async def test_deleting_the_source_run_while_a_newer_run_is_queued_clears_the_pointer(
     authed_app, client, tmp_path,
 ):
     """The source run goes while a newer run has not written anything yet: the
-    pointer moves to the newest remaining run, as the brief specifies."""
+    queued run produced none of the content, so it must not become the source."""
     _app, factory = authed_app
     artifact_dir = tmp_path / "rec"
     _seed_files(artifact_dir)
@@ -264,7 +270,8 @@ async def test_deleting_the_source_run_while_a_newer_run_is_queued_moves_the_poi
     async with factory() as s:
         recording = await s.get(Recording, recording_id)
         assert recording is not None
-        assert recording.source_task_id == second_id
+        assert recording.source_task_id is None
+        assert (await s.scalars(select(Task.id))).all() == [second_id]
     assert _tree(artifact_dir) == [
         "media.m4a", "outputs/summary.md", "outputs/transcript.txt",
     ]
@@ -505,3 +512,34 @@ async def test_mcp_delete_task_still_deletes_everything(authed_app, tmp_path, mo
         assert await _count(s, Task) == 0
         assert await _count(s, TranscriptChunk) == 0
     assert not artifact_dir.exists()
+
+
+@pytest.mark.asyncio
+async def test_one_failed_cancel_does_not_skip_the_other_runs(authed_app, tmp_path):
+    """Each run is asked to stop on its own: a bus error for one run must not
+    leave the next one running while its rows and directory go."""
+    from vts.api._helpers.recordings import delete_recording_and_files
+
+    _app, factory = authed_app
+    artifact_dir = tmp_path / "rec"
+    _seed_files(artifact_dir)
+    async with factory() as s:
+        ids = await _full_recording(s, artifact_dir)
+        await s.commit()
+
+    asked: list = []
+
+    class _FlakyBus:
+        async def request_cancel(self, task_id):
+            asked.append(task_id)
+            if len(asked) == 1:
+                raise ConnectionError("redis went away")
+
+    async with factory() as s:
+        recording = await s.get(Recording, ids["recording"])
+        await delete_recording_and_files(
+            s, recording, bus=_FlakyBus(), requested_by="u", acting_as="u", via="test",
+        )
+    assert sorted(asked) == sorted([ids["first"], ids["second"]])
+    async with factory() as s:
+        assert await _count(s, Recording) == 0

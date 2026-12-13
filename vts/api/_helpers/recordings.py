@@ -139,16 +139,18 @@ async def delete_recording_and_files(
     run_ids = (
         await session.scalars(select(Task.id).where(Task.recording_id == recording.id))
     ).all()
-    try:
-        for run_id in run_ids:
+    for run_id in run_ids:
+        # One by one: a failure for one run must not skip the others.
+        try:
             await bus.request_cancel(run_id)
-    except Exception:  # noqa: BLE001 - cancellation is best-effort
-        logger.warning(
-            "recording.delete could not cancel the runs of recording_id=%s; "
-            "a worker may still be running one",
-            recording.id,
-            exc_info=True,
-        )
+        except Exception:  # noqa: BLE001 - cancellation is best-effort
+            logger.warning(
+                "recording.delete could not cancel task_id=%s of recording_id=%s; "
+                "a worker may still be running it",
+                run_id,
+                recording.id,
+                exc_info=True,
+            )
     # Audit, not debug output (vts-om71): an irreversible delete must say who
     # removed what. Both identities, because acting_as alone cannot tell a
     # user from an admin impersonating them.
@@ -175,9 +177,9 @@ async def delete_task(session: AsyncSession, task: Any) -> Path | None:
     has no content of its own: never listed, and no other run. Then it goes
     too, files included (a first run cancelled before any text).
 
-    When the deleted run was the recording's `source_task_id`, the pointer
-    moves to the newest remaining run (or NULL) BEFORE the row goes, so the
-    database's SET NULL does not fire behind the loaded recording.
+    When the deleted run was the recording's `source_task_id`, the pointer is
+    cleared BEFORE the row goes, so the database's SET NULL does not fire
+    behind the loaded recording; `recordings.options` stays as it is.
 
     SQL deletes throughout: the recording's cascade may already have taken the
     task, and an ORM delete of a row that is gone would match nothing.
@@ -200,7 +202,11 @@ async def delete_task(session: AsyncSession, task: Any) -> Path | None:
         return await delete_recording(session, recording)
 
     if recording.source_task_id == task.id:
-        recording.source_task_id = other_runs[0] if other_runs else None
+        # The files and `recordings.options` are this run's results, which
+        # overwrote any older run's: pointing at another run would mislabel
+        # them. The next run that writes results sets the pointer again
+        # (upsert_recording_for_task).
+        recording.source_task_id = None
         await session.flush()
     await session.execute(delete(Task).where(Task.id == task.id))
     return None
