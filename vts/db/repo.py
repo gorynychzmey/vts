@@ -41,7 +41,11 @@ from vts.metrics.step_weights import StepDuration
 from vts.services import task_status
 from vts.services.asr_payload import decompose_raw_json
 from vts.services.tags import TagExists, TagNameError, dedupe_names, normalize_tag_name, tag_key
-from vts.services.recording_meta import language_code, recording_display_name
+from vts.services.recording_meta import (
+    language_code,
+    recording_display_name,
+    recording_options_snapshot,
+)
 from vts.services.recording_state import initial_state, state_for_status
 from vts.services.delivery_status import RETRYABLE_STATUSES
 
@@ -830,6 +834,8 @@ class Repo:
             recording.duration_sec = float(duration)
         if language:
             recording.language = language
+        # A fresh dict, reassigned: a JSON column does not see in-place edits.
+        recording.options = recording_options_snapshot(options)
         await self.session.flush()
         return recording
 

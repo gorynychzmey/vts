@@ -588,6 +588,8 @@ class RecordingOut(BaseModel):
     # A recording's own prompt results, snapshotted from the task that produced
     # it — so a "Memo" tab appears in the library and survives that task.
     prompt_results: list[dict] = []
+    # The order of the run whose results are current; null when it has none.
+    options: dict | None = None
     recorded_at: datetime | None = None
     created_at: datetime
     # When the recording entered the library; the library order and the keyset

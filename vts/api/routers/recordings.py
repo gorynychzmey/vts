@@ -110,6 +110,7 @@ def _serialize(recording: Recording, tags: list[Tag] | None = None) -> Recording
         has_summary=bool(summary and Path(summary).exists()),
         has_media=_find_media_file(recording.artifact_dir) is not None,
         prompt_results=_listed_prompt_results(recording),
+        options=recording.options,
         recorded_at=recording.recorded_at,
         created_at=recording.created_at,
         listed_at=recording.listed_at,

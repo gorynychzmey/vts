@@ -537,6 +537,9 @@ class Recording(Base):
     duration_sec: Mapped[float | None] = mapped_column(Float, nullable=True)
     language: Mapped[str | None] = mapped_column(String(32), nullable=True)
     meta: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    # The order of the run whose results are current (vts-6ybt): what a
+    # reprocess dialog pre-fills from. NULL for a recording with no run.
+    options: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     # When the recording first got text and so entered the library (vts-lzad).

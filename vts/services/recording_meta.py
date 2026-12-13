@@ -13,6 +13,7 @@ actually stored beats guessing.
 """
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 # The languages whisper names in full. Only the ones this deployment can
@@ -84,3 +85,31 @@ def recording_display_name(title: Any, source_url: Any) -> str | None:
 
         return unquote(url[len("file://"):]) or url
     return url
+
+
+# The options a user ORDERS when submitting a recording (TaskCreateRequest, as
+# stored on the task). Everything else a task's options accumulate while it
+# runs — detected language, prompt results, source file bookkeeping — is run
+# state and says nothing about what to ask for next time. A whitelist, so a key
+# a future pipeline step adds does not leak into the order by default.
+ORDER_OPTION_KEYS = (
+    "language",
+    "audio_only",
+    "transcript",
+    "diarize",
+    "speaker_no_manual_stop",
+    "prompts",
+    "delivery",
+)
+
+
+def recording_options_snapshot(options: Any) -> dict[str, Any]:
+    """The order of a run, as the recording keeps it (vts-6ybt).
+
+    A deep copy: the snapshot lives in its own JSON column, and sharing nested
+    lists with the task's options would let a later in-place edit of one change
+    the other.
+    """
+    if not isinstance(options, dict):
+        return {}
+    return copy.deepcopy({key: options[key] for key in ORDER_OPTION_KEYS if key in options})
