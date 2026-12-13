@@ -49,7 +49,6 @@ def _settings(tmp_path: Path) -> SimpleNamespace:
         features_donor_clone=False,
         metrics_enabled=False,
         metrics_jsonl_path=None,
-        media_ttl_hours=0,
         services_database_write_throttle_ms=0,
         timezone=None,
     )

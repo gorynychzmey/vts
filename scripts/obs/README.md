@@ -146,8 +146,7 @@ which is fine on modern machines. If you regularly record multi-hour
 that watches the OBS output folder and streams uploads via `curl`.
 
 The script does **not** delete the local recording after upload. VTS
-keeps the original on its end (subject to `media_ttl_hours`, default
-72h), so deleting locally is your call.
+keeps the original on its end (until the task is archived), so deleting locally is your call.
 
 ## Troubleshooting
 

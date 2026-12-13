@@ -364,8 +364,6 @@ class Settings(BaseSettings):
         ),
     )
 
-    media_ttl_hours: int = 72
-
     # Operator identity for the rendered /privacy page. All optional; if
     # left unset, /privacy renders without a specific operator name and
     # tells the reader to ask whoever shared the instance.

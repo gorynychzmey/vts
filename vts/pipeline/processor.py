@@ -7,7 +7,7 @@ import shutil
 import time
 import uuid
 import zoneinfo
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -224,7 +224,6 @@ class TaskProcessor:
                     )
                     await self._ctx.refresh_task(session, task)
                     await asyncio.sleep(self.settings.services_database_write_throttle_ms / 1000.0)
-                await self._cleanup_media(dirs["media"])
                 # The lasting record of this run (vts-8w1r). Written here, while
                 # the media is still on disk and task.options still carries the
                 # detected language, because both are gone once the task is
@@ -679,15 +678,6 @@ class TaskProcessor:
                 if _em:
                     _em.emit({"stage": step_name, "status": "error", "t_wall_ms": _step_wall_ms})
                 raise
-
-    async def _cleanup_media(self, media_dir: Path) -> None:
-        cutoff = utcnow() - timedelta(hours=self.settings.media_ttl_hours)
-        for file in media_dir.glob("*"):
-            if not file.is_file():
-                continue
-            modified = datetime.fromtimestamp(file.stat().st_mtime, tz=timezone.utc)
-            if self.settings.media_ttl_hours <= 0 or modified <= cutoff:
-                file.unlink(missing_ok=True)
 
     def _task_options(self, raw_options: dict[str, Any] | None) -> dict[str, Any]:
         return dict(raw_options or {})

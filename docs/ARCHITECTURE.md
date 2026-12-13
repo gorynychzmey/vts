@@ -453,7 +453,6 @@ canonical `oauth_*` keys (deprecated; scheduled removal in 1.2.x).
 | `night_mode.enabled` | `VTS_NIGHT_MODE_ENABLED` | `false` |
 | `night_mode.start_hour` | `VTS_NIGHT_MODE_START_HOUR` | `22` |
 | `night_mode.end_hour` | `VTS_NIGHT_MODE_END_HOUR` | `7` |
-| `media_ttl.hours` | `VTS_MEDIA_TTL_HOURS` | `72` |
 
 **Speaker matching (voice registry):**
 

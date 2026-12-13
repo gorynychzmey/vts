@@ -112,9 +112,6 @@ night_mode:
   start_hour: 22
   end_hour: 7
 
-media_ttl:
-  hours: 72
-
 # ── Adaptive token budgeting for the summarization pipeline ─────────────────
 #
 # Stage A (summarize_windows): compress each transcript chunk.

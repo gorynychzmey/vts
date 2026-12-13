@@ -119,7 +119,6 @@ def test_settings_accepts_structured_sections_from_yaml() -> None:
         "event_throttle": {"hz": 5},
         "task_cancel_ttl": {"seconds": 7200},
         "night_mode": {"enabled": True, "start_hour": 23, "end_hour": 6},
-        "media_ttl": {"hours": 96},
         "ytdlp": {
             "cookies_file": "/tmp/cookies.txt",
             "cookies_from_browser": ["firefox"],
@@ -180,7 +179,6 @@ def test_settings_accepts_structured_sections_from_yaml() -> None:
     assert settings.night_mode_enabled is True
     assert settings.night_mode_start_hour == 23
     assert settings.night_mode_end_hour == 6
-    assert settings.media_ttl_hours == 96
     assert str(settings.ytdlp_cookies_file) == "/tmp/cookies.txt"
     assert settings.ytdlp_cookies_from_browser == ["firefox"]
     assert settings.ytdlp_youtube_player_client == "android"
@@ -259,7 +257,6 @@ def test_lane_settings_yaml_override() -> None:
         "event_throttle": {"hz": 5},
         "task_cancel_ttl": {"seconds": 7200},
         "night_mode": {"enabled": True, "start_hour": 23, "end_hour": 6},
-        "media_ttl": {"hours": 96},
         "ytdlp": {
             "cookies_file": "/tmp/cookies.txt",
             "cookies_from_browser": ["firefox"],

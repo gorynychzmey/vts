@@ -86,7 +86,7 @@ configured.
 
 | Data | Retention |
 |------|-----------|
-| Uploaded / downloaded media files | Removed automatically after `media_ttl_hours` (default 72h) once processing completes |
+| Uploaded / downloaded media files | Kept until you archive the task, then removed |
 | Transcripts and summaries | Kept until you delete or archive the task |
 | Archived tasks | Transcript + summary kept; media + intermediate artifacts removed |
 | Session records in Redis | Deleted on logout or after the cookie lifetime expires |
