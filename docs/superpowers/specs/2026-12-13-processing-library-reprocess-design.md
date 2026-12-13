@@ -86,8 +86,13 @@ Victor's model, decided in this brainstorm:
 ### Lists
 
 1. **Processing** shows tasks in: queued, running, waiting, paused,
-   awaiting_input, failed. A task **leaves Processing only when it completes
-   successfully.** A failed task stays until reprocessed (or deleted).
+   awaiting_input, failed. A task **leaves Processing when it completes
+   successfully or when the user cancels it.** A failed task stays until
+   reprocessed (or deleted): failure implies a retry; a cancelled run has
+   nothing left to do but be deleted, so it does not stay. A cancelled run's
+   recording appears in the Library (state "incomplete") only if the run had
+   produced content; otherwise nothing is listed and the task remains only in
+   the run history.
 2. A completed recording goes to the **Library marked "New"**.
 3. Rows: two-line (mock-up B). One action button only where the user is
    expected to act: Pause / Resume, "Resolve voices (N)", Retry after an
@@ -173,8 +178,6 @@ Victor's model, decided in this brainstorm:
 - **"Send again" unchecked:** targets newly added in the dialog still get
   their first delivery; earlier targets get nothing. **Checked:** every
   target gets the result again (no per-variant change detection).
-- **Canceled** tasks are treated like failed: they stay in Processing until
-  reprocessed or deleted.
 - **Lock lifetime:** the dialog holds the lock with a heartbeat; without a
   heartbeat for a few minutes (e.g. the tab was closed) the lock expires on
   its own: a task that was paused for the dialog stays paused (the user sees
