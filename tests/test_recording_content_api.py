@@ -189,10 +189,17 @@ async def test_task_without_a_recording_is_not_ready_not_a_crash(authed_app, cli
     """Legacy rows from before the backfill, or a race: 404, never 500 — and
     never the task's own copy of the content."""
     _app, factory = authed_app
-    from vts.db.models import Recording
+    from sqlalchemy import update
+
+    from vts.db.models import Recording, Task
 
     task_id, recording_id = await _seed(factory, tmp_path)
     async with factory() as session:
+        # A legacy task (no recording_id): a run of a recording would go with
+        # it (vts-6ybt).
+        await session.execute(
+            update(Task).where(Task.id == task_id).values(recording_id=None)
+        )
         await session.delete(await session.get(Recording, recording_id))
         await session.commit()
 

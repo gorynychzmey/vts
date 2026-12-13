@@ -26,7 +26,7 @@ from typing import Any
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vts.db.models import Recording
+from vts.db.models import Recording, Task
 
 
 async def artifacts_removable_for_task(session: AsyncSession, task: Any) -> bool:
@@ -66,11 +66,15 @@ async def delete_task_with_recording(session: AsyncSession, task: Any) -> None:
 
     Only the task's OWN recording goes. A detached one belongs to nobody and
     stays.
+
+    Both go as SQL deletes: a task is a run of its recording (vts-6ybt), so
+    the recording's cascade usually takes the task along, and an ORM delete
+    of the row already gone would match nothing.
     """
     await session.execute(
         delete(Recording).where(Recording.source_task_id == task.id)
     )
-    await session.delete(task)
+    await session.execute(delete(Task).where(Task.id == task.id))
 
 
 async def rename_recording_for_task(session: AsyncSession, task: Any) -> None:

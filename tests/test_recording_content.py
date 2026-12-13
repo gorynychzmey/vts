@@ -73,7 +73,11 @@ async def test_setters_without_recording_do_not_raise(factory):
             user_id=_USER, source_url="https://example.com/v",
             options={}, artifact_dir="/tmp/none",
         )
-        # create_task makes the recording; drop it to model a deleted one.
+        # create_task makes the recording; drop it to model a deleted one. Only
+        # a legacy task (no recording_id) outlives its recording: a run of one
+        # goes with it (vts-6ybt).
+        task.recording_id = None
+        await s.flush()
         await s.delete(await repo.recording_for_task(task.id))
         await s.flush()
         await repo.set_task_content(task, transcript_path="/t", redacted_path="/r")

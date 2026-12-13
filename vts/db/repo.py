@@ -196,26 +196,89 @@ class Repo:
         # The recording exists from the moment the task does, so its state can
         # follow the pipeline (vts-lzad). It stays out of the library until it
         # has text.
-        self.session.add(
-            Recording(
-                user_id=user_id,
-                source_task_id=task.id,
-                artifact_dir=artifact_dir,
-                title=recording_display_name(source_title, source_url),
-                source_url=source_url,
-                recorded_at=task.created_at,
-                state=RecordingState.processing,
-                # An explicit choice is known now (later updates come from
-                # set_detected_language and upsert_recording_for_task). Without
-                # it the player and subtitles of a running task, which read the
-                # recording, labelled voices in English (vts-lzad).
-                language=language_code(
-                    options.get("language") if isinstance(options, dict) else None
-                ),
-            )
+        recording = Recording(
+            user_id=user_id,
+            source_task_id=task.id,
+            artifact_dir=artifact_dir,
+            title=recording_display_name(source_title, source_url),
+            source_url=source_url,
+            recorded_at=task.created_at,
+            state=RecordingState.processing,
+            # An explicit choice is known now (later updates come from
+            # set_detected_language and upsert_recording_for_task). Without
+            # it the player and subtitles of a running task, which read the
+            # recording, labelled voices in English (vts-lzad).
+            language=language_code(
+                options.get("language") if isinstance(options, dict) else None
+            ),
         )
+        self.session.add(recording)
+        await self.session.flush()
+        # The task is the recording's first run (vts-6ybt).
+        task.recording_id = recording.id
         await self.session.flush()
         return task
+
+    async def create_task_for_recording(
+        self,
+        recording: Recording,
+        options: dict[str, object],
+        *,
+        task_id: uuid.UUID | None = None,
+    ) -> Task:
+        """A new run of a recording that already exists (vts-6ybt).
+
+        No recording is created, and `source_task_id` stays on the run whose
+        results are current: a queued run has produced nothing yet.
+        `upsert_recording_for_task` moves it when this run writes its results.
+
+        The run works in the recording's directory, and its source is the one
+        the recording was made from — taken from the latest run, which also
+        carries the source title the recording's default name is built from.
+        """
+        latest = await self.latest_task_for_recording(recording.user_id, recording.id)
+        source_url = (
+            latest.source_url if latest is not None
+            else recording.source_url
+        )
+        if not source_url:
+            raise ValueError(f"recording {recording.id} has no source to run")
+        task = Task(
+            id=task_id or uuid.uuid4(),
+            user_id=recording.user_id,
+            recording_id=recording.id,
+            source_url=source_url,
+            source_title=latest.source_title if latest is not None else None,
+            options=options,
+            artifact_dir=recording.artifact_dir,
+            status=TaskStatus.queued,
+        )
+        self.session.add(task)
+        await self.session.flush()
+        return task
+
+    async def tasks_for_recording(
+        self, user_id: uuid.UUID, recording_id: uuid.UUID
+    ) -> list[Task]:
+        """Every run of a recording, newest first (vts-6ybt)."""
+        stmt = (
+            select(Task)
+            .where(Task.user_id == user_id, Task.recording_id == recording_id)
+            .order_by(Task.created_at.desc(), Task.id.desc())
+        )
+        return list((await self.session.scalars(stmt)).all())
+
+    async def latest_task_for_recording(
+        self, user_id: uuid.UUID, recording_id: uuid.UUID
+    ) -> Task | None:
+        """The newest run of a recording, or None (vts-6ybt)."""
+        stmt = (
+            select(Task)
+            .where(Task.user_id == user_id, Task.recording_id == recording_id)
+            .order_by(Task.created_at.desc(), Task.id.desc())
+            .limit(1)
+        )
+        return await self.session.scalar(stmt)
 
     async def list_tasks_for_user(
         self,
@@ -671,9 +734,15 @@ class Repo:
         survive archiving. `language` follows effective_language's order —
         an explicit choice first, detection second.
         """
-        recording = await self.session.scalar(
-            select(Recording).where(Recording.source_task_id == task.id)
-        )
+        # A run knows its recording (vts-6ybt); a legacy task is found through
+        # the recording that points at it.
+        recording = None
+        if task.recording_id is not None:
+            recording = await self.session.get(Recording, task.recording_id)
+        if recording is None:
+            recording = await self.session.scalar(
+                select(Recording).where(Recording.source_task_id == task.id)
+            )
         duration = await self.session.scalar(
             select(func.max(AsrSegment.end_sec)).where(AsrSegment.task_id == task.id)
         )
@@ -713,6 +782,11 @@ class Repo:
                 )
                 .values(recording_id=recording.id)
             )
+
+        # This run's results are the recording's current ones, and a legacy
+        # task is linked to the recording it now has.
+        recording.source_task_id = task.id
+        task.recording_id = recording.id
 
         # A name the user gave the RECORDING is not the task's to overwrite —
         # and this runs on every re-index and at completion, so without the

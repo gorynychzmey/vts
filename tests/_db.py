@@ -12,6 +12,8 @@ import os
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.schema import DropConstraint
 
 TEST_DATABASE_URL = os.environ.get(
     "VTS_TEST_DATABASE_URL",
@@ -46,3 +48,16 @@ async def ensure_pgvector(engine) -> None:
                 "docker-compose provisions this automatically via "
                 "scripts/pg-init-app-role.sh."
             )
+
+
+@compiles(DropConstraint, "postgresql")
+def _drop_constraint_if_exists(element, compiler, **kw):
+    """`metadata.drop_all` drops the constraints of a foreign-key cycle
+    (`tasks.recording_id` <-> `recordings.source_task_id`) with ALTER before
+    the tables. A schema an alembic test left at an older revision, or one a
+    previous run built from older models, does not have them yet, and a plain
+    DROP CONSTRAINT would fail the next fixture. Tests only: production never
+    drops its schema.
+    """
+    element.if_exists = True
+    return compiler.visit_drop_constraint(element, **kw)

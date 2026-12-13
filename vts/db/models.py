@@ -111,6 +111,18 @@ class Task(Base):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     summary_progress: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     awaiting_step: Mapped[str | None] = mapped_column(String, nullable=True)
+    # The recording this task is one run of (vts-6ybt). A recording has many
+    # runs over its life; deleting it deletes them. NULL only for a legacy task
+    # that never had a recording. Named and `use_alter`: with
+    # `recordings.source_task_id` the two tables reference each other.
+    recording_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "recordings.id", ondelete="CASCADE",
+            name="tasks_recording_id_fkey", use_alter=True,
+        ),
+        nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
@@ -123,6 +135,7 @@ class Task(Base):
         Index("ix_tasks_user_created", "user_id", "created_at"),
         Index("ix_tasks_status_created", "status", "created_at"),
         Index("ix_tasks_source_url_status", "source_url", "status"),
+        Index("ix_tasks_recording", "recording_id", "created_at"),
     )
 
 

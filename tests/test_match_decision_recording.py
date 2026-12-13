@@ -194,6 +194,10 @@ async def test_a_recreated_recording_adopts_its_tasks_unattributed_decisions(fac
     async with factory() as s:
         repo = Repo(s)
         task, recording = await _task_and_recording(repo, tmp_path)
+        # A legacy task (no recording_id): a run of a recording would go with
+        # it (vts-6ybt).
+        task.recording_id = None
+        await s.flush()
         await s.execute(delete(Recording).where(Recording.id == recording.id))
         vasya = await repo.create_speaker(_USER, "Вася")
         await _decide(repo, task_id=task.id, recording_id=None,
