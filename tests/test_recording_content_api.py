@@ -12,6 +12,7 @@ only redirects there (tests/test_player_redirect.py).
 from __future__ import annotations
 
 import json
+import re
 import uuid
 
 import pytest
@@ -428,10 +429,10 @@ async def test_task_list_loads_recordings_once_per_page(
     statements: list[str] = []
 
     def _count(conn, cursor, statement, *args):
-        # A statement that loads recording rows by task: the page's one
-        # batched lookup, or a per-task one if the list regressed to N+1.
-        # Runs reach their recording through tasks.recording_id (vts-6ybt).
-        if "recordings.transcript_path" in statement and "tasks.id" in statement:
+        # EVERY statement that reads the recordings table during the request
+        # (as FROM or as a JOIN target): the page's one batched lookup, or
+        # per-task ones if the list regressed to N+1, whatever their shape.
+        if re.search(r"\b(FROM|JOIN)\s+recordings\b", statement):
             statements.append(statement)
 
     event.listen(engine.sync_engine, "before_cursor_execute", _count)

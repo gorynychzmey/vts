@@ -98,7 +98,7 @@ Status: `PASS`
 
 Implemented:
 - `segments/*.wav` removed after transcript merge.
-- Media files in `media/` are kept until the task is archived; a run never deletes them.
+- Media files in `media/` are kept until the recording is archived or deleted; a run never deletes them.
 - Transcript and summary outputs are retained.
 - Raw ASR JSON artifact `asr/segments_raw.json` is retained.
 

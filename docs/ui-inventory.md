@@ -4,7 +4,7 @@
 
 Every user-facing capability in VTS: what it acts on, what you can do, which states it moves through, which endpoint serves it, and where it lives in the interface. Rows are derived from the FastAPI route table, `vts/static/index.html`, the app scripts in `vts/static/js/`, `vts/static/i18n/en.js`, the `StrEnum`s in `vts/db/models.py`, and the Alembic migrations — nothing here is written from memory.
 
-**Counts:** 63 capabilities · 122 routes (91 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 495 English UI strings.
+**Counts:** 63 capabilities · 123 routes (92 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 495 English UI strings.
 
 ## Capabilities by entity
 
@@ -256,6 +256,7 @@ Machine-facing routes — the OAuth authorisation-server endpoints that MCP clie
 Routes not claimed by any capability above (each is a documentation gap):
 
 - `GET /api/recordings/by-task/{task_id}`
+- `DELETE /api/recordings/{recording_id}`
 - `GET /api/recordings/{recording_id}/speaker-previews/{speaker_label}/{index}/audio`
 - `GET /api/recordings/{recording_id}/speakers`
 - `GET /api/tasks/count`
@@ -309,5 +310,8 @@ Migrations that introduced or changed the entities above.
 | `0036_drop_task_content_columns` | drop the task's content columns; the recording holds the content (vts-lzad) |
 | `0037_tags` | tags on recordings (vts-qwcj) |
 | `0038_match_decisions_recording` | speaker bindings belong to the recording (vts-0ze3) |
+| `0039_tasks_recording` | a task is one run of a recording (vts-6ybt) |
+| `0040_asr_segments_recording` | ASR segments belong to the recording (vts-6ybt) |
+| `0041_recordings_options` | the recording keeps the options of its current results (vts-6ybt) |
 | `29ea92208495_prompt_is_system_and_nullable_updated_at` | prompt is_system and nullable updated_at |
 

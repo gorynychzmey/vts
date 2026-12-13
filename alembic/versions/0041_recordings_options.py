@@ -37,15 +37,17 @@ def upgrade() -> None:
     bind = op.get_bind()
     op.add_column("recordings", sa.Column("options", sa.JSON(), nullable=True))
 
+    # COALESCE over two scalar subqueries: the pointed-at run first, else the
+    # newest run (created_at, then id as the tie-break). Deterministic, unlike
+    # a UNION ALL ... LIMIT 1 without ORDER BY.
     rows = bind.execute(sa.text(
-        "SELECT r.id AS id, t.options AS options FROM recordings r "
-        "JOIN LATERAL ("
-        "  SELECT options FROM tasks WHERE id = r.source_task_id "
-        "  UNION ALL "
-        "  (SELECT options FROM tasks WHERE recording_id = r.id "
-        "   ORDER BY created_at DESC LIMIT 1) "
-        "  LIMIT 1"
-        ") t ON true"
+        "SELECT r.id AS id, COALESCE("
+        "  (SELECT t.options::jsonb FROM tasks t WHERE t.id = r.source_task_id),"
+        "  (SELECT t.options::jsonb FROM tasks t WHERE t.recording_id = r.id "
+        "   ORDER BY t.created_at DESC, t.id DESC LIMIT 1)"
+        ") AS options "
+        "FROM recordings r WHERE EXISTS ("
+        "  SELECT 1 FROM tasks t WHERE t.id = r.source_task_id OR t.recording_id = r.id)"
     )).mappings().all()
     written = 0
     for row in rows:

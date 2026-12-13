@@ -563,7 +563,12 @@ class Repo:
         """Move the task's recording to the state this status implies (vts-lzad).
 
         No-op for statuses with no mapping (paused/waiting keep what the recording
-        had; archived only closes a still-processing one) and when the task has no recording (never created, or deleted).
+        had; archived only closes a still-processing one) and when the task has no
+        recording (never created, or deleted).
+
+        Only the NEWEST run of a recording (by created_at, then id) changes its
+        state: an older run's late status (archived, cancelled, ...) is ignored,
+        so it cannot relabel a newer run's results.
         """
         state = state_for_status(status)
         if status != TaskStatus.archived and state is None:

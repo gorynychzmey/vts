@@ -180,9 +180,11 @@ def register(mcp: FastMCP) -> None:
             repo = Repo(session)
 
             # Both voice filters resolve to a set of task ids the repo then
-            # constrains on. The bindings also carry their recording
-            # (vts-0ze3) and `people` reads them by it, but these filters still
-            # go through the task: a detached recording is not matched.
+            # constrains on. A recording matches when ANY of its runs is in
+            # the set, not only the run whose results are current. The
+            # bindings also carry their recording (vts-0ze3) and `people` reads
+            # them by it, but these filters still go through the task: a
+            # detached recording is not matched.
             requested_task_ids = task_ids
             task_ids = exclude_ids = None
             if person or diarized is not None:

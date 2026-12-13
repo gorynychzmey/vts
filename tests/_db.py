@@ -50,14 +50,22 @@ async def ensure_pgvector(engine) -> None:
             )
 
 
+# The two constraints of the tasks <-> recordings cycle, by their Postgres names.
+_CYCLE_CONSTRAINTS = frozenset({"tasks_recording_id_fkey", "recordings_source_task_id_fkey"})
+
+
 @compiles(DropConstraint, "postgresql")
 def _drop_constraint_if_exists(element, compiler, **kw):
-    """`metadata.drop_all` drops the constraints of a foreign-key cycle
+    """Only the two cycle constraints get IF EXISTS; any other DROP CONSTRAINT
+    stays strict.
+
+    `metadata.drop_all` drops the constraints of a foreign-key cycle
     (`tasks.recording_id` <-> `recordings.source_task_id`) with ALTER before
     the tables. A schema an alembic test left at an older revision, or one a
     previous run built from older models, does not have them yet, and a plain
     DROP CONSTRAINT would fail the next fixture. Tests only: production never
     drops its schema.
     """
-    element.if_exists = True
+    if element.element.name in _CYCLE_CONSTRAINTS:
+        element.if_exists = True
     return compiler.visit_drop_constraint(element, **kw)

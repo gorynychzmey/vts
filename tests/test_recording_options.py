@@ -270,3 +270,61 @@ def test_backfill_snapshots_the_current_run_and_keeps_the_rest_null(chain):
         "WHERE table_schema = current_schema() AND table_name = 'recordings'", {},
     )])
     assert "options" not in {c["column_name"] for c in cols}
+
+
+def test_backfill_without_a_pointer_takes_the_newest_run(chain):
+    import json
+    from datetime import datetime, timezone
+
+    cfg = chain
+    command.upgrade(cfg, BEFORE)
+    rec, older_t, newer_t = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    task = (
+        "INSERT INTO tasks (id, user_id, source_url, status, artifact_dir, options, "
+        "recording_id, created_at, updated_at) VALUES (:id, :u, 'https://example.com/x', "
+        "'completed', '/a', CAST(:o AS json), :r, :c, :c)"
+    )
+    older = {**_ORDER, "language": "en"}
+    newer = {**_ORDER, "language": "de", **_RUN_STATE}
+    _sql([
+        ("INSERT INTO users (id, username, created_at) VALUES (:id, 'mig', now())", {"id": MIG_USER}),
+        ("INSERT INTO recordings (id, user_id, source_task_id, artifact_dir, created_at, "
+         "updated_at) VALUES (:id, :u, NULL, '/a', now(), now())", {"id": rec, "u": MIG_USER}),
+        # Inserted newest-first so physical order does not hand the answer over.
+        (task, {"id": newer_t, "u": MIG_USER, "o": json.dumps(newer), "r": rec,
+                "c": datetime(2026, 2, 2, tzinfo=timezone.utc)}),
+        (task, {"id": older_t, "u": MIG_USER, "o": json.dumps(older), "r": rec,
+                "c": datetime(2026, 1, 1, tzinfo=timezone.utc)}),
+    ])
+
+    # Same created_at: the larger id is the newer run (the tie-break).
+    tie_rec = uuid.uuid4()
+    lo_t, hi_t = uuid.UUID(int=1), uuid.UUID(int=2)
+    same = datetime(2026, 3, 3, tzinfo=timezone.utc)
+    _sql([
+        ("INSERT INTO recordings (id, user_id, source_task_id, artifact_dir, created_at, "
+         "updated_at) VALUES (:id, :u, NULL, '/t', now(), now())", {"id": tie_rec, "u": MIG_USER}),
+        (task, {"id": hi_t, "u": MIG_USER, "o": json.dumps({**_ORDER, "language": "fr"}),
+                "r": tie_rec, "c": same}),
+        (task, {"id": lo_t, "u": MIG_USER, "o": json.dumps({**_ORDER, "language": "it"}),
+                "r": tie_rec, "c": same}),
+    ])
+
+    command.upgrade(cfg, HEAD)
+    assert _options() == {
+        rec: {**_ORDER, "language": "de"},
+        tie_rec: {**_ORDER, "language": "fr"},
+    }
+
+
+def test_migration_keys_equal_the_application_list():
+    import importlib.util
+
+    from vts.services.recording_meta import ORDER_OPTION_KEYS
+
+    spec = importlib.util.spec_from_file_location(
+        "mig0041", ROOT / "alembic" / "versions" / "0041_recordings_options.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert tuple(mod._ORDER_KEYS) == tuple(ORDER_OPTION_KEYS)
