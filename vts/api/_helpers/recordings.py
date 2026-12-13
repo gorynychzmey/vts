@@ -223,9 +223,8 @@ async def rename_recording_for_task(session: AsyncSession, task: Any) -> None:
     """
     from vts.services.recording_meta import recording_display_name
 
-    recording = await session.scalar(
-        select(Recording).where(Recording.source_task_id == task.id)
-    )
+    # Any run of the recording, not only the current one (vts-6ybt).
+    recording = await recording_of_task(session, task)
     if recording is None:
         return
     # A recording that was named by hand has stopped following its task.
@@ -251,11 +250,19 @@ async def rename_recording(session: AsyncSession, recording: Any, name: Any) -> 
         recording.title_is_custom = True
     else:
         recording.title_is_custom = False
-        source_title = None
+        # The run whose results are current, else the newest run: with the
+        # pointer cleared (its run deleted) the name still comes from the
+        # source title the runs share (vts-6ybt).
+        task = None
         if recording.source_task_id is not None:
-            from vts.db.models import Task
-
             task = await session.get(Task, recording.source_task_id)
-            source_title = task.source_title if task is not None else None
+        if task is None:
+            task = await session.scalar(
+                select(Task)
+                .where(Task.recording_id == recording.id)
+                .order_by(Task.created_at.desc(), Task.id.desc())
+                .limit(1)
+            )
+        source_title = task.source_title if task is not None else None
         recording.title = recording_display_name(source_title, recording.source_url)
     await session.flush()

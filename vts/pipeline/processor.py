@@ -709,6 +709,11 @@ class TaskProcessor:
         donor_recording = await repo.recording_for_task(donor.id)
         if donor_recording is None or not donor_recording.transcript_path:
             raise RuntimeError(f"donor {donor.id} has no recording with a transcript")
+        # The recording holds the results of its current run only. Another
+        # run of it may have replaced them with results made under other
+        # options than the donor's, which are the ones that matched (vts-6ybt).
+        if donor_recording.source_task_id != donor.id:
+            raise RuntimeError(f"donor {donor.id} is not its recording's current run")
         # Checked before anything is copied: a raise after the CoW copy would
         # leave the donor's files in this task's directory for the fallback
         # pipeline to run over (vts-6ybt).

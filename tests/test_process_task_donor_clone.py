@@ -491,3 +491,63 @@ async def test_a_donor_whose_recording_has_no_transcript_is_not_cloned(tmp_path)
         assert task.status != TaskStatus.completed
     assert not (tmp_path / "clone" / "outputs" / "transcript.txt").exists()
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_donor_run_whose_results_were_replaced_is_not_cloned(tmp_path) -> None:
+    """The donor's recording holds the results of its CURRENT run (vts-6ybt).
+
+    An older completed run matches by its own options, but the recording now
+    carries a newer run's results, made with other options: cloning them
+    would hand the asker results for options they did not ask for. Raising
+    sends the task down the pipeline.
+    """
+    from tests._db import ensure_pgvector
+    from vts.db.models import Recording
+    from vts.db.repo import Repo
+
+    engine = make_test_engine()
+    await ensure_pgvector(engine)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+        await conn.run_sync(Base.metadata.create_all)
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    donor_user, clone_user = uuid.uuid4(), uuid.uuid4()
+    donor_dir = tmp_path / "donor"
+    (donor_dir / "outputs").mkdir(parents=True)
+    (donor_dir / "outputs" / "transcript.txt").write_text("hello")
+    async with session_factory() as session:
+        session.add(User(id=donor_user, username="donor"))
+        session.add(User(id=clone_user, username="clone"))
+        await session.commit()
+        repo = Repo(session)
+        donor = await repo.create_task(
+            user_id=donor_user, source_url="http://x/v", options={},
+            artifact_dir=str(donor_dir),
+        )
+        await repo.set_task_content(
+            donor, transcript_path=str(donor_dir / "outputs" / "transcript.txt")
+        )
+        await repo.set_task_status(donor, TaskStatus.completed)
+        recording = await session.get(Recording, donor.recording_id)
+        rerun = await repo.create_task_for_recording(recording, {"language": "de"})
+        recording.source_task_id = rerun.id
+        rerun.status = TaskStatus.completed
+        clone = await repo.create_task(
+            user_id=clone_user, source_url="http://x/v", options={},
+            artifact_dir=str(tmp_path / "clone"),
+        )
+        await session.commit()
+        task_id, donor_id = clone.id, donor.id
+
+    proc = _make_processor(session_factory, _CapturingBus())
+    async with session_factory() as session:
+        repo = Repo(session)
+        task = await session.get(Task, task_id)
+        donor_row = await session.get(Task, donor_id)
+        with pytest.raises(RuntimeError, match="not its recording's current run"):
+            await proc._clone_from_donor(session, repo, task, donor_row)
+        assert task.status != TaskStatus.completed
+    assert not (tmp_path / "clone" / "outputs" / "transcript.txt").exists()
+    await engine.dispose()

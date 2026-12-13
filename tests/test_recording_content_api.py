@@ -428,7 +428,10 @@ async def test_task_list_loads_recordings_once_per_page(
     statements: list[str] = []
 
     def _count(conn, cursor, statement, *args):
-        if "FROM recordings" in statement and "source_task_id" in statement:
+        # A statement that loads recording rows by task: the page's one
+        # batched lookup, or a per-task one if the list regressed to N+1.
+        # Runs reach their recording through tasks.recording_id (vts-6ybt).
+        if "recordings.transcript_path" in statement and "tasks.id" in statement:
             statements.append(statement)
 
     event.listen(engine.sync_engine, "before_cursor_execute", _count)

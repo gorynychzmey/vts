@@ -125,8 +125,15 @@ def _scope_clauses(
         clauses.append("AND c.recording_id = :recording_id")
         params["recording_id"] = str(recording_id)
     if task_ids is not None:
-        # Chunks reach a task only through their recording.
-        clauses.append("AND r.source_task_id = ANY(CAST(:task_ids AS uuid[]))")
+        # Chunks reach a task only through their recording, and a task id
+        # names a RUN: any run of the recording matches, not only the one
+        # whose results are current (vts-6ybt). A legacy task without the
+        # link is matched through the recording that points at it.
+        clauses.append(
+            "AND (EXISTS (SELECT 1 FROM tasks t WHERE t.recording_id = r.id "
+            "AND t.id = ANY(CAST(:task_ids AS uuid[]))) "
+            "OR r.source_task_id = ANY(CAST(:task_ids AS uuid[])))"
+        )
         params["task_ids"] = [str(t) for t in task_ids]
     # Dates come from the RECORDING, never from the chunk. A chunk is created
     # when the corpus is indexed, which has nothing to do with when the

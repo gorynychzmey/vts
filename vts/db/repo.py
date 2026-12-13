@@ -66,6 +66,30 @@ _DONOR_CANDIDATE_LIMIT = 20
 
 
 
+def _run_of(recording, task):
+    """Join condition: `task` is a run of `recording` (vts-6ybt).
+
+    By `tasks.recording_id`, which every run carries; a legacy task without
+    the link is matched through the recording that points at it."""
+    return or_(
+        recording.id == task.recording_id,
+        and_(task.recording_id.is_(None), recording.source_task_id == task.id),
+    )
+
+
+def _recordings_of_runs(task_ids: list[uuid.UUID]):
+    """Ids of the recordings these runs belong to, as a subquery."""
+    # Aliased: the caller's outer query is on `recordings` too, and an
+    # unaliased subquery would correlate to it.
+    rec = aliased(Recording)
+    run = aliased(Task)
+    return (
+        select(rec.id)
+        .join(run, _run_of(rec, run))
+        .where(run.id.in_(task_ids))
+    )
+
+
 def _tag_clause(
     tags: list[str],
     tag_match: Literal["all", "any"],
@@ -346,7 +370,7 @@ class Repo:
             stmt = stmt.where(~Task.source_url.startswith("file://"))
         if tags:
             stmt = stmt.where(
-                _tag_clause(tags, tag_match, lambda rec: rec.source_task_id == Task.id)
+                _tag_clause(tags, tag_match, lambda rec: _run_of(rec, Task))
             )
         return stmt
 
@@ -542,6 +566,25 @@ class Repo:
         had; archived only closes a still-processing one) and when the task has no recording (never created, or deleted).
         """
         state = state_for_status(status)
+        if status != TaskStatus.archived and state is None:
+            return
+        # Only the recording's NEWEST run moves its state (vts-6ybt): that run
+        # is the one writing the recording's content, and an older run's late
+        # status (archived, cancelled) must not relabel a newer run's results.
+        rec = aliased(Recording)
+        run = aliased(Task)
+        newer = aliased(Task)
+        recording_of_newest_run = (
+            select(rec.id)
+            .join(run, _run_of(rec, run))
+            .where(run.id == task_id)
+            .where(
+                ~exists().where(
+                    newer.recording_id == rec.id,
+                    tuple_(newer.created_at, newer.id) > tuple_(run.created_at, run.id),
+                )
+            )
+        )
         if status == TaskStatus.archived:
             # Archived has no state of its own (the mapping stays pure), but a
             # task archived from awaiting_input never gets another status, so
@@ -549,16 +592,17 @@ class Repo:
             # are left alone.
             await self.session.execute(
                 update(Recording)
-                .where(Recording.source_task_id == task_id, Recording.state == RecordingState.processing)
+                .where(
+                    Recording.id.in_(recording_of_newest_run),
+                    Recording.state == RecordingState.processing,
+                )
                 .values(state=RecordingState.incomplete)
                 .execution_options(synchronize_session="fetch")
             )
             return
-        if state is None:
-            return
         await self.session.execute(
             update(Recording)
-            .where(Recording.source_task_id == task_id)
+            .where(Recording.id.in_(recording_of_newest_run))
             .values(state=state)
             .execution_options(synchronize_session="fetch")
         )
@@ -874,14 +918,13 @@ class Repo:
             stmt = stmt.where(Recording.created_at >= filters.created_from)
         if filters.created_to is not None:
             stmt = stmt.where(Recording.created_at <= filters.created_to)
+        # A task id names a RUN; the recording matches when any of its runs
+        # is named, not only the one whose results are current (vts-6ybt).
         if filters.task_ids is not None:
-            stmt = stmt.where(Recording.source_task_id.in_(filters.task_ids))
+            stmt = stmt.where(Recording.id.in_(_recordings_of_runs(filters.task_ids)))
         if filters.exclude_task_ids:
             stmt = stmt.where(
-                or_(
-                    Recording.source_task_id.is_(None),
-                    Recording.source_task_id.notin_(filters.exclude_task_ids),
-                )
+                Recording.id.notin_(_recordings_of_runs(filters.exclude_task_ids))
             )
         if filters.tags:
             stmt = stmt.where(
@@ -1238,34 +1281,42 @@ class Repo:
     # ------------------------------------------------------------------
 
     async def recording_for_task(self, task_id: uuid.UUID) -> Recording | None:
+        """The recording this run belongs to, whether or not its results are
+        the current ones (vts-6ybt)."""
         return await self.session.scalar(
-            select(Recording).where(Recording.source_task_id == task_id)
+            select(Recording)
+            .join(Task, _run_of(Recording, Task))
+            .where(Task.id == task_id)
         )
 
     async def recording_for_user_task(
         self, user_id: uuid.UUID, task_id: uuid.UUID
     ) -> Recording | None:
-        """The recording a task of this user produced, listed or not.
+        """The recording a run of this user belongs to, listed or not.
 
         Unlike the library listing this does not skip unlisted recordings: a
         queued task already has one, and the recording page opens it by the
         task id before any text exists (vts-0ze3)."""
         return await self.session.scalar(
-            select(Recording).where(
-                Recording.source_task_id == task_id, Recording.user_id == user_id
-            )
+            select(Recording)
+            .join(Task, _run_of(Recording, Task))
+            .where(Task.id == task_id, Recording.user_id == user_id)
         )
 
     async def recordings_for_tasks(
         self, task_ids: list[uuid.UUID]
     ) -> dict[uuid.UUID, Recording]:
-        """The recordings of a page of tasks, keyed by task id — one query."""
+        """The recordings of a page of tasks, keyed by task id — one query.
+
+        Two runs of one recording on the page both map to it."""
         if not task_ids:
             return {}
-        rows = await self.session.scalars(
-            select(Recording).where(Recording.source_task_id.in_(task_ids))
+        rows = await self.session.execute(
+            select(Task.id, Recording)
+            .join(Recording, _run_of(Recording, Task))
+            .where(Task.id.in_(task_ids))
         )
-        return {r.source_task_id: r for r in rows}
+        return {task_id: recording for task_id, recording in rows.all()}
 
     @staticmethod
     def _mark_listed(recording: "Recording") -> None:
