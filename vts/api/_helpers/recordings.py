@@ -1,26 +1,27 @@
-"""Who owns a task's artifact directory (vts-8w1r).
+"""Deleting a run versus deleting a recording (vts-8w1r, vts-6ybt).
 
-While a task WAS the recording, deleting the task could always rmtree its
-directory — nothing else pointed at those files. A Recording that outlives its
-task breaks that assumption: the same directory may now belong to a recording
-that is still very much alive.
+A task is one processing run; the recording is what the runs produced, and it
+owns the artifact directory, the ASR segments, the chunks and the bindings.
+The boundary is tested by deletion:
 
-The rule is deliberately narrow, because the alternative is worse in both
-directions:
+  * deleting a TASK forgets the history of one run and loses no result. The
+    recording stays with its files and segments. The one exception is a run
+    that left nothing behind — its recording was never listed and no other run
+    exists: that empty recording goes with it, so a cancelled new task leaves
+    no trace anywhere (spec, cancel case 1);
+  * deleting a RECORDING deletes everything: every run (by cascade), the
+    segments, chunks, bindings, tags, and the directory.
 
-  * a task deleted with its own recording still cleans up, so the Delete button
-    keeps meaning what it says. Pressing Delete and finding the data still
-    there would be the more surprising behaviour, not the safer one;
-  * a directory claimed by a recording that is NOT this task's — one detached
-    by SET NULL, or re-pointed — is left alone. Removing it would destroy a
-    live recording's transcript and media, and no confirmation dialog was ever
-    shown for that.
-
-Deleting a recording is a separate action from deleting a task; it is that
-action's job to remove the artifacts it owns.
+Files go only with the recording, and never when another recording or another
+task still points at the same directory: removing it would destroy a live
+recording's transcript and media, and no confirmation dialog was ever shown
+for that. Both helpers decide BEFORE the rows go (the claims are rows too) and
+return the directory for the caller to remove AFTER the commit, so a crash
+between the two never leaves a row pointing at a directory that is gone.
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import delete, select
@@ -29,52 +30,180 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vts.db.models import Recording, Task
 
 
-async def artifacts_removable_for_task(session: AsyncSession, task: Any) -> bool:
-    """True when deleting this task may also remove its artifact directory.
+async def recording_of_task(session: AsyncSession, task: Any) -> Recording | None:
+    """The recording this task is a run of.
 
-    False when some OTHER recording still points at the same directory — the
-    detached case SET NULL exists for.
-    """
+    By `recording_id` first: a newer run is not the recording's
+    `source_task_id` until it writes results. A legacy task without the link
+    is found through the recording that points at it."""
+    recording_id = getattr(task, "recording_id", None)
+    if recording_id is not None:
+        recording = await session.get(Recording, recording_id)
+        if recording is not None:
+            return recording
+    return await session.scalar(
+        select(Recording).where(Recording.source_task_id == task.id)
+    )
+
+
+async def _directory_claimed_elsewhere(
+    session: AsyncSession, artifact_dir: str, *,
+    recording_id: Any = None, task_id: Any = None,
+) -> bool:
+    """True when a recording other than `recording_id`, or a task that is
+    neither `task_id` nor a run of `recording_id`, points at `artifact_dir`."""
+    recording_filter = [Recording.artifact_dir == artifact_dir]
+    if recording_id is not None:
+        recording_filter.append(Recording.id != recording_id)
+    other_recording = await session.scalar(
+        select(Recording.id).where(*recording_filter).limit(1)
+    )
+    if other_recording is not None:
+        return True
+    task_filter = [Task.artifact_dir == artifact_dir]
+    if task_id is not None:
+        task_filter.append(Task.id != task_id)
+    if recording_id is not None:
+        task_filter.append(
+            (Task.recording_id.is_(None)) | (Task.recording_id != recording_id)
+        )
+    other_task = await session.scalar(select(Task.id).where(*task_filter).limit(1))
+    return other_task is not None
+
+
+async def artifacts_removable_for_recording(
+    session: AsyncSession, recording: Any
+) -> bool:
+    """True when deleting this recording may also remove its directory: it has
+    one, and nothing outside this recording and its runs points at it."""
+    artifact_dir = getattr(recording, "artifact_dir", None)
+    if not artifact_dir:
+        # `Path("")` is the current directory, not this recording's.
+        return False
+    return not await _directory_claimed_elsewhere(
+        session, artifact_dir, recording_id=recording.id,
+    )
+
+
+async def artifacts_removable_for_task(session: AsyncSession, task: Any) -> bool:
+    """True when deleting this task WITHOUT a recording may remove its
+    directory: a legacy task, from before recordings, whose directory nothing
+    else claims. A task with a recording never removes files itself — they are
+    the recording's (see `delete_task`)."""
     artifact_dir = getattr(task, "artifact_dir", None)
     if not artifact_dir:
         return False
-    task_id = getattr(task, "id", None)
-    claimants = (
-        await session.execute(
-            select(Recording.source_task_id).where(Recording.artifact_dir == artifact_dir)
-        )
-    ).scalars().all()
-    # Nothing claims it (a task predating recordings), or the only claim is this
-    # task's own recording, which dies with it.
-    return all(claim == task_id for claim in claimants)
-
-
-async def delete_task_with_recording(session: AsyncSession, task: Any) -> None:
-    """Delete a task together with the recording it produced.
-
-    `SET NULL` on `recordings.source_task_id` makes a recording SURVIVE its
-    task, which is right for a recording someone detached — and wrong for the
-    ordinary Delete button. Without this the deletion left a ghost: a library
-    entry whose files had just been removed, which no path could delete
-    afterwards because its `source_task_id` was already NULL (vts-t4kg).
-
-    It is not only untidy. `transcript_chunks` cascade from the RECORDING, and
-    each chunk holds the full text of its passage — so a "deleted" recording
-    kept the transcript in the database, ready to be returned by corpus search.
-    A product that stores transcripts of people's conversations cannot leave
-    the text behind after a delete.
-
-    Only the task's OWN recording goes. A detached one belongs to nobody and
-    stays.
-
-    Both go as SQL deletes: a task is a run of its recording (vts-6ybt), so
-    the recording's cascade usually takes the task along, and an ORM delete
-    of the row already gone would match nothing.
-    """
-    await session.execute(
-        delete(Recording).where(Recording.source_task_id == task.id)
+    return not await _directory_claimed_elsewhere(
+        session, artifact_dir, task_id=getattr(task, "id", None),
     )
+
+
+async def delete_recording(session: AsyncSession, recording: Any) -> Path | None:
+    """Delete a recording and everything it holds; return its directory when
+    the caller should remove it after committing, else None.
+
+    One SQL delete: the database cascades to the runs (and their steps and
+    delivery attempts), the ASR segments, the transcript chunks — each holds
+    the text of its passage, so a "deleted" recording must not keep them
+    answering searches (vts-t4kg) — the speaker bindings and the tags.
+    """
+    removable = await artifacts_removable_for_recording(session, recording)
+    artifact_dir = recording.artifact_dir
+    await session.execute(delete(Recording).where(Recording.id == recording.id))
+    return Path(artifact_dir) if removable else None
+
+
+async def delete_recording_and_files(
+    session: AsyncSession,
+    recording: Any,
+    *,
+    bus: Any,
+    requested_by: str,
+    acting_as: str,
+    via: str,
+) -> list[str]:
+    """The whole "delete everything" action, shared by the HTTP route and the
+    MCP tool: cancel every run, write the audit line, delete the rows, commit,
+    then remove the directory. Returns the ids of the runs that went.
+
+    Every run is cancelled first because the cascade removes them all, and a
+    worker still running one would otherwise lose its rows and its directory
+    mid-stage. Cancelling is best-effort: an unreachable Redis must not turn
+    "delete this" into an error the user cannot act on.
+    """
+    import asyncio
+    import logging
+    import shutil
+
+    logger = logging.getLogger("vts.api.recordings")
+    run_ids = (
+        await session.scalars(select(Task.id).where(Task.recording_id == recording.id))
+    ).all()
+    try:
+        for run_id in run_ids:
+            await bus.request_cancel(run_id)
+    except Exception:  # noqa: BLE001 - cancellation is best-effort
+        logger.warning(
+            "recording.delete could not cancel the runs of recording_id=%s; "
+            "a worker may still be running one",
+            recording.id,
+            exc_info=True,
+        )
+    # Audit, not debug output (vts-om71): an irreversible delete must say who
+    # removed what. Both identities, because acting_as alone cannot tell a
+    # user from an admin impersonating them.
+    logger.info(
+        "recording.delete via=%s requested_by=%s acting_as=%s recording_id=%s task_ids=%s",
+        via,
+        requested_by,
+        acting_as,
+        recording.id,
+        ",".join(str(r) for r in run_ids),
+    )
+    artifact = await delete_recording(session, recording)
+    await session.commit()
+    if artifact is not None:
+        await asyncio.to_thread(shutil.rmtree, artifact, True)
+    return [str(r) for r in run_ids]
+
+
+async def delete_task(session: AsyncSession, task: Any) -> Path | None:
+    """Delete one run; return a directory the caller should remove after
+    committing, else None.
+
+    The recording stays — with its directory, segments and chunks — unless it
+    has no content of its own: never listed, and no other run. Then it goes
+    too, files included (a first run cancelled before any text).
+
+    When the deleted run was the recording's `source_task_id`, the pointer
+    moves to the newest remaining run (or NULL) BEFORE the row goes, so the
+    database's SET NULL does not fire behind the loaded recording.
+
+    SQL deletes throughout: the recording's cascade may already have taken the
+    task, and an ORM delete of a row that is gone would match nothing.
+    """
+    recording = await recording_of_task(session, task)
+    if recording is None:
+        removable = await artifacts_removable_for_task(session, task)
+        artifact_dir = task.artifact_dir
+        await session.execute(delete(Task).where(Task.id == task.id))
+        return Path(artifact_dir) if removable else None
+
+    other_runs = (
+        await session.scalars(
+            select(Task.id)
+            .where(Task.recording_id == recording.id, Task.id != task.id)
+            .order_by(Task.created_at.desc(), Task.id.desc())
+        )
+    ).all()
+    if recording.listed_at is None and not other_runs:
+        return await delete_recording(session, recording)
+
+    if recording.source_task_id == task.id:
+        recording.source_task_id = other_runs[0] if other_runs else None
+        await session.flush()
     await session.execute(delete(Task).where(Task.id == task.id))
+    return None
 
 
 async def rename_recording_for_task(session: AsyncSession, task: Any) -> None:

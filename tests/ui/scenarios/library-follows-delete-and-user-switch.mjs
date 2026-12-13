@@ -12,9 +12,9 @@
 //    `libraryLoaded` flag that nothing reset. Switching user kept showing the
 //    previous user's recordings.
 //
-// Plus the guard that keeps the delete fix honest: the endpoint answers 200
-// with "not_found" for an id it did not delete, and a card removed on THAT
-// would misreport the user's data. It must stay.
+// Plus the guard that keeps the delete fix honest: the recording delete
+// answers 404 for an id it did not delete, and a card removed on THAT would
+// misreport the user's data. It must stay.
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -37,6 +37,7 @@ function rec(id, taskId, title) {
 
 export async function run() {
   const failures = [];
+  const deletes = []; // path of every DELETE
   // Per-user server state, keyed by as_user (empty = the admin themself).
   const libraries = {
     "": [
@@ -57,19 +58,19 @@ export async function run() {
         res.end(JSON.stringify({ items, total: items.length }));
         return;
       }
-      if (url.pathname === "/api/tasks" && req.method === "DELETE") {
-        let body = "";
-        req.on("data", (c) => { body += c; });
-        req.on("end", () => {
-          const ids = JSON.parse(body || "{}").task_ids || [];
-          const results = {};
-          for (const id of ids) {
-            if (id === "t-stuck") { results[id] = "not_found"; continue; }
-            libraries[asUser] = (libraries[asUser] || []).filter((r) => r.source_task_id !== id);
-            results[id] = "deleted";
-          }
-          res.end(JSON.stringify({ results }));
-        });
+      if (req.method === "DELETE") deletes.push(url.pathname);
+      // A library card deletes its RECORDING (vts-6ybt): DELETE /api/tasks
+      // would forget one run and leave the recording standing.
+      const recDelete = url.pathname.match(/^\/api\/recordings\/([^/]+)$/);
+      if (recDelete && req.method === "DELETE") {
+        const id = decodeURIComponent(recDelete[1]);
+        if (id === "r-stuck") {
+          res.statusCode = 404;
+          res.end(JSON.stringify({ detail: "Recording not found" }));
+          return;
+        }
+        libraries[asUser] = (libraries[asUser] || []).filter((r) => r.id !== id);
+        res.end(JSON.stringify({ status: "deleted" }));
         return;
       }
       const table = {
@@ -130,6 +131,9 @@ export async function run() {
     const afterDelete = await titles(page);
     if (JSON.stringify(afterDelete) !== JSON.stringify(["r-keep", "r-stuck"])) {
       failures.push(`after deleting from the library it shows ${JSON.stringify(afterDelete)}, expected ["r-keep","r-stuck"]`);
+    }
+    if (JSON.stringify(deletes) !== JSON.stringify(["/api/recordings/r-gone"])) {
+      failures.push(`deleting a library card sent ${JSON.stringify(deletes)}, expected ["/api/recordings/r-gone"]`);
     }
     const count = await page.$eval("#library-count", (e) => e.textContent.trim()).catch(() => "");
     if (count !== "2") failures.push(`the library count reads ${JSON.stringify(count)} after a deletion, expected "2"`);

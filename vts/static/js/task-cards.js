@@ -890,7 +890,7 @@ function renderTaskCard(task, options = {}) {
   if (archiveBtn) {
     archiveBtn.addEventListener("click", () => archiveTask(task.id));
   }
-  deleteBtn.addEventListener("click", () => removeTask(task.id));
+  deleteBtn.addEventListener("click", () => removeTask(task.id, task.recording_id || ""));
   if (copyTabBtn) {
     copyTabBtn.addEventListener("click", async () => {
       await copyActiveTabContent(root, task.id);

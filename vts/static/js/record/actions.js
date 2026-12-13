@@ -237,9 +237,9 @@ export function mountActions(ctx, slotEl) {
       if (await archiveTaskConfirmed(ctx.task.id)) await ctx.refresh();
     },
     async delete() {
-      // The recording is gone with its task: close the tab (or go back to
-      // the list when the tab may not be closed).
-      if (await deleteTaskConfirmed(ctx.task.id)) closeTab();
+      // Deletes the recording and every run of it (vts-6ybt): close the tab
+      // (or go back to the list when the tab may not be closed).
+      if (await deleteTaskConfirmed(ctx.task.id, ctx.recording && ctx.recording.id)) closeTab();
     },
   };
 

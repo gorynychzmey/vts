@@ -20,8 +20,8 @@
 //     finished task whose capabilities say no offers neither (but still
 //     Archive). A rename the server refuses keeps the editor open and says
 //     why under it.
-//  7. Delete confirmed on a tab opened directly: one DELETE /api/tasks with
-//     that id, then the list at "/".
+//  7. Delete confirmed on a tab opened directly: one DELETE of the recording
+//     (/api/recordings/<id>, which takes every run), then the list at "/".
 import { launch } from "../harness.mjs";
 import { startRecordServer, waitUntil } from "../record-stub.mjs";
 import { silentWav, recording, recordApi } from "../record-media-fixture.mjs";
@@ -139,6 +139,10 @@ export async function run() {
         doneTaskStatus = "archived";
         done.has_media = false;
         json(res, { results: { [DONE_TASK]: "archived" } });
+        return true;
+      }
+      if (req.method === "DELETE" && path.startsWith("/api/recordings/")) {
+        json(res, { status: "deleted" });
         return true;
       }
       if (req.method === "DELETE" && path === "/api/tasks") {
@@ -364,8 +368,10 @@ export async function run() {
         const arrived = await page.waitForURL((u) => u.pathname === "/", { timeout: 4000 }).then(() => true, () => false);
         if (!arrived) fail(`delete: expected the list at "/", at ${page.url()}`);
         const del = writes.filter((w) => w.method === "DELETE");
-        if (del.length !== 1 || del[0].path !== "/api/tasks" || JSON.stringify(del[0].body) !== JSON.stringify({ task_ids: [RUN_TASK] })) {
-          fail(`delete: expected one DELETE /api/tasks {task_ids:[${RUN_TASK}]}, got ${JSON.stringify(del)}`);
+        // The page's Delete removes the recording with every run of it
+        // (vts-6ybt); DELETE /api/tasks would forget one run and keep it.
+        if (del.length !== 1 || del[0].path !== `/api/recordings/${RUN_ID}`) {
+          fail(`delete: expected one DELETE /api/recordings/${RUN_ID}, got ${JSON.stringify(del)}`);
         }
       }
       if (errors.length) fail(`delete: ${errors.join("; ")}`);

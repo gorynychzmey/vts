@@ -99,32 +99,40 @@ async def test_offset_beyond_the_candidate_ceiling_is_reported_honestly():
 async def test_delete_task_asks_before_removing_shared_artifacts(monkeypatch):
     """vts-lyii: the MCP delete removed the directory unconditionally.
 
-    A recording detached from this task can still own the same directory —
-    that is what SET NULL is for. The HTTP path checks; the tool did not, so
-    going through MCP was the cheaper way to lose someone's files.
-    """
-    import vts.mcp.tools_registry.tasks as mod
+    Another recording can still own the same directory. The HTTP path checks;
+    the tool did not, so going through MCP was the cheaper way to lose
+    someone's files.
 
-    assert "artifacts_removable_for_task" in open(mod.__file__).read(), (
-        "the guard is not even referenced"
-    )
+    Since vts-6ybt the decision lives in ONE place, the delete helpers the
+    HTTP routes use too: the tool must go through them, and each helper must
+    consult its guard BEFORE the rows go, or the claims it inspects are
+    already deleted. (Behaviour: tests/test_delete_run_vs_recording.py.)
+    """
     import ast
+    import inspect
+
+    import vts.api._helpers.recordings as helpers
+    import vts.mcp.tools_registry.tasks as mod
 
     tree = ast.parse(open(mod.__file__).read())
     for node in ast.walk(tree):
         if isinstance(node, ast.AsyncFunctionDef) and node.name == "_delete_task":
-            body = ast.dump(node)
-            assert "artifacts_removable_for_task" in body, (
-                "_delete_task does not consult the guard"
-            )
-            # And the guard must be consulted BEFORE the rows go, or the
-            # claims it inspects are already deleted.
             src = ast.unparse(node)
-            guard = src.index("artifacts_removable_for_task")
-            delete = src.index("delete_task_with_recording")
-            assert guard < delete, "guard runs after the rows are deleted"
-            return
-    raise AssertionError("_delete_task not found")
+            assert "delete_recording_and_files" in src, "the tool bypasses the recording delete"
+            assert "delete_run" in src, "the tool bypasses the run delete"
+            assert "rmtree" not in src.split("delete_run")[0], (
+                "files removed before the helper decided they may go"
+            )
+            break
+    else:
+        raise AssertionError("_delete_task not found")
+
+    for fn, guard, rows in (
+        (helpers.delete_recording, "artifacts_removable_for_recording", "delete(Recording)"),
+        (helpers.delete_task, "artifacts_removable_for_task", "delete(Task)"),
+    ):
+        src = inspect.getsource(fn)
+        assert src.index(guard) < src.index(rows), f"{fn.__name__}: guard runs after the rows go"
 
 
 def test_mcp_delete_logs_who_deleted_what():

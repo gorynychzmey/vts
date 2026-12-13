@@ -200,7 +200,7 @@ async def test_the_endpoint_still_works_after_the_task_is_deleted(
     have been cleaned up long ago. Reading through the recording does not.
     """
     from tests.conftest import _TEST_USER_ID
-    from vts.api._helpers.recordings import delete_task_with_recording
+    from vts.api._helpers.recordings import delete_task
     from vts.db.models import Recording
 
     _app, session_factory = authed_app
@@ -215,7 +215,7 @@ async def test_the_endpoint_still_works_after_the_task_is_deleted(
         recording = await repo.upsert_recording_for_task(task)
         await session.commit()
         rec_id = recording.id
-        # Detach rather than delete_task_with_recording: this is the case where
+        # Detach rather than delete_task: this is the case where
         # the recording was kept and only its task went away.
         recording.source_task_id = None
         await session.delete(task)

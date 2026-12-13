@@ -18,6 +18,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse, Response
+from redis.asyncio import Redis
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,10 +31,10 @@ from vts.api._helpers.recording_content import (
     recording_subtitles,
     serve_recording_text,
 )
-from vts.api._helpers.recordings import rename_recording
+from vts.api._helpers.recordings import delete_recording_and_files, rename_recording
 from vts.api._helpers.serialization import load_recording_tags, tag_outs
 from vts.api._helpers.task_input import tag_filter_or_none, tag_names_or_422
-from vts.api.deps import get_current_user, get_session_dep, get_settings_dep
+from vts.api.deps import get_current_user, get_redis, get_session_dep, get_settings_dep
 from vts.api.schemas import (
     RecordingListOut,
     RecordingOut,
@@ -49,6 +50,7 @@ from vts.core.config import Settings
 from vts.db.models import Recording, Tag
 from vts.db.repo import RecordingFilters, Repo
 from vts.services.auth import AuthenticatedUser, resolve_user_from_request
+from vts.services.redis_bus import RedisBus
 from vts.services.corpus_search import search_corpus
 from vts.services.speaker_resolution import recording_speakers_view
 from vts.services.recording_artifacts import (
@@ -325,6 +327,34 @@ async def rename_recording_endpoint(
     await rename_recording(session, recording, display_name)
     await session.commit()
     return _serialize(recording, await load_recording_tags(repo, recording))
+
+
+@router.delete("/api/recordings/{recording_id}")
+async def delete_recording_endpoint(
+    recording_id: uuid.UUID,
+    user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session_dep),
+    redis: Redis = Depends(get_redis),
+    settings: Settings = Depends(get_settings_dep),
+) -> dict[str, str]:
+    """Delete a recording and everything it holds: every run, the files, the
+    ASR segments, the transcript chunks, the speaker bindings and the tags.
+    PERMANENT. 404 for another user's recording. `DELETE /api/tasks` deletes
+    one run and keeps the recording.
+    """
+    # vts-6ybt. The docstring is the OpenAPI description, capped at 300
+    # characters for ChatGPT Actions.
+    repo = Repo(session)
+    recording = await recording_for_user_or_404(repo, uuid.UUID(user.id), recording_id)
+    await delete_recording_and_files(
+        session,
+        recording,
+        bus=RedisBus(redis, settings),
+        requested_by=user.requested_by,
+        acting_as=user.acting_as,
+        via="http",
+    )
+    return {"status": "deleted"}
 
 
 @router.put("/api/recordings/{recording_id}/tags", response_model=list[TagOut])

@@ -34,22 +34,50 @@ async function resumeTask(taskId) {
 // a view without a task list (the recording page) shares the action itself.
 
 // Confirm and send the delete. {confirmed, deleted}: deleted is true only on an
-// answer of "deleted" — the endpoint answers 200 with "not_found" for an id it
-// did not delete.
-async function confirmAndDeleteTask(taskId) {
+// answer of "deleted".
+//
+// A task is one run of a recording (vts-6ybt): DELETE /api/tasks forgets that
+// run and keeps the recording. The Delete on a card and on the recording page
+// means "delete everything", so a task with a recording goes through the
+// recording's own delete, which takes every run with it. Only a legacy task
+// without a recording is deleted as a task. The task endpoint answers 200 with
+// "not_found" for an id it did not delete; the recording endpoint answers 404,
+// read the same way — nothing was deleted, so nothing may be dropped.
+async function confirmAndDeleteTask(taskId, recordingId = "") {
   if (!window.confirm(t("confirm.delete"))) {
     return { confirmed: false, deleted: false };
+  }
+  if (recordingId) {
+    try {
+      const outcome = await api(`/api/recordings/${encodeURIComponent(recordingId)}`, {
+        method: "DELETE",
+      });
+      return { confirmed: true, deleted: outcome?.status === "deleted" };
+    } catch (err) {
+      if (apiStatus(err) === 404) return { confirmed: true, deleted: false };
+      throw err;
+    }
   }
   const outcome = await apiBatchPost("/api/tasks", { task_ids: [taskId] }, "DELETE");
   return { confirmed: true, deleted: outcome?.results?.[String(taskId)] === "deleted" };
 }
 
-async function deleteTaskConfirmed(taskId) {
-  return (await confirmAndDeleteTask(taskId)).deleted;
+async function deleteTaskConfirmed(taskId, recordingId = "") {
+  return (await confirmAndDeleteTask(taskId, recordingId)).deleted;
 }
 
-async function removeTask(taskId) {
-  const { confirmed, deleted } = await confirmAndDeleteTask(taskId);
+function dropOtherRunCards(taskId, recordingId) {
+  if (!taskList) return;
+  taskList.querySelectorAll(".task").forEach((el) => {
+    const rt = el._runtime;
+    if (el.dataset.taskId !== String(taskId) && rt && rt.recordingId === String(recordingId)) {
+      el.remove();
+    }
+  });
+}
+
+async function removeTask(taskId, recordingId = "") {
+  const { confirmed, deleted } = await confirmAndDeleteTask(taskId, recordingId);
   if (!confirmed) {
     return;
   }
@@ -61,6 +89,9 @@ async function removeTask(taskId) {
   // card removed on that would be a lie about the user's data.
   if (deleted) {
     dropLibraryCardForTask(taskId);
+    // A recording's delete takes EVERY run of it (vts-6ybt): the other runs'
+    // cards on screen describe rows that are gone.
+    if (recordingId) dropOtherRunCards(taskId, recordingId);
   }
   // Drop the one card instead of loadTasks(). loadTasks() is loadFirstPage(),
   // which blanks the list and re-fetches ONE page: a user standing in the

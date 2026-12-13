@@ -310,6 +310,8 @@ def serialize_task(
         media_path=str(_mf) if (_mf := _find_media_file(task.artifact_dir)) else None,
         error_message=task.error_message,
         failure_code=failure_code,
+        recording_id=getattr(task, "recording_id", None)
+        or getattr(recording, "id", None),
         created_at=task.created_at,
         updated_at=task.updated_at,
         steps=[

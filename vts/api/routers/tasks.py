@@ -48,7 +48,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from vts import __version__
 from vts.api._helpers.artifact_store import _archive_task_artifacts, _reset_final_summary_artifacts, _reset_final_summary_step
 from vts.api._helpers.recording_content import recording_for_task_or_404, recording_result
-from vts.api._helpers.recordings import artifacts_removable_for_task, delete_task_with_recording, rename_recording_for_task
+from vts.api._helpers.recordings import delete_task, rename_recording_for_task
 from vts.api._helpers.serialization import can_pause_task, can_restart_final_summary_task, can_restart_summary_task, can_resume_task, load_recording_tags, serialize_task, serialize_task_compact, tag_outs
 from vts.api._helpers.task_input import _ALLOWED_UPLOAD_SUFFIXES, _enqueue_uploaded_task, _get_cached_queue_positions, _get_lane_positions, _normalize_delivery_json, _normalize_prompts_json, normalize_display_name, stage_dependencies_or_422, tag_filter_or_none, tag_names_from_form, tag_names_or_422
 from vts.api.deps import (
@@ -751,18 +751,13 @@ async def delete_tasks(
         )
         for task in tasks_to_delete:
             await repo.set_task_status(task, TaskStatus.canceled)
-            # A recording can outlive its task (vts-8w1r) and keeps pointing at
-            # these same files. Only remove the directory when no OTHER
-            # recording claims it — otherwise deleting a task would destroy a
-            # live recording's transcript and media.
-            if await artifacts_removable_for_task(session, task):
-                artifacts_to_remove.append(Path(task.artifact_dir))
-            # Takes the task's own recording with it (vts-t4kg). Plain
-            # session.delete(task) relied on SET NULL, which DETACHED the
-            # recording instead of removing it — leaving a library entry whose
-            # files were already gone, and whose chunks kept the transcript
-            # text searchable.
-            await delete_task_with_recording(session, task)
+            # One run goes; its recording stays with its files and segments,
+            # unless the run left nothing behind (vts-6ybt). Deleting
+            # everything is DELETE /api/recordings/{id}. The directory comes
+            # back only when it may go, and goes after the commit.
+            artifact = await delete_task(session, task)
+            if artifact is not None:
+                artifacts_to_remove.append(artifact)
     await session.commit()
     await asyncio.gather(
         *[asyncio.to_thread(shutil.rmtree, artifact, True) for artifact in artifacts_to_remove]

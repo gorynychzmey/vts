@@ -493,6 +493,10 @@ class TaskOut(BaseModel):
     stats: TaskStatsOut = Field(default_factory=TaskStatsOut)
     # The recording's tags, sorted by name (vts-qwcj).
     tags: list[TagOut] = Field(default_factory=list)
+    # The recording this task is a run of (vts-6ybt); null for a legacy task.
+    # Deleting the task forgets one run; deleting everything goes through
+    # this id (DELETE /api/recordings/{recording_id}).
+    recording_id: UUID | None = None
 
     @field_serializer("created_at")
     def _ser_created_at(self, v: datetime) -> str:

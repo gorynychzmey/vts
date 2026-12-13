@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import shutil
 import uuid
-from pathlib import Path
 from datetime import datetime
 from typing import Any, Literal
 
@@ -17,8 +16,9 @@ from vts.services.redis_client import make_redis
 
 from vts.core.config import get_settings
 from vts.api._helpers.recordings import (
-    artifacts_removable_for_task,
-    delete_task_with_recording,
+    delete_recording_and_files,
+    delete_task as delete_run,
+    recording_of_task,
 )
 from vts.db.models import TaskStatus
 from vts.db.repo import Repo
@@ -182,16 +182,19 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(name="delete_task", annotations=DESTRUCTIVE)
     async def _delete_task(task_id: uuid.UUID) -> dict[str, Any]:
-        """Delete a task, its recording, and every file and transcript of it.
+        """Delete a task's recording and everything in it: every run of it,
+        its files, and its transcript.
 
-        PERMANENT and NOT recoverable. The recording produced by this task goes
-        with it, including its transcript text in the search corpus — deleting
-        a job must not leave the conversation behind.
+        PERMANENT and NOT recoverable. A task is one processing run of a
+        recording; this deletes the RECORDING the task belongs to — every run
+        of it (not only the one named), the media, the transcript and its text
+        in the search corpus, the speaker bindings and the tags. Deleting a job
+        must not leave the conversation behind.
 
         Ask the person before calling this. Do not call it to tidy up, to free
         space, or because a task looks finished or failed: only when they have
-        asked for that specific task to be deleted. If they want the media gone
-        but the text kept, that is `archive_task`, not this.
+        asked for that specific recording to be deleted. If they want the media
+        gone but the text kept, that is `archive_task`, not this.
         """
         session_factory = get_db_session_factory()
         async with session_factory() as session:
@@ -201,53 +204,59 @@ def register(mcp: FastMCP) -> None:
             if task is None:
                 raise HTTPException(status_code=404, detail="Task not found")
             title = task.source_title or task.source_url
-            artifact_dir = task.artifact_dir
-            # The same audit line the HTTP path writes, and for the same
-            # reason: a 2026-08-24 incident could not be reconstructed because
-            # an irreversible delete left only "DELETE /api/tasks 200 OK".
-            # Through MCP there is not even that — the caller is an agent, so
-            # without this line nothing records who removed what. Both
-            # identities go in: acting_as alone cannot distinguish a user
-            # deleting their own task from an admin impersonating them.
-            logger.info(
-                "task.delete via=mcp requested_by=%s acting_as=%s task_id=%s",
-                user.requested_by,
-                user.acting_as,
-                task.id,
-            )
-            # Cancel before deleting: otherwise the rows and the directory go
-            # out from under a worker that is still running the task. What
-            # breaks depends on the stage it reached, which is precisely why
-            # the HTTP path cancels first.
             redis = make_redis(settings.redis_url)
             try:
-                await RedisBus(redis, settings).request_cancel(task.id)
-                await repo.set_task_status(task, TaskStatus.canceled)
-            except Exception:  # noqa: BLE001 - cancellation is best-effort
-                # The delete itself does not need the bus, so an unreachable
-                # Redis must not turn "delete this task" into an error the
-                # caller cannot act on. Logged loudly because the worker may
-                # then still be running when the rows go.
-                logger.warning(
-                    "task.delete could not cancel task_id=%s before deleting; "
-                    "a worker may still be running it",
+                bus = RedisBus(redis, settings)
+                recording = await recording_of_task(session, task)
+                if recording is not None:
+                    # "Delete everything": the recording's delete cancels every
+                    # run, writes the audit line, and removes the files only
+                    # when no other recording claims the directory.
+                    await delete_recording_and_files(
+                        session,
+                        recording,
+                        bus=bus,
+                        requested_by=user.requested_by,
+                        acting_as=user.acting_as,
+                        via="mcp",
+                    )
+                    return {"deleted": True, "task_id": str(task_id), "title": title}
+                # A legacy task from before recordings: deleting the run is
+                # deleting everything there is. The same audit line the HTTP
+                # path writes, and for the same reason: a 2026-08-24 incident
+                # could not be reconstructed because an irreversible delete
+                # left only "DELETE /api/tasks 200 OK". Through MCP there is
+                # not even that.
+                logger.info(
+                    "task.delete via=mcp requested_by=%s acting_as=%s task_id=%s",
+                    user.requested_by,
+                    user.acting_as,
                     task.id,
-                    exc_info=True,
                 )
+                # Cancel before deleting: otherwise the rows and the directory
+                # go out from under a worker that is still running the task.
+                try:
+                    await bus.request_cancel(task.id)
+                    await repo.set_task_status(task, TaskStatus.canceled)
+                except Exception:  # noqa: BLE001 - cancellation is best-effort
+                    logger.warning(
+                        "task.delete could not cancel task_id=%s before deleting; "
+                        "a worker may still be running it",
+                        task.id,
+                        exc_info=True,
+                    )
             finally:
                 await redis.aclose()
-            # Ask BEFORE deleting the rows, while the claims are still visible:
-            # another recording may point at this same directory (the detached
-            # case SET NULL exists for), and removing it would destroy files
-            # that recording still owns. The HTTP path guards this; the tool
-            # must not be the cheaper way to lose data.
-            removable = await artifacts_removable_for_task(session, task)
-            await delete_task_with_recording(session, task)
+            # The helper decides whether the directory may go BEFORE the rows
+            # do, while the claims are still visible: another recording may
+            # point at this same directory, and the tool must not be the
+            # cheaper way to lose data.
+            artifact = await delete_run(session, task)
             await session.commit()
             # Files go only after the rows are committed: a crash between the
             # two must not leave a row pointing at a directory that is gone.
-            if artifact_dir and removable:
-                shutil.rmtree(Path(artifact_dir), ignore_errors=True)
+            if artifact is not None:
+                shutil.rmtree(artifact, ignore_errors=True)
             return {"deleted": True, "task_id": str(task_id), "title": title}
 
     @mcp.tool(name="get_status", annotations=READ_ONLY)

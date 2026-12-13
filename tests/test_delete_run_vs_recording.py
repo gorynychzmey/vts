@@ -1,0 +1,507 @@
+"""Deleting a run versus deleting a recording (vts-6ybt).
+
+The boundary, decided with Victor: a task is ONE processing run, a recording
+is everything that run (and the others) produced. The test of that boundary:
+deleting a task forgets the history of one run and loses no result; deleting a
+recording deletes everything.
+
+One exception follows from the cancel cases in the spec: a first run that has
+left nothing behind (its recording was never listed, and no other run exists)
+takes its empty recording with it — otherwise cancelling and deleting a new
+task would leave a recording nobody can see or reach.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import func, select
+
+from tests.conftest import _TEST_USER_ID
+from vts.db.models import (
+    AsrSegment,
+    MatchDecision,
+    Recording,
+    RecordingTag,
+    Step,
+    Tag,
+    Task,
+    TaskStatus,
+    TranscriptChunk,
+    User,
+)
+from vts.db.repo import Repo
+
+USER_ID = uuid.UUID(_TEST_USER_ID)
+
+
+class _FakeRedis:
+    def __init__(self) -> None:
+        self.store: dict[str, object] = {}
+        self.published: list[tuple] = []
+
+    async def get(self, key):
+        return self.store.get(key)
+
+    async def set(self, key, value, ex=None) -> None:
+        self.store[key] = value
+
+    async def setex(self, key, ttl, value) -> None:
+        self.store[key] = value
+
+    async def publish(self, *args, **_kwargs) -> None:
+        self.published.append(args)
+
+    async def aclose(self) -> None:
+        return None
+
+
+@pytest.fixture(autouse=True)
+def _wire_redis(authed_app):
+    app, _factory = authed_app
+    app.state.redis = _FakeRedis()
+
+
+def _tree(root: Path) -> list[str]:
+    """Every file under root, relative and sorted: the exact list a test pins."""
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
+
+
+def _seed_files(artifact_dir: Path) -> None:
+    (artifact_dir / "outputs").mkdir(parents=True)
+    (artifact_dir / "outputs" / "transcript.txt").write_text("hello", encoding="utf-8")
+    (artifact_dir / "outputs" / "summary.md").write_text("# s", encoding="utf-8")
+    (artifact_dir / "media.m4a").write_bytes(b"\x00\x01")
+
+
+async def _first_run(session, artifact_dir: Path, *, listed: bool) -> Task:
+    repo = Repo(session)
+    task = await repo.create_task(
+        user_id=USER_ID, source_url="https://example.com/talk.mp4",
+        options={"language": "ru"}, artifact_dir=str(artifact_dir),
+        source_title="Talk",
+    )
+    if listed:
+        await repo.set_task_content(
+            task, transcript_path=str(artifact_dir / "outputs" / "transcript.txt"),
+        )
+        await repo.upsert_recording_for_task(task)
+        task.status = TaskStatus.completed
+    await session.flush()
+    return task
+
+
+async def _second_run(session, recording_id: uuid.UUID, *, current: bool) -> Task:
+    """Another run of the same recording, created a minute after the first.
+
+    `current=True` makes it the run whose results are current (it wrote them,
+    so `upsert_recording_for_task` moved `source_task_id` to it)."""
+    repo = Repo(session)
+    recording = await session.get(Recording, recording_id)
+    run = await repo.create_task_for_recording(recording, {"language": "ru"})
+    first = await session.scalar(
+        select(Task).where(Task.recording_id == recording_id, Task.id != run.id)
+    )
+    run.created_at = first.created_at + timedelta(minutes=1)
+    if current:
+        await repo.upsert_recording_for_task(run)
+        run.status = TaskStatus.completed
+    await session.flush()
+    return run
+
+
+def _segments(recording_id, task_id, n=3):
+    return [
+        AsrSegment(
+            recording_id=recording_id, task_id=task_id, segment_index=i,
+            start_sec=float(i), end_sec=float(i) + 1.0, text=f"s{i}",
+        )
+        for i in range(n)
+    ]
+
+
+async def _count(session, model, *where) -> int:
+    return int(await session.scalar(select(func.count()).select_from(model).where(*where)))
+
+
+async def _delete_tasks(client, *task_ids):
+    r = await client.request(
+        "DELETE", "/api/tasks", json={"task_ids": [str(t) for t in task_ids]},
+    )
+    assert r.status_code == 200, r.text
+    return r.json()["results"]
+
+
+# ------------------------------------------------------------ deleting a run
+
+
+@pytest.mark.asyncio
+async def test_deleting_an_empty_first_run_removes_its_recording(authed_app, client, tmp_path):
+    """Spec cancel case 1: a new task that left nothing → no recording anywhere."""
+    _app, factory = authed_app
+    artifact_dir = tmp_path / "new"
+    artifact_dir.mkdir()
+    (artifact_dir / "download.part").write_bytes(b"\x00")
+    async with factory() as s:
+        task = await _first_run(s, artifact_dir, listed=False)
+        await s.commit()
+        task_id, recording_id = task.id, task.recording_id
+
+    assert await _delete_tasks(client, task_id) == {str(task_id): "deleted"}
+
+    async with factory() as s:
+        assert await s.get(Recording, recording_id) is None
+        assert await _count(s, Task) == 0
+    assert not artifact_dir.exists(), "the empty run's directory outlived it"
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_run_keeps_a_listed_recording_and_its_files(authed_app, client, tmp_path):
+    """The test of the boundary: forgetting a run loses no result.
+
+    Until now DELETE /api/tasks also deleted the task's listed recording
+    (vts-t4kg); the recording now outlives the run, with every file and every
+    ASR segment."""
+    _app, factory = authed_app
+    artifact_dir = tmp_path / "rec"
+    _seed_files(artifact_dir)
+    async with factory() as s:
+        task = await _first_run(s, artifact_dir, listed=True)
+        s.add_all(_segments(task.recording_id, task.id))
+        s.add(Step(task_id=task.id, name="transcribe"))
+        await s.commit()
+        task_id, recording_id = task.id, task.recording_id
+
+    assert await _delete_tasks(client, task_id) == {str(task_id): "deleted"}
+
+    async with factory() as s:
+        recording = await s.get(Recording, recording_id)
+        assert recording is not None, "deleting a run deleted the recording"
+        assert recording.source_task_id is None
+        assert await _count(s, Task) == 0
+        assert await _count(s, Step) == 0
+        assert await _count(s, AsrSegment, AsrSegment.recording_id == recording_id) == 3
+        assert await _count(s, AsrSegment, AsrSegment.task_id.is_not(None)) == 0
+    assert _tree(artifact_dir) == [
+        "media.m4a", "outputs/summary.md", "outputs/transcript.txt",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_deleting_the_current_run_moves_source_task_to_the_previous_run(
+    authed_app, client, tmp_path,
+):
+    _app, factory = authed_app
+    artifact_dir = tmp_path / "rec"
+    _seed_files(artifact_dir)
+    async with factory() as s:
+        first = await _first_run(s, artifact_dir, listed=True)
+        second = await _second_run(s, first.recording_id, current=True)
+        await s.commit()
+        first_id, second_id, recording_id = first.id, second.id, first.recording_id
+        assert (await s.get(Recording, recording_id)).source_task_id == second_id
+
+    assert await _delete_tasks(client, second_id) == {str(second_id): "deleted"}
+
+    async with factory() as s:
+        recording = await s.get(Recording, recording_id)
+        assert recording is not None
+        assert recording.source_task_id == first_id
+        assert (await s.scalars(select(Task.id))).all() == [first_id]
+    assert _tree(artifact_dir) == [
+        "media.m4a", "outputs/summary.md", "outputs/transcript.txt",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_deleting_an_older_run_deletes_only_that_run(authed_app, client, tmp_path):
+    """The current run, the recording and its files stay; only the history of
+    the older run goes."""
+    _app, factory = authed_app
+    artifact_dir = tmp_path / "rec"
+    _seed_files(artifact_dir)
+    async with factory() as s:
+        first = await _first_run(s, artifact_dir, listed=True)
+        second = await _second_run(s, first.recording_id, current=True)
+        s.add_all(_segments(first.recording_id, first.id))
+        await s.commit()
+        first_id, second_id, recording_id = first.id, second.id, first.recording_id
+
+    assert await _delete_tasks(client, first_id) == {str(first_id): "deleted"}
+
+    async with factory() as s:
+        recording = await s.get(Recording, recording_id)
+        assert recording is not None
+        assert recording.source_task_id == second_id
+        assert (await s.scalars(select(Task.id))).all() == [second_id]
+        assert await _count(s, AsrSegment, AsrSegment.recording_id == recording_id) == 3
+    assert _tree(artifact_dir) == [
+        "media.m4a", "outputs/summary.md", "outputs/transcript.txt",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_deleting_the_source_run_while_a_newer_run_is_queued_moves_the_pointer(
+    authed_app, client, tmp_path,
+):
+    """The source run goes while a newer run has not written anything yet: the
+    pointer moves to the newest remaining run, as the brief specifies."""
+    _app, factory = authed_app
+    artifact_dir = tmp_path / "rec"
+    _seed_files(artifact_dir)
+    async with factory() as s:
+        first = await _first_run(s, artifact_dir, listed=True)
+        second = await _second_run(s, first.recording_id, current=False)
+        await s.commit()
+        first_id, second_id, recording_id = first.id, second.id, first.recording_id
+        assert (await s.get(Recording, recording_id)).source_task_id == first_id
+
+    assert await _delete_tasks(client, first_id) == {str(first_id): "deleted"}
+
+    async with factory() as s:
+        recording = await s.get(Recording, recording_id)
+        assert recording is not None
+        assert recording.source_task_id == second_id
+    assert _tree(artifact_dir) == [
+        "media.m4a", "outputs/summary.md", "outputs/transcript.txt",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_run_of_an_unlisted_recording_with_another_run_keeps_it(
+    authed_app, client, tmp_path,
+):
+    """'No content of its own' needs BOTH: not listed and no other run."""
+    _app, factory = authed_app
+    artifact_dir = tmp_path / "rec"
+    artifact_dir.mkdir()
+    (artifact_dir / "download.part").write_bytes(b"\x00")
+    async with factory() as s:
+        first = await _first_run(s, artifact_dir, listed=False)
+        second = await _second_run(s, first.recording_id, current=False)
+        await s.commit()
+        first_id, second_id, recording_id = first.id, second.id, first.recording_id
+
+    assert await _delete_tasks(client, first_id) == {str(first_id): "deleted"}
+
+    async with factory() as s:
+        assert await s.get(Recording, recording_id) is not None
+        assert (await s.scalars(select(Task.id))).all() == [second_id]
+    assert _tree(artifact_dir) == ["download.part"]
+
+
+# ------------------------------------------------------ deleting a recording
+
+
+async def _full_recording(s, artifact_dir: Path) -> dict:
+    """A listed recording with two runs, segments, a chunk, a binding and a tag."""
+    first = await _first_run(s, artifact_dir, listed=True)
+    second = await _second_run(s, first.recording_id, current=True)
+    rid = first.recording_id
+    s.add_all(_segments(rid, second.id))
+    s.add(Step(task_id=second.id, name="transcribe"))
+    s.add(TranscriptChunk(
+        recording_id=rid, user_id=USER_ID, chunk_index=0,
+        text="what was said", start_sec=0.0, end_sec=5.0,
+        speakers=[], embedding=None, embedding_model=None,
+    ))
+    s.add(MatchDecision(
+        user_id=USER_ID, source_task_id=second.id, recording_id=rid,
+        speaker_label="SPEAKER_00", embedding_model="m", outcome="bound",
+    ))
+    tag = Tag(user_id=USER_ID, name="work", name_key="work")
+    s.add(tag)
+    await s.flush()
+    s.add(RecordingTag(recording_id=rid, tag_id=tag.id))
+    await s.flush()
+    return {"first": first.id, "second": second.id, "recording": rid}
+
+
+@pytest.mark.asyncio
+async def test_delete_recording_removes_everything(authed_app, client, tmp_path):
+    _app, factory = authed_app
+    artifact_dir = tmp_path / "rec"
+    _seed_files(artifact_dir)
+    async with factory() as s:
+        ids = await _full_recording(s, artifact_dir)
+        await s.commit()
+
+    r = await client.delete(f"/api/recordings/{ids['recording']}")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"status": "deleted"}
+
+    async with factory() as s:
+        assert await _count(s, Recording) == 0
+        assert await _count(s, Task) == 0
+        assert await _count(s, Step) == 0
+        assert await _count(s, AsrSegment) == 0
+        assert await _count(s, TranscriptChunk) == 0
+        assert await _count(s, MatchDecision) == 0
+        assert await _count(s, RecordingTag) == 0
+        # The user's tag itself is theirs, not the recording's.
+        assert await _count(s, Tag) == 1
+    assert not artifact_dir.exists()
+
+
+@pytest.mark.asyncio
+async def test_delete_recording_cancels_its_runs(authed_app, client, tmp_path):
+    """The cascade removes every run, so a worker still running one must be
+    told first — exactly as the task delete does for its task."""
+    app, factory = authed_app
+    artifact_dir = tmp_path / "rec"
+    _seed_files(artifact_dir)
+    async with factory() as s:
+        ids = await _full_recording(s, artifact_dir)
+        await s.commit()
+
+    r = await client.delete(f"/api/recordings/{ids['recording']}")
+    assert r.status_code == 200, r.text
+    cancelled = {args[1] for args in app.state.redis.published}
+    assert cancelled == {str(ids["first"]), str(ids["second"])}
+
+
+@pytest.mark.asyncio
+async def test_delete_recording_leaves_an_audit_line(authed_app, client, tmp_path, caplog):
+    """The task delete's audit rule (vts-om71) holds for the bigger delete:
+    who (both identities) and what (the recording and every run)."""
+    import logging
+
+    _app, factory = authed_app
+    artifact_dir = tmp_path / "rec"
+    _seed_files(artifact_dir)
+    async with factory() as s:
+        ids = await _full_recording(s, artifact_dir)
+        await s.commit()
+
+    with caplog.at_level(logging.INFO):
+        r = await client.delete(f"/api/recordings/{ids['recording']}")
+    assert r.status_code == 200, r.text
+    lines = [m for m in caplog.messages if m.startswith("recording.delete ")]
+    assert len(lines) == 1, caplog.messages
+    line = lines[0]
+    assert "via=http" in line and "requested_by=" in line and "acting_as=" in line
+    assert f"recording_id={ids['recording']}" in line
+    assert str(ids["first"]) in line and str(ids["second"]) in line
+
+
+@pytest.mark.asyncio
+async def test_delete_recording_of_another_user_is_404(authed_app, client, tmp_path):
+    _app, factory = authed_app
+    other = uuid.uuid4()
+    artifact_dir = tmp_path / "theirs"
+    _seed_files(artifact_dir)
+    async with factory() as s:
+        s.add(User(id=other, username="someone-else"))
+        await s.flush()
+        task = await Repo(s).create_task(
+            user_id=other, source_url="https://example.com/x.mp4",
+            options={}, artifact_dir=str(artifact_dir),
+        )
+        await s.commit()
+        recording_id = task.recording_id
+
+    r = await client.delete(f"/api/recordings/{recording_id}")
+    assert r.status_code == 404
+
+    async with factory() as s:
+        assert await s.get(Recording, recording_id) is not None
+        assert await _count(s, Task) == 1
+    assert _tree(artifact_dir) == [
+        "media.m4a", "outputs/summary.md", "outputs/transcript.txt",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_delete_recording_leaves_a_directory_another_recording_claims(
+    authed_app, client, tmp_path,
+):
+    """Never rmtree a directory a live recording still points at."""
+    _app, factory = authed_app
+    artifact_dir = tmp_path / "shared"
+    _seed_files(artifact_dir)
+    async with factory() as s:
+        ids = await _full_recording(s, artifact_dir)
+        s.add(Recording(user_id=USER_ID, artifact_dir=str(artifact_dir), title="other"))
+        await s.commit()
+
+    r = await client.delete(f"/api/recordings/{ids['recording']}")
+    assert r.status_code == 200, r.text
+
+    async with factory() as s:
+        assert await _count(s, Recording) == 1
+    assert _tree(artifact_dir) == [
+        "media.m4a", "outputs/summary.md", "outputs/transcript.txt",
+    ]
+
+
+# ------------------------------------------- what the web UI needs to route
+
+
+@pytest.mark.asyncio
+async def test_a_task_names_its_recording(authed_app, client, tmp_path):
+    """The task card's Delete means "delete everything" until the Library
+    takes over (Stage 2), so the card must know which recording to delete."""
+    _app, factory = authed_app
+    async with factory() as s:
+        task = await _first_run(s, tmp_path / "rec", listed=False)
+        await s.commit()
+        task_id, recording_id = task.id, task.recording_id
+
+    r = await client.get(f"/api/tasks/{task_id}")
+    assert r.status_code == 200, r.text
+    assert r.json()["recording_id"] == str(recording_id)
+
+
+# ------------------------------------------------------------------- MCP
+
+
+@pytest.mark.asyncio
+async def test_mcp_delete_task_still_deletes_everything(authed_app, tmp_path, monkeypatch):
+    """The MCP tool keeps its documented meaning: the recording, every run of
+    it and every file go — not just the one run it was named by."""
+    from contextlib import asynccontextmanager
+
+    from fastmcp import Client
+
+    import vts.mcp.server as server_mod
+    import vts.mcp.tools_registry.tasks as tasks_mod
+    from vts.core.config import Settings
+    from vts.services.auth import AuthenticatedUser
+
+    _app, factory = authed_app
+    artifact_dir = tmp_path / "rec"
+    _seed_files(artifact_dir)
+    async with factory() as s:
+        ids = await _full_recording(s, artifact_dir)
+        await s.commit()
+
+    user = AuthenticatedUser(
+        id=str(USER_ID), username="tester", requested_by="tester",
+        is_admin=False, acting_as="tester",
+    )
+
+    async def _auth(_session):
+        return user, Settings()
+
+    @asynccontextmanager
+    async def _session_cm():
+        async with factory() as s:
+            yield s
+
+    monkeypatch.setattr(tasks_mod, "mcp_authenticate", _auth)
+    monkeypatch.setattr(tasks_mod, "get_db_session_factory", lambda: _session_cm)
+    monkeypatch.setattr(tasks_mod, "make_redis", lambda _url: _FakeRedis())
+
+    mcp = server_mod.build_mcp_server()
+    async with Client(mcp) as mcp_client:
+        result = await mcp_client.call_tool("delete_task", {"task_id": str(ids["first"])})
+    assert result.is_error is False
+
+    async with factory() as s:
+        assert await _count(s, Recording) == 0
+        assert await _count(s, Task) == 0
+        assert await _count(s, TranscriptChunk) == 0
+    assert not artifact_dir.exists()

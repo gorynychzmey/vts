@@ -306,7 +306,7 @@ def test_backfill_links_each_task_to_its_recording(chain):
 
 
 async def test_deleting_a_task_with_its_recording_deletes_cleanly(factory, tmp_path):
-    """The Delete button removes the task and the recording it produced. The
+    """A first run that left nothing takes its empty recording with it. The
     recording's cascade already takes the task, so the helper must not then
     ask the ORM to delete a row that is gone (SQLAlchemy warns "expected to
     delete 1 row(s); 0 were matched")."""
@@ -314,7 +314,7 @@ async def test_deleting_a_task_with_its_recording_deletes_cleanly(factory, tmp_p
 
     from sqlalchemy.exc import SAWarning
 
-    from vts.api._helpers.recordings import delete_task_with_recording
+    from vts.api._helpers.recordings import delete_task
 
     async with factory() as s:
         repo = Repo(s)
@@ -327,7 +327,7 @@ async def test_deleting_a_task_with_its_recording_deletes_cleanly(factory, tmp_p
         live = await s.get(Task, task.id)
         with warnings.catch_warnings():
             warnings.simplefilter("error", SAWarning)
-            await delete_task_with_recording(s, live)
+            await delete_task(s, live)
             await s.commit()
 
     async with factory() as s:

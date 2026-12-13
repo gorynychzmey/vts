@@ -23,7 +23,7 @@ from tests._db import ensure_pgvector, make_test_engine
 from vts.db.base import Base
 from vts.db.models import Recording, Task, TaskStatus, User
 from vts.db.repo import Repo
-from vts.api._helpers.recordings import delete_task_with_recording
+from vts.api._helpers.recordings import delete_recording, delete_task
 
 _USER = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 
@@ -185,28 +185,26 @@ async def test_listing_recordings_is_scoped_to_the_user(factory):
 # ------------------------------------------------- deleting: task vs recording
 
 @pytest.mark.asyncio
-async def test_deleting_a_task_removes_its_recording_and_artifacts(factory, tmp_path):
-    """The existing Delete button must keep meaning what it says.
+async def test_deleting_a_recording_removes_its_artifacts(factory, tmp_path):
+    """The Delete that removes content must keep meaning what it says.
 
-    A recording that outlives its task is the point of this feature, but not at
-    the cost of turning "delete" into "delete some of it". A user deleting a
-    task from the list is deleting that recording too — the alternative is
-    pressing Delete and finding the data still there, which is the more
-    surprising of the two behaviours.
+    Since vts-6ybt a task is one run and deleting it keeps the recording; the
+    recording's own delete is the one that takes the files. Pressing it and
+    finding the data still there would be the more surprising behaviour.
 
-    Keeping the artifacts is for a recording that has been DETACHED from its
-    task (the next test), not for every deletion.
+    Keeping the artifacts is for a directory some OTHER recording still claims
+    (the next test), not for every deletion.
     """
-    from vts.api._helpers.recordings import artifacts_removable_for_task
+    from vts.api._helpers.recordings import artifacts_removable_for_recording
 
     artifact_dir = tmp_path / "task-dir"
     artifact_dir.mkdir()
     (artifact_dir / "keep.txt").write_text("data")
 
     async with factory() as session:
-        task, _rec = await _task_with_recording(session, artifact_dir=str(artifact_dir))
-        removable = await artifacts_removable_for_task(session, task)
-        assert removable is True, "a task whose recording is its own must still clean up"
+        _task, recording = await _task_with_recording(session, artifact_dir=str(artifact_dir))
+        removable = await artifacts_removable_for_recording(session, recording)
+        assert removable is True, "a recording whose directory is its own must still clean up"
 
 
 @pytest.mark.asyncio
@@ -391,24 +389,24 @@ def test_migration_language_map_matches_the_python_one():
 # ------------------------------------- deletion must not leave a ghost behind
 
 @pytest.mark.asyncio
-async def test_deleting_a_task_deletes_its_recording_row_too(factory):
-    """The docstring above says a task deletion deletes its recording. Prove it.
+async def test_deleting_a_recording_deletes_its_row_and_transcript_text(factory):
+    """Deleting a recording must take the row and its transcript text.
 
-    The earlier test only asserted that the ARTIFACTS were removable — which
-    they were — and never checked the row. So the intent was documented, tested
-    in appearance, and absent in fact (vts-t4kg): SET NULL detached the
-    recording instead, leaving a library entry whose files were gone and which
-    no path could delete afterwards, because `source_task_id` was already NULL.
+    The first version of this test only asserted that the ARTIFACTS were
+    removable and never checked the row (vts-t4kg): SET NULL detached the
+    recording instead, leaving a library entry whose files were gone.
 
     It matters beyond tidiness: transcript_chunks cascade from the RECORDING,
     and each chunk holds the full text of its passage. A "deleted" recording
-    would keep the transcript in the database and, once corpus search is wired
-    up, keep answering searches with it.
+    would keep the transcript in the database and keep answering corpus
+    searches with it. Since vts-6ybt deleting a TASK keeps a listed recording
+    (one run is forgotten, no result is lost); this is the delete that removes
+    the content.
     """
     from vts.db.models import TranscriptChunk
 
     async with factory() as session:
-        task, recording = await _task_with_recording(session)
+        _task, recording = await _task_with_recording(session)
         recording_id = recording.id
         session.add(TranscriptChunk(
             recording_id=recording_id, user_id=_USER, chunk_index=0,
@@ -417,12 +415,12 @@ async def test_deleting_a_task_deletes_its_recording_row_too(factory):
         ))
         await session.commit()
 
-        await delete_task_with_recording(session, task)
+        await delete_recording(session, recording)
         await session.commit()
 
     async with factory() as session:
         assert await session.get(Recording, recording_id) is None, (
-            "the recording survived its task as an undeletable ghost"
+            "the recording survived its delete"
         )
         chunks = (await session.execute(select(TranscriptChunk))).scalars().all()
         assert chunks == [], "the transcript text outlived the deletion"
@@ -441,7 +439,7 @@ async def test_deleting_a_task_leaves_a_detached_recording_alone(factory):
         await session.commit()
         kept_id = recording.id
 
-        await delete_task_with_recording(session, task)
+        await delete_task(session, task)
         await session.commit()
 
     async with factory() as session:

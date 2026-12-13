@@ -119,7 +119,7 @@ async def test_new_recording_is_not_in_the_library_until_it_has_text(factory):
 
 async def test_deleting_a_running_task_then_writing_content_is_a_noop(factory):
     """Covers only the recording-lookup guard: the setter runs on a detached object."""
-    from vts.api._helpers.recordings import delete_task_with_recording
+    from vts.api._helpers.recordings import delete_task
     from sqlalchemy import select
     from vts.db.models import Recording, Task
     async with factory() as s:
@@ -129,7 +129,7 @@ async def test_deleting_a_running_task_then_writing_content_is_a_noop(factory):
         await s.commit()
     async with factory() as s:
         live = await s.get(Task, task.id)
-        await delete_task_with_recording(s, live)
+        await delete_task(s, live)
         await s.commit()
     async with factory() as s:
         await Repo(s).set_task_content(task, transcript_path="/x")  # stale object: no raise
