@@ -143,6 +143,8 @@ def migrate_old_timelines(conn: Any) -> int:
         if offset <= 0:
             continue
         params = {"dir": artifact_dir, "offset": offset}
+        # Keyed by task_id on purpose: migration 0031 runs this before
+        # asr_segments has a recording_id (0040, vts-6ybt).
         conn.execute(
             text(
                 "UPDATE asr_segments SET start_sec = start_sec + :offset, "

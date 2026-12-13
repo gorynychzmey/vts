@@ -268,7 +268,7 @@ async def test_asr_segments_are_stored_on_the_source_timeline(tmp_path: Path, mo
         def __init__(self, session) -> None:
             pass
 
-        async def get_task_segments(self, task_id):
+        async def get_recording_segments(self, recording_id):
             return []
 
         async def upsert_asr_segment_payload(self, **kwargs):
@@ -329,7 +329,8 @@ async def test_asr_segments_are_stored_on_the_source_timeline(tmp_path: Path, mo
         settings=SimpleNamespace(services_database_write_throttle_ms=0),
     )
     st = StepState(task_id=uuid.uuid4(), user_id="u", dirs=dirs,
-                   logger=logging.getLogger("test"), task_options={"language": "en"})
+                   logger=logging.getLogger("test"), task_options={"language": "en"},
+                   recording_id=uuid.uuid4())
 
     await TranscribeSegmentsStep().run(ctx, st)
 

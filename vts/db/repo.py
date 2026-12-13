@@ -691,23 +691,41 @@ class Repo:
         step.message = message
         await self.session.flush()
 
-    async def has_segment(self, task_id: uuid.UUID, segment_index: int) -> bool:
+    async def has_segment(self, recording_id: uuid.UUID, segment_index: int) -> bool:
         stmt = select(AsrSegment.id).where(
-            AsrSegment.task_id == task_id, AsrSegment.segment_index == segment_index
+            AsrSegment.recording_id == recording_id, AsrSegment.segment_index == segment_index
         )
         row = await self.session.scalar(stmt)
         return row is not None
 
     async def add_asr_segment(
         self,
-        task_id: uuid.UUID,
+        *,
+        recording_id: uuid.UUID,
+        task_id: uuid.UUID | None,
         segment_index: int,
         start_sec: float,
         end_sec: float,
         text: str,
         raw_json: dict[str, object],
     ) -> AsrSegment:
+        """Write the recording's segment at `segment_index`, or overwrite it.
+
+        The segments are the recording's (vts-6ybt): a later run writing the
+        same index replaces the row, and `task_id` then names that run.
+        """
+        existing = await self.get_recording_segment_by_index(recording_id, segment_index)
+        if existing is not None:
+            existing.task_id = task_id
+            existing.start_sec = start_sec
+            existing.end_sec = end_sec
+            existing.text = text
+            existing.raw_json = raw_json
+            existing.payload = decompose_raw_json(raw_json)
+            await self.session.flush()
+            return existing
         segment = AsrSegment(
+            recording_id=recording_id,
             task_id=task_id,
             segment_index=segment_index,
             start_sec=start_sec,
@@ -743,9 +761,6 @@ class Repo:
             recording = await self.session.scalar(
                 select(Recording).where(Recording.source_task_id == task.id)
             )
-        duration = await self.session.scalar(
-            select(func.max(AsrSegment.end_sec)).where(AsrSegment.task_id == task.id)
-        )
         options = task.options if isinstance(task.options, dict) else {}
         # Normalised, because the pipeline stores whichever spelling its backend
         # produced — "ru" from the ASR sidecar, "russian" from cpp — and a
@@ -787,6 +802,12 @@ class Repo:
         # task is linked to the recording it now has.
         recording.source_task_id = task.id
         task.recording_id = recording.id
+
+        # The recording's segments, whichever run wrote them: a run that
+        # reused them still knows the length (vts-6ybt).
+        duration = await self.session.scalar(
+            select(func.max(AsrSegment.end_sec)).where(AsrSegment.recording_id == recording.id)
+        )
 
         # A name the user gave the RECORDING is not the task's to overwrite —
         # and this runs on every re-index and at completion, so without the
@@ -913,9 +934,11 @@ class Repo:
             )
         )
 
-    async def get_task_segment_by_index(self, task_id: uuid.UUID, segment_index: int) -> AsrSegment | None:
+    async def get_recording_segment_by_index(
+        self, recording_id: uuid.UUID, segment_index: int
+    ) -> AsrSegment | None:
         stmt = select(AsrSegment).where(
-            AsrSegment.task_id == task_id,
+            AsrSegment.recording_id == recording_id,
             AsrSegment.segment_index == segment_index,
         )
         return await self.session.scalar(stmt)
@@ -923,37 +946,42 @@ class Repo:
     async def upsert_asr_segment_payload(
         self,
         *,
-        task_id: uuid.UUID,
+        recording_id: uuid.UUID,
+        task_id: uuid.UUID | None,
         segment_index: int,
         start_sec: float,
         end_sec: float,
         text: str,
         raw_json: dict[str, object],
     ) -> AsrSegment:
-        segment = await self.get_task_segment_by_index(task_id, segment_index)
-        if segment is None:
-            return await self.add_asr_segment(
-                task_id=task_id,
-                segment_index=segment_index,
-                start_sec=start_sec,
-                end_sec=end_sec,
-                text=text,
-                raw_json=raw_json,
-            )
-        segment.start_sec = start_sec
-        segment.end_sec = end_sec
-        segment.text = text
-        segment.raw_json = raw_json
-        segment.payload = decompose_raw_json(raw_json)
-        await self.session.flush()
-        return segment
+        return await self.add_asr_segment(
+            recording_id=recording_id,
+            task_id=task_id,
+            segment_index=segment_index,
+            start_sec=start_sec,
+            end_sec=end_sec,
+            text=text,
+            raw_json=raw_json,
+        )
 
-    async def get_task_segments(self, task_id: uuid.UUID) -> list[AsrSegment]:
-        stmt = select(AsrSegment).where(AsrSegment.task_id == task_id).order_by(AsrSegment.segment_index.asc())
+    async def get_recording_segments(self, recording_id: uuid.UUID) -> list[AsrSegment]:
+        """The recording's ASR segments in order, whichever run wrote them."""
+        stmt = (
+            select(AsrSegment)
+            .where(AsrSegment.recording_id == recording_id)
+            .order_by(AsrSegment.segment_index.asc())
+        )
         result = await self.session.scalars(stmt)
         return list(result.all())
 
     async def get_asr_progress_for_tasks(self, task_ids: list[uuid.UUID]) -> dict[uuid.UUID, tuple[int, int]]:
+        """Per-RUN ASR progress: the rows each task itself wrote.
+
+        Keyed by task_id on purpose although the segments belong to the
+        recording (vts-6ybt): a reprocessing run shows only its own state, so
+        a run that has not reached transcription reports nothing rather than
+        an earlier run's finished segments.
+        """
         if not task_ids:
             return {}
         # Count in SQL. Selecting raw_json to test it for emptiness pulled every
@@ -977,8 +1005,15 @@ class Repo:
         result = await self.session.execute(stmt)
         return {task_id: (done, total) for task_id, done, total in result.all()}
 
-    async def clear_asr_for_task(self, task_id: uuid.UUID) -> None:
-        await self.session.execute(delete(AsrSegment).where(AsrSegment.task_id == task_id))
+    async def clear_asr_for_recording(self, recording_id: uuid.UUID) -> None:
+        """Drop the recording's segments before a fresh cut is transcribed.
+
+        All of them, whichever run wrote them: an index the new cut does not
+        produce would otherwise survive and be merged into the transcript.
+        """
+        await self.session.execute(
+            delete(AsrSegment).where(AsrSegment.recording_id == recording_id)
+        )
         await self.session.flush()
 
     async def find_completed_donor(
@@ -1063,19 +1098,30 @@ class Repo:
         )
         await self.session.execute(stmt)
 
-    async def clone_asr_segments(self, src_task_id: uuid.UUID, dst_task_id: uuid.UUID) -> None:
-        """Copy all ASR segments from src task to dst task."""
-        stmt = select(AsrSegment).where(AsrSegment.task_id == src_task_id).order_by(AsrSegment.segment_index.asc())
-        result = await self.session.scalars(stmt)
-        segments = list(result.all())
+    async def clone_asr_segments(
+        self,
+        src_recording_id: uuid.UUID,
+        dst_recording_id: uuid.UUID,
+        *,
+        task_id: uuid.UUID | None,
+    ) -> None:
+        """Copy the donor recording's ASR segments onto another recording.
+
+        `task_id` is the run doing the copy. The payload is copied as well as
+        raw_json: a decomposed row's raw_json is empty (migration 0026), so a
+        copy of raw_json alone carried no word data at all.
+        """
+        segments = await self.get_recording_segments(src_recording_id)
         for seg in segments:
             new_seg = AsrSegment(
-                task_id=dst_task_id,
+                recording_id=dst_recording_id,
+                task_id=task_id,
                 segment_index=seg.segment_index,
                 start_sec=seg.start_sec,
                 end_sec=seg.end_sec,
                 text=seg.text,
                 raw_json=seg.raw_json,
+                payload=seg.payload,
             )
             self.session.add(new_seg)
         await self.session.flush()

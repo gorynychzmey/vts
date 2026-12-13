@@ -84,6 +84,8 @@ def _create_missing(conn: Any) -> int:
     )).mappings().all()
     if not tasks:
         return 0
+    # Keyed by task_id on purpose: this runs inside migrations older than
+    # 0040, where asr_segments has no recording_id yet (vts-6ybt).
     durations = dict(conn.execute(text(
         "SELECT task_id, MAX(end_sec) FROM asr_segments GROUP BY task_id"
     )).all())

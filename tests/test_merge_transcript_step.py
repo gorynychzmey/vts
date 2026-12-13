@@ -52,7 +52,7 @@ class _FakeRepo:
         self.session = session
         self._segments = segments
 
-    async def get_task_segments(self, task_id: uuid.UUID) -> list[_FakeSegment]:
+    async def get_recording_segments(self, recording_id: uuid.UUID) -> list[_FakeSegment]:
         return self._segments
 
     async def get_task_by_id(self, task_id: uuid.UUID) -> SimpleNamespace:
@@ -191,6 +191,7 @@ def test_merge_transcript_step_attributes_speakers_correctly_across_a_silent_chu
     )
 
     st = StepState(
+        recording_id=uuid.uuid4(),
         # The real pipeline always passes str(task.user_id) — a UUID string —
         # and the step parses it back to look up registry names.
         task_id=uuid.uuid4(),
@@ -266,6 +267,7 @@ def test_merge_transcript_step_renders_registry_names(
     )
 
     st = StepState(
+        recording_id=uuid.uuid4(),
         task_id=uuid.uuid4(),
         user_id=str(uuid.uuid4()),
         dirs=dirs,
@@ -353,6 +355,7 @@ def test_merge_transcript_step_does_not_fold_a_marginal_by_asr_span_speaker(
     )
 
     st = StepState(
+        recording_id=uuid.uuid4(),
         task_id=uuid.uuid4(),
         user_id=str(uuid.uuid4()),
         dirs=dirs,

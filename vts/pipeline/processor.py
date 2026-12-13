@@ -178,6 +178,11 @@ class TaskProcessor:
             if task is None:
                 return
 
+            # The steps write the recording's segments, so the run needs one.
+            # Every task gets it at creation; a legacy task older than that
+            # link is given it here rather than writing rows nothing reads.
+            if task.recording_id is None:
+                await repo.upsert_recording_for_task(task)
             await repo.set_task_status(task, TaskStatus.running)
             await session.commit()
             await self.bus.publish_event(
@@ -221,6 +226,7 @@ class TaskProcessor:
                         dirs,
                         logger,
                         task_options,
+                        recording_id=task.recording_id,
                     )
                     await self._ctx.refresh_task(session, task)
                     await asyncio.sleep(self.settings.services_database_write_throttle_ms / 1000.0)
@@ -544,6 +550,8 @@ class TaskProcessor:
         dirs: dict[str, Path],
         logger: logging.Logger,
         task_options: dict[str, Any],
+        *,
+        recording_id: uuid.UUID | None = None,
     ) -> None:
         step = await repo.upsert_step(task_id, step_name)
         if not self._is_step_enabled(step_name, task_options):
@@ -568,6 +576,7 @@ class TaskProcessor:
             dirs=dirs,
             logger=logger,
             task_options=task_options,
+            recording_id=recording_id,
         )
         step_obj = resolve_step(step_name)
 
@@ -762,8 +771,10 @@ class TaskProcessor:
             )
             session.add(step)
 
-        # Copy ASR segments
-        await repo.clone_asr_segments(donor.id, task.id)
+        # Copy ASR segments: the donor recording's, onto this run's recording.
+        if donor.recording_id is None or task.recording_id is None:
+            raise RuntimeError("donor clone needs both runs linked to a recording")
+        await repo.clone_asr_segments(donor.recording_id, task.recording_id, task_id=task.id)
 
         # The recording's derived fields (title, duration from the cloned
         # segments, language). reindex_task would do

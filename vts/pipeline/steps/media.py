@@ -505,13 +505,18 @@ class SegmentAudioStep(Step):
         )
         async with ctx.session_factory() as session:
             repo = Repo(session)
-            await repo.clear_asr_for_task(st.task_id)
+            # A fresh cut of the recording: none of its earlier segments,
+            # whichever run wrote them, belong to the new transcription.
+            if st.recording_id is None:
+                raise RuntimeError(f"task {st.task_id} has no recording to hold its ASR segments")
+            await repo.clear_asr_for_recording(st.recording_id)
             # The placeholders carry the source media's time, like the rows
             # transcription writes over them (vts-kb4z); the manifest keeps
             # the trimmed audio's, which is where the chunks were cut.
             offset = source_offset(st.dirs["outputs"])
             for spec in specs:
                 await repo.upsert_asr_segment_payload(
+                    recording_id=st.recording_id,
                     task_id=st.task_id,
                     segment_index=int(spec["segment_index"]),
                     start_sec=float(spec["start"]) + offset,

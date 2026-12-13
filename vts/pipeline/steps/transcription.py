@@ -380,6 +380,18 @@ class DetectLanguageStep(Step):
         return True
 
 
+def _recording_id(st: StepState) -> uuid.UUID:
+    """The recording whose segments this run reads and writes (vts-6ybt).
+
+    A run without one would write rows that no reader keyed on the recording
+    sees; the processor links every task before its first step, so this is a
+    bug, not a state to tolerate.
+    """
+    if st.recording_id is None:
+        raise RuntimeError(f"task {st.task_id} has no recording to hold its ASR segments")
+    return st.recording_id
+
+
 class TranscribeSegmentsStep(Step):
     name = "transcribe_segments"
     lane = None
@@ -397,7 +409,7 @@ class TranscribeSegmentsStep(Step):
 
         async with ctx.session_factory() as session:
             repo = Repo(session)
-            existing_segments = {seg.segment_index: seg for seg in await repo.get_task_segments(st.task_id)}
+            existing_segments = {seg.segment_index: seg for seg in await repo.get_recording_segments(_recording_id(st))}
         missing = []
         for spec in specs:
             idx = int(spec["segment_index"])
@@ -450,7 +462,7 @@ class TranscribeSegmentsStep(Step):
 
         async with ctx.session_factory() as session:
             repo = Repo(session)
-            existing_segments = {seg.segment_index: seg for seg in await repo.get_task_segments(st.task_id)}
+            existing_segments = {seg.segment_index: seg for seg in await repo.get_recording_segments(_recording_id(st))}
         missing = []
         for spec in specs:
             idx = int(spec["segment_index"])
@@ -571,6 +583,7 @@ class TranscribeSegmentsStep(Step):
             async with ctx.session_factory() as session:
                 repo = Repo(session)
                 seg = await repo.upsert_asr_segment_payload(
+                    recording_id=_recording_id(st),
                     task_id=st.task_id,
                     segment_index=idx,
                     start_sec=start + timeline_offset,
@@ -594,7 +607,7 @@ class TranscribeSegmentsStep(Step):
 
         async with ctx.session_factory() as session:
             repo = Repo(session)
-            all_segments = await repo.get_task_segments(st.task_id)
+            all_segments = await repo.get_recording_segments(_recording_id(st))
         asr_dir = st.dirs["root"] / "asr"
         asr_dir.mkdir(parents=True, exist_ok=True)
         write_json(
@@ -638,7 +651,7 @@ class MergeTranscriptStep(Step):
 
         async with ctx.session_factory() as session:
             repo = Repo(session)
-            segments = await repo.get_task_segments(st.task_id)
+            segments = await repo.get_recording_segments(_recording_id(st))
             entries: list[dict[str, Any]] = []
             merged_tokens: list[str] = []
             raw_json_by_index: dict[int, dict[str, Any]] = {}

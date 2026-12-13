@@ -113,7 +113,7 @@ async def test_task_deleted_midflight_does_not_emit_failed(tmp_path, monkeypatch
         "vts.pipeline.processor.build_dag_steps", lambda opts: ["download"]
     )
 
-    async def _fake_run_step(self, session, repo, task_id, user_id, step_name, dirs, logger, options):
+    async def _fake_run_step(self, session, repo, task_id, user_id, step_name, dirs, logger, options, **kw):
         # Simulate the API deleting the row in a separate session mid-step.
         async with session_factory() as other:
             row = (await other.execute(select(Task).where(Task.id == tid))).scalar_one()
@@ -155,7 +155,7 @@ async def test_real_step_failure_still_emits_failed(tmp_path, monkeypatch) -> No
         "vts.pipeline.processor.build_dag_steps", lambda opts: ["download"]
     )
 
-    async def _boom_run_step(self, session, repo, task_id, user_id, step_name, dirs, logger, options):
+    async def _boom_run_step(self, session, repo, task_id, user_id, step_name, dirs, logger, options, **kw):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(TaskProcessor, "_run_step", _boom_run_step)

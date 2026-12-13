@@ -130,7 +130,11 @@ class Task(Base):
 
     user: Mapped[User] = relationship(back_populates="tasks")
     steps: Mapped[list["Step"]] = relationship(back_populates="task", cascade="all, delete-orphan")
-    asr_segments: Mapped[list["AsrSegment"]] = relationship(back_populates="task", cascade="all, delete-orphan")
+    # No delete cascade: the segments belong to the recording, and the database
+    # sets their task_id to NULL when the run that wrote them goes (vts-6ybt).
+    asr_segments: Mapped[list["AsrSegment"]] = relationship(
+        back_populates="task", passive_deletes=True
+    )
     __table_args__ = (
         Index("ix_tasks_user_created", "user_id", "created_at"),
         Index("ix_tasks_status_created", "status", "created_at"),
@@ -599,8 +603,15 @@ class AsrSegment(Base):
     __tablename__ = "asr_segments"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    task_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False
+    # The segments belong to the recording and outlive the run that wrote them
+    # (vts-6ybt). NULL only for legacy rows whose task never had a recording:
+    # they are kept, but nothing keyed on a recording reads them.
+    recording_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("recordings.id", ondelete="CASCADE"), nullable=True
+    )
+    # Provenance: the run that wrote the row. NULL once that run is deleted.
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True
     )
     segment_index: Mapped[int] = mapped_column(Integer, nullable=False)
     start_sec: Mapped[float] = mapped_column(Float, nullable=False)
@@ -615,11 +626,13 @@ class AsrSegment(Base):
     # out of 60k, so the shape is a readability choice, not a size one.
     payload: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
-    task: Mapped[Task] = relationship(back_populates="asr_segments")
+    task: Mapped[Task | None] = relationship(back_populates="asr_segments")
 
     __table_args__ = (
-        UniqueConstraint("task_id", "segment_index", name="uq_asr_segments_task_segment"),
-        Index("ix_asr_segments_task_start", "task_id", "start_sec"),
+        UniqueConstraint("recording_id", "segment_index", name="uq_asr_segments_recording_segment"),
+        Index("ix_asr_segments_recording_start", "recording_id", "start_sec"),
+        # Per-run progress and the FK's SET NULL both look rows up by task.
+        Index("ix_asr_segments_task", "task_id"),
     )
 
 

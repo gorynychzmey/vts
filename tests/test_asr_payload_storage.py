@@ -87,18 +87,18 @@ async def _seed(factory):
             options={}, artifact_dir="/tmp/x",
         )
         await repo.upsert_asr_segment_payload(
-            task_id=task.id, segment_index=0, start_sec=0.0, end_sec=5.0,
+            recording_id=task.recording_id, task_id=task.id, segment_index=0, start_sec=0.0, end_sec=5.0,
             text="Привет мир", raw_json=_RAW,
         )
         await session.commit()
-        return task.id
+        return task.recording_id
 
 
 @pytest.mark.asyncio
 async def test_writing_a_segment_derives_the_axes(factory):
-    task_id = await _seed(factory)
+    recording_id = await _seed(factory)
     async with factory() as session:
-        segments = await Repo(session).get_task_segments(task_id)
+        segments = await Repo(session).get_recording_segments(recording_id)
         assert segments[0].payload, "the repo did not derive the axes on write"
         assert segments[0].payload["tokens"]
         assert segments[0].payload["sentences"]
@@ -106,9 +106,9 @@ async def test_writing_a_segment_derives_the_axes(factory):
 
 @pytest.mark.asyncio
 async def test_consumers_are_unaffected_by_clearing_the_legacy_column(factory):
-    task_id = await _seed(factory)
+    recording_id = await _seed(factory)
     async with factory() as session:
-        segment = (await Repo(session).get_task_segments(task_id))[0]
+        segment = (await Repo(session).get_recording_segments(recording_id))[0]
         before_words, before_sentences = _words(segment), _sentences(segment)
         # Sanity: the fixture really exercises subword gluing.
         assert [w[0] for w in before_words] == ["Привет", "мир"]
@@ -120,7 +120,7 @@ async def test_consumers_are_unaffected_by_clearing_the_legacy_column(factory):
     # A fresh session, so the cleared column is re-read rather than served from
     # the identity map of the session that wrote it.
     async with factory() as session:
-        segment = (await Repo(session).get_task_segments(task_id))[0]
+        segment = (await Repo(session).get_recording_segments(recording_id))[0]
         assert _words(segment) == before_words, "word axis changed once raw_json was cleared"
         assert _sentences(segment) == before_sentences, "sentence axis changed once raw_json was cleared"
 
@@ -129,11 +129,11 @@ async def test_consumers_are_unaffected_by_clearing_the_legacy_column(factory):
 async def test_a_legacy_row_without_axes_still_reads(factory):
     # Rows written before the migration carry raw_json only; they must keep
     # working until the backfill reaches them.
-    task_id = await _seed(factory)
+    recording_id = await _seed(factory)
     async with factory() as session:
         await session.execute(text("UPDATE asr_segments SET payload = NULL"))
         await session.commit()
     async with factory() as session:
-        segment = (await Repo(session).get_task_segments(task_id))[0]
+        segment = (await Repo(session).get_recording_segments(recording_id))[0]
         assert [w[0] for w in _words(segment)] == ["Привет", "мир"]
         assert len(_sentences(segment)) == 2

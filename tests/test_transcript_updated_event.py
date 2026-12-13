@@ -48,6 +48,7 @@ def test_merge_transcript_step_publishes_transcript_updated(
     ctx.bus = bus
 
     st = StepState(
+        recording_id=uuid.uuid4(),
         task_id=uuid.uuid4(),
         user_id=str(uuid.uuid4()),
         dirs=dirs,

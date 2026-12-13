@@ -354,11 +354,12 @@ def test_step_segment_audio_publishes_progress_events(
         def __init__(self, session: object) -> None:
             self.session = session
 
-        async def clear_asr_for_task(self, task_id: uuid.UUID) -> None:
+        async def clear_asr_for_recording(self, recording_id: uuid.UUID) -> None:
             return None
 
         async def upsert_asr_segment_payload(
             self,
+            recording_id: uuid.UUID,
             task_id: uuid.UUID,
             segment_index: int,
             start_sec: float,
@@ -416,6 +417,7 @@ def test_step_segment_audio_publishes_progress_events(
         dirs={"root": root, "outputs": outputs, "segments": segments, "logs": logs, "media": media},
         logger=logging.getLogger("test_step_segment_audio_progress"),
         task_options={},
+        recording_id=uuid.uuid4(),
     )
 
     success = asyncio.run(SegmentAudioStep().run(ctx, st))

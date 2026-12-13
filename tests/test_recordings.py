@@ -117,11 +117,11 @@ async def test_duration_and_language_survive_without_the_media(factory):
             options={"language": "de"}, artifact_dir="/tmp/rec",
         )
         await repo.add_asr_segment(
-            task_id=task.id, segment_index=0, start_sec=0.0, end_sec=300.0,
+            recording_id=task.recording_id, task_id=task.id, segment_index=0, start_sec=0.0, end_sec=300.0,
             text="a", raw_json={},
         )
         await repo.add_asr_segment(
-            task_id=task.id, segment_index=1, start_sec=300.0, end_sec=612.5,
+            recording_id=task.recording_id, task_id=task.id, segment_index=1, start_sec=300.0, end_sec=612.5,
             text="b", raw_json={},
         )
         recording = await repo.upsert_recording_for_task(task)
@@ -255,7 +255,7 @@ async def test_library_lists_the_users_recordings(authed_app, client, tmp_path):
         task.source_title = "Team sync"
         await repo.set_task_content(task, transcript_path=str(transcript))
         await repo.add_asr_segment(
-            task_id=task.id, segment_index=0, start_sec=0.0, end_sec=42.5,
+            recording_id=task.recording_id, task_id=task.id, segment_index=0, start_sec=0.0, end_sec=42.5,
             text="hello", raw_json={},
         )
         await repo.upsert_recording_for_task(task)

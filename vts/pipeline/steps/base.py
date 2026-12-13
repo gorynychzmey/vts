@@ -28,6 +28,9 @@ class StepState:
     dirs: dict[str, Path]
     logger: logging.Logger
     task_options: dict[str, Any]
+    # The recording this run belongs to: the ASR segments are its, not the
+    # run's (vts-6ybt). Resolved once per task, before the first step.
+    recording_id: uuid.UUID | None = None
 
 
 class Step(ABC):

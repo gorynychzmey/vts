@@ -410,8 +410,10 @@ async def test_clone_sets_recording_derived_fields_without_indexing(tmp_path) ->
         )
         await repo.set_task_prompt_results(donor, [wanted])
         session.add_all([
-            AsrSegment(task_id=donor.id, segment_index=0, start_sec=0.0, end_sec=10.0, text="a"),
-            AsrSegment(task_id=donor.id, segment_index=1, start_sec=10.0, end_sec=42.5, text="b"),
+            AsrSegment(recording_id=donor.recording_id, task_id=donor.id,
+                       segment_index=0, start_sec=0.0, end_sec=10.0, text="a"),
+            AsrSegment(recording_id=donor.recording_id, task_id=donor.id,
+                       segment_index=1, start_sec=10.0, end_sec=42.5, text="b"),
         ])
         await repo.set_task_status(donor, TaskStatus.completed)
         clone = await repo.create_task(
