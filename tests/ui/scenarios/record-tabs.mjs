@@ -74,7 +74,8 @@ export async function run() {
     { source: "user", id: "u1", name: "Memo", editable: true },
   ];
   api["/api/status-config"] = { status_flags: { running: { is_active: true } } };
-  api[`/api/recordings/${REC_ID}/text/summary`] = "# Heading\n\nThe body of the summary.";
+  api[`/api/recordings/${REC_ID}/text/summary`] = "# Heading\n\nThe body of the summary.\n\n" +
+    "Set config_file_path, see https://ex.com/a_b_c, 2*3*4 = 24; **bold**, *it* and _too_.";
   api[`/api/recordings/${REC_ID}/text/redacted`] = "Clean text of the recording.";
   api[`/api/recordings/${REC_ID}/results/user/u1`] = "Memo body.";
   api[`/api/recordings/${EVIL_ID}/results/user/evil`] = "[x](javascript:alert(1))";
@@ -151,8 +152,18 @@ export async function run() {
       const doc = await page.evaluate(() => {
         const prose = document.querySelector(".record-panel[data-tab='summary'] .record-prose");
         const h = prose && prose.querySelector("h2");
-        return { h2: h ? h.textContent : null, hash: prose ? prose.textContent.includes("#") : null };
+        const p = prose && prose.querySelector("p:last-child");
+        return { h2: h ? h.textContent : null, hash: prose ? prose.textContent.includes("#") : null,
+          intraword: p && { text: p.textContent,
+            strong: Array.from(p.querySelectorAll("strong")).map((e) => e.textContent),
+            em: Array.from(p.querySelectorAll("em")).map((e) => e.textContent) } };
       });
+      // vts-4ht7: `_` and `*` inside a word or a number stay text.
+      const wantIntraword = { text: "Set config_file_path, see https://ex.com/a_b_c, 2*3*4 = 24; bold, it and too.",
+        strong: ["bold"], em: ["it", "too"] };
+      if (JSON.stringify(doc.intraword) !== JSON.stringify(wantIntraword)) {
+        fail(`summary: intraword _ and * must stay text: ${JSON.stringify(doc.intraword)}`);
+      }
       if (doc.h2 !== "Heading" || doc.hash !== false) fail(`summary: expected an <h2> "Heading" and no literal "#", got ${JSON.stringify(doc)}`);
       if (JSON.stringify(await visiblePanels(page)) !== '["summary"]') fail(`summary: expected only the summary panel visible, got ${JSON.stringify(await visiblePanels(page))}`);
       const stored = await page.evaluate((k) => localStorage.getItem(k), storageKey(REC_ID));

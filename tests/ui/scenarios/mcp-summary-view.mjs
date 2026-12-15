@@ -15,6 +15,10 @@ import { renderMcpSummaryView } from "../player-page.mjs";
 export const name = "mcp-summary-view";
 
 const REC = "dddddddd-0000-0000-0000-000000000004";
+// vts-4ht7: `_` and `*` inside a word or a number are text, not emphasis;
+// at word boundaries they still are.
+const INTRAWORD = "Файл config_file_path, ссылка https://ex.com/a_b_c, 2*3*4 = 24; **жирный**, *курсив* и _тоже_.";
+const INTRAWORD_TEXT = "Файл config_file_path, ссылка https://ex.com/a_b_c, 2*3*4 = 24; жирный, курсив и тоже.";
 const SUMMARY = [
   "# Итог встречи",
   "",
@@ -26,6 +30,8 @@ const SUMMARY = [
   "",
   "1. шаг один",
   "2. шаг два",
+  "",
+  INTRAWORD,
 ].join("\n");
 
 const HOST = `<!doctype html><html><body>
@@ -132,8 +138,18 @@ export async function run() {
           nested: a.querySelector("ul ul li")?.textContent ?? null,
           ol: Array.from(a.querySelectorAll(":scope > ol > li")).map((li) => li.textContent),
           scripts: a.querySelectorAll("script").length,
+          intraword: (() => {
+            const p = a.querySelector(":scope > p:last-child");
+            return p && { text: p.textContent,
+              strong: Array.from(p.querySelectorAll("strong")).map((e) => e.textContent),
+              em: Array.from(p.querySelectorAll("em")).map((e) => e.textContent) };
+          })(),
         };
       });
+      const wantIntraword = { text: INTRAWORD_TEXT, strong: ["жирный"], em: ["курсив", "тоже"] };
+      if (JSON.stringify(md.intraword) !== JSON.stringify(wantIntraword)) {
+        fail(`intraword _ and * are text, boundary ones emphasis: ${JSON.stringify(md.intraword)}`);
+      }
       if (md.h2 !== "Итог встречи") fail(`'# heading' should render as a heading: ${JSON.stringify(md.h2)}`);
       if (md.strong !== "бюджет" || md.code !== "Q3") fail(`inline bold/code: ${JSON.stringify(md)}`);
       if (JSON.stringify(md.ul) !== JSON.stringify(["первый пункт", "второй <script>window.__pwned = 1</script> пункт"])) {

@@ -6,19 +6,48 @@
 //
 // Covers what the summary prompts produce: headings, paragraphs, bullet and
 // numbered lists (one level of nesting by indentation), block quotes, rules,
-// fenced code, and inline **bold**, *italic* / _italic_, `code`. A link shows
+// fenced code, and inline **bold**, *italic* / _italic_, `code` (`_` and
+// `*` inside a word or a number are text, see canEmphasise). A link shows
 // its text, with the target only as a tooltip, in both places: it is never
 // an <a> and never navigates, so a javascript: or look-alike target in model
 // output cannot be followed from either page.
 var VtsMarkdown = (function() {
+  var WORD = /[\p{L}\p{N}_]/u;
+  var DIGIT = /[0-9]/;
+
+  // Whether an emphasis match may open and close where it stands, after
+  // CommonMark's flanking rules, simplified (vts-4ht7). `_` never opens or
+  // closes inside a word, so config_file_path and a_b_c in a URL stay text;
+  // `*` may sit inside a word, but not between two digits, so 2*3*4 stays
+  // text. Neither may have a space just inside the delimiter.
+  function canEmphasise(m, s) {
+    var underscore = m[3] !== undefined || m[6] !== undefined;
+    var star = m[2] !== undefined || m[5] !== undefined;
+    if (!underscore && !star) return true;
+    var inner = [m[2], m[3], m[5], m[6]].filter(function(x) { return x !== undefined; })[0];
+    if (/^\s|\s$/.test(inner)) return false;
+    var before = s.charAt(m.index - 1);
+    var after = s.charAt(m.index + m[0].length);
+    if (underscore) return !WORD.test(before) && !WORD.test(after);
+    return !(DIGIT.test(before) && DIGIT.test(inner.charAt(0)))
+      && !(DIGIT.test(inner.charAt(inner.length - 1)) && DIGIT.test(after));
+  }
+
   // Inline spans, appended to `parent`.
   function inline(parent, text) {
-    var re = /(\*\*([^*]+)\*\*|__([^_]+)__|`([^`]+)`|\*([^*\s][^*]*)\*|_([^_\s][^_]*)_|\[([^\]]+)\]\(([^)\s]+)\))/;
-    var rest = String(text);
-    while (rest) {
-      var m = re.exec(rest);
-      if (!m) { parent.appendChild(document.createTextNode(rest)); break; }
-      if (m.index) parent.appendChild(document.createTextNode(rest.slice(0, m.index)));
+    var re = /(\*\*([^*]+)\*\*|__([^_]+)__|`([^`]+)`|\*([^*\s][^*]*)\*|_([^_\s][^_]*)_|\[([^\]]+)\]\(([^)\s]+)\))/g;
+    var s = String(text);
+    var pos = 0;
+    while (pos < s.length) {
+      re.lastIndex = pos;
+      var m = re.exec(s);
+      // A delimiter that cannot emphasise here is text: look again past it.
+      while (m && !canEmphasise(m, s)) {
+        re.lastIndex = m.index + 1;
+        m = re.exec(s);
+      }
+      if (!m) { parent.appendChild(document.createTextNode(s.slice(pos))); break; }
+      if (m.index > pos) parent.appendChild(document.createTextNode(s.slice(pos, m.index)));
       var el;
       if (m[2] !== undefined || m[3] !== undefined) {
         el = document.createElement("strong"); inline(el, m[2] !== undefined ? m[2] : m[3]);
@@ -30,7 +59,7 @@ var VtsMarkdown = (function() {
         el = document.createElement("span"); el.className = "md-link"; el.title = m[8]; inline(el, m[7]);
       }
       parent.appendChild(el);
-      rest = rest.slice(m.index + m[0].length);
+      pos = m.index + m[0].length;
     }
   }
 
