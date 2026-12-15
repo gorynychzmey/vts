@@ -1146,8 +1146,21 @@ def _wait_condition_met(task: Any, until: str, recording: Any | None) -> bool:
     return False  # until == "done" already handled by terminal check
 
 
+# What a run's delete is announced as (api/_helpers/recordings.py
+# announce_deleted): not a TaskStatus, but nothing follows it either.
+_RUN_DELETED = "deleted"
+
+
+def _deleted_while_waiting() -> HTTPException:
+    """The answer when the task is gone mid-wait: the same 404 a wait on an
+    unknown task gets, saying why."""
+    return HTTPException(status_code=404, detail="Task was deleted")
+
+
 def _event_implies_target(event_name: str, data: dict, until: str) -> bool:
-    if event_name == "task_status" and data.get("status") in _TERMINAL:
+    if event_name == "task_status" and (
+        data.get("status") in _TERMINAL or data.get("status") == _RUN_DELETED
+    ):
         return True
     if (
         until == "transcript"
@@ -1223,7 +1236,9 @@ async def wait_for_task(
                 # periodic re-check covers the no-phase-for-summary case
                 _forget_loaded_rows(repo)
                 task = await repo.get_task_for_user(uuid.UUID(user.id), task_id)
-                if task and _wait_condition_met(
+                if task is None:
+                    raise _deleted_while_waiting()
+                if _wait_condition_met(
                     task, until, await repo.recording_for_task(task.id)
                 ):
                     return WaitResult(
@@ -1239,6 +1254,8 @@ async def wait_for_task(
             if _event_implies_target(payload.get("event", ""), payload.get("data") or {}, until):
                 _forget_loaded_rows(repo)
                 task = await repo.get_task_for_user(uuid.UUID(user.id), task_id)
+                if task is None:
+                    raise _deleted_while_waiting()
                 return WaitResult(
                     task_id=task.id, status=str(task.status), reached=True,
                     stage=None, updated_at=task.updated_at,
@@ -1246,6 +1263,8 @@ async def wait_for_task(
 
         _forget_loaded_rows(repo)
         task = await repo.get_task_for_user(uuid.UUID(user.id), task_id)
+        if task is None:
+            raise _deleted_while_waiting()
         return WaitResult(
             task_id=task.id, status=str(task.status), reached=False,
             stage=None, updated_at=task.updated_at,

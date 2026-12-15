@@ -265,3 +265,97 @@ async def test_wait_without_a_recording_is_not_ready() -> None:
         user=user, repo=repo, redis=redis, events_channel="vts:events",
     )
     assert res.reached is False
+
+
+# A task deleted while it is waited on: every re-read of it finds nothing, and
+# the wait answers the same 404 a wait on an unknown task does.
+
+
+async def _wait_raises_deleted(t, user, repo, redis, timeout_seconds):
+    from fastapi import HTTPException
+
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with pytest.raises(HTTPException) as caught:
+        await wait_for_task(
+            task_id=t.id, until="done", timeout_seconds=timeout_seconds,
+            user=user, repo=repo, redis=redis, events_channel="vts:events",
+        )
+    assert caught.value.status_code == 404
+    assert caught.value.detail == "Task was deleted"
+    return loop.time() - started
+
+
+async def test_wait_unblocks_on_deleted_event() -> None:
+    user = FakeUser(id=str(uuid.uuid4()), username="alice")
+    repo = FakeRepo()
+    redis = FakeRedisWithPubSub()
+    t = FakeTask(id=uuid.uuid4(), user_id=uuid.UUID(user.id), source_url="x", status=TaskStatus.running)
+    repo.tasks[t.id] = t
+
+    async def delete_later():
+        await asyncio.sleep(0.05)
+        del repo.tasks[t.id]
+        await redis.publish("vts:events", {
+            "user_id": user.id, "task_id": str(t.id),
+            "event": "task_status", "data": {"status": "deleted"},
+        })
+
+    asyncio.create_task(delete_later())
+    elapsed = await _wait_raises_deleted(t, user, repo, redis, timeout_seconds=3)
+    assert elapsed < 1.0
+
+
+async def test_wait_answers_deleted_on_the_periodic_recheck(monkeypatch) -> None:
+    import vts.mcp.tools as tools_mod
+    monkeypatch.setattr(tools_mod, "_WAIT_POLL_INTERVAL_SECONDS", 0.05)
+
+    user = FakeUser(id=str(uuid.uuid4()), username="alice")
+    repo = FakeRepo()
+    redis = FakeRedisWithPubSub()
+    t = FakeTask(id=uuid.uuid4(), user_id=uuid.UUID(user.id), source_url="x", status=TaskStatus.running)
+    repo.tasks[t.id] = t
+
+    async def delete_later():
+        await asyncio.sleep(0.08)
+        del repo.tasks[t.id]
+
+    asyncio.create_task(delete_later())
+    elapsed = await _wait_raises_deleted(t, user, repo, redis, timeout_seconds=3)
+    assert elapsed < 1.0
+
+
+async def test_wait_answers_deleted_at_the_timeout() -> None:
+    user = FakeUser(id=str(uuid.uuid4()), username="alice")
+    repo = FakeRepo()
+    redis = FakeRedisWithPubSub()
+    t = FakeTask(id=uuid.uuid4(), user_id=uuid.UUID(user.id), source_url="x", status=TaskStatus.running)
+    repo.tasks[t.id] = t
+
+    async def delete_later():
+        await asyncio.sleep(0.3)
+        del repo.tasks[t.id]
+
+    asyncio.create_task(delete_later())
+    await _wait_raises_deleted(t, user, repo, redis, timeout_seconds=1)
+
+
+async def test_wait_answers_deleted_when_an_event_rereads_nothing() -> None:
+    """A terminal event whose re-read finds the task gone (deleted right
+    after it finished)."""
+    user = FakeUser(id=str(uuid.uuid4()), username="alice")
+    repo = FakeRepo()
+    redis = FakeRedisWithPubSub()
+    t = FakeTask(id=uuid.uuid4(), user_id=uuid.UUID(user.id), source_url="x", status=TaskStatus.running)
+    repo.tasks[t.id] = t
+
+    async def finish_and_delete():
+        await asyncio.sleep(0.05)
+        del repo.tasks[t.id]
+        await redis.publish("vts:events", {
+            "user_id": user.id, "task_id": str(t.id),
+            "event": "task_status", "data": {"status": "completed"},
+        })
+
+    asyncio.create_task(finish_and_delete())
+    await _wait_raises_deleted(t, user, repo, redis, timeout_seconds=3)
