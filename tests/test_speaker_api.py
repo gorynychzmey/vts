@@ -1569,9 +1569,9 @@ async def test_resolution_malformed_voice_sample_id_422s(client, authed_app, tmp
 async def test_accepting_an_auto_match_without_fragment_adds_no_sample(
     client, authed_app, tmp_path
 ):
-    """What the dialog sends for an untouched auto match (Ruling 10,
-    vts-6ybt): the binding is saved, no voice sample is added and nothing is
-    embedded."""
+    """What the dialog sends for an untouched auto match (vts-6ybt): the
+    binding is saved, no voice sample is added and nothing is embedded. The
+    matcher already knows the voice; a sample per confirmation piled them up."""
     from vts.db.repo import Repo
 
     app, factory = authed_app

@@ -14,7 +14,8 @@
 //  4. A similarity chip binds by hand and stores the clip (bind_existing,
 //     add_fragment true). The save does not continue the run, and the page
 //     raises no error after it.
-//  4b. Confirming an AUTO match adds no voice sample (Ruling 10): an
+//  4b. Confirming an AUTO match adds no voice sample (the matcher already
+//     knows the voice; a sample per confirmation piled them up): an
 //     untouched auto voice saves accept_auto with add_fragment false and its
 //     box unticked; an auto voice rebound to someone else is an explicit
 //     bind and keeps the clip (bind_existing, add_fragment true).

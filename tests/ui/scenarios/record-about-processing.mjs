@@ -15,9 +15,9 @@
 //     finished run shows its results with per-prompt timings.
 //  c. The steps in pipeline order (the API sorts them by name), each with its
 //     outcome and the finished ones with their duration.
-//     Work time (Ruling 8): the sum of the step durations plus the running
-//     step's elapsed time, so the hour the run sat paused between steps is not
-//     in it; it keeps counting while the run runs.
+//     Work time (moved here from the removed task card): the sum of the step
+//     durations plus the running step's elapsed time, so the hour the run sat
+//     paused between steps is not in it; it keeps counting while the run runs.
 //  d. A step event re-reads the runs: transcribe_segments turns completed
 //     (class and outcome text) and the next step shows as running, without a
 //     page reload; the facts stay, as the same nodes (a reader's selection

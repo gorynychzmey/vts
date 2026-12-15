@@ -76,7 +76,9 @@ function clockTime(ms) {
 }
 
 // Line 2: the state of the run in words, and whether the progress bar shows.
-// A running run also says when it started (Ruling 8, mock-up B).
+// A running run also says when it started: the expanding card's work-time
+// timer moved to About processing, and the row keeps the one time a glance
+// needs (vts-6ybt).
 function rowStateLine(runtime) {
   const status = runtime.baseStatus;
   // specific statuses, not groups: each one has its own wording.

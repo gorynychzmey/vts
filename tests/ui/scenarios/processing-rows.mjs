@@ -209,7 +209,8 @@ export async function run() {
     const buttons = await page.$$eval(`${row(0)} button`, (els) => els.filter((b) => !b.hidden).length);
     if (buttons !== 1) failures.push(`(c) a running row shows ${buttons} buttons, expected exactly one`);
     const line2 = await page.evaluate((sels) => sels.map((s) => document.querySelector(`${s} .list-row-state`)?.textContent.trim()), [row(0), row(1), row(2), row(3)]);
-    // Ruling 8: a running run says when it started (its first step, 12:00:01 UTC).
+    // A running run says when it started (its first step, 12:00:01 UTC): the
+    // card's work-time timer moved to About processing, the row keeps the start.
     if (!/^Step \d+ of \d+: .+ · started 12:00$/.test(line2[0] || "")) failures.push(`(c) running line 2 reads ${JSON.stringify(line2[0])}, expected "Step N of M: … · started 12:00"`);
     if (!/^Paused · Step \d+ of \d+: /.test(line2[1] || "")) failures.push(`(c) paused line 2 reads ${JSON.stringify(line2[1])}`);
     const waitingLine = await page.$eval(`${row(6)} .list-row-state`, (el) => el.textContent.trim());

@@ -153,7 +153,7 @@ function buildVoiceRow(label, match, allSpeakers) {
 
 // Whether saving this row's binding also stores its clip as a voice sample,
 // unless the operator says otherwise. Confirming an auto match adds none
-// (Ruling 10, vts-6ybt): the matcher already knows the voice, and every
+// (vts-6ybt): the matcher already knows the voice, and every
 // confirmation adding a sample is how samples piled up. Binding a voice by
 // hand (grey, or an auto match given to someone else) keeps the clip; a miss
 // starts unticked, as it always has.
