@@ -270,7 +270,7 @@ CAPABILITIES: list[Cap] = [
     {
         "entity": "Task",
         "action": "List, filter and page",
-        "label": "tasks.title",
+        "label": "processing.title",
         "endpoints": ["GET /api/tasks"],
         "screen": "Tasks card — `#task-filters` (text, source type, date range) + infinite scroll `#task-sentinel`",
         "states": "any",

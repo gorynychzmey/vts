@@ -140,3 +140,98 @@ def test_every_literal_app_js_key_exists_in_all_locales() -> None:
     }
     missing = {locale: keys_ for locale, keys_ in missing.items() if keys_}
     assert not missing, f"app.js i18n keys missing from locale dictionaries: {missing}"
+
+
+# ---- Stage 2 polish (vts-6ybt) ----------------------------------------------
+
+
+def _duplicate_keys(name: str) -> list[str]:
+    """Keys a dictionary file defines more than once (the later one silently wins)."""
+    src = (STATIC / "i18n" / f"{name}.js").read_text(encoding="utf-8")
+    match = re.search(r"window\.__VTS_I18N\.\w+ = (\{.*\});", src, re.S)
+    assert match, f"cannot locate the dictionary literal in {name}.js"
+    seen: set[str] = set()
+    dupes: list[str] = []
+
+    def collect(pairs: list[tuple[str, object]]) -> dict:
+        for key, _ in pairs:
+            if key in seen:
+                dupes.append(key)
+            seen.add(key)
+        return dict(pairs)
+
+    json.loads(match.group(1), object_pairs_hook=collect)
+    return dupes
+
+
+def test_no_dictionary_defines_a_key_twice() -> None:
+    # library.no_matches was defined twice with two meanings (the filter message
+    # and the content-search message with a {query}); the second one won and the
+    # filter message rendered a raw "{query}".
+    dupes = {name: _duplicate_keys(name) for name in LOCALES}
+    assert dupes == {"ru": [], "en": [], "de": []}
+
+
+def test_library_filter_message_has_no_query_placeholder() -> None:
+    for name, dictionary in LOCALES.items():
+        assert "{query}" not in dictionary["library.no_matches"], name
+        assert "{query}" in dictionary["library.search_no_match"], name
+
+
+def test_library_js_uses_the_right_key_for_each_message() -> None:
+    js = (STATIC / "js" / "library.js").read_text(encoding="utf-8")
+    assert 't("library.search_no_match", { query })' in js
+    assert 't("library.no_matches", { query })' not in js
+
+
+def test_german_queue_statuses_capitalise_the_noun() -> None:
+    de = LOCALES["de"]
+    for key in ("status.queued", "status.queued_pos", "progress.queued", "progress.queue_pos"):
+        assert "Warteschlange" in de[key], (key, de[key])
+        assert "warteschlange" not in de[key], (key, de[key])
+    assert de["progress.working"] == "in Bearbeitung"
+
+
+def test_russian_queue_position_reads_like_the_other_statuses() -> None:
+    ru = LOCALES["ru"]
+    assert ru["status.queued_pos"] == "в очереди №{position}"
+    assert ru["progress.queue_pos"] == "в очереди №{position}"
+
+
+def test_failure_messages_name_no_removed_controls_and_stay_in_language() -> None:
+    # The failed row's button is Retry and the log lives in About processing;
+    # "Resume" and "Log" no longer name anything on that row.
+    for name, dictionary in LOCALES.items():
+        for key in ("failure.generic", "failure.download_live_not_started"):
+            assert "Resume" not in dictionary[key], (name, key)
+            assert "Log" not in dictionary[key], (name, key)
+    for name in ("ru", "de"):
+        for key in ("failure.generic", "failure.with_error", "failure.download_live_not_started"):
+            value = LOCALES[name][key]
+            # English words never belong in ru/de (a placeholder is not a word).
+            words = re.findall(r"[A-Za-z]{3,}", re.sub(r"\{\w+\}|YouTube", "", value))
+            if name == "ru":
+                assert not words, (name, key, words)
+    de = LOCALES["de"]
+    for key in ("failure.generic", "failure.with_error", "failure.download_live_not_started"):
+        assert not re.search(r"koennen|spaeter|verfuegbar|fuer|Aenderung", de[key]), de[key]
+    assert LOCALES["en"]["failure.generic"] == "Failed"
+    assert LOCALES["en"]["failure.with_error"] == "{message}: {error}"
+    assert LOCALES["ru"]["failure.generic"] == "Ошибка"
+    assert LOCALES["de"]["failure.generic"] == "Fehlgeschlagen"
+
+
+def test_processing_list_heading_uses_the_processing_wording() -> None:
+    expected = {
+        "en": ("Processing", "No more runs"),
+        "ru": ("Обработка", "Больше запусков нет"),
+        "de": ("Verarbeitung", "Keine weiteren Läufe"),
+    }
+    for name, (title, no_more) in expected.items():
+        assert LOCALES[name]["processing.title"] == title
+        assert LOCALES[name]["processing.no_more"] == no_more
+        assert "tasks.title" not in LOCALES[name]
+        assert "tasks.no_more" not in LOCALES[name]
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    assert 'data-i18n="processing.title"' in html
+    assert 'data-i18n="processing.no_more"' in html

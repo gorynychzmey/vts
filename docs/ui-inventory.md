@@ -4,7 +4,7 @@
 
 Every user-facing capability in VTS: what it acts on, what you can do, which states it moves through, which endpoint serves it, and where it lives in the interface. Rows are derived from the FastAPI route table, `vts/static/index.html`, the app scripts in `vts/static/js/`, `vts/static/i18n/en.js`, the `StrEnum`s in `vts/db/models.py`, and the Alembic migrations — nothing here is written from memory.
 
-**Counts:** 65 capabilities · 126 routes (95 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 447 English UI strings.
+**Counts:** 65 capabilities · 126 routes (95 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 448 English UI strings.
 
 ## Capabilities by entity
 
@@ -15,7 +15,7 @@ Every user-facing capability in VTS: what it acts on, what you can do, which sta
 | Create from URL | Video URL | -> queued | `POST /api/tasks` | New Task card (`index.html` — `#task-form`, source type “URL”) |
 | Create from uploaded file(s) | Video / audio file | -> queued | `GET /api/uploads/config`<br>`POST /api/uploads/init`<br>`PATCH /api/uploads/{upload_id}`<br>`GET /api/uploads/{upload_id}/offset`<br>`POST /api/uploads/{upload_id}/finalize` | New Task card — source type “File”; resumable chunked upload with progress toast |
 | Create via multipart (single request) | — | -> queued | `POST /api/tasks/upload` | **No UI** — API/script path only; the browser uses the resumable `/api/uploads/*` flow |
-| List, filter and page | Tasks | any | `GET /api/tasks` | Tasks card — `#task-filters` (text, source type, date range) + infinite scroll `#task-sentinel` |
+| List, filter and page | Processing | any | `GET /api/tasks` | Tasks card — `#task-filters` (text, source type, date range) + infinite scroll `#task-sentinel` |
 | Inspect the runs of a recording | About processing | any | `GET /api/recordings/{recording_id}/runs`<br>`GET /api/tasks/{task_id}/log` | Recording page — About processing tab (`#record-panel-processing`) |
 | Read one run's current state | Processing | any | `GET /api/tasks/{task_id}` | Recording page (its run: progress strip, actions) and a Processing row's in-place refresh |
 | Rename | — | any | `PATCH /api/tasks/{task_id}` | **No UI** — API path; the recording page renames the recording (“Rename a recording”) |

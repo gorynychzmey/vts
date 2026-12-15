@@ -2,7 +2,7 @@
 //
 //   1. An empty Processing list says nothing is being processed and where the
 //      finished recordings are (vts-6ybt). It used to see only the paging
-//      footer "No more tasks" — under nothing.
+//      footer "No more runs" — under nothing.
 //   2. The task footer closes a list; it is not shown under an empty one.
 //   3. The library's footer speaks of recordings, not tasks.
 import { startStubServer, launch, openPage, settled } from "../harness.mjs";

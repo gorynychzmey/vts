@@ -609,7 +609,7 @@ function renderLibraryHits(query, hits) {
   libraryHitsList.textContent = "";
   if (!hits.length) {
     // Not a failure: the recordings do not cover this.
-    libraryHitsSummary.textContent = t("library.no_matches", { query });
+    libraryHitsSummary.textContent = t("library.search_no_match", { query });
     return;
   }
   libraryHitsSummary.textContent = t("library.matches", { count: hits.length, query });
