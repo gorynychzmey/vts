@@ -31,7 +31,7 @@ from vts.api._helpers.recording_content import (
     recording_subtitles,
     serve_recording_text,
 )
-from vts.api._helpers.recordings import delete_recording_and_files, rename_recording
+from vts.api._helpers.recordings import archive_recording, delete_recording_and_files, rename_recording
 from vts.api._helpers.serialization import load_recording_tags, tag_outs
 from vts.api._helpers.task_input import tag_filter_or_none, tag_names_or_422
 from vts.api.deps import get_current_user, get_redis, get_session_dep, get_settings_dep
@@ -120,6 +120,8 @@ def _serialize(recording: Recording, tags: list[Tag] | None = None) -> Recording
         created_at=recording.created_at,
         listed_at=recording.listed_at,
         seen_at=recording.seen_at,
+        archived_at=recording.archived_at,
+        can_reprocess=media_file is not None and recording.archived_at is None,
         updated_at=recording.updated_at,
     )
 
@@ -384,6 +386,29 @@ async def delete_recording_endpoint(
         via="http",
     )
     return {"status": "deleted"}
+
+
+@router.post("/api/recordings/{recording_id}/archive")
+async def archive_recording_endpoint(
+    recording_id: uuid.UUID,
+    user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session_dep),
+) -> dict[str, str]:
+    """Archive a recording: delete its media and keep its text and results.
+    It stays in the library and can no longer be reprocessed. 409 while a run
+    of it is in progress; 404 for another user's recording.
+    """
+    # vts-6ybt. The docstring is the OpenAPI description, capped at 300
+    # characters for ChatGPT Actions.
+    repo = Repo(session)
+    recording = await recording_for_user_or_404(repo, uuid.UUID(user.id), recording_id)
+    result = await archive_recording(session, repo, recording)
+    if result == "in_progress":
+        raise HTTPException(
+            status_code=409, detail="A run of this recording is still in progress."
+        )
+    await session.commit()
+    return {"status": "archived"}
 
 
 @router.put("/api/recordings/{recording_id}/tags", response_model=list[TagOut])

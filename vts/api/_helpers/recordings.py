@@ -24,7 +24,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vts.db.models import AsrSegment, Recording, Task, TaskStatus
@@ -337,3 +337,66 @@ async def rename_recording(session: AsyncSession, recording: Any, name: Any) -> 
         source_title = task.source_title if task is not None else None
         recording.title = recording_display_name(source_title, recording.source_url)
     await session.flush()
+
+
+# A run in one of these statuses may still read or write the directory, so the
+# recording cannot be archived under it. `failed` and `awaiting_input` are
+# settled until the user acts, and archiving is such an act.
+_ARCHIVE_BLOCKING_STATUSES = frozenset({
+    TaskStatus.queued, TaskStatus.running, TaskStatus.waiting, TaskStatus.paused,
+})
+# What archiving a recording moves its runs to `archived` from.
+_ARCHIVED_FROM_STATUSES = frozenset({
+    TaskStatus.completed, TaskStatus.failed, TaskStatus.awaiting_input,
+})
+
+
+async def recording_runs(session: AsyncSession, recording: Recording) -> list[Task]:
+    """Every run of a recording: linked by `recording_id`, plus the run it
+    points at, which a legacy task may reach only through `source_task_id`."""
+    clauses = [Task.recording_id == recording.id]
+    if recording.source_task_id is not None:
+        clauses.append(Task.id == recording.source_task_id)
+    stmt = select(Task).where(or_(*clauses)).order_by(Task.created_at.desc(), Task.id.desc())
+    return list((await session.scalars(stmt)).all())
+
+
+def archive_blocking_run(runs: list[Task]) -> Task | None:
+    """The run that keeps the recording from being archived, if any."""
+    return next(
+        (run for run in runs if TaskStatus(run.status) in _ARCHIVE_BLOCKING_STATUSES), None
+    )
+
+
+async def archive_recording(session: AsyncSession, repo: Repo, recording: Recording) -> str:
+    """Archive a recording (vts-6ybt): free its media, keep its text and results.
+
+    Returns "in_progress", changing nothing, while a run of it may still touch
+    the directory. Otherwise strips the directory to what the recording owns,
+    stamps `archived_at` once, moves each finished run to `archived` (so it
+    leaves Processing) and lists the recording: an archived recording is not
+    in Processing, so it must be in the Library even without text. Works for a
+    recording with no run; repeating it changes nothing and returns "archived".
+    """
+    import asyncio
+    from types import SimpleNamespace
+
+    from vts.api._helpers.artifact_store import archive_artifact_dir
+    from vts.db.models import utcnow
+
+    runs = await recording_runs(session, recording)
+    if archive_blocking_run(runs) is not None:
+        return "in_progress"
+    # A plain snapshot: the ORM object stays on this thread.
+    kept = SimpleNamespace(
+        transcript_path=recording.transcript_path, summary_path=recording.summary_path,
+    )
+    await asyncio.to_thread(archive_artifact_dir, recording.artifact_dir, kept)
+    if recording.archived_at is None:
+        recording.archived_at = utcnow()
+    for run in runs:
+        if TaskStatus(run.status) in _ARCHIVED_FROM_STATUSES:
+            await repo.set_task_status(run, TaskStatus.archived)
+    repo.ensure_listed(recording)
+    await session.flush()
+    return "archived"

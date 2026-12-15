@@ -612,6 +612,12 @@ class RecordingOut(BaseModel):
     listed_at: datetime | None = None
     # When the owner first opened it; null means New (vts-6ybt).
     seen_at: datetime | None = None
+    # When the recording was archived: its media freed, its text kept
+    # (vts-6ybt). Null for a recording that was never archived.
+    archived_at: datetime | None = None
+    # Whether a new run of this recording can start: it needs the media, and
+    # an archived recording has none (vts-6ybt).
+    can_reprocess: bool = False
     updated_at: datetime
 
 

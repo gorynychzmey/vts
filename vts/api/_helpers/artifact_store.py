@@ -43,13 +43,21 @@ RECORDING_OWNED_RELPATHS: tuple[str, ...] = (
 RECORDING_OWNED_DIR = "summary/results"
 
 def _archive_task_artifacts(task: Task, recording: Any | None) -> None:
-    """Strip a task's directory down to what its recording owns.
+    """Strip a task's directory down to what its recording owns."""
+    archive_artifact_dir(task.artifact_dir, recording)
+
+
+def archive_artifact_dir(artifact_dir: str, recording: Any | None) -> None:
+    """Strip an artifact directory down to what its recording owns.
 
     The recording's own stored paths are kept too, wherever they point inside
     the directory. `recording` is required so a caller cannot forget it; None
-    means the task has no recording, and only the fixed file set is kept.
+    means there is no recording, and only the fixed file set is kept.
     """
-    artifact_root = Path(task.artifact_dir)
+    # `Path("")` is the process's working directory, not an artifact directory.
+    if not artifact_dir:
+        return
+    artifact_root = Path(artifact_dir)
     if not artifact_root.exists():
         return
     try:

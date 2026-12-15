@@ -549,6 +549,9 @@ class Recording(Base):
     # When the owner first opened it (vts-6ybt); NULL means New. Not touched by
     # an admin acting as the owner.
     seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # When the recording was archived (vts-6ybt): its media is gone, its text
+    # and results stay, and it can no longer be reprocessed. NULL otherwise.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
     )
