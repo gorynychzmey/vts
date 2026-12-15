@@ -6,7 +6,7 @@
 // It knows nothing about where its data comes from — no fetch, no SSE, no URL,
 // no i18n. Each page brings those through a thin adapter and hands the core
 // blocks in the shape `load_recording_player_blocks()` returns:
-//   [{label?: string, sentences: [{start: number, text: string}, ...]}, ...]
+//   [{label?: string, sentences: [{start: number, end?: number, text: string}, ...]}, ...]
 //
 // It is the ONLY renderer of the transcript. There used to be two (Python on
 // first paint, JS on a live rebuild), and they disagreed on which sentences to
@@ -28,7 +28,10 @@ var VtsPlayerCore = (function() {
     for (var i = 0; i < list.length; i++) {
       var start = parseFloat(list[i] && list[i].start);
       var text = String((list[i] && list[i].text) || "").trim();
-      if (!isNaN(start) && text) out.push({ start: start, text: text });
+      // The end, when there is one, tells a citation in a pause from one
+      // inside the sentence (citedCueAt).
+      var end = parseFloat(list[i] && list[i].end);
+      if (!isNaN(start) && text) out.push({ start: start, end: isNaN(end) ? null : end, text: text });
     }
     return out;
   }
@@ -140,6 +143,9 @@ var VtsPlayerCore = (function() {
       var span = document.createElement("span");
       span.className = "cue";
       span.setAttribute("data-start", String(sentence.start));
+      if (typeof sentence.end === "number" && !isNaN(sentence.end)) {
+        span.setAttribute("data-end", String(sentence.end));
+      }
       span.setAttribute("data-cue", String(index));
       span.setAttribute("role", "button");
       span.setAttribute("tabindex", "0");
@@ -259,6 +265,22 @@ var VtsPlayerCore = (function() {
       return found;
     }
 
+    // The sentence a cited moment names. A search hit starts where its turn
+    // starts, often in the pause before the turn's first sentence: the last
+    // sentence starting before it has already ended there, so the citation
+    // is the next one, the hit's own (vts-f7cz). A moment before the first
+    // sentence names the first. Playback keeps cueAt: what plays in a pause
+    // is still the sentence before it.
+    function citedCueAt(seconds) {
+      var all = cues();
+      var found = cueAt(seconds);
+      if (!found) return all.length ? all[0] : null;
+      var end = parseFloat(found.getAttribute("data-end"));
+      if (isNaN(end) || end > seconds) return found;
+      var at = Array.prototype.indexOf.call(all, found);
+      return at >= 0 && at + 1 < all.length ? all[at + 1] : found;
+    }
+
     function highlight() {
       if (!media) return;
       var current = cueAt(media.currentTime);
@@ -299,7 +321,7 @@ var VtsPlayerCore = (function() {
           if (!isNaN(cueStart)) seconds = cueStart;
         }
       }
-      if (cue === null && seconds !== null) cue = cueAt(seconds);
+      if (cue === null && seconds !== null) cue = citedCueAt(seconds);
       return { cue: cue, seconds: seconds };
     }
 

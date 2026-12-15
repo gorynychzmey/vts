@@ -9,6 +9,11 @@
 //     scrolled into view; a second render (after the event stream
 //     reconnects, the page re-reads the recording) keeps the mark but does
 //     not scroll back to it.
+//  4. A search hit starts where its turn starts, which can be in the pause
+//     before the turn's first sentence (the previous sentence has ended):
+//     ?t= there cites that first sentence, the hit's own, not the one before
+//     it; so does a time before the first sentence of the recording. A time
+//     inside a sentence still cites that sentence (vts-f7cz).
 import { launch } from "../harness.mjs";
 import { startRecordServer, openRecordPage, waitUntil } from "../record-stub.mjs";
 import { silentWav, recording, recordApi, answerLookup } from "../record-media-fixture.mjs";
@@ -17,6 +22,16 @@ export const name = "record-deeplink";
 
 const REC_ID = "0d0d0d0d-2222-4222-8333-000000000001";
 const LATE_ID = "0d0d0d0d-2222-4222-8333-000000000002";
+const GAP_ID = "0d0d0d0d-2222-4222-8333-000000000003";
+
+// Two turns; each first sentence starts after its turn does, the way inner
+// ASR sentences do after a pause.
+const GAPPED = [
+  { label: "Speaker 1", start: 0, sentences: [
+    { start: 0.6, end: 4, text: "sentence 0" }, { start: 4, end: 9.8, text: "sentence 1" },
+  ] },
+  { label: "Speaker 2", start: 10, sentences: [{ start: 10.4, end: 14, text: "sentence 2" }] },
+];
 
 const SHORT = [{
   sentences: [[0, 0], [1, 12.5], [2, 30]].map(([i, s]) => ({ start: s, text: `sentence ${i}` })),
@@ -34,8 +49,11 @@ export async function run() {
   const wav = silentWav(90);
   let lateEntries = 0;
   const stub = await startRecordServer({
-    api: recordApi([recording(REC_ID), recording(LATE_ID)], { [REC_ID]: SHORT }),
-    media: { [`/api/recordings/${REC_ID}/media`]: wav, [`/api/recordings/${LATE_ID}/media`]: wav },
+    api: recordApi([recording(REC_ID), recording(LATE_ID), recording(GAP_ID)], { [REC_ID]: SHORT, [GAP_ID]: GAPPED }),
+    media: {
+      [`/api/recordings/${REC_ID}/media`]: wav, [`/api/recordings/${LATE_ID}/media`]: wav,
+      [`/api/recordings/${GAP_ID}/media`]: wav,
+    },
     onRequest: async (req, res, { path }) => {
       if (path === `/api/recordings/${LATE_ID}/entries`) {
         lateEntries += 1;
@@ -90,6 +108,23 @@ export async function run() {
       ["?cue= wins over a conflicting ?t=", "?cue=0&t=31", "0"],
     ]) {
       const page = await check(label, query, expected);
+      await page.close();
+    }
+
+    // ---- 4. a hit that starts in the pause before its sentence ----
+    for (const [label, query, expected] of [
+      ["?t= at a turn's start, before its first sentence", "?t=10", "sentence 2"],
+      ["?t= before the recording's first sentence", "?t=0", "sentence 0"],
+      ["?t= inside a sentence", "?t=9.5", "sentence 1"],
+    ]) {
+      const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${GAP_ID}${query}`);
+      await page.waitForFunction(() => document.querySelectorAll(".cue").length === 3, null, { timeout: 8000 })
+        .catch(() => fail(`${label}: the transcript never rendered`));
+      const cited = await page.waitForFunction(
+        (want) => document.querySelector(".cue.cited")?.textContent === want, expected, { timeout: 2000 },
+      ).then(() => expected, () => page.evaluate(() => document.querySelector(".cue.cited")?.textContent ?? null));
+      if (cited !== expected) fail(`${label}: cited ${JSON.stringify(cited)}, expected ${expected}`);
+      if (errors.length) fail(`${label}: ${errors.join("; ")}`);
       await page.close();
     }
 
