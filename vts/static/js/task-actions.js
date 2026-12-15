@@ -1,4 +1,4 @@
-// task-actions.js — pause, resume, archive, delete, download, restart summary.
+// task-actions.js — pause and resume (the rows' actions), media download and restart summary by id, findTaskEl, the resync after a reconnect.
 // Classic script: shares the global scope with the files index.html loads before it.
 
 function apiBatchPost(url, body, method = "POST") {
@@ -39,10 +39,6 @@ async function resumeTask(taskId) {
   await refreshAfterAction(taskId);
 }
 
-// A by-id action lives in a *Confirmed() function: ask, call the API, report
-// the outcome — and nothing else. The view that called it (the recording page)
-// does its own aftermath.
-
 function buildMediaFilename(taskId, sourceTitle, serverFilename) {
   const ext = serverFilename ? serverFilename.replace(/^.*(\.[^.]+)$/, "$1") : "";
   const base = sourceTitle && sourceTitle.trim()
@@ -79,7 +75,9 @@ async function downloadMediaFrom(path, fallbackId, sourceTitle, btn) {
   }
 }
 
-// The server's answer ({status}), or null when the user declined.
+// Ask, call the API, report the outcome, nothing else: the recording page does
+// its own aftermath. The server's answer ({status}), or null when the user
+// declined.
 async function restartSummaryConfirmed(taskId, mode = "full") {
   const confirmKey = mode === "final_only" ? "confirm.restart_summary_final" : "confirm.restart_summary";
   if (!window.confirm(t(confirmKey))) {
@@ -102,12 +100,11 @@ function findTaskEl(taskId) {
 // Resync after the SSE stream dropped and came back, WITHOUT rebuilding the
 // list. While the stream was down we missed events, so what is on screen may
 // be stale — but loadFirstPage() fixes that by destroying the view: it does
-// `taskList.innerHTML = ""`, so every expanded card collapses, its open tab is
-// lost, and pages scrolled in via infinite scroll are dropped back to the
-// first page. On a flaky connection that fired every couple of seconds
+// `taskList.innerHTML = ""`, so pages scrolled in via infinite scroll are
+// dropped back to the first page and the reader loses their place. On a flaky connection that fired every couple of seconds
 // (vts-9zs).
 //
-// Instead, refresh the cards that are actually on screen in place — the same
+// Instead, refresh the rows that are actually on screen in place — the same
 // approach refreshTaskInPlace() already uses for a single task — and pull in
 // anything created while we were disconnected via the existing loadNewer()
 // path, which prepends rather than rebuilds.
@@ -122,7 +119,7 @@ async function resyncAfterReconnect() {
       .catch((err) => console.warn("resync handler failed", err));
   });
   if (recordPageId()) return;
-  // The task list's rows only: the Library's cards are `.task` too.
+  // The Processing list's rows only (taskList), not the Library's.
   const cards = Array.from(taskList.querySelectorAll(".task"));
   if (!cards.length) {
     // Nothing on screen to preserve, so the cheap path is also the correct
@@ -130,12 +127,12 @@ async function resyncAfterReconnect() {
     await loadFirstPage();
     return;
   }
-  // Re-read the first page and patch the matching cards in place. Deliberately
-  // NOT refreshTaskInPlace() per card: that helper blanks runtime.awaitingStep
+  // Re-read the first page and patch the matching rows in place. Deliberately
+  // NOT refreshTaskInPlace() per row: that helper blanks runtime.awaitingStep
   // when the response omits the field, which is safe for the one task it was
   // written for but would silently disable controls (the resolve-voices
-  // button) across the whole list if any response came back partial. Patching
-  // from the list keeps the cards' DOM — and their expanded state — intact.
+  // action) across the whole list if any response came back partial. Patching
+  // from the list keeps the rows' DOM intact.
   let fresh;
   const pageSize = state.taskPaging.pageSize;
   try {

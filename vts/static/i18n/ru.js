@@ -299,7 +299,6 @@ window.__VTS_I18N.ru = {
 "library.loading_context": "Загружаем…",
 "library.context_failed": "Не удалось загрузить транскрипт.",
 "library.context_empty": "Этого фрагмента больше нет в транскрипте.",
-"library.rename": "Переименовать запись",
 "library.matches": "{count} фрагментов по запросу «{query}»",
 "library.no_matches": "Ничего достаточно близкого по запросу «{query}»",
 "library.no_title": "Запись без названия",

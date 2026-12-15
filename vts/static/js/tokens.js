@@ -142,7 +142,7 @@ function repaintJsBuiltLabels() {
   // The segmented filter's labels are copied from the select's options, which
   // applyI18nToPage() has just retranslated — copy them across again.
   renderFilterTypeSegments();
-  // Task cards render their status text and step labels through t() too.
+  // Processing rows render their state line through t() too.
   document.querySelectorAll(".task").forEach((card) => {
     if (card._runtime && card._elements) renderTaskRuntime(card);
   });

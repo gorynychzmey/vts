@@ -366,7 +366,7 @@ CAPABILITIES: list[Cap] = [
         "action": "Browse the library",
         "label": "library.open",
         "endpoints": ["GET /api/recordings"],
-        "screen": "Library tab on the main screen: same cards as Tasks, minus progress/status/log/restart",
+        "screen": "Library tab on the main screen: two-line rows (title, “New”, date · duration · speakers, tags), each a link to the recording page",
         "states": "one recording per task, outliving it; a detached one says so",
     },
     {
@@ -392,9 +392,9 @@ CAPABILITIES: list[Cap] = [
     {
         "entity": "Recording",
         "action": "Rename a recording",
-        "label": "library.rename",
+        "label": "menu.rename",
         "endpoints": ["PATCH /api/recordings/{recording_id}"],
-        "screen": "Library tab — recording card menu",
+        "screen": "Recording page ⋮ menu — “Rename”",
         "states": "a chosen name stops following the task; clearing it resumes",
     },
     {
@@ -437,7 +437,7 @@ CAPABILITIES: list[Cap] = [
         "action": "Open a recording",
         "label": "library.title",
         "endpoints": ["GET /api/recordings/{recording_id}"],
-        "screen": "Library tab — recording card",
+        "screen": "Recording page (`/r/{id}`), opened from a Library row",
         "states": "owner-scoped, 404 otherwise",
     },
     {
@@ -514,7 +514,7 @@ CAPABILITIES: list[Cap] = [
             "GET /api/recordings/{recording_id}/entries",
             "GET /api/recordings/{recording_id}/media",
         ],
-        "screen": "Recording page (`/r/{id}`, task or recording id) opened in a new tab from the task card title or menu, a library card or a search hit; the old `/player/{id}` address redirects there",
+        "screen": "Recording page (`/r/{id}`, task or recording id) opened from a Processing or Library row or a search hit; the old `/player/{id}` address redirects there",
         "states": "any (media, transcript and results appear as they exist)",
     },
     {

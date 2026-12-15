@@ -299,7 +299,6 @@ window.__VTS_I18N.de = {
 "library.loading_context": "Wird geladen…",
 "library.context_failed": "Transkript konnte nicht geladen werden.",
 "library.context_empty": "Diese Passage ist nicht mehr im Transkript.",
-"library.rename": "Aufnahme umbenennen",
 "library.matches": "{count} Passagen zu „{query}“",
 "library.no_matches": "Nichts ausreichend Relevantes zu „{query}“",
 "library.no_title": "Aufnahme ohne Titel",

@@ -299,7 +299,6 @@ window.__VTS_I18N.en = {
 "library.loading_context": "Loading…",
 "library.context_failed": "Could not load the transcript.",
 "library.context_empty": "This passage is no longer in the transcript.",
-"library.rename": "Rename recording",
 "library.matches": "{count} passages for “{query}”",
 "library.no_matches": "Nothing relevant enough for “{query}”",
 "library.no_title": "Untitled recording",

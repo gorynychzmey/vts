@@ -50,7 +50,7 @@ const KEEP = [
   // the list: rows, paging, row actions
   "pauseTask", "resumeTask", "findTaskEl", "cursorOf", "isNewerThan", "loadTasks",
   "updateHeadTail", "updateSentinel", "refreshTasksCount", "updateQueueWatcherFromDom",
-  "renderTaskRow", "renderRecordingRow",
+  "renderTaskRow", "renderRecordingRow", "paintRecordingRow",
 ];
 
 async function missingGlobals(page) {
