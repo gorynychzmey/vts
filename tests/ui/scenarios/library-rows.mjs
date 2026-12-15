@@ -80,7 +80,8 @@ export async function run() {
     // (c) line 2
     const meta = (n) => page.$eval(`${row(n)} .list-row-meta`, (el) => el.textContent.trim()).catch(() => null);
     const m1 = await meta(1);
-    const date1 = await page.evaluate(() => new Date("2026-12-14T10:00:00Z").toLocaleDateString(state.locale));
+    // The default browser locale is en-US, and the UI is English.
+    const date1 = "12/14/2026";
     for (const part of [date1, "2:05", "Anna, Boris, Clara +1", "incomplete"]) {
       if (!(m1 || "").includes(part)) failures.push(`(c) line 2 ${JSON.stringify(m1)} lacks ${JSON.stringify(part)}`);
     }

@@ -200,21 +200,27 @@ export async function run() {
     const mobile = await browser.newPage({ viewport: { width: 375, height: 800 } });
     await mobile.goto(baseUrl, { waitUntil: "domcontentloaded" });
     const LONG_CARD = `#task-list [data-task-id="${LONGTAGGED}"]`;
-    await mobile.waitForSelector(`${LONG_CARD} .task-tags .tag-chip`, { timeout: 8000 }).catch(() => {});
+    // Until the reader has something to read: the "+1" chip or a whole chip.
+    await mobile.waitForFunction((sel) => Array.from(document.querySelectorAll(`${sel} .task-tags .tag-chip`))
+      .some((chip) => getComputedStyle(chip).display !== "none" && chip.getBoundingClientRect().width > 0), LONG_CARD, { timeout: 8000 });
     const sideways = () => mobile.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     const over = await sideways();
-    // What the reader sees: the tag whole, or the "+1" chip that counts it.
-    // A hidden (display:none) chip proves nothing.
-    const longShown = await mobile.$$eval(`${LONG_CARD} .task-tags .tag-chip`, (chips, long) => chips
-      .filter((chip) => getComputedStyle(chip).display !== "none")
-      .map((chip) => {
-        const label = chip.querySelector(".tag-chip-label");
-        const whole = label.scrollWidth <= label.clientWidth + 1;
-        return chip.classList.contains("tag-more") ? chip.textContent.trim() : (whole ? label.textContent : `CUT:${label.textContent}`);
-      }), LONG);
-    // A chip that does not fit is hidden whole and counted in a "+N" chip
-    // (fitRowTags), so the tag stays in the row; it is not cut or lost.
-    if (JSON.stringify(longShown) !== JSON.stringify([LONG]) && JSON.stringify(longShown) !== JSON.stringify(["+1"])) failures.push(`at 375px the row's long tag is not shown: ${JSON.stringify(longShown)}`);
+    // What the reader sees at 375 px: the 64-character tag cannot fit beside
+    // the row's text, so it is hidden whole and counted by one "+1" chip that
+    // lies inside the tag box. A hidden (display:none) chip proves nothing.
+    const longShown = await mobile.$eval(`${LONG_CARD} .task-tags`, (box) => {
+      const boxRect = box.getBoundingClientRect();
+      return Array.from(box.querySelectorAll(".tag-chip"))
+        .filter((chip) => getComputedStyle(chip).display !== "none")
+        .map((chip) => {
+          const r = chip.getBoundingClientRect();
+          const inside = r.left >= boxRect.left - 0.5 && r.right <= boxRect.right + 0.5;
+          const label = chip.querySelector(".tag-chip-label");
+          const whole = label.scrollWidth <= label.clientWidth + 1;
+          return `${chip.textContent.trim()}${inside && whole ? "" : " (cut)"}`;
+        });
+    });
+    if (JSON.stringify(longShown) !== JSON.stringify(["+1"])) failures.push(`at 375px the row's long tag reads ${JSON.stringify(longShown)}, expected ["+1"]`);
     if (over > 0) failures.push(`at 375px a row with a 64-character tag scrolls the page sideways by ${over}px`);
 
     if (errors.length) failures.push("JS errors: " + JSON.stringify(errors));
