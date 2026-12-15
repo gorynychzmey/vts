@@ -125,9 +125,12 @@ async def delete_recording_and_files(
     import asyncio
     import shutil
 
-    run_ids = (
-        await session.scalars(select(Task.id).where(Task.recording_id == recording.id))
+    runs = (
+        await session.execute(
+            select(Task.id, Task.user_id).where(Task.recording_id == recording.id)
+        )
     ).all()
+    run_ids = [run_id for run_id, _owner in runs]
     for run_id in run_ids:
         # One by one: a failure for one run must not skip the others.
         try:
@@ -153,6 +156,8 @@ async def delete_recording_and_files(
     )
     artifact = await delete_recording(session, recording)
     await session.commit()
+    # A list or page open in another tab learns that every run is gone.
+    await announce_deleted(bus, [(str(owner), str(run_id)) for run_id, owner in runs])
     if artifact is not None:
         await asyncio.to_thread(shutil.rmtree, artifact, True)
     return [str(r) for r in run_ids]
@@ -402,17 +407,30 @@ async def archive_recording(
     return ArchiveOutcome("archived", moved)
 
 
-async def announce_archived(bus: Any, moved: list[tuple[str, str]]) -> None:
-    """Say that each run moved to `archived`, so a list open in another tab
-    drops or repaints it. Call it after the commit. Best-effort: the archive
-    is committed, and an unreachable Redis must not turn it into an error."""
+async def _announce_status(
+    bus: Any, moved: list[tuple[str, str]], status: TaskStatus, action: str,
+) -> None:
     for owner_id, run_id in moved:
         try:
             await bus.publish_event(
                 user_id=owner_id,
                 task_id=run_id,
                 event="task_status",
-                data={"status": TaskStatus.archived.value},
+                data={"status": status.value},
             )
         except Exception:  # noqa: BLE001 - the event is a courtesy to other tabs
-            logger.warning("archive could not announce task_id=%s", run_id, exc_info=True)
+            logger.warning("%s could not announce task_id=%s", action, run_id, exc_info=True)
+
+
+async def announce_archived(bus: Any, moved: list[tuple[str, str]]) -> None:
+    """Say that each run moved to `archived`, so a list open in another tab
+    drops or repaints it. Call it after the commit. Best-effort: the archive
+    is committed, and an unreachable Redis must not turn it into an error."""
+    await _announce_status(bus, moved, TaskStatus.archived, "archive")
+
+
+async def announce_deleted(bus: Any, deleted: list[tuple[str, str]]) -> None:
+    """Say that each (owner_id, run_id) is gone, as `canceled`: a list open in
+    another tab drops a row whose status leaves Processing. Call it after the
+    commit; best-effort, as `announce_archived`."""
+    await _announce_status(bus, deleted, TaskStatus.canceled, "delete")

@@ -714,7 +714,9 @@ async def test_delete_recording_cancels_its_runs(authed_app, client, tmp_path):
 
     r = await client.delete(f"/api/recordings/{ids['recording']}")
     assert r.status_code == 200, r.text
-    cancelled = {args[1] for args in app.state.redis.published}
+    cancelled = {
+        args[1] for args in app.state.redis.published if args[0].endswith("tasks:cancel")
+    }
     assert cancelled == {str(ids["first"]), str(ids["second"])}
 
 
@@ -921,3 +923,141 @@ async def test_deleting_an_active_older_run_leaves_the_recording_state_alone(
         assert recording.state == RecordingState.processing
         assert recording.source_task_id == second_id
         assert (await s.scalars(select(Task.id))).all() == [second_id]
+
+
+# ------------------------------------------------- a delete reaches other tabs
+
+
+def _status_events(redis) -> list[tuple[str, str, dict]]:
+    """(user_id, task_id, data) of every task_status event a request published."""
+    import json
+
+    events = []
+    for args in redis.published:
+        if not args[0].endswith("events"):
+            continue
+        msg = json.loads(args[1])
+        if msg.get("event") == "task_status":
+            events.append((msg["user_id"], msg["task_id"], msg["data"]))
+    return events
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_run_announces_it_canceled(authed_app, client, tmp_path):
+    """A run deleted from its page must leave the list open in another tab:
+    the list drops a row whose status leaves Processing, and `canceled` does."""
+    app, factory = authed_app
+    _artifact_dir, task_id, _recording_id = await _unlisted_run_with_segments(
+        factory, tmp_path, TaskStatus.failed,
+    )
+
+    assert await _delete_tasks(client, task_id) == {str(task_id): "deleted"}
+
+    assert _status_events(app.state.redis) == [
+        (str(USER_ID), str(task_id), {"status": "canceled"}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_deleting_an_unknown_run_announces_nothing(authed_app, client):
+    app, _factory = authed_app
+    missing = uuid.uuid4()
+
+    assert await _delete_tasks(client, missing) == {str(missing): "not_found"}
+
+    assert _status_events(app.state.redis) == []
+
+
+@pytest.mark.asyncio
+async def test_delete_recording_announces_each_run_canceled(authed_app, client, tmp_path):
+    app, factory = authed_app
+    artifact_dir = tmp_path / "rec"
+    _seed_files(artifact_dir)
+    async with factory() as s:
+        ids = await _full_recording(s, artifact_dir)
+        await s.commit()
+
+    r = await client.delete(f"/api/recordings/{ids['recording']}")
+    assert r.status_code == 200, r.text
+
+    assert sorted(_status_events(app.state.redis)) == sorted([
+        (str(USER_ID), str(ids["first"]), {"status": "canceled"}),
+        (str(USER_ID), str(ids["second"]), {"status": "canceled"}),
+    ])
+
+
+def _patch_mcp(monkeypatch, factory, redis):
+    from contextlib import asynccontextmanager
+
+    import vts.mcp.tools_registry.tasks as tasks_mod
+    from vts.core.config import Settings
+    from vts.services.auth import AuthenticatedUser
+
+    user = AuthenticatedUser(
+        id=str(USER_ID), username="tester", requested_by="tester",
+        is_admin=False, acting_as="tester",
+    )
+
+    async def _auth(_session):
+        return user, Settings()
+
+    @asynccontextmanager
+    async def _session_cm():
+        async with factory() as s:
+            yield s
+
+    monkeypatch.setattr(tasks_mod, "mcp_authenticate", _auth)
+    monkeypatch.setattr(tasks_mod, "get_db_session_factory", lambda: _session_cm)
+    monkeypatch.setattr(tasks_mod, "make_redis", lambda _url: redis)
+
+
+@pytest.mark.asyncio
+async def test_mcp_delete_task_announces_each_run_canceled(authed_app, tmp_path, monkeypatch):
+    from fastmcp import Client
+
+    import vts.mcp.server as server_mod
+
+    _app, factory = authed_app
+    artifact_dir = tmp_path / "rec"
+    _seed_files(artifact_dir)
+    async with factory() as s:
+        ids = await _full_recording(s, artifact_dir)
+        await s.commit()
+    redis = _FakeRedis()
+    _patch_mcp(monkeypatch, factory, redis)
+
+    async with Client(server_mod.build_mcp_server()) as mcp_client:
+        result = await mcp_client.call_tool("delete_task", {"task_id": str(ids["first"])})
+    assert result.is_error is False
+
+    assert sorted(_status_events(redis)) == sorted([
+        (str(USER_ID), str(ids["first"]), {"status": "canceled"}),
+        (str(USER_ID), str(ids["second"]), {"status": "canceled"}),
+    ])
+
+
+@pytest.mark.asyncio
+async def test_mcp_delete_of_a_task_without_recording_announces_it(
+    authed_app, tmp_path, monkeypatch,
+):
+    from fastmcp import Client
+
+    import vts.mcp.server as server_mod
+
+    _app, factory = authed_app
+    async with factory() as s:
+        task = Task(
+            user_id=USER_ID, source_url="https://example.com/old.mp4",
+            artifact_dir=str(tmp_path / "old"), status=TaskStatus.failed, options={},
+        )
+        s.add(task)
+        await s.commit()
+        task_id = str(task.id)
+    redis = _FakeRedis()
+    _patch_mcp(monkeypatch, factory, redis)
+
+    async with Client(server_mod.build_mcp_server()) as mcp_client:
+        result = await mcp_client.call_tool("delete_task", {"task_id": task_id})
+    assert result.is_error is False
+
+    assert _status_events(redis) == [(str(USER_ID), task_id, {"status": "canceled"})]

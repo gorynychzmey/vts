@@ -16,6 +16,7 @@ from vts.services.redis_client import make_redis
 
 from vts.core.config import get_settings
 from vts.api._helpers.recordings import (
+    announce_deleted,
     delete_recording_and_files,
     cancel_and_delete_run,
 )
@@ -243,14 +244,17 @@ def register(mcp: FastMCP) -> None:
                         task.id,
                         exc_info=True,
                     )
+                # The helper decides whether the directory may go BEFORE the
+                # rows do, while the claims are still visible: another
+                # recording may point at this same directory, and the tool
+                # must not be the cheaper way to lose data.
+                deleted = [(str(task.user_id), str(task.id))]
+                artifact = await cancel_and_delete_run(session, repo, task)
+                await session.commit()
+                # A list open in a browser tab drops the row.
+                await announce_deleted(bus, deleted)
             finally:
                 await redis.aclose()
-            # The helper decides whether the directory may go BEFORE the rows
-            # do, while the claims are still visible: another recording may
-            # point at this same directory, and the tool must not be the
-            # cheaper way to lose data.
-            artifact = await cancel_and_delete_run(session, repo, task)
-            await session.commit()
             # Files go only after the rows are committed: a crash between the
             # two must not leave a row pointing at a directory that is gone.
             if artifact is not None:
