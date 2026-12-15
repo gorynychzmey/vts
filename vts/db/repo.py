@@ -605,10 +605,15 @@ class Repo:
                 .execution_options(synchronize_session="fetch")
             )
             return
+        values: dict[str, Any] = {"state": state}
+        if state == RecordingState.complete:
+            # A finished recording must be reachable: a download-only run has
+            # no text, so nothing else would ever list it.
+            values["listed_at"] = func.coalesce(Recording.listed_at, func.now())
         await self.session.execute(
             update(Recording)
             .where(Recording.id.in_(recording_of_newest_run))
-            .values(state=state)
+            .values(**values)
             .execution_options(synchronize_session="fetch")
         )
 
@@ -1329,6 +1334,18 @@ class Repo:
             .where(Task.id.in_(task_ids))
         )
         return {task_id: recording for task_id, recording in rows.all()}
+
+    @staticmethod
+    def ensure_listed(recording: "Recording") -> None:
+        """Stamp `listed_at` when it is still NULL; touch nothing else."""
+        if recording.listed_at is None:
+            recording.listed_at = utcnow()
+
+    def list_partial_recording(self, recording: "Recording") -> None:
+        """A cancelled run left text behind: list the recording as incomplete
+        rather than let it vanish (spec cancel case 2)."""
+        self.ensure_listed(recording)
+        recording.state = RecordingState.incomplete
 
     @staticmethod
     def _mark_listed(recording: "Recording") -> None:

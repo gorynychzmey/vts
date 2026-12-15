@@ -159,6 +159,161 @@ async def test_deleting_an_empty_first_run_removes_its_recording(authed_app, cli
     assert not artifact_dir.exists(), "the empty run's directory outlived it"
 
 
+async def _unlisted_run_with_segments(factory, tmp_path, status):
+    artifact_dir = tmp_path / "new"
+    (artifact_dir / "media").mkdir(parents=True)
+    (artifact_dir / "media" / "audio.original.m4a").write_bytes(b"\x00")
+    async with factory() as s:
+        task = await _first_run(s, artifact_dir, listed=False)
+        task.status = status
+        s.add_all(_segments(task.recording_id, task.id))
+        await s.commit()
+        return artifact_dir, task.id, task.recording_id
+
+
+@pytest.mark.asyncio
+async def test_cancelling_a_new_run_with_asr_segments_lists_it_as_incomplete(
+    authed_app, client, tmp_path,
+):
+    """Spec cancel case 2: text was produced, so the recording stays and the
+    Library shows it as incomplete; the media and segments stay."""
+    _app, factory = authed_app
+    artifact_dir, task_id, recording_id = await _unlisted_run_with_segments(
+        factory, tmp_path, TaskStatus.running,
+    )
+
+    assert await _delete_tasks(client, task_id) == {str(task_id): "deleted"}
+
+    async with factory() as s:
+        recording = await s.get(Recording, recording_id)
+        assert recording is not None
+        assert recording.listed_at is not None
+        assert recording.state == RecordingState.incomplete
+        assert await _count(s, AsrSegment, AsrSegment.recording_id == recording_id) == 3
+        assert await _count(s, Task) == 0
+    assert _tree(artifact_dir) == ["media/audio.original.m4a"]
+
+
+@pytest.mark.asyncio
+async def test_cancelling_a_new_upload_with_only_media_removes_it_everywhere(
+    authed_app, client, tmp_path,
+):
+    """Cancel case 1: media alone is not text; an upload's source file exists
+    from the moment the task is created."""
+    _app, factory = authed_app
+    artifact_dir = tmp_path / "up"
+    (artifact_dir / "media").mkdir(parents=True)
+    (artifact_dir / "media" / "audio.original.m4a").write_bytes(b"\x00")
+    async with factory() as s:
+        task = await _first_run(s, artifact_dir, listed=False)
+        task.status = TaskStatus.queued
+        await s.commit()
+        task_id = task.id
+
+    assert await _delete_tasks(client, task_id) == {str(task_id): "deleted"}
+
+    async with factory() as s:
+        assert await _count(s, Recording) == 0
+        assert await _count(s, Task) == 0
+    assert not artifact_dir.exists()
+    r = await client.get("/api/recordings")
+    assert r.status_code == 200
+    assert r.json()["total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_failed_unlisted_run_with_segments_keeps_it_listed(
+    authed_app, client, tmp_path,
+):
+    _app, factory = authed_app
+    _dir, task_id, recording_id = await _unlisted_run_with_segments(
+        factory, tmp_path, TaskStatus.failed,
+    )
+
+    assert await _delete_tasks(client, task_id) == {str(task_id): "deleted"}
+
+    async with factory() as s:
+        recording = await s.get(Recording, recording_id)
+        assert recording is not None
+        assert recording.listed_at is not None
+        assert recording.state == RecordingState.incomplete
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_partial_recording_appears_in_the_library(
+    authed_app, client, tmp_path,
+):
+    _app, factory = authed_app
+    _dir, task_id, _rid = await _unlisted_run_with_segments(
+        factory, tmp_path, TaskStatus.running,
+    )
+    await _delete_tasks(client, task_id)
+
+    r = await client.get("/api/recordings")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["total"] == 1
+    assert body["items"][0]["state"] == "incomplete"
+
+
+@pytest.mark.asyncio
+async def test_readers_of_a_listed_recording_without_text_answer_cleanly(
+    authed_app, client, tmp_path,
+):
+    """A listed recording may now have no transcript (download-only)."""
+    _app, factory = authed_app
+    artifact_dir = tmp_path / "dl"
+    artifact_dir.mkdir()
+    async with factory() as s:
+        task = await _first_run(s, artifact_dir, listed=False)
+        task.options = {"transcript": False}
+        await Repo(s).set_task_status(task, TaskStatus.completed)
+        await s.commit()
+        recording_id = task.recording_id
+
+    for suffix in ("", "/transcript", "/entries", "/speakers"):
+        r = await client.get(f"/api/recordings/{recording_id}{suffix}")
+        assert r.status_code in (200, 404), (suffix, r.status_code, r.text)
+
+    from contextlib import asynccontextmanager
+
+    from fastmcp import Client
+
+    from tests.mcp.conftest import FakeRecording, FakeRepo, FakeUser
+    from vts.core.config import Settings
+    from vts.mcp import server as server_mod
+    from vts.mcp.tools_registry import recordings as recordings_mod
+
+    user = FakeUser(id=str(USER_ID))
+    repo = FakeRepo()
+    rec = FakeRecording(
+        id=recording_id, user_id=USER_ID, artifact_dir=str(artifact_dir), transcript_path=None,
+    )
+    repo.recordings[rec.id] = rec
+
+    @asynccontextmanager
+    async def _session_cm():
+        yield object()
+
+    async def _authenticate(_session):
+        return user, Settings()
+
+    mp = pytest.MonkeyPatch()
+    mp.setattr(recordings_mod, "mcp_authenticate", _authenticate)
+    mp.setattr(recordings_mod, "get_db_session_factory", lambda: _session_cm)
+    mp.setattr(recordings_mod, "Repo", lambda _session: repo)
+    try:
+        async with Client(server_mod.build_mcp_server()) as mcp_client:
+            result = await mcp_client.call_tool(
+                "get_recording_transcript", {"recording_id": str(recording_id)},
+                raise_on_error=False,
+            )
+    finally:
+        mp.undo()
+    assert result.is_error is True
+    assert str(result.content[0].text)
+
+
 @pytest.mark.asyncio
 async def test_deleting_a_run_keeps_a_listed_recording_and_its_files(authed_app, client, tmp_path):
     """The test of the boundary: forgetting a run loses no result.

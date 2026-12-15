@@ -278,3 +278,33 @@ async def test_upsert_updating_keeps_existing_state(factory):
         rec = await Repo(s).upsert_recording_for_task(task)
         await s.commit()
         assert rec.state is RecordingState.processing
+
+
+async def test_a_completed_run_without_text_is_listed(factory):
+    """Download-only (transcript off): no text ever lists the recording, so
+    completion does — else it would show in neither tab."""
+    tid = await _task_with_recording(factory)
+    async with factory() as s:
+        task = await s.get(Task, tid)
+        task.options = {"transcript": False}
+        await s.commit()
+    await _set_status(factory, tid, TaskStatus.completed)
+    async with factory() as s:
+        rec = await s.scalar(select(Recording).where(Recording.source_task_id == tid))
+        assert rec.listed_at is not None
+        assert rec.state is RecordingState.complete
+        assert rec.transcript_path is None
+
+
+async def test_completion_keeps_an_existing_listed_at(factory):
+    from datetime import datetime, timezone
+    tid = await _task_with_recording(factory)
+    stamp = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    async with factory() as s:
+        rec = await s.scalar(select(Recording).where(Recording.source_task_id == tid))
+        rec.listed_at = stamp
+        await s.commit()
+    await _set_status(factory, tid, TaskStatus.completed)
+    async with factory() as s:
+        rec = await s.scalar(select(Recording).where(Recording.source_task_id == tid))
+        assert rec.listed_at == stamp

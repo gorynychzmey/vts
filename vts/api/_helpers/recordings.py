@@ -27,7 +27,7 @@ from typing import Any
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vts.db.models import Recording, Task, TaskStatus
+from vts.db.models import AsrSegment, Recording, Task, TaskStatus
 from vts.db.repo import Repo
 from vts.services import task_status
 from vts.services.recording_state import _archived_is_complete, state_after_deleting_run
@@ -172,13 +172,29 @@ async def delete_recording_and_files(
     return [str(r) for r in run_ids]
 
 
+async def recording_has_partial_content(session: AsyncSession, recording: Recording) -> bool:
+    """Text was produced: a transcript, or ASR segments of this recording.
+
+    Media alone does not count: an upload's source file sits in the directory
+    from the moment the task is created, so counting it would turn every
+    cancelled upload into an "incomplete" row (spec cancel case 1).
+    """
+    if recording.transcript_path:
+        return True
+    found = await session.scalar(
+        select(AsrSegment.id).where(AsrSegment.recording_id == recording.id).limit(1)
+    )
+    return found is not None
+
+
 async def delete_task(session: AsyncSession, task: Any) -> Path | None:
     """Delete one run; return a directory the caller should remove after
     committing, else None.
 
     The recording stays — with its directory, segments and chunks — unless it
-    has no content of its own: never listed, and no other run. Then it goes
-    too, files included (a first run cancelled before any text).
+    has no content of its own: never listed, no other run, and no text. Then it
+    goes too, files included (a first run cancelled before any text). With
+    text but never listed, it is listed as incomplete instead.
 
     When the deleted run was the recording's `source_task_id`, the pointer is
     cleared BEFORE the row goes, so the database's SET NULL does not fire
@@ -202,7 +218,11 @@ async def delete_task(session: AsyncSession, task: Any) -> Path | None:
         )
     ).all()
     if recording.listed_at is None and not other_runs:
-        return await delete_recording(session, recording)
+        if not await recording_has_partial_content(session, recording):
+            return await delete_recording(session, recording)
+        # Cancel case 2: text exists, so the recording stays, listed as incomplete.
+        Repo(session).list_partial_recording(recording)
+        await session.flush()
 
     if recording.source_task_id == task.id:
         # The files and `recordings.options` are this run's results, which
