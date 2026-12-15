@@ -1,12 +1,10 @@
-// Menu actions and the share dialog work by id, with no card on screen
-// (vts-0ze3). The recording page has no task card, yet it offers the same
-// delete and share as the card menu; both must be callable with nothing but
-// an id (or a share source) and must not reach into the task list.
+// The share dialog works from a share source, with no card on screen
+// (vts-0ze3): the recording page has no task card, yet it offers Share; the
+// dialog must be callable with nothing but a source and must not reach into
+// the task list. (Delete by id is the recording page's own action now,
+// covered by record-recording-actions.)
 //
-//  1. deleteTaskConfirmed(id) confirms, sends exactly one DELETE, resolves
-//     true on an answer of "deleted", and does not rebuild the task list
-//     afterwards (that is the card's aftermath, not the action's).
-//  2. openShareDialog(source) renders the source's options; with a pageUrl it
+//  1. openShareDialog(source) renders the source's options; with a pageUrl it
 //     shows a "Copy link" button that puts that URL on the clipboard. Without
 //     one (every card) the button stays hidden.
 import { launch } from "../harness.mjs";
@@ -14,7 +12,6 @@ import { startRecordServer, waitUntil } from "../record-stub.mjs";
 
 export const name = "actions-by-id";
 
-const TASK_ID = "t1";
 const PAGE_URL = "http://h/r/1";
 
 export async function run() {
@@ -36,11 +33,6 @@ export async function run() {
     },
     onRequest(req, res, { path }) {
       if (path === "/api/tasks" || path.startsWith("/api/tasks/")) calls.push([req.method, path]);
-      if (req.method === "DELETE" && path === "/api/tasks") {
-        res.setHeader("Content-Type", "application/json");
-        res.end(JSON.stringify({ results: { [TASK_ID]: "deleted" } }));
-        return true;
-      }
       return false;
     },
   });
@@ -60,22 +52,7 @@ export async function run() {
     // Let the boot's own list requests settle before counting.
     await page.waitForTimeout(500);
 
-    // ---- 1. delete by id ----
-    const before = calls.length;
-    const deleted = await page
-      .evaluate((id) => (typeof deleteTaskConfirmed === "function"
-        ? deleteTaskConfirmed(id)
-        : "deleteTaskConfirmed is not defined"), TASK_ID)
-      .catch((e) => "threw: " + e.message);
-    if (deleted !== true) failures.push(`deleteTaskConfirmed: expected true, got ${JSON.stringify(deleted)}`);
-    await page.waitForTimeout(500);
-    const after = calls.slice(before);
-    const deletes = after.filter(([m, p]) => m === "DELETE" && p === "/api/tasks").length;
-    if (deletes !== 1) failures.push(`DELETE /api/tasks: expected exactly 1, got ${deletes}`);
-    const listGets = after.filter(([m, p]) => m === "GET" && p === "/api/tasks").length;
-    if (listGets !== 0) failures.push(`GET /api/tasks after delete: expected 0, got ${listGets}`);
-
-    // ---- 2. share by source, with a page link ----
+    // ---- 1. share by source, with a page link ----
     const opened = await page
       .evaluate((pageUrl) => {
         if (typeof openShareDialog !== "function") return "openShareDialog is not defined";
@@ -123,7 +100,7 @@ export async function run() {
       if (status !== "Link copied") failures.push(`copy-link notice: expected "Link copied", got ${JSON.stringify(status)}`);
     }
 
-    // ---- 3. a source without pageUrl (every card) hides the button ----
+    // ---- 2. a source without pageUrl (every card) hides the button ----
     await page.evaluate(() => {
       document.getElementById("share-dialog")?.close();
       if (typeof openShareDialog === "function") {

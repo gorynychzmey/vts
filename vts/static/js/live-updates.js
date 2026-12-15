@@ -164,25 +164,6 @@ function patchTaskStatus(taskId, status, errorMessage = "", failureCode = "", qu
   if (runtime.baseStatus === "queued") {
     void refreshQueuePositions();
   }
-  // The speakers panel is loaded lazily on expand, which assumes the speakers
-  // already exist by then. They do not when the card was expanded WHILE
-  // diarization was still running: /speaker-matches answered empty, the panel
-  // stayed hidden, and nothing reloaded it when the task later paused — the
-  // user had to reload the page to bind anyone. Pull it in here, on the event
-  // that means the speakers now exist. Only for an expanded card: a collapsed
-  // one loads on expand as before, and firing a request per paused task would
-  // undo the laziness this panel was built with.
-  if (
-    runtime.awaitingStep === "match_speakers"
-    && statusPred.needsInput(runtime.baseStatus)
-    && !taskEl.classList.contains("list-row")
-  ) {
-    const body = taskEl.querySelector(".task-body");
-    const expanded = body && !body.classList.contains("hidden");
-    if (expanded && !(Array.isArray(taskEl._speakerRows) && taskEl._speakerRows.length)) {
-      void loadSpeakerPanel(taskEl, taskId);
-    }
-  }
 }
 
 function patchTaskStep(taskId, name, status) {
@@ -405,69 +386,6 @@ function patchDiarizeProgress(taskId, step, current, total) {
   });
 }
 
-function appendStreamingText(taskId, readyFlag, panelKey, promptKey, text, separator) {
-  const taskEl = findTaskEl(taskId);
-  if (!taskEl || !taskEl._runtime) {
-    return;
-  }
-  // A row has no text panels: the text streams into the recording page.
-  const panel = taskEl._elements && taskEl._elements[panelKey];
-  if (!panel) {
-    return;
-  }
-  const runtime = taskEl._runtime;
-  if (!runtime[readyFlag]) {
-    runtime[readyFlag] = true;
-    renderTaskRuntime(taskEl);
-  }
-  if (panel.textContent === t(promptKey)) {
-    panel.textContent = "";
-  }
-  const nearBottom = panel.scrollHeight - (panel.scrollTop + panel.clientHeight) <= 24;
-  panel.textContent += String(text || "") + separator;
-  if (nearBottom) {
-    panel.scrollTop = panel.scrollHeight;
-  }
-}
-
-function appendTranscriptSegment(taskId, text) {
-  appendStreamingText(taskId, "transcriptReady", "transcriptPanel", "tab.prompt_transcript", text, " ");
-  bumpStreamingChars(taskId, "transcriptPanel", "transcriptChars", text, " ");
-}
-
-function appendRedactedSegment(taskId, text) {
-  appendStreamingText(taskId, "redactedReady", "redactedPanel", "tab.prompt_redacted", text, "\n");
-  bumpStreamingChars(taskId, "redactedPanel", "redactedChars", text, "\n");
-}
-
-/** Grow the card's character count as segments stream in.
- *
- *  The size chips are rendered from `runtime.stats`, which only changes when a
- *  task update arrives — so during a long transcription the transcript chip sat
- *  frozen at its first value while text was visibly still arriving. The segment
- *  events carry the text, so the count can follow them.
- *
- *  Deliberately an ESTIMATE that the server later corrects: it counts what this
- *  client received, and a reconnect or a missed event would undercount. Every
- *  task update overwrites it with the authoritative figure from stats, so any
- *  drift is transient and self-healing — which is the right trade for a number
- *  whose job is to show that something is happening.
- */
-function bumpStreamingChars(taskId, panelKey, field, text, joiner) {
-  const taskEl = findTaskEl(taskId);
-  const runtime = taskEl && taskEl._runtime;
-  // Like appendStreamingText: only a view with the text panel counts it.
-  if (!runtime || !(taskEl._elements && taskEl._elements[panelKey])) return;
-  const added = String(text || "").length;
-  if (!added) return;
-  const stats = runtime.stats || (runtime.stats = {});
-  const previous = Number.isInteger(stats[field]) ? stats[field] : 0;
-  // The joiner is real text in the assembled artefact, so count it too — but
-  // not before the first segment, where nothing is being joined to.
-  stats[field] = previous + added + (previous > 0 ? String(joiner || "").length : 0);
-  renderTaskSizes(taskEl);
-}
-
 function updateQueueWatcher(tasks) {
   const hasQueued = (tasks || []).some((task) => String(task.status || "") === "queued");
   if (hasQueued && !state.queueTimer) {
@@ -624,27 +542,11 @@ function connectEvents() {
   });
   state.eventSource.addEventListener("transcript_segment_text", (event) => {
     const payload = JSON.parse(event.data);
-    appendTranscriptSegment(payload.task_id, payload.data.text);
-    // The first text is what puts a recording in the library. A shown card
+    // The first text is what puts a recording in the library. A shown row
     // has nothing to learn from a segment; its state follows task_status.
+    // (The text itself streams into the recording page, record/live.js.)
     if (!findLibraryCardForTask(payload.task_id)) {
       scheduleLibraryLookup(payload.task_id);
-    }
-  });
-  state.eventSource.addEventListener("segment_summary_text", (event) => {
-    const payload = JSON.parse(event.data);
-    appendRedactedSegment(payload.task_id, payload.data.text);
-  });
-  // Universal "transcript is whole again" signal (vts-at8): fired on first
-  // assembly (merge_transcript) AND on rerender after speaker resolve/save.
-  // Re-render the raw transcript in place if that tab is open — this is the
-  // path that keeps OTHER open tabs/sessions in sync; the resolve/save
-  // initiator also refreshes locally (idempotent, just faster for them).
-  state.eventSource.addEventListener("transcript_updated", (event) => {
-    const payload = JSON.parse(event.data);
-    const taskEl = findTaskEl(payload.task_id);
-    if (taskEl && getActiveTabName(taskEl) === "transcript") {
-      void loadTabContent(taskEl, payload.task_id, "transcript");
     }
   });
   // The server is stopping (deploy or restart) and says so before closing the

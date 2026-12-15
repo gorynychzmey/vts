@@ -1,22 +1,6 @@
 // core.js — global state, constants, i18n, api() and URL helpers.
 // Classic script: shares the global scope with the files index.html loads before it.
 
-// Inline meta-line icons. `title` (not aria-label) so the meaning is reachable
-// on hover for a sighted user, and an <svg role="img"> with a <title> child is
-// what a screen reader announces — the count beside it is a bare number, so the
-// icon has to carry the noun. 2px stroke on no fill, matching every other icon
-// in this UI after the prototype pass.
-const ICON_FILES_INLINE =
-  '<svg class="stat-icon" viewBox="0 0 24 24" role="img" aria-label="files">' +
-  '<title>files</title>' +
-  '<path d="M8 3h7l4 4v10a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/>' +
-  '<path d="M15 3v4h4"/><path d="M5 7v12a2 2 0 0 0 2 2h9"/></svg>';
-const ICON_SPEAKERS_INLINE =
-  '<svg class="stat-icon" viewBox="0 0 24 24" role="img" aria-label="speakers">' +
-  '<title>speakers</title>' +
-  '<circle cx="9" cy="8" r="3"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/>' +
-  '<circle cx="17" cy="8.5" r="2.5"/><path d="M16 13.5a4.5 4.5 0 0 1 4.5 4.5"/></svg>';
-
 const ICON_EDIT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.58z"/></svg>';
 const ICON_DELETE = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>';
 const ICON_DUPLICATE = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
@@ -25,7 +9,6 @@ const ICON_MERGE = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stro
 // Arrow leaving a box — "move this fragment somewhere else".
 const ICON_MOVE = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5"/><path d="M14 4h6v6"/><path d="M20 4l-8 8"/></svg>';
 const taskList = document.getElementById("task-list");
-const taskTemplate = document.getElementById("task-template");
 const form = document.getElementById("task-form");
 function getSourceType() {
   const checked = document.querySelector('input[name="source-type"]:checked');
@@ -84,7 +67,6 @@ const presetResaveBtn = document.getElementById("preset-resave-btn");
 const BUILD_VERSION = String(window.__VTS_BUILD_VERSION__ || "0.0.0");
 const VERSION_CHECK_INTERVAL_MS = 300000;
 const QUEUE_POLL_INTERVAL_MS = 5000;
-const LOG_POLL_INTERVAL_MS = 2000;
 const ARCHIVED_LOG_MARKER = "__VTS_LOG_ARCHIVED__";
 
 // Mirrors server-side vts/pipeline/types.py DAG_HEAD (the static, non-finalize

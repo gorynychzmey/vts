@@ -8,11 +8,9 @@ from vts.frontend_sources import frontend_js_source
 
 STATIC = Path(__file__).resolve().parents[1] / "vts" / "static"
 
-# Keys assigned to element.title via an intermediate variable in app.js,
-# which the line-based extractor below cannot see (e.g. app.js ~1678:
-# `const label = expanded ? t("action.collapse") : t("action.expand")`,
-# and the push-toggle label near app.js ~3725).
-EXTRA_TITLE_KEYS = {"action.collapse", "action.disable_notifications"}
+# Keys assigned to element.title via an intermediate variable, which the
+# line-based extractor below cannot see (the push-toggle label in push.js).
+EXTRA_TITLE_KEYS = {"action.disable_notifications"}
 
 # Static aria-label= fallbacks in index.html are deliberately NOT locked to
 # en.js here: data-i18n-aria-label overwrites them at runtime, and short

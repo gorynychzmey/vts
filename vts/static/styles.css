@@ -1662,216 +1662,11 @@ input[type="file"] {
   background: var(--bg-card);
 }
 
-.task-header-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 0.7rem;
-  /* Flex items default to min-width:auto, which refuses to shrink below the
-     content's max-content width. Without this the row propagates the long
-     title/URL width straight back up to the card. */
-  min-width: 0;
-  padding: 0.75rem 0.8rem;
-  background: var(--bg-sunk);
-  /* Was clipped by the parent's overflow before; now rounds itself so the
-     tinted background still follows the card's top corners.
-     Must be the CARD's radius (--r-2xl), not a hardcoded number: this was 11px
-     against the card's 15px, so the tinted row cut across the border's curve. */
-  border-top-left-radius: var(--r-2xl);
-  border-top-right-radius: var(--r-2xl);
-}
-
 /* Same reasoning for the bottom edge: whichever block ends the card must not
    paint square corners over the parent's rounded border. */
-/* `:last-child` alone is not enough: on a COLLAPSED card the last child is
-   `.task-body.hidden`, which paints nothing, so the visible bottom row (the
-   header) kept square corners while the card's border curved away from it.
-   Rounding the last VISIBLE block — and the header itself when it is the only
-   one — is what actually follows the card's bottom edge. */
-.task > :last-child,
-.task:has(> .task-body.hidden) > .task-header-row,
-.task > .task-body.hidden ~ :last-child {
+.task > :last-child {
   border-bottom-left-radius: var(--r-2xl);
   border-bottom-right-radius: var(--r-2xl);
-}
-
-.task-main {
-  /* The flexible cell of .task-header-row. Without an explicit grow factor it
-     shrink-wraps, which after the status dot was added made the title look
-     centred rather than left-aligned.
-
-     Do NOT add `justify-items: start` here to "fix" alignment: it sizes the
-     grid tracks to their content instead of the container, so a long title
-     row stops shrinking and the whole page scrolls sideways by ~1000px on a
-     phone. `flex: 1 1 auto` with `min-width: 0` is what does the job. */
-  flex: 1 1 auto;
-  min-width: 0;
-  display: grid;
-  gap: 0.2rem;
-}
-
-.task-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.36rem;
-  min-width: 0;
-  color: var(--ink);
-  text-decoration: none;
-  font-size: var(--fs-title);
-  font-weight: 600;
-}
-
-/* Truncation moved to the inner span: the anchor is a flex container now and
-   cannot ellipsis its own children. */
-.task-link-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.task-link:hover .task-link-text {
-  text-decoration: underline;
-}
-
-/* Deliberately quiet (redesign v2): the glyph marks the name as playable, it is
-   not a second button competing with the title. --ink-faint keeps it legible
-   without pulling the eye off the name it annotates. */
-.task-link .player-glyph {
-  flex: 0 0 auto;
-  width: 0.82rem;
-  height: 0.82rem;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  color: var(--ink-faint);
-}
-
-.task-link:hover .player-glyph {
-  color: var(--accent);
-}
-
-.task-link:hover {
-  text-decoration: underline;
-}
-
-.task-title-row {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  min-width: 0;
-}
-
-/* Hug the title rather than stretch across the column. `flex: 1 1 auto` made
-   this box the full available width — measured 749px for a 91px title — and the
-   tooltip bubble is right-anchored to its trigger, so the bubble appeared
-   hundreds of pixels away from the name it describes (reported from the shipped
-   build). `0 1 auto` still shrinks, so a long title ellipsises exactly as
-   before; it just no longer claims space it is not using. */
-.task-title-row .task-link {
-  flex: 0 1 auto;
-  min-width: 0;
-}
-
-/* "media deleted" as a quiet note in the meta line, not a bordered badge beside
-   the title. As a badge it read as a warning about the TASK, which is wrong —
-   the task and every text result it produced are intact; only the source media
-   was pruned by the retention policy. Styled like its neighbours (duration,
-   size) because it is the same kind of fact about the same thing. */
-.task-expired:not(.hidden) {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.28rem;
-  flex: 0 0 auto;
-  color: var(--ink-mute);
-  font-size: var(--fs-meta);
-  white-space: nowrap;
-  cursor: help;
-}
-
-/* The player glyph with a slash through it: the same shape whose presence on a
-   title means "this is playable", so its negation reads without a legend. */
-.task-expired-glyph {
-  width: 0.95em;
-  height: 0.95em;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.task-source {
-  color: var(--ink-soft);
-  font-size: var(--fs-meta);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-decoration: none;
-  display: block;
-}
-
-/* Only the link form (a real original URL) reads as clickable. Without href
-   the same element is just muted text (uploads / non-http sources). */
-.task-source[href] {
-  color: var(--accent-ink);
-}
-
-.task-source[href]:hover {
-  text-decoration: underline;
-}
-
-/* Player affordance next to the title. Inherits .icon-btn.ghost visuals;
-   this just keeps it from shrinking and centers the glyph. `.hidden` still
-   wins (display:none) via the global utility. */
-/* The player moved into the task menu (redesign v2); it is styled by
-   .menu-item like every other row. The old icon-button rules lived here and
-   outranked .menu-item on specificity, re-centring the glyph so it sat ~5px
-   left of the other icons. */
-
-.task-stats {
-  color: var(--ink-soft);
-  font-size: 0.72rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* ONE row (was a column of two). The chevron sat on its own line above the
-   other buttons, so the card's right side was always two rows tall even when
-   the left side needed one — the card is shorter for merging them. */
-.task-right {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 0.5rem;
-  flex-shrink: 0;
-  /* The action toolbar is a horizontal scroller; it can only clip if its
-     ancestors are allowed to be narrower than it. */
-  min-width: 0;
-  max-width: 100%;
-}
-
-.task-right-bottom {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-}
-
-.task-right-top {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  cursor: pointer;
-}
-
-/* Room on the right of the chip for the elapsed clock, so the chip does not
-   shift left the moment a task starts running and a time appears next to it.
-   The chips vary in width ("завершено" vs "в очереди #2"), so they are
-   right-aligned as a group and the clock keeps its own fixed column. */
-.task-right .task-status {
-  flex: 0 0 auto;
 }
 
 .task-status {
@@ -1959,85 +1754,6 @@ input[type="file"] {
   font-variant-numeric: tabular-nums;
 }
 
-.task-actions-inline {
-  display: inline-flex;
-  gap: 0.3rem;
-  flex-wrap: nowrap;
-  justify-content: flex-end;
-}
-
-/* Pause/resume is the ONLY control on a card that comes and goes: the pair is
-   mutually exclusive, and neither applies to a finished task, so this slot holds
-   one button or nothing. When it held nothing the whole strip — status chip and
-   clock included — slid right by a button's width plus the gap, so the chips did
-   not line up down the list, which is exactly what the eye scans.
-   The PAUSE button keeps the slot open when it is hidden: `visibility` instead of
-   `.hidden`'s display:none preserves its geometry while still removing it from
-   the accessibility tree and from tab order, and app.js also leaves it disabled,
-   so a hidden control can never be activated. Resume is NOT given the same
-   treatment — it takes the slot only when it is actually shown, so the pair never
-   reserves two boxes. */
-.task-actions-inline .pause-btn.hidden {
-  display: inline-flex;
-  visibility: hidden;
-  pointer-events: none;
-}
-
-/* ...except when resume IS visible: then resume already fills the slot, and a
-   reserved pause box beside it would widen the row again. */
-.task-actions-inline:has(> .resume-btn:not(.hidden)) .pause-btn.hidden {
-  display: none;
-}
-
-.toggle-btn svg {
-  transition: transform 0.2s ease;
-}
-
-.toggle-btn.expanded svg {
-  transform: rotate(180deg);
-}
-
-.task-body {
-  padding: 0.85rem 0.8rem;
-}
-
-.step-meta {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 0.6rem;
-}
-
-.step-label {
-  font-weight: 600;
-  font-size: 0.94rem;
-}
-
-.step-time {
-  color: var(--ink-soft);
-}
-
-.progress-stack {
-  margin-top: 0.6rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
-}
-
-.progress-group {
-  display: flex;
-  flex-direction: column;
-  gap: 0.22rem;
-}
-
-.progress-caption {
-  font-size: var(--fs-micro);
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--ink-mute);
-}
-
 .step-progress {
   position: relative;
   height: 1.25rem;
@@ -2089,17 +1805,6 @@ input[type="file"] {
   font-weight: 600;
 }
 
-.task-message {
-  margin-top: 0.55rem;
-  padding: 0.55rem 0.7rem;
-  border-radius: 8px;
-  border: 1px solid var(--danger-line);
-  background: var(--danger-soft);
-  color: var(--danger-ink);
-  font-size: 0.84rem;
-  line-height: 1.35;
-}
-
 .tabs-bar {
   margin-top: 0.85rem;
   display: flex;
@@ -2139,18 +1844,6 @@ input[type="file"] {
 .tabs[data-scroll-start="1"][data-scroll-end="1"] {
   mask-image: linear-gradient(to right, transparent 0, #000 1.5rem, #000 calc(100% - 1.5rem), transparent 100%);
   -webkit-mask-image: linear-gradient(to right, transparent 0, #000 1.5rem, #000 calc(100% - 1.5rem), transparent 100%);
-}
-
-.tab-actions {
-  margin-left: auto;
-  display: inline-flex;
-  gap: 0.3rem;
-  flex-shrink: 0;
-}
-
-.tab-actions .icon-btn {
-  width: 2.05rem;
-  height: 2.05rem;
 }
 
 /* Main view switcher (vts-lib2). Sits between the impersonation row and the
@@ -2864,44 +2557,6 @@ input[type="file"] {
   color: var(--ink-soft);
 }
 
-/* A RECORDING is the base object: a lasting thing with artifacts. A TASK is a
-   recording plus a job — progress, a status, a log, restart actions. One card
-   serves both, and what is listed here is the job half, hidden when the card is
-   showing a recording. Framing it that way round matters: these are additions
-   a task makes, not features a recording is missing. */
-.task[data-card-kind="recording"] .progress-group,
-.task[data-card-kind="recording"] .progress-stack,
-.task[data-card-kind="recording"] .overall-progress,
-.task[data-card-kind="recording"] .task-dot,
-.task[data-card-kind="recording"] .task-status,
-.task[data-card-kind="recording"] .pause-btn,
-.task[data-card-kind="recording"] .resume-btn,
-.task[data-card-kind="recording"] .resolve-voices-btn,
-.task[data-card-kind="recording"] .restart-summary-btn,
-.task[data-card-kind="recording"] .restart-summary-full-btn,
-.task[data-card-kind="recording"] .restart-summary-final-btn,
-.task[data-card-kind="recording"] .tab-btn[data-tab="log"],
-/* The pipeline step line ("Step 14 of 14: …"): a recording is not mid-anything.
-   .progress-caption was the wrong target — those are the labels ON the progress
-   bars, and the line the user saw is .step-label. */
-.task[data-card-kind="recording"] .step-label,
-.task[data-card-kind="recording"] .step-time,
-.task[data-card-kind="recording"] .progress-caption,
-/* Speaker resolution is work done DURING a run: naming voices, flagging noise,
-   re-rendering the transcript afterwards. All of it acts on the task, and the
-   controls post to task endpoints — on a recording they would either fail or
-   quietly edit something the card is not showing. */
-.task[data-card-kind="recording"] .speaker-box,
-/* Downloading media goes through the TASK, which may be gone — and archiving
-   means "free the space this JOB used", which a recording has no equivalent
-   of. The player is reached from the card's title, which opens it by the
-   recording (vts-lzad); the menu entry stays out of the recording's menu. */
-.task[data-card-kind="recording"] .task-player-btn,
-.task[data-card-kind="recording"] .download-media-btn,
-.task[data-card-kind="recording"] .archive-btn {
-  display: none !important;
-}
-
 .library-meta {
   color: var(--ink-soft);
   font-size: 0.85rem;
@@ -3141,32 +2796,6 @@ input[type="file"] {
   display: none;
 }
 
-/* A toggle has to show which way it is set. The subtitles button carried
-   .active and aria-pressed from the start, but nothing painted them, so the
-   control looked identical in both modes and the only way to find out was to
-   click it. Accent fill rather than a swapped icon: the icon says WHAT the
-   button does, and changing it would make the two states look like two
-   different buttons. */
-.tab-actions .tab-subtitles-btn.active {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-  color: var(--accent-ink);
-}
-
-.tab-actions .tab-subtitles-btn.active:hover {
-  background: var(--accent-soft);
-  border-color: var(--accent-ink);
-}
-
-/* The subtitles toggle only belongs to the transcript tab, so it ships hidden
-   and is shown per tab. `.icon-btn` sets display:inline-flex, which beats the
-   browser's `[hidden]` default at equal specificity — the same trap this file
-   documents for .task-load-more and the dialogs — so the hidden state needs to
-   be stated explicitly rather than left to the attribute. */
-.tab-actions .tab-subtitles-btn[hidden] {
-  display: none;
-}
-
 /* Underlined, not filled (redesign v2). Six filled pills in a row competed with
    the content below them; an underline marks the active tab without turning the
    strip into a block of colour.
@@ -3276,19 +2905,6 @@ input[type="file"] {
     flex: 0 0 auto;
   }
 
-  /* Mobile task card (redesign v2).
-     The rules this replaces were built for EIGHT icon buttons in a scrolling
-     strip — a whole apparatus of overflow, fade masks and shrink allowances to
-     make them reachable. Six of those buttons moved into the kebab, so three
-     controls remain and none of that is needed: they fit on one line beside the
-     status chip at 320px. What was left behind instead stacked the card into
-     four tiers with gaps between them. */
-  .task-header-row {
-    flex-wrap: wrap;
-    gap: 0.5rem;
-    align-items: flex-start;
-  }
-
   /* Dot + title + metadata take the first line; the status chip and the controls
      share the second. The dot keeps its place BESIDE the title — pulling
      .task-main ahead with order:-1 pushed the dot onto a line of its own.
@@ -3300,84 +2916,6 @@ input[type="file"] {
     align-self: flex-start;
     margin-top: 0.65rem;
   }
-
-  .task-main {
-    flex: 1 1 0;
-    order: -1;
-    min-width: 0;
-  }
-
-  .task-right {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    flex-wrap: nowrap;
-    width: 100%;
-    gap: 0.4rem;
-  }
-
-  .task-right-top {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    min-width: 0;
-    flex: 0 1 auto;
-  }
-
-  /* A long status ("wartet auf Stimmzuordnung") wraps inside its chip rather
-     than running into the elapsed clock beside it. */
-  .task-right .task-status {
-    flex: 0 1 auto;
-    min-width: 0;
-    white-space: normal;
-  }
-
-  /* No scroller, no fade: three buttons need neither, and the pseudo-element
-     that drew the fade sat INSIDE an overflow box — the vts-nr4 invisible
-     horizontal scroll trap. */
-  .task-toolbar-wrap {
-    position: static;
-    flex: 0 0 auto;
-    min-width: 0;
-    margin-left: auto;
-  }
-
-  .task-toolbar-wrap::after {
-    content: none;
-  }
-
-  .task-right-bottom {
-    display: flex;
-    align-items: center;
-    gap: 0.3rem;
-    overflow: visible;
-    flex: 0 0 auto;
-    min-width: 0;
-  }
-
-  .task-right-bottom .task-actions-inline {
-    flex: 0 0 auto;
-    gap: 0.2rem;
-    justify-content: flex-end;
-  }
-
-  /* The runtime clock only needs its digits. */
-  .task-right-bottom .task-runtime {
-    flex: 0 0 auto;
-    min-width: 0;
-  }
-
-  /* Tighter chips on a phone: three of them have to share one line. The unit is
-     already gone everywhere (see renderTaskSizes), so this is only padding. */
-  .task-size-chip {
-    gap: 0.22rem;
-    padding: 0.08rem 0.36rem;
-  }
-
-  .task-size-row:not(.hidden) {
-    gap: 0.22rem;
-  }
-
 
   .url-row {
     grid-template-columns: 1fr auto;
@@ -3537,86 +3075,6 @@ dialog:not([open]) {
 }
 
 /* Clickable stats chip (duration · size) that opens the About-task dialog. */
-/* One meta line under the title: source, then duration/size as plain text.
-   This replaced a clickable "stats" pill, which cost the card a second line and
-   a box for information that is only read, never acted on — the card is shorter
-   for it, and About is still one click away in the kebab.
-   The source may be a long URL, so it takes the slack and ellipsises; the stats
-   are short and fixed, so they keep their width. */
-.task-meta-row {
-  display: flex;
-  align-items: baseline;
-  gap: 0.34rem;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.task-meta-row .task-source {
-  flex: 0 1 auto;
-  min-width: 0;
-}
-
-/* Size of each produced artefact, under the meta line. Chips rather than a run
-   of text: the three numbers are independent facts that appear at different
-   times, and a chip that is simply absent reads better than "summary: n/a". */
-.task-size-row:not(.hidden) {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.3rem;
-  margin-top: 0.3rem;
-  min-width: 0;
-}
-
-.task-size-chip {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 0.3rem;
-  padding: 0.1rem 0.45rem;
-  border-radius: var(--r-pill);
-  background: var(--bg-chip);
-  font-size: var(--fs-micro);
-  white-space: nowrap;
-}
-
-.task-size-label {
-  color: var(--ink-mute);
-}
-
-.task-size-value {
-  color: var(--ink-soft);
-  font-variant-numeric: tabular-nums;
-}
-
-
-/* Icons standing in for the words "files" and "speakers" in the meta line: it
-   is scanned rather than read, and the labels cost more width than the numbers.
-   Sized in `em` so they track the line's font-size, and nudged down slightly —
-   a glyph aligned on the text baseline sits visibly high next to digits. */
-.stat-icon {
-  width: 0.95em;
-  height: 0.95em;
-  vertical-align: -0.15em;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-/* Keeps the number glued to its icon: the meta line joins its parts with " · ",
-   so without this the separator could wrap between an icon and its count. */
-.stat-num {
-  margin-left: 0.25em;
-  white-space: nowrap;
-}
-
-.task-stats-text:not(.hidden) {
-  flex: 0 0 auto;
-  color: var(--ink-mute);
-  font-size: var(--fs-meta);
-  white-space: nowrap;
-}
-
 /* Left-align the prompt rows and the action button in the restart dialog;
    keep the badge next to the name rather than pushed to the far edge. */
 #restart-final-select .prompt-row,
@@ -4170,50 +3628,6 @@ dialog:not([open]) {
   margin-top: 0.75rem;
 }
 
-/* :not(.hidden) so the global `.hidden { display: none }` (declared earlier,
-   same specificity) still wins when the editor is collapsed — otherwise this
-   later rule would override it and the input would always show. */
-.task-name-edit:not(.hidden) {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  /* Occupy the same horizontal space the .task-link held in view mode
-     (which is flex:1 in .task-title-row), so the editor width matches the
-     title width instead of collapsing to the input's min-width. */
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.task-name-input {
-  font: inherit;
-  padding: 2px 6px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  /* Fill the editor span (which now grows to title width). Drop the old
-     12rem min so it can shrink with a narrow card rather than overflow. */
-  flex: 1 1 auto;
-  min-width: 0;
-  background: var(--bg-card);
-  color: inherit;
-}
-
-/* These sit in the flex .task-title-row next to a long, greedy title. Flex
-   items default to shrinkable, so the pencil was squeezed from its 2.25rem
-   square down to ~16px and read as a squashed, foreign-looking control
-   (vts-nr4). Pin them at their icon-button size.
-   `.task-edit-name-btn` is NOT in this list any more: rename moved into the
-   kebab as a labelled `.menu-item`, where a hard 16px height squashed the whole
-   ROW to 16px against its 33px neighbours. The rule outlived the layout it was
-   written for — it only ever applied to controls in the title row, and rename
-   left. Only the two edit-mode buttons are still there. */
-.task-name-ok-btn,
-.task-name-cancel-btn,
-.task-name-ok-btn svg,
-.task-name-cancel-btn svg {
-  width: 16px;
-  height: 16px;
-}
-
 .restart-final-preset-row {
   display: flex;
   align-items: center;
@@ -4251,102 +3665,43 @@ dialog:not([open]) {
   font-size: 0.8rem;
 }
 
-.about-player-btn:not(.hidden) {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-/* The recording's About dialog and a run's About block use this table. The recording one
-   was left out of the ID-scoped rules, so its rows ran label and value
-   together: "Идентификатор2b00…". */
 /* Label/value pairs share ONE grid per section so the value column lines up
    across all rows (the first column sizes to the widest label, e.g. the long
    "Verarbeitetes Transkript"). Rows use display:contents so their cells land
    directly in the shared tracks. */
 /* minmax(0, …): the value column may shrink below a long URL's width, so the
    URL wraps instead of pushing a phone's page sideways. */
-:is(#recording-about-dialog, .run-about) .about-grid {
+.run-about .about-grid {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   gap: 0.25rem 1rem;
   align-items: baseline;
 }
 
-:is(#recording-about-dialog, .run-about) .about-row {
+.run-about .about-row {
   display: contents;
 }
 
 /* `display: contents` beats `.hidden`'s display:none at equal specificity (the
    trap this file already documents for the dialogs and .count-pip), so a hidden
    row would still paint its cells. Same fix as everywhere else: :not(.hidden). */
-:is(#recording-about-dialog, .run-about) .about-row.hidden {
+.run-about .about-row.hidden {
   display: none;
 }
 
-:is(#recording-about-dialog, .run-about) .about-label {
+.run-about .about-label {
   color: var(--ink-soft);
   font-size: 0.8rem;
 }
 
-:is(#recording-about-dialog, .run-about) .about-value {
+.run-about .about-value {
   color: var(--ink);
   /* An ID or a source URL is one unbroken word: let it wrap. */
   overflow-wrap: anywhere;
 }
 
-/* ---------- About dialog, redesign v2 ----------
-   The task's NAME is the heading and the facts are one flat table; the old
-   three sections (Source / Run parameters / Results) each repeated a heading
-   for two or three rows, which is most of what made the dialog need scrolling. */
-
-.about-dialog .about-head {
-  align-items: flex-start;
-  gap: 0.75rem;
-}
-
-.about-head-text {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
-}
-
-/* The heading IS the task link, so it must not inherit the h2 blue-link look
-   or the UA underline; it reads as a title that happens to be clickable. */
-.about-source-title-wrap {
-  margin: 0;
-  min-width: 0;
-  font-size: var(--fs-title);
-  font-weight: 700;
-}
-
-.about-dialog .about-source-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  min-width: 0;
-  color: var(--ink);
-  text-decoration: none;
-  font: inherit;
-}
-
-/* The card truncates a title to one line; the dialog is where the whole name
-   is read, so it wraps. Kept on one line it ran under the close button and
-   made the dialog scroll sideways by the length of the name. */
-.about-dialog .about-source-title .task-link-text {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.about-dialog .about-source-title[href]:hover .task-link-text {
-  text-decoration: underline;
-}
-
 /* Which files this recording was built from — a subtitle, not a fact row. */
-:is(.about-dialog, .run-about) .about-source-files:not(.hidden) {
+.run-about .about-source-files:not(.hidden) {
   display: block;
   color: var(--ink-mute);
   font-size: var(--fs-meta);
@@ -4354,35 +3709,31 @@ dialog:not([open]) {
 }
 
 /* Row separators, as in the design: the table is long enough that unruled rows
-   were hard to track across the gap between label and value. */
-:is(.about-dialog, .run-about) .about-facts {
-  gap: 0;
-}
-
-/* The rule must span BOTH columns. `.about-row` is display:contents, so its
+   were hard to track across the gap between label and value.
+   The rule must span BOTH columns. `.about-row` is display:contents, so its
    cells are the grid items — a border on the label cell alone stops at the end
    of the first track, which reads as a stray dash next to each label. Both
    cells get one, and the 1rem column gap is closed here so the two halves meet
    instead of leaving a gap in the middle of every rule. */
-/* ID-qualified to outrank `:is(#recording-about-dialog, .run-about) .about-grid`, which sets the
-   1rem column-gap — a class selector loses to it and the gap survived, leaving
-   a visible break in the middle of every rule. */
-:is(#recording-about-dialog, .run-about) .about-facts {
+/* After `.run-about .about-grid`, which sets the 1rem column-gap, at the same
+   specificity: placed earlier it lost and the gap survived, leaving a visible
+   break in the middle of every rule. */
+.run-about .about-facts {
   column-gap: 0;
 }
 
-:is(#recording-about-dialog, .run-about) .about-facts > .about-row > * {
+.run-about .about-facts > .about-row > * {
   padding: 0.42rem 0;
   border-bottom: 1px solid var(--line-soft);
 }
 
 /* The gap given up above, restored as padding INSIDE the value cell so it sits
    under the rule rather than breaking it. */
-:is(#recording-about-dialog, .run-about) .about-facts > .about-row > .about-value {
+.run-about .about-facts > .about-row > .about-value {
   padding-left: 1rem;
 }
 
-:is(.about-dialog, .run-about, .record-run-log) .about-section-title {
+:is(.run-about, .record-run-log) .about-section-title {
   margin: 0.9rem 0 0.35rem;
   font-size: var(--fs-micro);
   font-weight: 700;
@@ -5372,16 +4723,6 @@ dialog:not([open]) {
   padding: 0;
 }
 
-
-/* ---------- Task kebab menu (redesign v2) ----------
-   Six actions moved off the card into this panel; only pause/resume and Resolve
-   voices stay inline. A row of eight icon buttons made every card look equally
-   urgent and pushed the toolbar into a horizontal scroll on a phone. */
-.task-menu,
-.restart-summary-menu {
-  min-width: 13rem;
-}
-
 /* Rows, not a grid of glyphs: each action gets a readable label, which is the
    point of moving them here. */
 /* Scoped to .btn-menu so it outranks `.btn-menu button` (0,1,1), which still
@@ -5492,78 +4833,6 @@ dialog:not([open]) {
   background: var(--line);
 }
 
-/* The card paints above its neighbours while its menu is open, so the panel is
-   not clipped by the next card's surface. */
-.task.menu-open {
-  position: relative;
-  z-index: 40;
-}
-
-
-/* ---------- Speakers panel in the task card (redesign v2) ----------
-   Who is in the recording and who they are bound to. The rows are the SAME
-   component the resolution dialog uses (buildSpeakerRow), in its compact
-   variant — two implementations had already started to drift apart. */
-.speaker-box:not(.hidden) {
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
-  margin-top: 0.85rem;
-  padding: 0.7rem 0.8rem;
-  background: var(--bg-sunk);
-  border: 1px solid var(--line-soft);
-  border-radius: var(--r-xl);
-}
-
-.speaker-box-head {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.speaker-box-head > svg {
-  flex: 0 0 auto;
-  width: 1rem;
-  height: 1rem;
-  fill: none;
-  stroke: var(--ink-soft);
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.speaker-box-title {
-  font-size: var(--fs-ui);
-  font-weight: 700;
-  color: var(--ink);
-}
-
-.speaker-box-count {
-  font-size: var(--fs-meta);
-  color: var(--ink-soft);
-}
-
-/* Pending voices are the reason to look at this panel, so the count carries the
-   accent while there is work left and falls back to plain metadata once done. */
-.speaker-box-count.is-pending {
-  color: var(--accent-ink);
-  font-weight: 700;
-}
-
-/* Leaves the card, so it should not read as one of the row actions. */
-.speaker-box-registry-btn {
-  margin-left: auto;
-}
-
-.speaker-box-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
 /* Text-only action. Without this rule the global `button` style applies and a
    link-looking action renders as a filled accent button — which is how the
    speakers panel first came out. */
@@ -5607,17 +4876,7 @@ dialog:not([open]) {
   cursor: default;
 }
 
-
-
-/* Pending voices are the reason to look at this panel, so the count carries the
-   accent while there is work left and falls back to plain metadata once done. */
-.speaker-box-count.is-pending {
-  color: var(--accent-ink);
-  font-weight: 700;
-}
-
-
-/* ---------- Shared speaker row: play control and compact variant ---------- */
+/* ---------- Speaker row: play control ---------- */
 
 /* Play/stop the preview. Stop rather than pause — the clips are seconds long,
    so resuming from the middle is never what the user wants. */
@@ -5664,26 +4923,6 @@ dialog:not([open]) {
   gap: 0.6rem;
   flex-wrap: wrap;
   min-width: 0;
-}
-
-/* Compact variant, used by the card panel: no select, no fragment option — the
-   dialog is where a full review happens. */
-.voice-row-compact {
-  background: var(--bg-card);
-  border: 1px solid var(--line-soft);
-  border-radius: var(--r-md);
-  padding: 0.44rem 0.5rem;
-}
-
-/* An unbound voice is the one thing here that wants action, so it gets the same
-   accent tint awaiting_input uses on the card edge. */
-.voice-row-compact.voice-row-unbound {
-  background: var(--accent-soft-2);
-  border-color: var(--accent-line);
-}
-
-.voice-row-action {
-  margin-left: auto;
 }
 
 /* Similarity chips, shown under a row nobody is bound to. */
@@ -6717,54 +5956,6 @@ dialog:not([open]) {
   margin-right: auto;
 }
 
-
-/* A menu row that opens a sub-panel, marked as such — without the chevron it
-   looks identical to the rows that act immediately. */
-.menu-item.has-submenu .submenu-chev {
-  margin-left: auto;
-  width: 0.8rem;
-  height: 0.8rem;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  color: var(--ink-faint);
-}
-
-/* Back out of a sub-panel into the menu it came from. */
-.menu-back {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  width: 100%;
-  padding: 0.44rem 0.65rem;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--ink-mute);
-  font-size: var(--fs-micro);
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  text-align: left;
-}
-
-.menu-back:hover {
-  background: var(--bg-chip);
-  color: var(--ink-soft);
-}
-
-.menu-back svg {
-  flex: 0 0 auto;
-  width: 0.8rem;
-  height: 0.8rem;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2.2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
 /* Two-line rows: the action and what it costs. */
 .menu-item.stacked {
   flex-direction: column;
@@ -6927,11 +6118,6 @@ dialog:not([open]) {
   display: flex;
   flex-wrap: wrap;
   gap: 0.25rem;
-  min-width: 0;
-  margin-top: 0.3rem;
-}
-
-.task-tags-edit {
   min-width: 0;
   margin-top: 0.3rem;
 }

@@ -11,11 +11,6 @@ const restartFinalPreset = document.getElementById("restart-final-preset");
 let restartFinalTaskId = null;
 let restartFinalOnDone = null;
 
-// What the task list does after a rebuild was submitted from a card.
-async function restartFinalDefaultDone() {
-  await loadTasks();
-}
-
 function updateRestartFinalSubmitState() {
   if (!restartFinalSubmitBtn) return;
   restartFinalSubmitBtn.disabled = getSelectedFrom(restartFinalSelect).length === 0;
@@ -42,21 +37,18 @@ async function populateRestartFinalPresets() {
   restartFinalPreset.value = ""; // reset to the neutral item on each open
 }
 
-// `onDone(taskId)` runs after a successful submit; a view without a task list
-// passes its own, the cards keep the default (rebuild the list).
+// `onDone(taskId)` runs after a successful submit (the recording page re-reads
+// itself).
 async function openRestartFinalDialog(task, { onDone } = {}) {
   if (!restartFinalDialog || !restartFinalSelect) {
-    // No dialog to pick prompts in: rebuild with the task's own. A view that
-    // passed onDone gets it after the restart; the cards keep their aftermath.
-    if (typeof onDone !== "function") {
-      await restartSummary(task.id, "final_only");
-      return;
+    // No dialog to pick prompts in: rebuild with the task's own.
+    if ((await restartSummaryConfirmed(task.id, "final_only")) !== null && typeof onDone === "function") {
+      await onDone(task.id);
     }
-    if ((await restartSummaryConfirmed(task.id, "final_only")) !== null) await onDone(task.id);
     return;
   }
   restartFinalTaskId = task.id;
-  restartFinalOnDone = typeof onDone === "function" ? onDone : restartFinalDefaultDone;
+  restartFinalOnDone = typeof onDone === "function" ? onDone : null;
   let prompts = [];
   try {
     prompts = await api("/api/prompts");
@@ -105,12 +97,12 @@ restartFinalSubmitBtn?.addEventListener("click", async () => {
   const prompts = getSelectedFrom(restartFinalSelect);
   if (!prompts.length || restartFinalTaskId == null) return;
   const taskId = restartFinalTaskId;
-  const onDone = restartFinalOnDone || restartFinalDefaultDone;
+  const onDone = restartFinalOnDone;
   await apiBatchPost("/api/tasks/" + encodeURIComponent(taskId) + "/restart_summary", {
     mode: "final_only",
     prompts,
   });
   restartFinalDialog?.close();
-  await onDone(taskId);
+  if (onDone) await onDone(taskId);
 });
 

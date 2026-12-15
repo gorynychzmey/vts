@@ -182,7 +182,7 @@ function insertTaskRowInOrder(task) {
 // Take a row off the list when its run left Processing (or was deleted).
 // The cursors come from the first and last row on screen, so they are
 // recomputed; when that was the last row, the list is reloaded instead — an
-// empty list has no cursor to page from (see removeTask).
+// empty list has no cursor to page from.
 async function dropTaskRow(taskEl) {
   if (!taskEl) return;
   taskEl.remove();

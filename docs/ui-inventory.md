@@ -4,7 +4,7 @@
 
 Every user-facing capability in VTS: what it acts on, what you can do, which states it moves through, which endpoint serves it, and where it lives in the interface. Rows are derived from the FastAPI route table, `vts/static/index.html`, the app scripts in `vts/static/js/`, `vts/static/i18n/en.js`, the `StrEnum`s in `vts/db/models.py`, and the Alembic migrations — nothing here is written from memory.
 
-**Counts:** 66 capabilities · 126 routes (95 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 510 English UI strings.
+**Counts:** 65 capabilities · 126 routes (95 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 457 English UI strings.
 
 ## Capabilities by entity
 
@@ -18,27 +18,26 @@ Every user-facing capability in VTS: what it acts on, what you can do, which sta
 | List, filter and page | Tasks | any | `GET /api/tasks` | Tasks card — `#task-filters` (text, source type, date range) + infinite scroll `#task-sentinel` |
 | Inspect the runs of a recording | About processing | any | `GET /api/recordings/{recording_id}/runs`<br>`GET /api/tasks/{task_id}/log` | Recording page — About processing tab (`#record-panel-processing`) |
 | Read one run's current state | Processing | any | `GET /api/tasks/{task_id}` | Recording page (its run: progress strip, actions) and a Processing row's in-place refresh |
-| Rename | Rename task | any | `PATCH /api/tasks/{task_id}` | Task card — inline name editor (`.task-edit-name-btn`) |
-| Pause | Pause processing after the current step | queued/running -> paused | `POST /api/tasks/pause` | Task card toolbar |
-| Resume | Resume processing from where it stopped | paused/failed/awaiting_input -> queued | `POST /api/tasks/resume` | Task card toolbar |
-| Archive (drop media, keep text) | Archive: remove from the list and delete media; transcript and summary are kept | -> archived | `POST /api/tasks/archive` | Task card toolbar (confirm: `confirm.archive`) |
-| Delete | Delete the task and all its files — cannot be undone | forgets one run; the recording, its files and its search chunks stay | `DELETE /api/tasks` | Task card toolbar, only for a legacy task without a recording (confirm: `confirm.delete`) |
-| Restart summary (full / final only) | Restart summary… | completed -> queued | `POST /api/tasks/{task_id}/restart_summary` | Task card toolbar + `#restart-final-dialog` for the final-only variant |
-| Watch live progress | Overall progress | queued/waiting/running | `GET /api/events`<br>`GET /api/tasks/queue-positions`<br>`GET /api/progress-weights` | Task card progress bars (overall + current step); SSE stream, polled queue positions |
+| Rename | — | any | `PATCH /api/tasks/{task_id}` | **No UI** — API path; the recording page renames the recording (“Rename a recording”) |
+| Pause | Pause processing after the current step | queued/running -> paused | `POST /api/tasks/pause` | Processing row — the row's one action while the run can pause |
+| Resume | Resume processing from where it stopped | paused/failed/awaiting_input -> queued | `POST /api/tasks/resume` | Processing row — the row's one action (Resume, or Retry on a failed run) |
+| Archive (drop media, keep text) | — | -> archived | `POST /api/tasks/archive` | **No UI** — API path; the recording page archives the recording (`menu.archive`) |
+| Delete | Cancel processing | forgets one run; the recording, its files and its search chunks stay | `DELETE /api/tasks` | Recording page ⋮ menu — “Cancel processing” for a run still in Processing (confirm: `confirm.cancel_processing`) |
+| Restart summary (full / final only) | Restart summary | completed -> queued | `POST /api/tasks/{task_id}/restart_summary` | Recording page ⋮ menu — “Restart summary”; “Apply a prompt…” opens `#restart-final-dialog` for the final-only variant |
+| Watch live progress | Step {n} of {m}: {step} | queued/waiting/running | `GET /api/events`<br>`GET /api/tasks/queue-positions`<br>`GET /api/progress-weights` | Processing rows (state line and progress bar) and the recording page's progress strip; SSE stream, polled queue positions |
 | Stage files before upload (add, reorder, remove) | Drop files here or pick them from disk | - | — | New Task card — `#file-drop`; the staging list is client-side, the upload itself uses `/api/uploads/*` |
 
 ### Task artefact
 
 | Action | Label (en) | States | Endpoint(s) | Screen |
 | --- | --- | --- | --- | --- |
-| Read raw transcript | Verbatim transcript | enabled once produced | `GET /api/tasks/{task_id}/transcript` | Task card — Transcript tab |
-| Read raw transcript as subtitles | Show the transcript as subtitles | enabled once produced; works with or without diarization | `GET /api/tasks/{task_id}/subtitles` | Task card — Transcript tab, subtitles toggle in the tab actions |
-| Share a result | Share a result | offers every ready artefact except the log | — | Task card — share button in the tab actions, opens #share-dialog |
-| Read processed transcript | Clean transcript | enabled once produced | `GET /api/tasks/{task_id}/redacted` | Task card — Processed transcript tab (disabled until ready) |
-| Read summary | Summary | enabled once produced | `GET /api/tasks/{task_id}/summary` | Task card — Summary tab, with a per-prompt result selector when >1 prompt ran |
-| Read task log | Log | any | `GET /api/tasks/{task_id}/log` | Task card — Log tab |
-| Copy / download open tab | Download the open tab's content as a file | tab has content | — | Tab toolbar (`.tab-copy-btn`, `.tab-save-btn`) — client-side, no endpoint |
-| Download original media | Download the original media file | media present | `GET /api/tasks/{task_id}/media` | Task card toolbar; hidden once the retention policy expires the file (`tasks.media_expired_badge`) |
+| Read raw transcript | — | enabled once produced | `GET /api/tasks/{task_id}/transcript` | **No UI** — API path; the recording page reads the recording's text (“Read a recording's tabs”) |
+| Read raw transcript as subtitles | — | enabled once produced; works with or without diarization | `GET /api/tasks/{task_id}/subtitles` | **No UI** — API path; Share on the recording page offers the recording's subtitles |
+| Share a result | Share | offers every ready artefact except the log | — | Recording page — Share button, opens #share-dialog |
+| Read processed transcript | — | enabled once produced | `GET /api/tasks/{task_id}/redacted` | **No UI** — API path; the recording page's Clean text tab reads the recording |
+| Read summary | — | enabled once produced | `GET /api/tasks/{task_id}/summary` | **No UI** — API path; the recording page's Summary tab reads the recording |
+| Read task log | Log | any | `GET /api/tasks/{task_id}/log` | Recording page — About processing tab, the log after the runs |
+| Download original media | — | media present | `GET /api/tasks/{task_id}/media` | **No UI** — API path; the recording page's “Download media” (`menu.download_media`) reads the recording's media |
 | Play media alongside transcript | Open recording | any (media, transcript and results appear as they exist) | `GET /r/{item_id}`<br>`GET /player/{item_id}`<br>`GET /api/recordings/{recording_id}/entries`<br>`GET /api/recordings/{recording_id}/media` | Recording page (`/r/{id}`, task or recording id) opened in a new tab from the task card title or menu, a library card or a search hit; the old `/player/{id}` address redirects there |
 | Fetch a single prompt result | — | result exists | `GET /api/tasks/{task_id}/results/{source}/{ref}` | Backing endpoint for the Summary tab result selector — not a screen of its own |
 
@@ -48,13 +47,13 @@ Every user-facing capability in VTS: what it acts on, what you can do, which sta
 | --- | --- | --- | --- | --- |
 | Browse the library | Library | one recording per task, outliving it; a detached one says so | `GET /api/recordings` | Library tab on the main screen: same cards as Tasks, minus progress/status/log/restart |
 | Read a recording's transcript | Show in transcript | works after the originating task is deleted; windowed with around_sec | `GET /api/recordings/{recording_id}/transcript` | Library tab — 'Show in transcript' on a search hit |
-| Read a recording's tabs | Verbatim transcript | read from the recording, so they work after the originating task is deleted | `GET /api/recordings/{recording_id}/text/{variant}`<br>`GET /api/recordings/{recording_id}/subtitles`<br>`GET /api/recordings/{recording_id}/results/{source}/{ref}` | Library tab — recording card tabs (transcript, processed, summary, prompt results), subtitles toggle and share |
+| Read a recording's tabs | Transcript | read from the recording, so they work after the originating task is deleted | `GET /api/recordings/{recording_id}/text/{variant}`<br>`GET /api/recordings/{recording_id}/subtitles`<br>`GET /api/recordings/{recording_id}/results/{source}/{ref}` | Recording page — tabs (transcript, clean text, summary, prompt results); subtitles through Share |
 | Rename a recording | Rename recording | a chosen name stops following the task; clearing it resumes | `PATCH /api/recordings/{recording_id}` | Library tab — recording card menu |
 | Edit tags | Edit tags | replaces the recording's whole set by names; missing tags are created | `PUT /api/tasks/{task_id}/tags`<br>`PUT /api/recordings/{recording_id}/tags` | Task and library card menu — “Edit tags” swaps the card's `.task-tags` row for the tag field |
 | Search the corpus | — | returns nothing below the relevance threshold, never the nearest passages | `GET /api/search` | API and the search_transcripts MCP tool (no page yet) |
 | Open a recording | Library | owner-scoped, 404 otherwise | `GET /api/recordings/{recording_id}` | Library tab — recording card |
 | Open the recording of a task | — | listed or not; 404 for another user's task or a task without a recording | `GET /api/recordings/by-task/{task_id}` | Recording page opened by a task id; the WebMCP `delete_task` tool |
-| Delete everything | Delete the task and all its files — cannot be undone | any -> gone, with every run, file, ASR segment and search chunk | `DELETE /api/recordings/{recording_id}` | Task card toolbar and recording page (confirm: `confirm.delete`); the `delete_task` MCP and WebMCP tools |
+| Delete everything | Delete | any -> gone, with every run, file, ASR segment and search chunk | `DELETE /api/recordings/{recording_id}` | Recording page ⋮ menu (confirm: `confirm.delete_recording`); the `delete_task` MCP and WebMCP tools |
 
 ### Tag
 
@@ -161,6 +160,13 @@ These capabilities exist in the API but have no control anywhere in the web UI. 
 | Entity | Action | Endpoint(s) |
 | --- | --- | --- |
 | Task | Create via multipart (single request) | `POST /api/tasks/upload` |
+| Task | Rename | `PATCH /api/tasks/{task_id}` |
+| Task | Archive (drop media, keep text) | `POST /api/tasks/archive` |
+| Task artefact | Read raw transcript | `GET /api/tasks/{task_id}/transcript` |
+| Task artefact | Read raw transcript as subtitles | `GET /api/tasks/{task_id}/subtitles` |
+| Task artefact | Read processed transcript | `GET /api/tasks/{task_id}/redacted` |
+| Task artefact | Read summary | `GET /api/tasks/{task_id}/summary` |
+| Task artefact | Download original media | `GET /api/tasks/{task_id}/media` |
 | Delivery | Review attempts / retry | `GET /api/tasks/{task_id}/deliveries`<br>`POST /api/tasks/{task_id}/deliveries/retry` |
 | App | Read status/step vocabulary | `GET /api/status-config` |
 | Ops | Health check | `GET /healthz` |
@@ -228,7 +234,6 @@ The web UI is a single page (`vts/static/index.html`): one New Task card, one Ta
 | `#delivery-dialog` | Manage delivery |
 | `#share-dialog` | Share |
 | `#restart-final-dialog` | Rebuild the result |
-| `#recording-about-dialog` | About recording |
 | `#speaker-registry-dialog` | Voice registry |
 | `#voice-resolution-dialog` | Resolve voices |
 | `#speaker-picker-dialog` | Move fragment to a person (set at runtime) |

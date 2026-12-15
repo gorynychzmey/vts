@@ -1,4 +1,4 @@
-// voice-resolution.js — voice-resolution dialog and the card's speaker panel.
+// voice-resolution.js — the voice-resolution dialog.
 // Classic script: shares the global scope with the files index.html loads before it.
 
 // ---------- Voice-resolution dialog (vts-80i, task 14) ----------
@@ -60,213 +60,11 @@ function showVoiceDialogError(message) {
   voiceDialogErrorEl.classList.toggle("hidden", !message);
 }
 
-// One row's mutable UI state, seeded from speaker_matches.json.
-// ---------------------------------------------------------------------------
-// Speakers panel in the task card (redesign v2).
-//
-// The bindings existed only inside the voice-resolution dialog, so who is in a
-// recording — and who they were bound to — was invisible until you went looking
-// for it. The panel shows that in the card, and each row is a way into the
-// existing speaker picker rather than a second implementation of it.
-//
-// Loaded lazily on first expand: /speaker-matches is a real request, and most
-// cards are never expanded.
-
-async function loadSpeakerPanel(taskEl, taskId) {
-  const box = taskEl.querySelector(".speaker-box");
-  if (!box || taskEl._speakerPanelLoading) return;
-  taskEl._speakerPanelLoading = true;
-  try {
-    const [matches, speakers] = await Promise.all([
-      api(`/api/tasks/${encodeURIComponent(taskId)}/speaker-matches`),
-      api("/api/speakers"),
-    ]);
-    const allSpeakers = Array.isArray(speakers) ? speakers : [];
-    const labels = Object.keys(matches || {}).sort();
-    // Reuse buildVoiceRow: the "which person is this bound to" logic is subtle
-    // (a saved decision outranks the auto-match, an anonymous decision stands)
-    // and duplicating it here would let the panel and the dialog disagree.
-    taskEl._speakerRows = labels
-      .map((label) => buildVoiceRow(label, matches[label] || {}, allSpeakers))
-      .sort((a, b) => b.share - a.share);
-    renderSpeakerPanel(taskEl, taskId);
-  } catch (err) {
-    console.error("Failed to load speakers for the task panel", err);
-    // Leave the panel hidden rather than showing an empty shell: a card with no
-    // diarization legitimately has nothing here.
-  } finally {
-    taskEl._speakerPanelLoading = false;
-  }
-}
-
-
-
-function renderSpeakerPanel(taskEl, taskId) {
-  const box = taskEl.querySelector(".speaker-box");
-  const list = box?.querySelector(".speaker-box-list");
-  const countEl = box?.querySelector(".speaker-box-count");
-  const rows = Array.isArray(taskEl._speakerRows) ? taskEl._speakerRows : [];
-  if (!box || !list) return;
-
-  // Shown whenever diarization produced speakers — not only while the task is
-  // waiting on input (Victor's call).
-  box.classList.toggle("hidden", rows.length === 0);
-  if (!rows.length) return;
-
-  // Count what is LEFT TO DO, not what is done: "2 still to bind" says what to
-  // do next, while "1 of 3 bound" makes the reader subtract to find that out.
-  // It also disappears on its own once everything is bound. A voice marked as
-  // noise is settled, so it is not pending.
-  const pending = rows.filter(
-    (r) => !r.noise && !(r.decidedSpeakerId || (r.outcome === "auto" && r.matchedSpeakerId)),
-  ).length;
-  if (countEl) {
-    countEl.textContent = pending
-      ? t("speakers.panel.pending", { count: pending })
-      : t("speakers.panel.count", { count: rows.length });
-    countEl.classList.toggle("is-pending", pending > 0);
-  }
-
-  list.textContent = "";
-  const play = makePreviewPlayer(list, () => taskId);
-  for (const row of rows) {
-    list.appendChild(
-      buildSpeakerRow(row, {
-        variant: "panel",
-        playPreview: play,
-        // A chip binds straight away; the action opens the picker.
-        onPickPerson: (r, speakerId) => {
-          if (speakerId) void bindSpeakerRow(taskEl, taskId, r, speakerId);
-          else openSpeakerPanelPicker(taskEl, taskId, r);
-        },
-        // Marking noise is a decision like any other, so it saves immediately —
-        // the panel has no Save button to defer it to.
-        onNoiseChange: (r) => {
-          void bindSpeakerRow(taskEl, taskId, r, r.selection === NEW_PERSON_VALUE ? null : r.selection);
-        },
-      })
-    );
-  }
-}
-
-// One row -> the existing picker, including "new person". It used to offer
-// existing people only, on the grounds that naming belonged to the registry
-// dialog; in practice that left a voice nobody had met yet with no way to be
-// named from the card, which is where people go looking (reported 2026-10-11).
-// The person is created by the same save that binds it (`bind_new`), so the
-// server writes person, fragment and decision in one transaction — never a
-// named person with nothing attached when the save fails.
 // Mirrors speaker_match_max_distance_candidate in vts/core/config.py: past this
 // the matcher does not treat it as a candidate at all, so neither should we.
 const SPEAKER_CANDIDATE_MAX_DISTANCE = 0.55;
 
-// Shared by the picker dialog and the similarity chips: both end in the same
-// whole-set resubmit, and two copies of that payload would drift apart.
-async function bindSpeakerRow(taskEl, taskId, row, speakerId, opts = {}) {
-  // `newName`: bind this row to a person who does not exist yet.
-  const newName = String(opts.newName || "").trim();
-  const previous = row.selection;
-  const previousNoise = row.noise;
-  row.selection = speakerId || NEW_PERSON_VALUE;
-  // Binding a person clears noise (the panel's equivalent of what
-  // onVoiceRowRebind does for the dialog): "not a person" and "is Anna" cannot
-  // both hold, and the resolution below would carry both.
-  if (speakerId || newName) row.noise = false;
-  const rows = Array.isArray(taskEl._speakerRows) ? taskEl._speakerRows : [row];
-  const resolutions = rows.map((r) => {
-    const chosen = r.options.find((o) => o.speaker_id === r.selection);
-    const base = {
-      speaker_label: r.label,
-      outcome: r.outcome,
-      distance: chosen && typeof chosen.distance === "number" ? chosen.distance : r.matchedDistance,
-      is_noise: r.noise,
-    };
-    if (r === row && newName) {
-      // A new person is a hand-made binding by definition — the matcher had
-      // nobody to offer — so its clip is exactly the fragment worth keeping.
-      return { ...base, action: "bind_new", new_name: newName, add_fragment: true };
-    }
-    if (r.selection === NEW_PERSON_VALUE) {
-      return { ...base, action: "leave_anonymous", add_fragment: false };
-    }
-    if (r.outcome === "auto" && r.selection === r.matchedSpeakerId) {
-      // Confirming the auto-match adds nothing: the person was recognised BY an
-      // existing fragment, so a new one from this clip is a near-duplicate of it.
-      // Skipping it is also what keeps the registry from growing forever — see
-      // the add_fragment note below.
-      return { ...base, action: "accept_auto", speaker_id: r.selection, add_fragment: false };
-    }
-    // A hand-made binding means the matcher did NOT recognise this voice, so the
-    // clip covers something the registry is missing and is worth keeping
-    // (vts-k5va). The panel used to hard-code false here, so binding from the
-    // card created the person but never any fragment — "персоны есть, а
-    // фрагментов у них нет".
-    //
-    // This grows the registry without a prune, which is safe precisely because
-    // it is gated on a MANUAL binding: every fragment raises the chance the next
-    // meeting resolves to `auto` above, which adds nothing. The loop damps
-    // itself. Matching takes MIN(cosine_distance) over a person's fragments, so
-    // extra samples widen coverage (a different mic, a noisier room) rather than
-    // dilute an average.
-    return { ...base, action: "bind_existing", speaker_id: r.selection, add_fragment: true };
-  });
-  // A task parked in awaiting_input is waiting for exactly this: once no voice
-  // is left undecided, binding the last one should let it carry on rather than
-  // making the user find the dialog just to press Continue. A voice marked as
-  // noise counts as decided — it is not a person and never will be.
-  const stillUndecided = rows.some(
-    (r) => !r.noise && r.selection === NEW_PERSON_VALUE && !r.hasDecision && !(r === row && newName),
-  );
-  const awaiting = taskEl._runtime?.baseStatus === "awaiting_input";
-  const continueTask = awaiting && !stillUndecided;
-
-  try {
-    await api(`/api/tasks/${encodeURIComponent(taskId)}/speakers`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ resolutions, continue_task: continueTask }),
-    });
-  } catch (err) {
-    // Not the console alone: from the card that read as a chip that does
-    // nothing — the same "it doesn't work" the dialog's silent catch produced.
-    console.error("Failed to bind the speaker", err);
-    row.selection = previous;
-    row.noise = previousNoise;
-    window.alert(t("voices.dialog.save_failed", { error: err?.message || String(err) }));
-    return;
-  }
-  if (!taskEl.classList.contains("list-row")) await loadSpeakerPanel(taskEl, taskId);
-  if (continueTask) {
-    // Same in-place refresh the dialog uses: loadTasks() would rebuild the list
-    // and collapse the card the user is working in (bug #3, vts-552).
-    await refreshTaskInPlace(taskId);
-  }
-}
-
-function openSpeakerPanelPicker(taskEl, taskId, row) {
-  const candidates = row.options
-    .filter((o) => o.speaker_id !== NEW_PERSON_VALUE)
-    .map((o) => ({ id: o.speaker_id, name: o.name, distance: o.distance }));
-  openSpeakerPicker({
-    title: t("speakers.panel.pick_title", { label: row.displayLabel }),
-    candidates,
-    allowNew: true,
-    emptyText: t("speakers.panel.pick_empty"),
-    onPick: async (item) => {
-      if (item.isNew) {
-        const name = window.prompt(t("speakers.registry.move_new_name_prompt"));
-        // Cancelled or blank: leave the picker open, nothing was decided.
-        if (!name || !name.trim()) return;
-        closeSpeakerPicker();
-        await bindSpeakerRow(taskEl, taskId, row, null, { newName: name });
-        return;
-      }
-      closeSpeakerPicker();
-      await bindSpeakerRow(taskEl, taskId, row, item.id);
-    },
-  });
-}
-
+// One row's mutable UI state, seeded from speaker_matches.json.
 function buildVoiceRow(label, match, allSpeakers) {
   const outcome = match.outcome === "auto" || match.outcome === "grey" || match.outcome === "miss"
     ? match.outcome
@@ -318,8 +116,8 @@ function buildVoiceRow(label, match, allSpeakers) {
       ? match.display_label
       : label,
     matchedSpeakerId: match.speaker_id ? String(match.speaker_id) : null,
-    // Exposed for the card's speakers panel, which must tell an operator's saved
-    // decision apart from the dialog's pre-fill (see the `bound` check there).
+    // An operator's saved decision, apart from the dialog's pre-fill (the
+    // similarity chips are offered only while nothing is settled).
     decidedSpeakerId,
     hasDecision,
     matchedDistance: typeof match.distance === "number" ? match.distance : null,
@@ -369,36 +167,23 @@ function glyphForOutcome(outcome) {
 }
 
 // ---------------------------------------------------------------------------
-// One speaker row, used by BOTH the resolution dialog and the card panel.
-//
-// These started as two implementations of the same thing and immediately began
-// to drift — the panel had chips and a play button the dialog lacked, the
-// dialog had a noise checkbox and a fragment option the panel lacked, and each
-// had its own idea of what "bound" meant. One builder, two variants of the same
-// markup, so a fix lands in both places at once.
-//
-// variant "dialog": the full row — select, new-name input, add-fragment.
-// variant "panel":  the compact row — bound name or a pick action.
-// Both get the play control, the similarity chips and the noise toggle.
+// One speaker row of the resolution dialog: the outcome dot, the play control,
+// the person select with its new-name input and add-fragment option, the
+// similarity chips and the noise toggle.
 function buildSpeakerRow(row, opts) {
-  const { variant, onRebind, onPickPerson, onNoiseChange, playPreview } = opts;
+  const { onRebind, playPreview } = opts;
   const li = document.createElement("li");
   li.className = "tokens-row voice-row";
-  if (variant === "panel") li.classList.add("voice-row-compact");
   li.dataset.speakerLabel = row.label;
 
-  // Outcome glyph: auto / grey / miss at a glance. Dialog only — the panel says
-  // the same thing through the bound name or the "pick" action.
-  if (variant === "dialog") {
-    // A dot, not an emoji: the emoji rendered as tofu wherever the emoji font is
-    // missing, and it could not follow the theme. Same vocabulary the task card
-    // uses for status.
-    const glyph = document.createElement("span");
-    glyph.className = `voice-glyph outcome-${row.outcome}`;
-    glyph.title = t(`voices.status.${row.outcome}`);
-    glyph.setAttribute("aria-label", t(`voices.status.${row.outcome}`));
-    li.appendChild(glyph);
-  }
+  // Outcome glyph: auto / grey / miss at a glance. A dot, not an emoji: the
+  // emoji rendered as tofu wherever the emoji font is missing, and it could not
+  // follow the theme. Same vocabulary the list rows use for status.
+  const glyph = document.createElement("span");
+  glyph.className = `voice-glyph outcome-${row.outcome}`;
+  glyph.title = t(`voices.status.${row.outcome}`);
+  glyph.setAttribute("aria-label", t(`voices.status.${row.outcome}`));
+  li.appendChild(glyph);
 
   // Play/stop the preview clip. Stop rather than pause: the clips are a few
   // seconds long, so resuming from the middle is never what you want.
@@ -449,94 +234,71 @@ function buildSpeakerRow(row, opts) {
     // guessing which binding to revive is worse than asking again.
     if (row.noise && row.selection !== NEW_PERSON_VALUE) {
       row.selection = NEW_PERSON_VALUE;
-      if (select) select.value = NEW_PERSON_VALUE;
-      nameInput?.classList.remove("hidden");
-      fragmentLabel?.classList.add("hidden");
+      select.value = NEW_PERSON_VALUE;
+      nameInput.classList.remove("hidden");
+      fragmentLabel.classList.add("hidden");
     }
     li.classList.toggle("voice-row-noise", row.noise);
-    onNoiseChange?.(row, noiseBox.checked);
   });
   const noiseText = document.createElement("span");
   noiseText.textContent = t("voices.row.noise");
   noiseWrap.append(noiseBox, noiseText);
   head.appendChild(noiseWrap);
 
-  let select = null;
-  let nameInput = null;
-  let fragmentLabel = null;
-
-  if (variant === "dialog") {
-    select = document.createElement("select");
-    select.className = "voice-select";
-    const addNewOption = () => {
-      const opt = document.createElement("option");
-      opt.value = NEW_PERSON_VALUE;
-      opt.textContent = t("voices.row.new_person");
-      return opt;
-    };
-    // miss: "<Add new person>" at the TOP (the model missed; the person list
-    // still follows in case the user recognises the voice by ear anyway).
-    if (row.outcome === "miss") select.appendChild(addNewOption());
-    row.options.forEach((option) => {
-      const el = document.createElement("option");
-      el.value = option.speaker_id;
-      el.textContent = option.name;
-      select.appendChild(el);
-    });
-    // grey/auto: "<Add new person>" at the BOTTOM — a candidate is likelier.
-    if (row.outcome !== "miss") select.appendChild(addNewOption());
-    select.value = row.selection;
-    head.appendChild(select);
-  } else {
-    // Panel: the answer to the row, or the way to give one.
-    const bound = row.options.find((o) => o.speaker_id === row.selection)
-      && row.selection !== NEW_PERSON_VALUE
-      && (row.decidedSpeakerId || (row.outcome === "auto" && row.matchedSpeakerId));
-    const action = document.createElement("button");
-    action.type = "button";
-    action.className = "btn-link voice-row-action";
-    action.textContent = bound
-      ? (row.options.find((o) => o.speaker_id === row.selection) || {}).name
-      : t("speakers.panel.pick");
-    action.addEventListener("click", () => onPickPerson(row));
-    head.appendChild(action);
-    if (!bound) li.classList.add("voice-row-unbound");
-  }
+  const select = document.createElement("select");
+  select.className = "voice-select";
+  const addNewOption = () => {
+    const opt = document.createElement("option");
+    opt.value = NEW_PERSON_VALUE;
+    opt.textContent = t("voices.row.new_person");
+    return opt;
+  };
+  // miss: "<Add new person>" at the TOP (the model missed; the person list
+  // still follows in case the user recognises the voice by ear anyway).
+  if (row.outcome === "miss") select.appendChild(addNewOption());
+  row.options.forEach((option) => {
+    const el = document.createElement("option");
+    el.value = option.speaker_id;
+    el.textContent = option.name;
+    select.appendChild(el);
+  });
+  // grey/auto: "<Add new person>" at the BOTTOM — a candidate is likelier.
+  if (row.outcome !== "miss") select.appendChild(addNewOption());
+  select.value = row.selection;
+  head.appendChild(select);
 
   body.appendChild(head);
 
-  if (variant === "dialog") {
-    nameInput = document.createElement("input");
-    nameInput.type = "text";
-    nameInput.className = "voice-new-name";
-    nameInput.maxLength = 255;
-    nameInput.placeholder = t("voices.row.name_placeholder");
-    nameInput.value = row.newName;
+  const nameInput = document.createElement("input");
+  nameInput.type = "text";
+  nameInput.className = "voice-new-name";
+  nameInput.maxLength = 255;
+  nameInput.placeholder = t("voices.row.name_placeholder");
+  nameInput.value = row.newName;
+  nameInput.classList.toggle("hidden", row.selection !== NEW_PERSON_VALUE);
+  body.appendChild(nameInput);
+
+  const fragmentLabel = document.createElement("label");
+  fragmentLabel.className = "voice-add-fragment";
+  const fragmentCheckbox = document.createElement("input");
+  fragmentCheckbox.type = "checkbox";
+  fragmentCheckbox.checked = row.addFragment;
+  fragmentLabel.appendChild(fragmentCheckbox);
+  fragmentLabel.appendChild(document.createTextNode(t("voices.row.add_fragment")));
+  // Only meaningful when binding to an existing candidate; hidden while "add
+  // new" is selected, where the first fragment is implied rather than optional.
+  fragmentLabel.classList.toggle("hidden", row.selection === NEW_PERSON_VALUE);
+  body.appendChild(fragmentLabel);
+
+  select.addEventListener("change", () => {
+    const previousSelection = row.selection;
+    onRebind(row, select.value, previousSelection);
     nameInput.classList.toggle("hidden", row.selection !== NEW_PERSON_VALUE);
-    body.appendChild(nameInput);
-
-    fragmentLabel = document.createElement("label");
-    fragmentLabel.className = "voice-add-fragment";
-    const fragmentCheckbox = document.createElement("input");
-    fragmentCheckbox.type = "checkbox";
-    fragmentCheckbox.checked = row.addFragment;
-    fragmentLabel.appendChild(fragmentCheckbox);
-    fragmentLabel.appendChild(document.createTextNode(t("voices.row.add_fragment")));
-    // Only meaningful when binding to an existing candidate; hidden while "add
-    // new" is selected, where the first fragment is implied rather than optional.
     fragmentLabel.classList.toggle("hidden", row.selection === NEW_PERSON_VALUE);
-    body.appendChild(fragmentLabel);
-
-    select.addEventListener("change", () => {
-      const previousSelection = row.selection;
-      onRebind(row, select.value, previousSelection);
-      nameInput.classList.toggle("hidden", row.selection !== NEW_PERSON_VALUE);
-      fragmentLabel.classList.toggle("hidden", row.selection === NEW_PERSON_VALUE);
-      if (row.selection === NEW_PERSON_VALUE) nameInput.focus();
-    });
-    nameInput.addEventListener("input", () => { row.newName = nameInput.value; });
-    fragmentCheckbox.addEventListener("change", () => { row.addFragment = fragmentCheckbox.checked; });
-  }
+    if (row.selection === NEW_PERSON_VALUE) nameInput.focus();
+  });
+  nameInput.addEventListener("input", () => { row.newName = nameInput.value; });
+  fragmentCheckbox.addEventListener("change", () => { row.addFragment = fragmentCheckbox.checked; });
 
   // Similarity chips: the matcher's nearest candidates, one click from binding.
   // Only for rows nobody is bound to — anything inside the auto threshold was
@@ -568,14 +330,10 @@ function buildSpeakerRow(row, opts) {
         chipPct.textContent = `${Math.round((1 - cand.distance) * 100)}%`;
         chip.append(chipName, chipPct);
         chip.addEventListener("click", () => {
-          if (variant === "dialog") {
-            onRebind(row, cand.speaker_id, row.selection);
-            if (select) select.value = row.selection;
-            nameInput?.classList.toggle("hidden", row.selection !== NEW_PERSON_VALUE);
-            fragmentLabel?.classList.toggle("hidden", row.selection === NEW_PERSON_VALUE);
-          } else {
-            onPickPerson(row, cand.speaker_id);
-          }
+          onRebind(row, cand.speaker_id, row.selection);
+          select.value = row.selection;
+          nameInput.classList.toggle("hidden", row.selection !== NEW_PERSON_VALUE);
+          fragmentLabel.classList.toggle("hidden", row.selection === NEW_PERSON_VALUE);
         });
         hints.appendChild(chip);
       }
@@ -656,7 +414,6 @@ function renderVoiceList() {
   rows.forEach((row) => {
     voiceListEl.appendChild(
       buildSpeakerRow(row, {
-        variant: "dialog",
         onRebind: onVoiceRowRebind,
         playPreview: play,
       })
@@ -804,25 +561,9 @@ async function submitVoiceResolutions(continueTask) {
     row.initialSelection = row.selection;
   });
   closeVoiceDialog({ skipConfirm: true });
-  // Refresh this task IN PLACE (not loadTasks(), which rebuilds the whole list
-  // and collapses the card — bug #3, vts-552). Preserves the expanded card and
-  // its active tab.
+  // Refresh this task's row IN PLACE (not loadTasks(), which rebuilds the
+  // whole list — bug #3, vts-552).
   await refreshTaskInPlace(voiceTaskId);
-  // Re-render the raw transcript for this task if it's the active tab, so the
-  // just-saved speaker names / noise flags take effect without a manual reload.
-  const found = findTaskEl(voiceTaskId);
-  // A Processing row has no tabs and no speakers panel (vts-6ybt).
-  const taskEl = found && !found.classList.contains("list-row") ? found : null;
-  if (taskEl && getActiveTabName(taskEl) === "transcript") {
-    await loadTabContent(taskEl, voiceTaskId, "transcript");
-  }
-  // The card's speakers panel shows the same bindings this dialog just changed.
-  // Without this the two disagree on screen until the card is collapsed and
-  // reopened. Only reload a panel that has already been populated — an untouched
-  // card should stay lazy.
-  if (taskEl && taskEl._speakerRows) {
-    await loadSpeakerPanel(taskEl, voiceTaskId);
-  }
 }
 
 function closeVoiceDialog(opts = {}) {

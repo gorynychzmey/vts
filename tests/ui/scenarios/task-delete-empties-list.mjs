@@ -2,7 +2,7 @@
 //
 // Rewritten for the Processing list (vts-6ybt): a row leaves when its run
 // completes (a live task_status event), through the same path a deleted card
-// took (dropTaskRow, shared with removeTask). The invariants are unchanged.
+// took (dropTaskRow). The invariants are unchanged.
 //
 // Reported 2026-09-10 (vts-lism) as the open edge of 01e2f92: removeTask()
 // stopped calling loadTasks() and now drops the one card, which is what keeps

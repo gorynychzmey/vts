@@ -526,21 +526,6 @@ function setCardTags(card, tags) {
   renderTaskTags(card);
 }
 
-// Task cards save through the task, library cards through their recording —
-// a detached recording has no task to go through.
-async function saveCardTags(taskEl, names) {
-  const recordingId = cardRecordingId(taskEl);
-  if (recordingId) {
-    return saveRecordingTags(recordingId, names);
-  }
-  const answer = await api(`/api/tasks/${encodeURIComponent(taskEl._runtime.id)}/tags`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ names }),
-  });
-  return tagList(answer);
-}
-
 // The card editor's inline error, kept under the field so it dies with it.
 function showCardTagsError(host, text) {
   let el = host.querySelector(".tag-row-error");
@@ -553,57 +538,3 @@ function showCardTagsError(host, text) {
   }
   showInlineError(el, text);
 }
-
-function enterTagsEdit(taskEl) {
-  const row = taskEl.querySelector(".task-tags");
-  const host = taskEl.querySelector(".task-tags-edit");
-  if (!row || !host || !taskEl._runtime || taskEl._editingTags) return;
-  taskEl._editingTags = true;
-  // Esc tears the field down, and that must not then save on the blur it causes.
-  let closed = false;
-  let saving = false;
-  const finish = () => {
-    closed = true;
-    taskEl._editingTags = false;
-    host.classList.add("hidden");
-    host.replaceChildren();
-    renderTaskTags(taskEl);
-  };
-  const save = async () => {
-    if (closed || saving) return;
-    saving = true;
-    showCardTagsError(host, "");
-    field.commitPending();
-    let tags;
-    try {
-      tags = await saveCardTags(taskEl, field.getNames());
-    } catch (err) {
-      // Keep the editor open so the user can retry or cancel.
-      saving = false;
-      console.error("saving tags failed", err);
-      showCardTagsError(host, apiErrorDetail(err) || t("tags.save_failed"));
-      return;
-    }
-    finish();
-    setCardTags(taskEl, tags);
-    // The same recording's card in the other list, when it is loaded.
-    const other = taskEl.dataset.cardKind === "recording"
-      ? (taskEl.dataset.sourceTaskId ? findTaskEl(taskEl.dataset.sourceTaskId) : null)
-      : findLibraryCardForTask(taskEl._runtime.id);
-    if (other && other !== taskEl) setCardTags(other, tags);
-    void loadTags();
-  };
-  const field = createTagField({
-    container: host,
-    initial: (taskEl._runtime.tags || []).map((tag) => tag.name),
-    onSubmit: () => void save(),
-    onLeave: () => void save(),
-    onCancel: () => {
-      if (!closed && !saving) finish();
-    },
-  });
-  row.classList.add("hidden");
-  host.classList.remove("hidden");
-  field.focus();
-}
-

@@ -293,7 +293,7 @@ export async function run() {
     await clickReal(page, rowSelector("SPEAKER_00") + " .voice-play-btn");
     await page.waitForTimeout(300);
     const audioSrc = await page.evaluate((sel) => {
-      const host = document.querySelector(sel)?.closest("ul, .speaker-box-list");
+      const host = document.querySelector(sel)?.closest("ul");
       const raw = host?._previewAudio?.getAttribute("src");
       if (!raw) return null;
       // A buildPath() output is always same-origin-relative (pathname + optional

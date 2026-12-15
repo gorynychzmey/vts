@@ -9,7 +9,7 @@
 // The dialog knows nothing about cards. It is opened with a share SOURCE:
 //   { key, options: [{tab, view?, label}], loadText(option) -> Promise<string>,
 //     fileBase, pageUrl? }
-// A card builds one with cardShareSource(); the recording page builds its own.
+// The recording page builds one (record/actions.js).
 // With a pageUrl the dialog also offers "Copy link" for that page.
 
 const shareDialog = document.getElementById("share-dialog");

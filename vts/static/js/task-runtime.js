@@ -291,104 +291,8 @@ function formatMegabytes(bytes) {
   }).format(rounded);
 }
 
-// Compact "duration · size MB" line under the task link, filled in as the
-// media file becomes available. Hidden until at least one metric is known.
-function renderTaskStats(taskEl) {
-  const runtime = taskEl._runtime;
-  const elements = taskEl._elements;
-  if (!runtime || !elements || !elements.statsEl) {
-    return;
-  }
-  const stats = runtime.stats || {};
-  const parts = [];
-  if (Number.isInteger(stats.mediaSeconds) && stats.mediaSeconds > 0) {
-    parts.push(t("stats.media_duration", { duration: formatDuration(stats.mediaSeconds) }));
-  }
-  if (Number.isInteger(stats.mediaBytes) && stats.mediaBytes > 0) {
-    parts.push(t("stats.media_size", { size: formatMegabytes(stats.mediaBytes) }));
-  }
-  // Icons instead of a word for the two counts (Victor, 2026-08-18): the meta
-  // line is scanned, not read, and "файлов: 3 · спикеров: 2" spends most of its
-  // width on labels. Built as HTML fragments here because the line is assembled
-  // by joining strings; see renderTaskStats' use of innerHTML below, which is
-  // safe precisely because every part is either a literal icon or a number that
-  // went through parseNonNegativeInt.
-  if (stats.sourceFileCount > 1) {
-    parts.push(`${ICON_FILES_INLINE}<span class="stat-num">${stats.sourceFileCount}</span>`);
-  }
-  // Diarization only. `null` means it never ran — showing "0 speakers" there
-  // would claim a result the pipeline never produced.
-  if (Number.isInteger(stats.speakerCount) && stats.speakerCount > 0) {
-    parts.push(`${ICON_SPEAKERS_INLINE}<span class="stat-num">${stats.speakerCount}</span>`);
-  }
-  // A leading separator only when the source line is actually showing, so the
-  // meta row reads as one sentence ("youtube.com/… · 29:59 · 386,5 МБ") instead
-  // of starting with a stray "·" on an upload with no source line.
-  // Both conditions: an upload with no custom name hides the element, but a
-  // link task whose url is empty leaves it visible-but-blank — and a leading
-  // "·" against nothing is exactly what that looks like on the card.
-  const sourceShowing =
-    !!elements.sourceEl &&
-    !elements.sourceEl.classList.contains("hidden") &&
-    !!elements.sourceEl.textContent.trim();
-  const text = parts.join(" · ");
-  if (elements.statsTextEl) {
-    // innerHTML, not textContent: the file/speaker parts carry an inline SVG.
-    // Every interpolated value is a literal icon constant or an integer from
-    // parseNonNegativeInt, so nothing user-controlled reaches this.
-    elements.statsTextEl.innerHTML = sourceShowing && text ? `· ${text}` : text;
-  }
-  elements.statsEl.classList.toggle("hidden", parts.length === 0);
-}
-
-// Size of each produced artefact, as chips at the bottom of the card. Rendered
-// from whatever exists RIGHT NOW, so a running task shows the raw transcript as
-// soon as it lands and gains the summary chip later — the same numbers the
-// About dialog reports, from the same stats object, so the two cannot disagree.
-//
-// Only the three pipeline artefacts. A user prompt's result is NOT shown: each
-// already has its own tab, and one chip per prompt would grow this row without
-// bound on a task with many of them.
-function renderTaskSizes(taskEl) {
-  const row = taskEl?._elements?.sizeRowEl;
-  const runtime = taskEl?._runtime;
-  if (!row || !runtime) return;
-  const stats = runtime.stats || {};
-  const chips = [
-    ["stats.chip_raw", stats.transcriptChars],
-    ["stats.chip_processed", stats.redactedChars],
-    ["stats.chip_summary", stats.summaryChars],
-  ].filter(([, value]) => Number.isInteger(value) && value > 0);
-
-  row.textContent = "";
-  // Hidden entirely until something exists: a row of "n/a" chips on a queued
-  // task is noise, and it would make every card taller for nothing.
-  row.classList.toggle("hidden", chips.length === 0);
-  if (!chips.length) return;
-
-  for (const [key, value] of chips) {
-    const chip = document.createElement("span");
-    chip.className = "task-size-chip";
-    const label = document.createElement("span");
-    label.className = "task-size-label";
-    label.textContent = t(key);
-    const num = document.createElement("span");
-    num.className = "task-size-value mono";
-    num.textContent = formatMetricNumber(value);
-    // No unit on the card (Victor, 2026-08-18). Repeated across all three chips
-    // it was most of the row's width — "Zeichen" three times in German pushed
-    // them onto three lines while the numbers, the actual information, got a
-    // third of the space. The label already says which quantity this is, and the
-    // unit never varies. An icon was considered and rejected: there is no
-    // glyph for "character" that a user would recognise rather than learn.
-    // The About dialog, which has room and states each figure once, keeps it.
-    chip.append(label, num);
-    row.appendChild(chip);
-  }
-}
-
 // Shared formatter for the completed-run numbers (total time + char counts).
-// Used by the About-task dialog. Returns localized display strings.
+// Used by a run's About block. Returns localized display strings.
 function formatResultStats(runtime) {
   const stats = runtime.stats || {};
   return {
@@ -397,12 +301,6 @@ function formatResultStats(runtime) {
     processed: formatMetricChars(stats.redactedChars),
     summary: formatMetricChars(stats.summaryChars)
   };
-}
-
-function resolveTaskMessage(runtime) {
-  // Card message line now carries ONLY the failure text. The success stats
-  // moved into the run's About block (formatResultStats).
-  return resolveFailureMessage(runtime);
 }
 
 // Resolve a {source,id} prompt ref to a display-name-bearing object. Prefers a
@@ -501,6 +399,20 @@ function runWorkSeconds(task, now = Date.now()) {
   }
   const total = computeCompletedStepMs(task) + running;
   return total > 0 || anyRunning ? Math.floor(total / 1000) : null;
+}
+
+// One label/value row of an About block (the recording page's side column).
+function aboutRow(label, value) {
+  const row = document.createElement("div");
+  row.className = "about-row";
+  const l = document.createElement("span");
+  l.className = "about-label";
+  l.textContent = label;
+  const v = document.createElement("span");
+  v.className = "about-value mono";
+  v.textContent = value;
+  row.append(l, v);
+  return row;
 }
 
 // Fill one run's "About" block (a clone of #run-about-template, `rootEl`)

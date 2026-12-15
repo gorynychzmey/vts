@@ -36,7 +36,6 @@ EXPECTED = [
     "voice-resolution",
     "presets-manager",
     "library",
-    "recording-about",
     "share",
     "restart-final",
     "push",

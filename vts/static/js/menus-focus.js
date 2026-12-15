@@ -5,16 +5,8 @@
 // must NOT close the menu, or cycling the theme through its three states means
 // reopening the menu twice. Everything else closes it, including a click on the
 // page background.
-// Closing a task menu has to lower its card too. The card is raised with
-// .menu-open (z-index) so its panel paints over the cards below; closing only
-// the panel left the card raised, and a card raised for nothing covers the
-// menu a neighbour opens later — its entries ended up hidden under it.
 function closeAllMenus() {
   document.querySelectorAll(".btn-menu.open").forEach((m) => m.classList.remove("open"));
-  document.querySelectorAll(".task.menu-open").forEach((card) => {
-    card.classList.remove("menu-open");
-    card.querySelector(".task-menu-btn")?.setAttribute("aria-expanded", "false");
-  });
 }
 
 const MENU_KEEPS_OPEN = new Set(["theme-toggle-btn", "locale-toggle-btn", "push-toggle-btn"]);
@@ -36,7 +28,7 @@ document.addEventListener("click", (event) => {
   });
 });
 
-// The button that opens the menu a given element sits in (task kebab, header
+// The button that opens the menu a given element sits in (the recording page's ⋮, header
 // burger): both wrappers hold it as their direct aria-haspopup child.
 function menuToggleFor(el) {
   return el?.closest(".btn-menu-wrapper")?.querySelector(":scope > button[aria-haspopup]") || null;

@@ -80,9 +80,9 @@ function resetLibraryState() {
   updateLibraryCount(libraryItems);
 }
 
-// One recording gone: remove its card in place rather than rebuilding the list,
-// which would collapse whatever the user has open — the reason removeTask stopped
-// reloading the task list (01e2f92).
+// One recording gone: remove its row in place rather than rebuilding the list,
+// which would lose the reader's place (the same reason the task list stopped
+// reloading on a delete, 01e2f92).
 function dropLibraryCardForTask(taskId) {
   const id = String(taskId);
   const before = libraryItems.length;
