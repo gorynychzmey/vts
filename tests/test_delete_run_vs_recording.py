@@ -891,3 +891,33 @@ async def test_one_failed_cancel_does_not_skip_the_other_runs(authed_app, tmp_pa
     assert sorted(asked) == sorted([ids["first"], ids["second"]])
     async with factory() as s:
         assert await _count(s, Recording) == 0
+
+
+@pytest.mark.asyncio
+async def test_deleting_an_active_older_run_leaves_the_recording_state_alone(
+    authed_app, client, tmp_path,
+):
+    """An older run still going is deleted while a newer run holds the results
+    (completed, and the pointer). The recording says `processing` because of
+    that older run in this setup; deleting it is no reason to recompute the
+    state from the pointer run — only the newest run's deletion does that."""
+    _app, factory = authed_app
+    artifact_dir = tmp_path / "rec"
+    _seed_files(artifact_dir)
+    async with factory() as s:
+        first = await _first_run(s, artifact_dir, listed=True)
+        second = await _second_run(s, first.recording_id, current=True)
+        first.status = TaskStatus.running
+        recording = await s.get(Recording, first.recording_id)
+        recording.state = RecordingState.processing
+        await s.commit()
+        first_id, second_id, recording_id = first.id, second.id, first.recording_id
+        assert recording.source_task_id == second_id
+
+    assert await _delete_tasks(client, first_id) == {str(first_id): "deleted"}
+
+    async with factory() as s:
+        recording = await s.get(Recording, recording_id)
+        assert recording.state == RecordingState.processing
+        assert recording.source_task_id == second_id
+        assert (await s.scalars(select(Task.id))).all() == [second_id]

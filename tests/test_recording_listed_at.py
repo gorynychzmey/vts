@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests._db import ensure_pgvector, make_test_engine
 from vts.db.base import Base
-from vts.db.models import Recording, User, utcnow
+from vts.db.models import Recording, TaskStatus, User, utcnow
 from vts.db.repo import Repo
 from vts.services.recording_backfill import backfill_listed_at
 
@@ -65,6 +65,37 @@ async def test_listed_at_set_on_first_transcript_and_never_moves(factory):
         )
         await repo.upsert_recording_for_task(task)
         assert recording.listed_at == first
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status", [TaskStatus.running, TaskStatus.failed, TaskStatus.canceled, TaskStatus.queued],
+)
+async def test_a_first_run_without_text_stays_unlisted_on_a_status_change(factory, status):
+    """Only a run that completes (or brings text) lists its recording: a first
+    run that is still going, failed or was canceled has left nothing to show."""
+    async with factory() as session:
+        repo = Repo(session)
+        task = await _task(repo, "a")
+        await repo.set_task_status(task, status)
+        recording = await repo.recording_for_task(task.id)
+        await session.refresh(recording)
+        assert recording.listed_at is None
+        assert await repo.count_recordings(_USER) == 0
+        assert await repo.list_recordings(_USER) == []
+
+
+@pytest.mark.asyncio
+async def test_a_first_run_that_completes_without_text_is_listed(factory):
+    """The positive twin of the test above: completion lists it."""
+    async with factory() as session:
+        repo = Repo(session)
+        task = await _task(repo, "a")
+        await repo.set_task_status(task, TaskStatus.completed)
+        recording = await repo.recording_for_task(task.id)
+        await session.refresh(recording)
+        assert recording.listed_at is not None
+        assert [r.id for r in await repo.list_recordings(_USER)] == [recording.id]
 
 
 @pytest.mark.asyncio

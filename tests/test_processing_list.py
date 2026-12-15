@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import pytest
 import pytest_asyncio
@@ -173,3 +174,64 @@ async def test_single_task_payloads_carry_unresolved_voices(client, factory, mon
     r = await client.patch(f"/api/tasks/{waiting_id}", json={"display_name": "x"})
     assert r.json()["unresolved_voices"] == 3
     assert (await client.get(f"/api/tasks/{running_id}")).json()["unresolved_voices"] is None
+
+
+async def _interleaved(factory) -> list[tuple[uuid.UUID, datetime, str]]:
+    """Five runs, newest first, with finished ones between the processing ones:
+    P1, H1, P2, H2, P3. Returns (id, created_at, status) in that order."""
+    base = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+    spec = [
+        (TaskStatus.running, 50), (TaskStatus.completed, 40), (TaskStatus.paused, 30),
+        (TaskStatus.canceled, 20), (TaskStatus.queued, 10),
+    ]
+    out = []
+    async with factory() as s:
+        repo = Repo(s)
+        for i, (status, minutes) in enumerate(spec):
+            task = await repo.create_task(USER_ID, f"https://example.com/k{i}", {}, "/tmp/x")
+            task.status = status
+            task.created_at = base + timedelta(minutes=minutes)
+            out.append((task.id, task.created_at, status.value))
+        await s.commit()
+    return out
+
+
+async def test_processing_pages_walk_over_hidden_rows_without_gap_or_repeat(client, factory):
+    runs = await _interleaved(factory)
+    visible = [str(i) for i, _ts, st in runs if st in PROCESSING]
+    assert len(visible) == 3
+
+    walked: list[str] = []
+    cursor: dict[str, str] = {}
+    for _ in range(5):
+        r = await client.get(
+            "/api/tasks", params={"view": "processing", "limit": 1, **cursor},
+        )
+        assert r.status_code == 200
+        page = r.json()
+        if not page:
+            break
+        assert len(page) == 1
+        walked.append(page[0]["id"])
+        cursor = {"before_ts": page[0]["created_at"], "before_id": page[0]["id"]}
+    assert walked == visible
+
+
+async def test_a_cursor_on_a_hidden_row_continues_with_the_next_processing_row(client, factory):
+    """The page boundary can sit on a row that has since left Processing (the
+    client still holds its cursor): the next page starts after it, in order."""
+    runs = await _interleaved(factory)
+    hidden_id, hidden_ts, hidden_status = runs[1]
+    assert hidden_status == "completed"
+    r = await client.get("/api/tasks", params={
+        "view": "processing", "limit": 1,
+        "before_ts": hidden_ts.isoformat(), "before_id": str(hidden_id),
+    })
+    assert [t["id"] for t in r.json()] == [str(runs[2][0])]
+
+    # Newer side, the way the live list asks for rows above its first one.
+    r = await client.get("/api/tasks", params={
+        "view": "processing", "order": "asc",
+        "after_ts": hidden_ts.isoformat(), "after_id": str(hidden_id),
+    })
+    assert [t["id"] for t in r.json()] == [str(runs[0][0])]
