@@ -394,6 +394,14 @@ export async function run() {
     const left5 = await m.page.waitForFunction((sel) => !document.querySelector(sel), row(5), { timeout: 4000 }).then(() => true, () => false);
     if (!left5) failures.push("(m) a run whose re-read says canceled kept its row");
     if (!(await pillMIs("5"))) failures.push(`(m) the pill reads ${JSON.stringify(await pillM())} after two rows left, expected "5"`);
+    // Deleted on its page while this tab holds the stream: the delete's
+    // `canceled` event takes the row off, and the run now reads 404.
+    await waitUntil(() => sM.eventConnections() > 0, 3000);
+    rowsM.splice(rowsM.findIndex((r) => r.id === id(4)), 1);
+    sM.push("task_status", { task_id: id(4), data: { status: "canceled" } });
+    const left4m = await m.page.waitForFunction((sel) => !document.querySelector(sel), row(4), { timeout: 4000 }).then(() => true, () => false);
+    if (!left4m) failures.push("(m) a run deleted elsewhere kept its row after the delete's event");
+    if (!(await pillMIs("4"))) failures.push(`(m) the pill reads ${JSON.stringify(await pillM())} after the deleted run left, expected "4"`);
     if (m.errors.length) failures.push(`(m) page errors: ${m.errors.join(" | ")}`);
     await m.page.close();
 

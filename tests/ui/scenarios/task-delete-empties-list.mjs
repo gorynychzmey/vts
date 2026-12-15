@@ -5,8 +5,8 @@
 // took (dropTaskRow). The invariants are unchanged.
 //
 // Reported 2026-09-10 (vts-lism) as the open edge of 01e2f92: the delete
-// handler of the time (removeTask, since replaced by dropTaskRow) stopped
-// calling loadTasks() and dropped the one card, which is what keeps
+// handler of the time (since replaced by dropTaskRow) stopped calling
+// loadTasks() and dropped the one card, which is what keeps
 // the pages below the first alive. When that card is the only one left in the
 // DOM, updateHeadTail() reads an empty list and head/tail become null — and a
 // null tail is what both #task-load-more (hidden) and loadNextPage() (returns
