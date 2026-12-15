@@ -250,3 +250,43 @@ async def test_deleted_person_reads_as_unnamed(authed_app, client, tmp_path):
         {**_EXPECTED[0], "name": None},
         _EXPECTED[1],
     ]}
+
+
+def _write_raw_matches(root, matches):
+    (root / "outputs" / "speaker_matches.json").write_text(json.dumps(matches), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_auto_noise_without_decisions_agrees_with_transcript(authed_app, client, tmp_path):
+    """vts-c5g9: a recording still waiting for a human has no decisions; the
+    transcript then drops the voices speaker_matches.json flags as noise, and
+    the column must call them noise too."""
+    _app, factory = authed_app
+    _task, rid = await _seed(factory, tmp_path, diarization=_DIAR, decide=False)
+    _write_raw_matches(tmp_path, {
+        "SPEAKER_00": {"outcome": "unknown", "noise": False},
+        "SPEAKER_01": {"outcome": "unknown", "noise": True},
+    })
+    r = await client.get(f"/api/recordings/{rid}/speakers")
+    assert r.status_code == 200, r.text
+    assert [(s["label"], s["name"], s["is_noise"]) for s in r.json()["speakers"]] == [
+        ("SPEAKER_00", None, False),
+        ("SPEAKER_01", None, True),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_saved_decisions_override_the_auto_noise_flag(authed_app, client, tmp_path):
+    """Once the operator saved decisions, they win over the auto-suggestion,
+    including an all-clear (the transcript's rule, vts-552)."""
+    _app, factory = authed_app
+    _task, rid = await _seed(factory, tmp_path, diarization=_DIAR)
+    # Decisions: SPEAKER_00 is Vasya, SPEAKER_01 is noise; the stale
+    # auto-suggestion said the opposite.
+    _write_raw_matches(tmp_path, {
+        "SPEAKER_00": {"outcome": "unknown", "noise": True},
+        "SPEAKER_01": {"outcome": "unknown", "noise": False},
+    })
+    r = await client.get(f"/api/recordings/{rid}/speakers")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"diarized": True, "speakers": _EXPECTED}

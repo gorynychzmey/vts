@@ -16,6 +16,15 @@ from vts.services.storage import write_json_atomic
 _log = logging.getLogger(__name__)
 
 
+def load_speaker_matches(outputs: Path) -> dict[str, Any]:
+    """speaker_matches.json as a dict; missing or unreadable reads as empty."""
+    try:
+        loaded = json.loads((outputs / "speaker_matches.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
 def resolve_noise_labels(
     matches: dict[str, Any], decision_noise: set[str], has_decisions: bool
 ) -> set[str]:
@@ -69,16 +78,7 @@ async def rerender_transcript(task, session, *, language: str | None) -> None:
     # explicit all-clear must win over the stale auto-suggestion (vts-552).
     has_decisions = await repo.has_decisions_for_task(task.user_id, task.id)
 
-    matches: dict[str, Any] = {}
-    matches_path = outputs / "speaker_matches.json"
-    if matches_path.exists():
-        try:
-            loaded = json.loads(matches_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                matches = loaded
-        except (OSError, json.JSONDecodeError):
-            matches = {}
-
+    matches = load_speaker_matches(outputs)
     noise = resolve_noise_labels(matches, decision_noise, has_decisions=has_decisions)
 
     kept = [e for e in entries if str(e.get("speaker")) not in noise]

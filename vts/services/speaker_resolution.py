@@ -27,7 +27,7 @@ from vts.api._helpers.serialization import can_resolve_speakers_task
 from vts.core.config import Settings
 from vts.db.models import Recording, TaskStatus
 from vts.db.repo import Repo
-from vts.pipeline.rerender import rerender_transcript
+from vts.pipeline.rerender import load_speaker_matches, rerender_transcript, resolve_noise_labels
 from vts.pipeline.steps.transcription import effective_language
 from vts.services.diarization.merge import speaker_label_word, speaker_shares
 from vts.services.indexing import reindex_task
@@ -427,6 +427,14 @@ async def recording_speakers_view(repo: Repo, user_id: uuid.UUID, recording: Rec
         extra_labels=diarized,
     )
     decisions = await repo.decisions_for_recording(user_id, recording.id)
+    # The transcript's rule (rerender_transcript): the operator's decisions
+    # when any exist, otherwise the auto-suggestion in speaker_matches.json —
+    # a recording still waiting for a human has no decisions (vts-c5g9).
+    noise = resolve_noise_labels(
+        load_speaker_matches(outputs),
+        {label for label, d in decisions.items() if d["is_noise"]},
+        has_decisions=bool(decisions),
+    )
     speakers = [
         {
             "label": label,
@@ -435,7 +443,7 @@ async def recording_speakers_view(repo: Repo, user_id: uuid.UUID, recording: Rec
             # person was deleted (the `speaker_names_for_recording` rule).
             "name": decisions.get(label, {}).get("name"),
             "share": shares.get(label),
-            "is_noise": bool(decisions.get(label, {}).get("is_noise")),
+            "is_noise": label in noise,
             "order": order,
         }
         for order, (label, display) in enumerate(
