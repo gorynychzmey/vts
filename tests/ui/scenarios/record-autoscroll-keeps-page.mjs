@@ -11,6 +11,10 @@
 //     sentence is in its box, and leaves window.scrollY at 0.
 //  2. The same with the page scrolled part-way: the window stays where the
 //     reader left it.
+//  3. A citation is different: following a link (?t=) to a sentence far
+//     down must land on it, so the cited sentence ends up inside the window
+//     as well as inside the transcript box (deeplink.js: "a citation is
+//     only a citation if following it lands on the passage").
 import { launch } from "../harness.mjs";
 import { startRecordServer, openRecordPage } from "../record-stub.mjs";
 import { silentWav, recording, recordApi, answerLookup } from "../record-media-fixture.mjs";
@@ -93,6 +97,37 @@ export async function run() {
         fail(`${label}: expected ${JSON.stringify(want)} after autoscroll, got ${JSON.stringify(after)}`);
       }
       if (errors.length) fail(`${label}: ${errors.join("; ")}`);
+      await page.close();
+    }
+    // ---- 3. a citation reveals its sentence in the window ----
+    {
+      const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${REC_ID}?t=120`, {
+        viewport: { width: 1100, height: 700 },
+        // The tall content above the transcript is there before the link is
+        // followed, as a real video is.
+        init: () => document.addEventListener("DOMContentLoaded", () => {
+          const filler = document.createElement("div");
+          filler.style.height = "600px";
+          const slot = document.getElementById("record-media-slot");
+          slot.parentElement.insertBefore(filler, slot);
+        }),
+      });
+      const cited = await page.waitForFunction(() => document.querySelector(".cue.cited")?.getAttribute("data-cue") === "60",
+        null, { timeout: 8000 }).then(() => true, () => false);
+      if (!cited) fail("citation: sentence 60 was never marked cited");
+      await page.waitForTimeout(1200); // the smooth scroll runs its course
+      const where = await page.evaluate(() => {
+        const box = document.querySelector(".transcript").getBoundingClientRect();
+        const cue = document.querySelector(".cue.cited").getBoundingClientRect();
+        return {
+          inBox: cue.top >= box.top - 1 && cue.bottom <= box.bottom + 1,
+          inWindow: cue.top >= 0 && cue.bottom <= window.innerHeight,
+        };
+      });
+      if (JSON.stringify(where) !== JSON.stringify({ inBox: true, inWindow: true })) {
+        fail(`citation: expected the cited sentence inside the transcript box and the window, got ${JSON.stringify(where)}`);
+      }
+      if (errors.length) fail(`citation: ${errors.join("; ")}`);
       await page.close();
     }
   } finally {

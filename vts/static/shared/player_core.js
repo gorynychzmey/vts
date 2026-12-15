@@ -86,13 +86,20 @@ var VtsPlayerCore = (function() {
       programmaticScrollTimer = setTimeout(endProgrammaticScroll, Math.min(150, left));
     }
 
-    function scrollCueToCenter(cue) {
+    // `reveal`: a citation being followed, which must land on its sentence
+    // wherever the list sits on the page, so the page scrolls too. Playback
+    // and the autoscroll toggle scroll the list alone.
+    function scrollCueToCenter(cue, reveal) {
       if (!cue || !list) return;
       // Mark this scroll as ours so the scroll listener doesn't treat the
       // smooth-scroll's own events as a user gesture.
       programmaticScroll = true;
       programmaticScrollEnds = Date.now() + PROGRAMMATIC_SCROLL_CAP_MS;
       settleProgrammaticScroll();
+      if (reveal) {
+        cue.scrollIntoView({ block: "center", behavior: "smooth" });
+        return;
+      }
       // Only the list scrolls: scrollIntoView would scroll every scrollable
       // ancestor too, dragging the whole page (or the host around an
       // embedded view) to each new sentence while the reader looks at the
@@ -303,7 +310,7 @@ var VtsPlayerCore = (function() {
       var found = resolveCited(cited);
       markCited(found.cue);
       if (found.cue) {
-        if (scroll) scrollCueToCenter(found.cue);
+        if (scroll) scrollCueToCenter(found.cue, true);
         citedPlaced = true;
       }
     }
