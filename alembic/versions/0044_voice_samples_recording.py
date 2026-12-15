@@ -9,7 +9,10 @@ Backfill: every sample whose run is still there takes that run's recording
 (`tasks.recording_id`). Samples whose run is already gone (`source_task_id` is
 NULL) have no recoverable source and stay NULL.
 
-Downgrade drops the column; nothing else is touched.
+Indexed (`ix_voice_samples_source_recording_id`): deleting a recording sets
+its samples' link to NULL, and the registry joins on it.
+
+Downgrade drops the index and the column; nothing else is touched.
 
 Revision ID: 0044_voice_samples_recording
 Revises: 0043_recordings_archived_at
@@ -38,7 +41,11 @@ def upgrade() -> None:
         "FROM tasks t WHERE t.id = vs.source_task_id AND t.recording_id IS NOT NULL"
     )).rowcount
     print(f"0044: {filled} voice sample(s) linked to their recording")
+    op.create_index(
+        "ix_voice_samples_source_recording_id", "voice_samples", ["source_recording_id"]
+    )
 
 
 def downgrade() -> None:
+    op.drop_index("ix_voice_samples_source_recording_id", table_name="voice_samples")
     op.drop_column("voice_samples", "source_recording_id")

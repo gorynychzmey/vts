@@ -126,3 +126,28 @@ def test_backfill_is_exact(monkeypatch):
         command.upgrade(cfg, "head")
     finally:
         _reset_schema()
+
+
+def test_source_recording_id_is_indexed(monkeypatch):
+    """Deleting a recording sets its samples' link to NULL, and the registry
+    joins on it: without an index each delete scans voice_samples."""
+    monkeypatch.setenv("VTS_DATABASE_URL", TEST_DATABASE_URL)
+    monkeypatch.setenv("VTS_ENVIRONMENT", "dev")
+    monkeypatch.delenv("VTS_ALLOW_PROD_MIGRATIONS", raising=False)
+    _reset_schema()
+    cfg = _alembic_config()
+    query = (
+        "SELECT indexdef FROM pg_indexes WHERE tablename = 'voice_samples' "
+        "AND indexname = 'ix_voice_samples_source_recording_id'"
+    )
+    try:
+        command.upgrade(cfg, "head")
+        rows = _sql([(query, {})])
+        assert [r["indexdef"] for r in rows] == [
+            "CREATE INDEX ix_voice_samples_source_recording_id ON public.voice_samples "
+            "USING btree (source_recording_id)"
+        ]
+        command.downgrade(cfg, "0043_recordings_archived_at")
+        assert _sql([(query, {})]) == []
+    finally:
+        _reset_schema()

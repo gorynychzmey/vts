@@ -440,6 +440,7 @@ class VoiceSample(Base):
 
     __table_args__ = (
         Index("ix_voice_samples_speaker", "speaker_id"),
+        Index("ix_voice_samples_source_recording_id", "source_recording_id"),
     )
 
 
