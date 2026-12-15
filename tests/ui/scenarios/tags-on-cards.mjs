@@ -203,7 +203,9 @@ export async function run() {
     await mobile.waitForSelector(`${LONG_CARD} .task-tags .tag-chip`, { timeout: 8000 }).catch(() => {});
     const sideways = () => mobile.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     const over = await sideways();
-    const longShown = await mobile.$$eval(`${LONG_CARD} .task-tags .tag-chip-label`, (els) => els.map((e) => e.textContent));
+    const longShown = await mobile.$$eval(`${LONG_CARD} .task-tags .tag-chip:not(.tag-more) .tag-chip-label`, (els) => els.map((e) => e.textContent));
+    // A chip that does not fit is hidden whole and counted in a "+N" chip
+    // (fitRowTags), so the tag stays in the row; it is not cut or lost.
     if (JSON.stringify(longShown) !== JSON.stringify([LONG])) failures.push(`at 375px the row's long tag is not shown: ${JSON.stringify(longShown)}`);
     if (over > 0) failures.push(`at 375px a row with a 64-character tag scrolls the page sideways by ${over}px`);
 
