@@ -21,6 +21,8 @@
 //  4c. The run's summary exists: saving asks first that the changes reach the
 //     summary only when it is restarted (the confirm read the task list,
 //     which the page does not have, and never fired).
+//  4d. Saving the dialog untouched asks nothing about the summary: there
+//      are no changes for it to miss.
 //  5. Live: a page open while the run diarizes shows the "Resolve voices (N)"
 //     button once a task_status awaiting_input event arrives, and the button
 //     opens the dialog with the run's voices and "Save & continue".
@@ -238,6 +240,32 @@ export async function run() {
         if (!closed) fail("save: the dialog stayed open after a successful save");
       }
       if (errors.length) fail(`finished: ${errors.join("; ")}`);
+      await page.close();
+    }
+
+    // ---- 4d: an untouched Save asks nothing about the summary ----
+    {
+      const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${DONE}`);
+      const asked = [];
+      page.on("dialog", (d) => { asked.push(d.message()); void d.accept(); });
+      await page.waitForFunction(
+        () => document.getElementById("record-panel-transcript")?.textContent.includes("sentence 0"), null, { timeout: 8000 },
+      ).catch(() => fail("untouched: the page never came up"));
+      await page.click("#record-actions .record-menu-btn", { timeout: 2000 }).catch(() => {});
+      await page.click('#record-actions .btn-menu.open [data-action="edit_voices"]', { timeout: 2000 })
+        .catch(() => fail("untouched: no Edit voices… entry"));
+      const open = await page.waitForFunction(
+        () => document.getElementById("voice-resolution-dialog")?.open && document.querySelectorAll("#voice-list .voice-row").length === 6,
+        null, { timeout: 3000 },
+      ).then(() => true, () => false);
+      if (!open) fail("untouched: the dialog did not open");
+      const before = posts.length;
+      if (open) {
+        await page.click("#voice-save");
+        await waitUntil(() => posts.length > before, 3000);
+        if (JSON.stringify(asked) !== "[]") fail(`untouched: a Save with no edits asked ${JSON.stringify(asked)}, expected nothing`);
+      }
+      if (errors.length) fail(`untouched: ${errors.join("; ")}`);
       await page.close();
     }
 

@@ -552,10 +552,11 @@ async function submitVoiceResolutions(continueTask) {
   if (continueTask && anyVoiceLeftAnonymous()) {
     if (!window.confirm(t("voices.confirm.anonymous"))) return;
   }
-  // A summary that started was made from the old voices, whether or not this
-  // dialog saved before: the rows are rebuilt on every open, so a "saved in
-  // a prior visit" test could never be true here.
-  if (taskSummaryStarted(voiceDialogState.taskId, voiceDialogState.task)) {
+  // A summary that started was made from the old voices: a change made here
+  // reaches it only through a restart, so say so — when there is a change.
+  // (Not gated on an earlier save: the rows are rebuilt on every open, so
+  // "saved in a prior visit" could never be true here.)
+  if (isVoiceDialogDirty() && taskSummaryStarted(voiceDialogState.taskId, voiceDialogState.task)) {
     if (!window.confirm(t("voices.confirm.edit_after_summary"))) return;
   }
   const resolutions = buildResolutions();
