@@ -298,7 +298,7 @@ function renderSamples(samples) {
       if (when && !Number.isNaN(when.getTime())) {
         const date = document.createElement("span");
         date.className = "sample-row-date";
-        date.textContent = when.toLocaleDateString();
+        date.textContent = formatLocaleDate(when);
         name.appendChild(date);
       }
     } else {

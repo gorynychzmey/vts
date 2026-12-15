@@ -220,6 +220,53 @@ async function dropTaskRow(taskEl) {
   void refreshTasksCount(state.taskPaging.epoch);
 }
 
+// ---- Tags on a row ---------------------------------------------------------
+// A row's tags get what line 2 leaves free (the CSS gives the box no width of
+// its own), and a chip is shown whole or not at all: a chip cut mid-word reads
+// as a different tag. The ones that do not fit are counted in a "+N" chip, and
+// when not even that fits the tags stay out of the way of the text.
+
+const rowTagsObserver = typeof ResizeObserver === "function"
+  ? new ResizeObserver((entries) => entries.forEach((entry) => fitRowTags(entry.target)))
+  : null;
+
+// Fit now, and again whenever the box's width changes (rotation, a longer
+// line 2 after a locale switch, the tab becoming visible).
+function watchRowTags(box) {
+  fitRowTags(box);
+  if (rowTagsObserver && !box._tagsWatched) {
+    box._tagsWatched = true;
+    rowTagsObserver.observe(box);
+  }
+}
+
+function fitRowTags(box) {
+  const chips = Array.from(box.querySelectorAll(":scope > .tag-chip:not(.tag-more)"));
+  box.querySelectorAll(":scope > .tag-more").forEach((el) => el.remove());
+  box.removeAttribute("title");
+  for (const chip of chips) chip.style.display = "";
+  const room = box.clientWidth;
+  if (!chips.length || !room) return;
+  const gap = parseFloat(getComputedStyle(box).columnGap) || 0;
+  const widths = chips.map((chip) => chip.getBoundingClientRect().width);
+  const span = (count) => widths.slice(0, count).reduce((sum, w) => sum + w, 0) + gap * Math.max(0, count - 1);
+  if (span(chips.length) <= room) return;
+  const more = buildTagChip("+0");
+  more.classList.add("tag-more");
+  box.appendChild(more);
+  const label = more.querySelector(".tag-chip-label");
+  let shown = chips.length - 1;
+  for (; shown >= 0; shown -= 1) {
+    label.textContent = `+${chips.length - shown}`;
+    const used = span(shown) + (shown ? gap : 0) + more.getBoundingClientRect().width;
+    if (used <= room) break;
+  }
+  chips.forEach((chip, i) => { if (i >= shown) chip.style.display = "none"; });
+  if (shown < 0) more.style.display = "none";
+  // Hovering the box names every tag.
+  box.title = chips.map((chip) => chip.textContent.trim()).join(", ");
+}
+
 // ---- Library rows ----------------------------------------------------------
 // A recording, not a run: no status dot and no action. Line 1 is the title
 // and "New" while the owner has not opened it; line 2 is what a library is
@@ -252,8 +299,8 @@ function recordingRowNote(recording) {
 function recordingRowMeta(recording) {
   const parts = [];
   const when = recording.recorded_at || recording.listed_at;
-  const date = when ? new Date(when) : null;
-  if (date && !Number.isNaN(date.getTime())) parts.push(date.toLocaleDateString());
+  const date = when ? formatLocaleDate(when) : "";
+  if (date) parts.push(date);
   if (typeof recording.duration_sec === "number" && recording.duration_sec > 0) {
     parts.push(formatDuration(recording.duration_sec));
   }

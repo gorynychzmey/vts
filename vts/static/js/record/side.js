@@ -99,7 +99,7 @@ function aboutRows(recording) {
   const dash = "—";
   const rows = [
     aboutRow(t("about.id"), String(recording.id || "")),
-    aboutRow(t("about.created"), recording.created_at ? new Date(recording.created_at).toLocaleString() : dash),
+    aboutRow(t("about.created"), recording.created_at ? formatLocaleDateTime(recording.created_at) : dash),
     aboutRow(
       t("about.media"),
       typeof recording.duration_sec === "number" && recording.duration_sec > 0 ? formatDuration(recording.duration_sec) : dash,

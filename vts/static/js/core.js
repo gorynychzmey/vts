@@ -381,7 +381,20 @@ function formatRelativeTime(value) {
   if (hours < 24) return t("time.hours_ago", { count: hours });
   const days = Math.floor(hours / 24);
   if (days < 30) return t("time.days_ago", { count: days });
-  return new Date(ts).toLocaleDateString();
+  return formatLocaleDate(ts);
+}
+
+// Dates and times follow the language chosen in the app, not the browser's
+// locale: a German browser with the UI in English would otherwise mix
+// "14.12.2026" into English text (vts-6ybt).
+function formatLocaleDate(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : date.toLocaleDateString(state.locale || "en");
+}
+
+function formatLocaleDateTime(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : date.toLocaleString(state.locale || "en");
 }
 
 function parseIsoMs(value) {

@@ -88,7 +88,7 @@ function makeRun(task, st) {
 
 function fillRun(details, task) {
   details._task = task;
-  const created = task.created_at ? new Date(task.created_at).toLocaleString() : "";
+  const created = task.created_at ? formatLocaleDateTime(task.created_at) : "";
   const heading = t("record.run_heading", { date: created });
   const headingEl = details.querySelector(".record-run-heading");
   if (headingEl.textContent !== heading) headingEl.textContent = heading;

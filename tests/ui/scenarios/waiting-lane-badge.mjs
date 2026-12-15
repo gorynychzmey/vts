@@ -53,9 +53,7 @@ const EXPECT = {
     [WAITING_GPU.id]: ["распознавание", "№1"],
     [WAITING_NETWORK.id]: ["скачивание", "№2"],
     [WAITING_FFMPEG.id]: ["конвертация", "№1"],
-    // queued_pos is a pre-existing key that uses "#{position}" in every locale
-    // (only the new waiting_pos localizes the № / Nr. marker). Assert reality.
-    [QUEUED.id]: ["#3"],
+    [QUEUED.id]: ["в очереди №3"],
   },
   de: {
     [WAITING_GPU.id]: ["Transkription", "Nr. 1"],

@@ -6403,11 +6403,16 @@ dialog:not([open]) {
 }
 
 .list-row-sub .task-tags {
-  flex: 0 1 auto;
+  /* No width of its own (basis 0): the tags get what the text on the line
+     leaves free, and fitRowTags() (list-rows.js) shows the chips that fit
+     whole. The text keeps priority: it only gives way when it alone is wider
+     than the row. */
+  flex: 1 1 0;
   min-width: 0;
-  margin: 0 0 0 auto;
+  margin: 0 0 0 0.5rem;
   overflow: hidden;
   flex-wrap: nowrap;
+  justify-content: flex-end;
 }
 
 .list-row-sub .task-tags.hidden {
@@ -6487,12 +6492,11 @@ dialog:not([open]) {
 }
 
 /* A chip on a row stays one line: wrapping its name made the row three lines
-   tall at phone width. The tags yield room to line 2's text and clip. */
+   tall at phone width. The tags yield room to line 2's text; the chips that do
+   not fit are hidden whole by fitRowTags() and counted in the "+N" chip. */
 .list-row-sub .task-tags .tag-chip {
   flex: 0 0 auto;
   white-space: nowrap;
 }
 
-.recording-row .list-row-sub .task-tags {
-  max-width: 45%;
-}
+

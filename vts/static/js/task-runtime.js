@@ -471,7 +471,7 @@ function renderRunAbout(task, rootEl) {
       ? t("about.source_type_upload")
       : t("about.source_type_link"));
 
-  setText(".about-created", task.created_at ? new Date(task.created_at).toLocaleString() : "");
+  setText(".about-created", task.created_at ? formatLocaleDateTime(task.created_at) : "");
 
   // Duration and size of the media, the numbers the card's stats pill used to
   // carry before it was removed to make the card compact.
