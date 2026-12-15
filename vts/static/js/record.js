@@ -215,8 +215,8 @@ function followLocale(ctx) {
 // an event in between (the task finishing while the speakers load) would be
 // lost, and the page would show the task as it was read (vts-14qn). This
 // notes which tasks had such events; stop() removes its listeners and returns
-// them. Called on every way out of boot(): a page without a task would
-// otherwise note every task's events for its whole life.
+// them. boot() calls it on every way out, a throw included: a page without a
+// task would otherwise note every task's events for its whole life.
 function noteEarlyEvents() {
   const seen = new Set();
   const offs = ["task_status", "step", "transcript_updated"].map((type) =>
@@ -241,11 +241,22 @@ async function boot(id) {
   await loadUserContext();
   const early = noteEarlyEvents();
   connectEvents();
+  // Whatever way boot ends — drawn, not found, or a throw while drawing —
+  // the early listeners come off (stop() is idempotent).
+  try {
+    await drawPage(id, early);
+  } finally {
+    early.stop();
+  }
+}
+
+// The rest of boot(): read the recording and draw the page. `early` notes the
+// events that came while it loaded (noteEarlyEvents).
+async function drawPage(id, early) {
   let found;
   try {
     found = await resolveRecording(id);
   } catch (err) {
-    early.stop();
     showFailure(err);
     return;
   }
