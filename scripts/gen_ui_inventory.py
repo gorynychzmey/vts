@@ -277,10 +277,10 @@ CAPABILITIES: list[Cap] = [
     },
     {
         "entity": "Task",
-        "action": "Inspect one task",
-        "label": "about.title",
-        "endpoints": ["GET /api/tasks/{task_id}"],
-        "screen": "Task card expand + About dialog (`#task-about-dialog`)",
+        "action": "Inspect the runs of a recording",
+        "label": "record.tab.processing",
+        "endpoints": ["GET /api/recordings/{recording_id}/runs", "GET /api/tasks/{task_id}/log"],
+        "screen": "Recording page — About processing tab (`#record-panel-processing`)",
         "states": "any",
     },
     {

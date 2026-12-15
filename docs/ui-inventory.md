@@ -4,7 +4,7 @@
 
 Every user-facing capability in VTS: what it acts on, what you can do, which states it moves through, which endpoint serves it, and where it lives in the interface. Rows are derived from the FastAPI route table, `vts/static/index.html`, the app scripts in `vts/static/js/`, `vts/static/i18n/en.js`, the `StrEnum`s in `vts/db/models.py`, and the Alembic migrations — nothing here is written from memory.
 
-**Counts:** 65 capabilities · 126 routes (95 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 503 English UI strings.
+**Counts:** 65 capabilities · 126 routes (95 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 505 English UI strings.
 
 ## Capabilities by entity
 
@@ -16,7 +16,7 @@ Every user-facing capability in VTS: what it acts on, what you can do, which sta
 | Create from uploaded file(s) | Video / audio file | -> queued | `GET /api/uploads/config`<br>`POST /api/uploads/init`<br>`PATCH /api/uploads/{upload_id}`<br>`GET /api/uploads/{upload_id}/offset`<br>`POST /api/uploads/{upload_id}/finalize` | New Task card — source type “File”; resumable chunked upload with progress toast |
 | Create via multipart (single request) | — | -> queued | `POST /api/tasks/upload` | **No UI** — API/script path only; the browser uses the resumable `/api/uploads/*` flow |
 | List, filter and page | Tasks | any | `GET /api/tasks` | Tasks card — `#task-filters` (text, source type, date range) + infinite scroll `#task-sentinel` |
-| Inspect one task | About task | any | `GET /api/tasks/{task_id}` | Task card expand + About dialog (`#task-about-dialog`) |
+| Inspect the runs of a recording | About processing | any | `GET /api/recordings/{recording_id}/runs`<br>`GET /api/tasks/{task_id}/log` | Recording page — About processing tab (`#record-panel-processing`) |
 | Rename | Rename task | any | `PATCH /api/tasks/{task_id}` | Task card — inline name editor (`.task-edit-name-btn`) |
 | Pause | Pause processing after the current step | queued/running -> paused | `POST /api/tasks/pause` | Task card toolbar |
 | Resume | Resume processing from where it stopped | paused/failed/awaiting_input -> queued | `POST /api/tasks/resume` | Task card toolbar |
@@ -227,7 +227,6 @@ The web UI is a single page (`vts/static/index.html`): one New Task card, one Ta
 | `#delivery-dialog` | Manage delivery |
 | `#share-dialog` | Share |
 | `#restart-final-dialog` | Rebuild the result |
-| `#task-about-dialog` | — |
 | `#recording-about-dialog` | About recording |
 | `#speaker-registry-dialog` | Voice registry |
 | `#voice-resolution-dialog` | Resolve voices |
@@ -258,11 +257,11 @@ Machine-facing routes — the OAuth authorisation-server endpoints that MCP clie
 Routes not claimed by any capability above (each is a documentation gap):
 
 - `POST /api/recordings/{recording_id}/archive`
-- `GET /api/recordings/{recording_id}/runs`
 - `POST /api/recordings/{recording_id}/seen`
 - `GET /api/recordings/{recording_id}/speaker-previews/{speaker_label}/{index}/audio`
 - `GET /api/recordings/{recording_id}/speakers`
 - `GET /api/tasks/count`
+- `GET /api/tasks/{task_id}`
 - `GET /api/tasks/{task_id}/transcript-entries`
 
 Frontend call sites with no matching route (would be a bug):

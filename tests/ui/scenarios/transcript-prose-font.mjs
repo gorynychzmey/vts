@@ -9,7 +9,7 @@
 //
 // Ported to the recording page (vts-6ybt: the task card's panels left the
 // Processing list): the transcript's sentences, the clean text, the summary
-// and the log there.
+// and the log in About processing there.
 import { launch } from "../harness.mjs";
 import { RECORDING_ID, startFinishedRecording, openFinished } from "../record-page-stub.mjs";
 
@@ -48,7 +48,7 @@ export async function run() {
       transcript: await style("transcript", ".block-body"),
       redacted: await style("redacted", ".record-pre"),
       summary: await style("summary", ".record-prose"),
-      log: await style("log", ".record-log"),
+      log: await style("processing", ".record-log"),
     };
 
     if (got.body !== "13.5px") failures.push(`body font-size is ${got.body}, expected the 13.5px interface size`);

@@ -1,7 +1,7 @@
 // One finished recording on its page (/r/{id}), for scenarios that drive the
 // page's chrome — the ⋮ menu, Share, the tabs, a dialog opened from them —
 // rather than the transcript itself. The recording has a completed task that
-// may restart its summary, a summary, subtitles and playable media, so every
+// may restart its summary (its one run), a summary, subtitles and playable media, so every
 // menu entry and result tab is offered.
 //
 // The task list's cards used to carry all of this; since the Processing list
@@ -41,6 +41,11 @@ export async function startFinishedRecording({ recordingOverrides = {}, api: ext
       capabilities: { can_restart_summary: true, can_restart_final_summary: true, can_resolve_speakers: true },
     },
     [`/api/tasks/${TASK_ID}/log`]: "log",
+    // Its one run, for the About processing tab.
+    [`/api/recordings/${RECORDING_ID}/runs`]: [{
+      id: TASK_ID, status: "completed", options: { transcript: true }, steps: [],
+      created_at: "2026-12-12T10:00:00Z", stats: {},
+    }],
     [`/api/recordings/${RECORDING_ID}/text/raw`]: "the raw transcript",
     [`/api/recordings/${RECORDING_ID}/text/summary`]: "the summary",
     [`/api/recordings/${RECORDING_ID}/subtitles`]: "WEBVTT",

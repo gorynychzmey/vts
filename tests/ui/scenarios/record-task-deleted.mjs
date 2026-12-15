@@ -1,7 +1,7 @@
 // The task goes away under an open recording page (vts-0ze3).
 //
 //  1. task_status "deleted" (a user's Delete: the recording goes too): the
-//     page drops the task's parts — no Log tab, no progress strip — reads
+//     page drops the task's parts — no About processing tab, no progress strip — reads
 //     the recording once, finds it gone, says "This recording was deleted."
 //     and hides Share and ⋮; the transcript stays readable, no page error,
 //     no "not found". Events for that task are ignored from then on, and a
@@ -10,7 +10,7 @@
 //     the transcript stays, a click on a sentence plays nothing.
 //  3. A delete as the server does it: the task is set "canceled", then the
 //     task and its recording are gone. The re-read finds nothing, and the
-//     page turns into the same deleted recording (no Log tab, the notice,
+//     page turns into the same deleted recording (no About processing tab, the notice,
 //     no actions) rather than "not found".
 //  4. A re-read in flight when task_status "canceled" arrives answers from
 //     before the cancel (running, has media). That answer is stale: the
@@ -94,6 +94,14 @@ export async function run() {
     },
     onRequest: (req, res, { path }) => {
       if (req.method !== "GET") return false;
+      // Each recording's one run, until its task is gone.
+      const runsPath = /^\/api\/recordings\/([^/]+)\/runs$/.exec(path);
+      const runOf = { [DEL_ID]: DEL_TASK, [CAN_ID]: CAN_TASK, [GONE_ID]: GONE_TASK, [HOLD_ID]: HOLD_TASK, [SURV_ID]: SURV_TASK };
+      if (runsPath && runOf[runsPath[1]] && !(delGone && runsPath[1] === DEL_ID) && !(goneGone && runsPath[1] === GONE_ID)) {
+        const id = runOf[runsPath[1]];
+        json(res, id === SURV_TASK && survTaskGone ? [] : [tasks[id]]);
+        return true;
+      }
       const taskPath = /^\/api\/tasks\/([^/]+)$/.exec(path);
       if (taskPath && tasks[taskPath[1]]) {
         const id = taskPath[1];
@@ -145,24 +153,24 @@ export async function run() {
       await page.waitForFunction(() => document.querySelectorAll("#record-panel-transcript .cue").length === 4
         && !document.getElementById("record-progress").hidden, null, { timeout: 5000 }).catch(() => {});
       const before = await page.evaluate(() => ({
-        log: !!document.getElementById("record-tab-log"),
+        log: !!document.getElementById("record-tab-processing"),
         strip: !document.getElementById("record-progress").hidden,
       }));
-      if (!before.log || !before.strip) fail(`a running task's page should have a Log tab and a strip: ${JSON.stringify(before)}`);
+      if (!before.log || !before.strip) fail(`a running task's page should have an About processing tab and a strip: ${JSON.stringify(before)}`);
       const entriesBefore = await menuEntries(page);
       if (!entriesBefore.includes("delete")) fail(`⋮ before the delete: ${JSON.stringify(entriesBefore)}`);
-      await page.click("#record-tab-log", { timeout: 2000 });
+      await page.click("#record-tab-processing", { timeout: 2000 });
       if (!(await waitUntil(() => stub.eventConnections() >= 1, 5000))) fail("the page opened no event stream");
 
       delGone = true;
       const requestsBefore = stub.requests.length;
       stub.push("task_status", { task_id: DEL_TASK, data: { status: "deleted" } });
-      await page.waitForFunction(() => !document.getElementById("record-tab-log"), null, { timeout: 3000 }).catch(() => {});
+      await page.waitForFunction(() => !document.getElementById("record-tab-processing"), null, { timeout: 3000 }).catch(() => {});
       const noticeShown = await page.waitForFunction(() => !document.getElementById("record-deleted").hidden, null, { timeout: 3000 })
         .then(() => true, () => false);
       if (!noticeShown) fail("after deleted (recording gone): no deleted notice");
       const after = await page.evaluate(() => ({
-        log: !!document.getElementById("record-tab-log"),
+        log: !!document.getElementById("record-tab-processing"),
         strip: !document.getElementById("record-progress").hidden,
         cues: document.querySelectorAll("#record-panel-transcript .cue").length,
         transcriptShown: !document.getElementById("record-panel-transcript").hidden,
@@ -173,10 +181,10 @@ export async function run() {
       const gone = { ...(await deletedState(page)), media: await page.evaluate(() => document.querySelectorAll("audio, video").length) };
       const expectedGone = { notice: "This recording was deleted.", actions: false, media: 0 };
       if (JSON.stringify(gone) !== JSON.stringify(expectedGone)) fail(`after deleted (recording gone): ${JSON.stringify(gone)}, expected ${JSON.stringify(expectedGone)}`);
-      // One re-read (the recording and its speakers), which found it gone.
+      // One re-read (the recording, its runs and its speakers), which found it gone.
       await page.waitForTimeout(500);
       const reads = stub.requests.slice(requestsBefore).map(pathOf).filter((p) => p.startsWith("/api/") && p !== "/api/events").sort();
-      const expectedReads = [`/api/recordings/${DEL_ID}`, `/api/recordings/${DEL_ID}/speakers`];
+      const expectedReads = [`/api/recordings/${DEL_ID}`, `/api/recordings/${DEL_ID}/runs`, `/api/recordings/${DEL_ID}/speakers`];
       if (JSON.stringify(reads) !== JSON.stringify(expectedReads)) fail(`the delete's re-read: ${JSON.stringify(reads)}, expected ${JSON.stringify(expectedReads)}`);
       const readsCount = stub.requests.length;
       // Later events for the deleted task are ignored.
@@ -195,7 +203,7 @@ export async function run() {
       const resynced = await page.evaluate(() => ({
         cues: document.querySelectorAll("#record-panel-transcript .cue").length,
         notFound: !document.getElementById("record-not-found").hidden,
-        log: !!document.getElementById("record-tab-log"),
+        log: !!document.getElementById("record-tab-processing"),
         notice: !document.getElementById("record-deleted").hidden,
       }));
       if (JSON.stringify(resynced) !== JSON.stringify({ cues: 4, notFound: false, log: false, notice: true })) {
@@ -252,17 +260,17 @@ export async function run() {
         allowStatus: (p, s) => s === 404 && goneGone && p.includes(GONE_ID),
       });
       await page.waitForFunction(() => document.querySelectorAll("#record-panel-transcript .cue").length === 4
-        && !!document.getElementById("record-tab-log")
+        && !!document.getElementById("record-tab-processing")
         && document.querySelector("#record-media-slot audio")?.readyState >= 1, null, { timeout: 5000 }).catch(() => {});
       if (!(await waitUntil(() => stub.eventConnections() > connections, 5000))) fail("the third page opened no event stream");
       const mediaReads = () => stub.requests.filter((u) => u.split("?")[0] === `/api/recordings/${GONE_ID}/media`).length;
       goneGone = true;
       const mediaBefore = mediaReads();
       stub.push("task_status", { task_id: GONE_TASK, data: { status: "canceled" } });
-      await page.waitForFunction(() => !document.getElementById("record-tab-log"), null, { timeout: 3000 }).catch(() => {});
+      await page.waitForFunction(() => !document.getElementById("record-tab-processing"), null, { timeout: 3000 }).catch(() => {});
       await page.waitForTimeout(300);
       const state = await page.evaluate(() => ({
-        log: !!document.getElementById("record-tab-log"),
+        log: !!document.getElementById("record-tab-processing"),
         strip: !document.getElementById("record-progress").hidden,
         cues: document.querySelectorAll("#record-panel-transcript .cue").length,
         notFound: !document.getElementById("record-not-found").hidden,
@@ -341,13 +349,13 @@ export async function run() {
         allowStatus: (p, st) => st === 404 && survTaskGone && p === `/api/tasks/${SURV_TASK}`,
       });
       await page.waitForFunction(() => document.querySelectorAll("#record-panel-transcript .cue").length === 4
-        && !!document.getElementById("record-tab-log"), null, { timeout: 5000 }).catch(() => {});
+        && !!document.getElementById("record-tab-processing"), null, { timeout: 5000 }).catch(() => {});
       if (!(await waitUntil(() => stub.eventConnections() > connections, 5000))) fail("the fifth page opened no event stream");
       const survReads = () => stub.requests.filter((u) => pathOf(u) === `/api/recordings/${SURV_ID}`).length;
       const survReadsBefore = survReads();
       survTaskGone = true;
       stub.push("task_status", { task_id: SURV_TASK, data: { status: "deleted" } });
-      await page.waitForFunction(() => !document.getElementById("record-tab-log"), null, { timeout: 3000 }).catch(() => {});
+      await page.waitForFunction(() => !document.getElementById("record-tab-processing"), null, { timeout: 3000 }).catch(() => {});
       // The delete's re-read finds the recording: the detached page as before.
       if (!(await waitUntil(() => survReads() > survReadsBefore, 3000))) fail("the delete of a surviving recording's task did not re-read it");
       await page.waitForTimeout(300);
@@ -367,11 +375,11 @@ export async function run() {
       if (!caught) fail("after the task was deleted, a reconnect did not re-read the recording");
       const state = await page.evaluate(() => ({
         cues: document.querySelectorAll("#record-panel-transcript .cue").length,
-        log: !!document.getElementById("record-tab-log"),
+        log: !!document.getElementById("record-tab-processing"),
         notFound: !document.getElementById("record-not-found").hidden,
       }));
       if (JSON.stringify(state) !== JSON.stringify({ cues: 5, log: false, notFound: false })) {
-        fail(`after the reconnect: ${JSON.stringify(state)}, expected 5 cues, no Log tab, not "not found"`);
+        fail(`after the reconnect: ${JSON.stringify(state)}, expected 5 cues, no About processing tab, not "not found"`);
       }
       if (errors.length) fail(`surviving recording: ${errors.join("; ")}`);
       await page.close();

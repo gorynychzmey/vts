@@ -9,7 +9,8 @@
 // never disabled on the page, so the card's "pending tab is disabled" rule has
 // no counterpart). What is left and pinned here:
 //
-//  - "Log" stays LAST of the result tabs (Victor's requirement): prompt tabs
+//  - "About processing" (which holds the log) stays LAST of the result tabs
+//    (Victor's requirement for the log): prompt tabs
 //    are added before it, never to its right.
 //  - Every user prompt gets a tab, labelled with the prompt's own name.
 //  - A prompt tab shows ITS result, not the summary's or another prompt's.
@@ -55,12 +56,12 @@ export async function run() {
     for (const want of ["Поручения", "Протокол"]) {
       if (!labels.includes(want)) failures.push(`no prompt tab labelled "${want}" (got: ${labels.join(", ")})`);
     }
-    const logAt = names.indexOf("log");
-    if (logAt < 0) failures.push(`a recording with a task has no log tab: ${JSON.stringify(names)}`);
+    const logAt = names.indexOf("processing");
+    if (logAt < 0) failures.push(`a recording with a run has no About processing tab: ${JSON.stringify(names)}`);
     const lastResult = Math.max(...["transcript", "redacted", "summary"].map((n) => names.indexOf(n)),
       ...strip.filter((s) => s.label === "Поручения" || s.label === "Протокол").map((s) => names.indexOf(s.name)));
     if (logAt >= 0 && logAt < lastResult) {
-      failures.push(`the log is not after every result tab: ${JSON.stringify(labels)}`);
+      failures.push(`About processing is not after every result tab: ${JSON.stringify(labels)}`);
     }
 
     if (await page.$(".result-prompt-bar")) failures.push("the old .result-prompt-bar dropdown is still in the DOM");

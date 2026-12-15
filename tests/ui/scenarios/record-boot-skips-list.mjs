@@ -109,6 +109,7 @@ export async function run() {
       [`/api/tasks/${TASK_ID}`]: TASK,
       [`/api/recordings/${REC_ID}/entries`]: { blocks: [] },
       [`/api/recordings/${REC_ID}/speakers`]: { diarized: false, speakers: [] },
+      [`/api/recordings/${REC_ID}/runs`]: [],
     },
     media: { [`/api/recordings/${REC_ID}/media`]: silentWav(2) },
     onRequest,
@@ -153,7 +154,8 @@ export async function run() {
       "/static/js/record.js?v=verify", "/static/js/record/actions.js?v=verify",
       "/static/js/record/deeplink.js?v=verify", "/static/js/record/header.js?v=verify",
       "/static/js/record/live.js?v=verify", "/static/js/record/load.js?v=verify",
-      "/static/js/record/media.js?v=verify", "/static/js/record/side.js?v=verify",
+      "/static/js/record/media.js?v=verify", "/static/js/record/runs.js?v=verify",
+      "/static/js/record/side.js?v=verify",
       "/static/js/record/tabs.js?v=verify", "/static/js/record/task-state.js?v=verify",
     ];
     if (JSON.stringify(modules) !== JSON.stringify(expectedModules)) {

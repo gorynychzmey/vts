@@ -31,6 +31,7 @@ export async function run() {
       id: taskId(i), status, options: { prompts: [{ source: "system", id: "summary" }] }, capabilities: {},
     };
     api[`/api/tasks/${taskId(i)}/log`] = "queued";
+    api[`/api/recordings/${recId(i)}/runs`] = [api[`/api/tasks/${taskId(i)}`]];
   });
   const stub = await startRecordServer({ api, onRequest: (req, res, { path }) => answerLookup(res, path) });
   const browser = await launch();
@@ -53,7 +54,7 @@ export async function run() {
         continue;
       }
       const strip = await page.evaluate(() => [...document.querySelectorAll("#record-tabs .tab-btn")].map((b) => b.dataset.tab));
-      const want = ["transcript", "redacted", "summary", "log"];
+      const want = ["transcript", "redacted", "summary", "processing"];
       if (JSON.stringify(strip) !== JSON.stringify(want)) fail(`${status}: expected tabs ${JSON.stringify(want)}, got ${JSON.stringify(strip)}`);
       const note = await page.evaluate(() => {
         const el = document.querySelector(".record-panel[data-tab='transcript'] .record-appears-after");

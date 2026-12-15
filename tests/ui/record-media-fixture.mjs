@@ -92,6 +92,9 @@ export function recordApi(recordings, entriesById = {}, speakersById = {}) {
     api[`/api/recordings/${rec.id}`] = rec;
     if (entriesById[rec.id]) api[`/api/recordings/${rec.id}/entries`] = { blocks: entriesById[rec.id] };
     api[`/api/recordings/${rec.id}/speakers`] = speakersById[rec.id] || twoSpeakers();
+    // No runs unless the scenario says so: the page then has no "About
+    // processing" tab (a run is served by a scenario that wants one).
+    api[`/api/recordings/${rec.id}/runs`] = [];
   }
   return api;
 }

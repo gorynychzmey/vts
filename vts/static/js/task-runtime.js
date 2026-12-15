@@ -1,4 +1,4 @@
-// task-runtime.js — version watcher, duration ticker, progress weights, task stats, task About dialog, steps.
+// task-runtime.js — version watcher, duration ticker, progress weights, task stats, a run's About block, steps.
 // Classic script: shares the global scope with the files index.html loads before it.
 
 function startVersionWatcher() {
@@ -401,13 +401,9 @@ function formatResultStats(runtime) {
 
 function resolveTaskMessage(runtime) {
   // Card message line now carries ONLY the failure text. The success stats
-  // moved into the About-task dialog (formatResultStats).
+  // moved into the run's About block (formatResultStats).
   return resolveFailureMessage(runtime);
 }
-
-const taskAboutDialog = document.getElementById("task-about-dialog");
-// The task the open About dialog is showing, or null when it is closed.
-let aboutDialogTask = null;
 
 // Resolve a {source,id} prompt ref to a display-name-bearing object. Prefers a
 // name carried in prompt_results, else looks the user prompt up in promptsCache
@@ -474,36 +470,52 @@ function setAboutBool(el, value) {
   el.setAttribute("title", value ? t("about.yes") : t("about.no"));
 }
 
-function renderTaskAboutDialog(task) {
-  if (!taskAboutDialog) {
+// How long the pipeline worked on a run, in seconds, or null when nothing
+// says. Work time is the sum of the steps' own durations, not the span from
+// the first start: a run can sit paused or awaiting input for hours between
+// steps, and that is not work (the backend's _processing_seconds_for_task
+// counts the same way). A step still running adds its time so far, so a
+// running run's figure counts on; otherwise the server's figure is used.
+function runWorkSeconds(task, now = Date.now()) {
+  let running = 0;
+  let anyRunning = false;
+  for (const step of task.steps || []) {
+    if (step.status !== "running" || step.finished_at) continue;
+    const started = parseIsoMs(step.started_at);
+    if (started === null) continue;
+    anyRunning = true;
+    running += Math.max(0, now - started);
+  }
+  const stats = parseTaskStats(task);
+  if (!anyRunning && Number.isInteger(stats.processingSeconds) && stats.processingSeconds >= 0) {
+    return stats.processingSeconds;
+  }
+  const total = computeCompletedStepMs(task) + running;
+  return total > 0 || anyRunning ? Math.floor(total / 1000) : null;
+}
+
+// Fill one run's "About" block (a clone of #run-about-template, `rootEl`)
+// from the task: the files it was built from, one flat table of facts, the
+// results of a finished run and the steps. Every node is optional, so the
+// template can drop one without breaking the rest. All text from the task is
+// set as text.
+function renderRunAbout(task, rootEl) {
+  if (!rootEl) {
     return;
   }
   const options = task.options || {};
   const stats = parseTaskStats(task);
   const runtime = { stats, baseStatus: String(task.status || "") };
-  const q = (sel) => taskAboutDialog.querySelector(sel);
-
-  // Heading is the task's own name. Like the card's .task-link it always opens
-  // the recording page, with or without media (vts-0ze3).
+  const q = (sel) => rootEl.querySelector(sel);
+  const setText = (sel, value) => {
+    const el = q(sel);
+    if (el) el.textContent = value;
+  };
   const sourceUrl = task.source_url || "";
   const isUpload = sourceUrl.startsWith("file://");
-  const uploadName = isUpload ? sourceUrl.slice("file://".length) : "";
-  const titleEl = q(".about-source-title");
-  const titleLabel = task.source_title || (isUpload ? uploadName : sourceUrl);
-  // Into the inner span, not the anchor: the anchor also holds the player glyph,
-  // and textContent on it would delete that glyph (same trap as the card).
-  const titleTextEl = titleEl.querySelector(".task-link-text");
-  if (titleTextEl) titleTextEl.textContent = titleLabel;
-  else titleEl.textContent = titleLabel;
-  titleEl.href = buildPath(`/r/${encodeURIComponent(task.id)}`);
-  titleEl.target = "_blank";
-  // Keeps window.opener for the recording page's "Close tab" (vts-0ze3).
-  titleEl.rel = "opener";
-  q(".about-player-btn")?.classList.remove("hidden");
 
-  // Subtitle: the files this recording was built from — only for a genuine
-  // multi-file set. With one file the heading already IS that filename, so
-  // repeating it is noise. The order rule is shown because the user cannot
+  // The files this run was built from — only for a genuine multi-file set:
+  // one file is the recording itself, so listing it is noise. The order rule is shown because the user cannot
   // change it (vts-vm0).
   const sourceFiles = Array.isArray(options.source_files) ? options.source_files : [];
   const filesEl = q(".about-source-files");
@@ -523,20 +535,18 @@ function renderTaskAboutDialog(task) {
     }
   }
 
-  q(".about-id").textContent = String(task.id || "");
+  setText(".about-id", String(task.id || ""));
   // The same localized status word the card's chip shows, so the two never
   // disagree; statusText() falls back to the raw value for an unkeyed status.
-  q(".about-status").textContent = statusText(String(task.status || ""));
+  setText(".about-status", statusText(String(task.status || "")));
 
-  q(".about-source-type").textContent = sourceFiles.length > 1
+  setText(".about-source-type", sourceFiles.length > 1
     ? t("about.source_type_uploads", { count: sourceFiles.length })
     : isUpload
       ? t("about.source_type_upload")
-      : t("about.source_type_link");
+      : t("about.source_type_link"));
 
-  q(".about-created").textContent = task.created_at
-    ? new Date(task.created_at).toLocaleString()
-    : "";
+  setText(".about-created", task.created_at ? new Date(task.created_at).toLocaleString() : "");
 
   // Duration and size of the media, the numbers the card's stats pill used to
   // carry before it was removed to make the card compact.
@@ -548,22 +558,23 @@ function renderTaskAboutDialog(task) {
   if (Number.isInteger(stats.mediaBytes) && stats.mediaBytes > 0) {
     mediaParts.push(t("stats.media_size", { size: formatMegabytes(stats.mediaBytes) }));
   }
-  q(".about-media").textContent = mediaParts.join(" · ");
+  setText(".about-media", mediaParts.join(" · "));
   q(".about-row-media")?.classList.toggle("hidden", mediaParts.length === 0);
 
-  // How long WE spent on it, as opposed to how long the recording is.
-  const worktime = formatMetricDuration(stats.processingSeconds);
-  const hasWorktime = !!worktime && worktime !== "—";
-  q(".about-total-time").textContent = worktime;
-  q(".about-row-worktime")?.classList.toggle("hidden", !hasWorktime);
+  // How long WE spent on it, as opposed to how long the recording is; a
+  // running run's counts on (record/runs.js ticks it).
+  const work = runWorkSeconds(task);
+  setText(".about-total-time", work === null ? "" : formatDuration(work));
+  q(".about-row-worktime")?.classList.toggle("hidden", work === null);
 
-  q(".about-language").textContent = options.language || t("about.language_auto");
+  // Upper case, as the recording's own About shows a language code.
+  setText(".about-language", options.language ? String(options.language).toUpperCase() : t("about.language_auto"));
   setAboutBool(q(".about-audio-only"), Boolean(options.audio_only));
   setAboutBool(q(".about-transcript"), options.transcript !== false);
   // Unlike transcript (default on), diarize defaults off — a task predating the
   // flag, or one whose options never carried it, did not diarize.
   setAboutBool(q(".about-diarize"), Boolean(options.diarize));
-  q(".about-prompts").textContent = aboutPromptNames(options).join(", ") || "—";
+  setText(".about-prompts", aboutPromptNames(options).join(", ") || "—");
 
   // Original url: a real link for http(s), plain text otherwise. isHttpUrl
   // guards against javascript:/data: hrefs (vts-dcc). Uploads have no original
@@ -585,15 +596,15 @@ function renderTaskAboutDialog(task) {
   const completed = String(task.status || "") === "completed";
   const resultsSection = q(".about-results-section");
   // The section rule is :not(.hidden), so this alone hides it — see the note on
-  // `#task-about-dialog section` in styles.css.
-  resultsSection.classList.toggle("hidden", !completed);
-  if (completed) {
+  // `.run-about section` in styles.css.
+  resultsSection?.classList.toggle("hidden", !completed);
+  const tbody = q(".about-prompt-timings");
+  if (completed && tbody) {
     const fmt = formatResultStats(runtime);
-    q(".about-raw-chars").textContent = fmt.raw;
-    q(".about-processed-chars").textContent = fmt.processed;
-    q(".about-summary-chars").textContent = fmt.summary;
-    const tbody = q(".about-prompt-timings");
-    tbody.innerHTML = "";
+    setText(".about-raw-chars", fmt.raw);
+    setText(".about-processed-chars", fmt.processed);
+    setText(".about-summary-chars", fmt.summary);
+    tbody.replaceChildren();
     aboutPromptTimings(task).forEach((row) => {
       const tr = document.createElement("tr");
       const nameTd = document.createElement("td");
@@ -606,7 +617,7 @@ function renderTaskAboutDialog(task) {
     });
   }
 
-  renderAboutSteps(task);
+  renderAboutSteps(task, rootEl);
 }
 
 // What actually ran, in order, with each step's outcome and how long it took.
@@ -618,7 +629,8 @@ function renderTaskAboutDialog(task) {
 // captured object stays frozen at whatever it held when the CARD was built
 // (vts-4k1e). A step the snapshot has never heard of is appended, so a run
 // that reaches a new step while the dialog is open shows it rather than
-// silently omitting it.
+// silently omitting it. Without a card (the recording page) the task's own
+// steps are used: that page re-reads the runs on every step event.
 function stepsWithLiveStatus(task) {
   const raw = Array.isArray(task.steps) ? task.steps : [];
   const live = findTaskEl(task.id)?._runtime?.stepStatusByName;
@@ -635,11 +647,11 @@ function stepsWithLiveStatus(task) {
   return merged;
 }
 
-function renderAboutSteps(task) {
-  const wrap = taskAboutDialog?.querySelector(".about-steps");
-  const section = taskAboutDialog?.querySelector(".about-steps-section");
+function renderAboutSteps(task, rootEl) {
+  const wrap = rootEl?.querySelector(".about-steps");
+  const section = rootEl?.querySelector(".about-steps-section");
   if (!wrap) return;
-  wrap.innerHTML = "";
+  wrap.replaceChildren();
   const raw = stepsWithLiveStatus(task);
   // The API returns steps sorted ALPHABETICALLY by name (serialization.py sorts
   // on item.name), which puts "detect_language" before "download" and makes the
@@ -710,22 +722,6 @@ async function ensurePromptsCache() {
     promptsCache = Array.isArray(prompts) ? prompts : [];
   } catch (err) {
     console.error("Failed to load prompts for About dialog", err);
-  }
-}
-
-async function openTaskAboutDialog(task) {
-  if (!taskAboutDialog) {
-    return;
-  }
-  await ensurePromptsCache();
-  // Remembered so a step event can tell whether it concerns what is on screen:
-  // the dialog is modal and shows exactly one task (vts-4k1e).
-  aboutDialogTask = task;
-  renderTaskAboutDialog(task);
-  if (typeof taskAboutDialog.showModal === "function") {
-    taskAboutDialog.showModal();
-  } else {
-    taskAboutDialog.setAttribute("open", "");
   }
 }
 

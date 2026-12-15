@@ -4,7 +4,7 @@
 // classic scripts' globals (state, api, bootstrapCommon, loadUserContext,
 // connectEvents, recordPageId, …), which all exist by the time a module runs;
 // nothing in the classic scripts depends on this module.
-import { resolveRecording, reloadRecording, RecordNotFound } from "./record/load.js";
+import { resolveRecording, reloadRecording, loadRuns, RecordNotFound } from "./record/load.js";
 import { initHeaderControls, renderHeader } from "./record/header.js";
 import { mediaAvailable, mountMedia } from "./record/media.js";
 import { mountTabs } from "./record/tabs.js";
@@ -39,10 +39,10 @@ function setRegions({ found }) {
   document.getElementById("record-not-found").hidden = found;
 }
 
-// Render the page from ctx = {recording, task, speakers, media, side, tabs,
-// actions, live, sideTabs, deleted, refresh, render}. The other record/*.js modules
-// hang their parts off this; refresh() re-reads the recording, its task and
-// its speakers into the same ctx object and renders again; render() renders
+// Render the page from ctx = {recording, task, runs, speakers, media, side,
+// tabs, actions, live, sideTabs, deleted, refresh, render}. The other record/*.js modules
+// hang their parts off this; refresh() re-reads the recording, its task, its
+// runs and its speakers into the same ctx object and renders again; render() renders
 // what ctx holds. With reload: false nothing is read again (the recording is
 // gone: its transcript and the open tab stay as they are).
 export function mountRecordPage(ctx, { reload = true } = {}) {
@@ -111,6 +111,8 @@ function makeContext(found) {
   const ctx = {
     recording: found.recording,
     task: found.task,
+    // Every run of the recording, newest first (About processing).
+    runs: found.runs || [],
     speakers: found.speakers,
     media: null,
     side: null,
@@ -132,10 +134,12 @@ function makeContext(found) {
       const mine = ++ctx.generation;
       let fresh;
       let speakers;
+      let runs;
       try {
-        [fresh, speakers] = await Promise.all([
+        [fresh, speakers, runs] = await Promise.all([
           reloadRecording(ctx.recording.id),
           loadSpeakers(ctx.recording.id),
+          loadRuns(ctx.recording.id),
         ]);
       } catch (err) {
         // Only the API's own 404 (load.js): anything else is thrown to
@@ -147,6 +151,7 @@ function makeContext(found) {
         // take the actions away; and stop re-reading it on every event.
         ctx.live?.markGone();
         ctx.task = null;
+        ctx.runs = [];
         ctx.deleted = true;
         // Its media went with it.
         ctx.media?.setMediaAvailable(false);
@@ -156,6 +161,7 @@ function makeContext(found) {
       if (mine !== ctx.generation) return;
       ctx.recording = fresh.recording;
       ctx.task = fresh.task;
+      ctx.runs = runs;
       // A re-read that cannot read the speakers keeps the ones shown: losing
       // them would drop the column and repaint the transcript on a blip.
       if (speakers) ctx.speakers = speakers;
@@ -222,7 +228,15 @@ async function boot(id) {
   history.replaceState(null, "", "/r/" + found.recording.id + location.search + location.hash);
   // The speakers decide the layout (column or not, which tabs), so they are
   // read before the first render: the page does not jump under the reader.
-  found.speakers = await loadSpeakers(found.recording.id);
+  // So are the runs: a remembered "About processing" tab opens at once.
+  [found.speakers, found.runs] = await Promise.all([
+    loadSpeakers(found.recording.id),
+    loadRuns(found.recording.id).catch((err) => {
+      // The page reads without its history; the next re-read tries again.
+      console.warn("reading the recording's runs failed", err);
+      return [];
+    }),
+  ]);
   const ctx = makeContext(found);
   mountRecordPage(ctx);
   // The task changed while the page was loading: read it again, through the

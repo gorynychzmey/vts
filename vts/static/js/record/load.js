@@ -74,3 +74,16 @@ export async function reloadRecording(recordingId) {
   if (!recording || !recording.id) throw new Error("the recording read answered something other than a recording");
   return withTask(recording);
 }
+
+// The recording's runs, newest first, each with its steps (the history "About
+// processing" shows). A recording the API does not find has none: [] for a
+// 404; any other failure is thrown as it came.
+export async function loadRuns(recordingId) {
+  try {
+    const runs = await api(`/api/recordings/${encodeURIComponent(recordingId)}/runs`);
+    return Array.isArray(runs) ? runs : [];
+  } catch (err) {
+    if (isNotFound(err)) return [];
+    throw err;
+  }
+}

@@ -108,6 +108,7 @@ export async function run() {
       [`/api/recordings/${RECORDING_ID}/entries`]: { blocks: [] },
       // And its speakers, which decide the page's layout.
       [`/api/recordings/${RECORDING_ID}/speakers`]: { diarized: false, speakers: [] },
+      [`/api/recordings/${RECORDING_ID}/runs`]: [],
     },
   });
   const browser = await launch();

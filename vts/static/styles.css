@@ -2729,6 +2729,76 @@ input[type="file"] {
   line-height: 1.5;
 }
 
+/* About processing (record/runs.js): one collapsible block per run, newest
+   first, then the recording's log. The summary is the run's date, its status
+   chip and the time the pipeline worked on it. */
+.record-runs {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.record-run {
+  border: 1px solid var(--line);
+  border-radius: var(--r-xl);
+  background: var(--bg-card);
+  min-width: 0;
+}
+
+.record-run-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.75rem;
+  padding: 0.6rem 0.85rem;
+  cursor: pointer;
+  font-size: var(--fs-ui);
+}
+
+.record-run-summary:focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 2px;
+  border-radius: var(--r-xl);
+}
+
+.record-run-heading {
+  flex: 1 1 12rem;
+  min-width: 0;
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.record-run-time {
+  color: var(--ink-mute);
+}
+
+.record-run-body {
+  padding: 0 0.85rem 0.85rem;
+  min-width: 0;
+}
+
+.run-about {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+/* The value column may shrink below a long URL's width: it wraps instead of
+   pushing the page sideways on a phone. */
+.run-about .about-grid {
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+
+.record-run-log {
+  margin-top: 1rem;
+}
+
+.record-run-log[hidden] {
+  display: none;
+}
+
 .record-prose > :first-child {
   margin-top: 0;
 }
@@ -4158,41 +4228,23 @@ dialog:not([open]) {
   font-size: 0.84rem;
 }
 
-/* About-task dialog: layout ONLY when open, so the closed dialog keeps
-   UA display:none (no flicker on load). */
-#task-about-dialog[open] {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-  max-width: min(40rem, calc(100vw - 2rem));
-  max-height: 80vh;
-  overflow: auto;
-  /* A scrollbar is painted INSIDE the border box, so on a long task it covered
-     the right corners and they read as square while the left stayed round.
-     Clipping to the border radius keeps the corners; unlike the task card there
-     are no tooltip bubbles to escape this dialog, so clipping is safe here. */
-  border-radius: var(--r-3xl);
-  overflow-x: hidden;
-  overscroll-behavior: contain;
-}
-
 /* :not(.hidden) because `.hidden` is declared far earlier and loses to a later
    `display` at equal specificity — the same trap this file documents for the
    dialogs, .count-pip and the file-drop zone. Without it the Results section
    stayed visible on a running task, showing empty rows and a bare table header. */
-#task-about-dialog section:not(.hidden) {
+.run-about section:not(.hidden) {
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
 }
 
-#task-about-dialog h3 {
+.run-about h3 {
   margin: 0.25rem 0;
   font-size: 0.9rem;
   color: var(--ink-soft);
 }
 
-#task-about-dialog .about-source-url {
+.run-about .about-source-url {
   word-break: break-all;
   font-size: 0.8rem;
 }
@@ -4204,37 +4256,37 @@ dialog:not([open]) {
   justify-content: center;
 }
 
-/* Both About dialogs (task and recording) use this table. The recording one
+/* The recording's About dialog and a run's About block use this table. The recording one
    was left out of the ID-scoped rules, so its rows ran label and value
    together: "Идентификатор2b00…". */
 /* Label/value pairs share ONE grid per section so the value column lines up
    across all rows (the first column sizes to the widest label, e.g. the long
    "Verarbeitetes Transkript"). Rows use display:contents so their cells land
    directly in the shared tracks. */
-:is(#task-about-dialog, #recording-about-dialog) .about-grid {
+:is(#recording-about-dialog, .run-about) .about-grid {
   display: grid;
   grid-template-columns: max-content 1fr;
   gap: 0.25rem 1rem;
   align-items: baseline;
 }
 
-:is(#task-about-dialog, #recording-about-dialog) .about-row {
+:is(#recording-about-dialog, .run-about) .about-row {
   display: contents;
 }
 
 /* `display: contents` beats `.hidden`'s display:none at equal specificity (the
    trap this file already documents for the dialogs and .count-pip), so a hidden
    row would still paint its cells. Same fix as everywhere else: :not(.hidden). */
-:is(#task-about-dialog, #recording-about-dialog) .about-row.hidden {
+:is(#recording-about-dialog, .run-about) .about-row.hidden {
   display: none;
 }
 
-:is(#task-about-dialog, #recording-about-dialog) .about-label {
+:is(#recording-about-dialog, .run-about) .about-label {
   color: var(--ink-soft);
   font-size: 0.8rem;
 }
 
-:is(#task-about-dialog, #recording-about-dialog) .about-value {
+:is(#recording-about-dialog, .run-about) .about-value {
   color: var(--ink);
   /* An ID or a source URL is one unbroken word: let it wrap. */
   overflow-wrap: anywhere;
@@ -4290,7 +4342,7 @@ dialog:not([open]) {
 }
 
 /* Which files this recording was built from — a subtitle, not a fact row. */
-.about-dialog .about-source-files:not(.hidden) {
+:is(.about-dialog, .run-about) .about-source-files:not(.hidden) {
   display: block;
   color: var(--ink-mute);
   font-size: var(--fs-meta);
@@ -4299,7 +4351,7 @@ dialog:not([open]) {
 
 /* Row separators, as in the design: the table is long enough that unruled rows
    were hard to track across the gap between label and value. */
-.about-dialog .about-facts {
+:is(.about-dialog, .run-about) .about-facts {
   gap: 0;
 }
 
@@ -4308,25 +4360,25 @@ dialog:not([open]) {
    of the first track, which reads as a stray dash next to each label. Both
    cells get one, and the 1rem column gap is closed here so the two halves meet
    instead of leaving a gap in the middle of every rule. */
-/* ID-qualified to outrank `#task-about-dialog .about-grid`, which sets the
+/* ID-qualified to outrank `:is(#recording-about-dialog, .run-about) .about-grid`, which sets the
    1rem column-gap — a class selector loses to it and the gap survived, leaving
    a visible break in the middle of every rule. */
-:is(#task-about-dialog, #recording-about-dialog) .about-facts {
+:is(#recording-about-dialog, .run-about) .about-facts {
   column-gap: 0;
 }
 
-:is(#task-about-dialog, #recording-about-dialog) .about-facts > .about-row > * {
+:is(#recording-about-dialog, .run-about) .about-facts > .about-row > * {
   padding: 0.42rem 0;
   border-bottom: 1px solid var(--line-soft);
 }
 
 /* The gap given up above, restored as padding INSIDE the value cell so it sits
    under the rule rather than breaking it. */
-:is(#task-about-dialog, #recording-about-dialog) .about-facts > .about-row > .about-value {
+:is(#recording-about-dialog, .run-about) .about-facts > .about-row > .about-value {
   padding-left: 1rem;
 }
 
-.about-dialog .about-section-title {
+:is(.about-dialog, .run-about, .record-run-log) .about-section-title {
   margin: 0.9rem 0 0.35rem;
   font-size: var(--fs-micro);
   font-weight: 700;
@@ -4401,21 +4453,21 @@ dialog:not([open]) {
 
 
 /* Boolean value icons (✓ for yes, — for no). */
-#task-about-dialog .about-bool {
+.run-about .about-bool {
   display: inline-flex;
   align-items: center;
 }
 
-#task-about-dialog .about-bool svg {
+.run-about .about-bool svg {
   width: 1rem;
   height: 1rem;
 }
 
-#task-about-dialog .about-bool.is-yes {
+.run-about .about-bool.is-yes {
   color: var(--ok-ink);
 }
 
-#task-about-dialog .about-bool.is-no {
+.run-about .about-bool.is-no {
   color: var(--ink-soft);
 }
 

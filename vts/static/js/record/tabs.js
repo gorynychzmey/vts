@@ -1,8 +1,9 @@
 // record/tabs.js — the recording page's tab strip: transcript, clean text,
-// summary, one tab per prompt result, and the log (task only).
+// summary, one tab per prompt result, and "About processing" (the runs and
+// their log, record/runs.js; only when the recording has runs).
 // ES module. It uses the classic scripts' globals (api, apiStatus,
 // apiErrorText, t, selectedPromptRefs, isSystemPromptRef,
-// promptTabName, promptDisplayName, aboutResolvePromptName, localizeLogText,
+// promptTabName, promptDisplayName, aboutResolvePromptName,
 // bindTabsScrollHints, updateTabsScrollHints) and the shared VtsMarkdown,
 // which all exist by the time a module runs.
 //
@@ -10,7 +11,7 @@
 // this module only shows and hides it. The side column's sections, when they
 // are tabs (a phone, or no diarization: record/side.js lists them in
 // ctx.sideTabs), come last; their panel holds the section node itself. Results render as documents
-// (VtsMarkdown into .record-prose); clean text and the log stay preformatted.
+// (VtsMarkdown into .record-prose); clean text stays preformatted.
 // Tabs are never disabled: a result that is not there yet while the task runs
 // says when it will appear.
 //
@@ -19,6 +20,7 @@
 // per recording in localStorage, best effort.
 import { readDeepLink } from "./deeplink.js";
 import { taskUnfinished } from "./task-state.js";
+import { renderRuns } from "./runs.js";
 
 const STORAGE_PREFIX = "vts_record_tab:";
 
@@ -26,7 +28,7 @@ const LABEL_KEYS = {
   transcript: "record.tab.transcript",
   redacted: "record.tab.redacted",
   summary: "record.tab.summary",
-  log: "record.tab.log",
+  processing: "record.tab.processing",
 };
 
 // What a tab says while its result does not exist yet and the task is not
@@ -86,7 +88,7 @@ function tabSpecs(ctx) {
       : aboutResolvePromptName(source, id);
     specs.push({ name, kind: "prompt", ref, label });
   }
-  if (ctx.task) specs.push({ name: "log", kind: "log" });
+  if (Array.isArray(ctx.runs) && ctx.runs.length) specs.push({ name: "processing", kind: "processing" });
   for (const spec of specs) {
     if (spec.kind !== "prompt") spec.labelKey = LABEL_KEYS[spec.kind];
   }
@@ -101,19 +103,18 @@ function contentPath(ctx, spec) {
   const rid = encodeURIComponent(ctx.recording.id);
   if (spec.kind === "redacted") return `/api/recordings/${rid}/text/redacted`;
   if (spec.kind === "summary") return `/api/recordings/${rid}/text/summary`;
-  if (spec.kind === "log") return `/api/tasks/${encodeURIComponent(ctx.task.id)}/log`;
   const { source, id } = spec.ref;
   return `/api/recordings/${rid}/results/${encodeURIComponent(source)}/${encodeURIComponent(id)}`;
 }
 
-// The result tabs the strip shows now, in its order — no log (diagnostics,
-// not a result) and no side sections — each with `textPath`, the address its
+// The result tabs the strip shows now, in its order — not About processing
+// (diagnostics, not a result) and no side sections — each with `textPath`, the address its
 // text is read from. The transcript tab renders /entries; as text it is the
 // raw transcript. record/actions.js offers these to share.
 export function resultTabs(ctx) {
   const rid = encodeURIComponent(ctx.recording.id);
   return tabSpecs(ctx)
-    .filter((spec) => spec.kind !== "log" && spec.kind !== "side")
+    .filter((spec) => spec.kind !== "processing" && spec.kind !== "side")
     .map((spec) => ({
       ...spec,
       textPath: spec.kind === "transcript" ? `/api/recordings/${rid}/text/raw` : contentPath(ctx, spec),
@@ -233,8 +234,8 @@ export function mountTabs(ctx, stripEl, panelsEl) {
       VtsMarkdown.render(node, text);
     } else {
       node = document.createElement("pre");
-      node.className = tab.spec.kind === "log" ? "record-pre record-log" : "record-pre";
-      node.textContent = tab.spec.kind === "log" ? localizeLogText(text) : text;
+      node.className = "record-pre";
+      node.textContent = text;
     }
     tab.panel.replaceChildren(node);
   }
@@ -279,8 +280,15 @@ export function mountTabs(ctx, stripEl, panelsEl) {
       tab.panel.hidden = !on;
     }
     const tab = tabs.get(name);
+    if (!tab || tab.loaded) return;
+    // The runs are in ctx already: rendered, not read.
+    if (tab.spec.kind === "processing") {
+      tab.loaded = true;
+      renderRuns(ctx, tab.panel);
+      return;
+    }
     // The transcript and the side sections render themselves.
-    if (tab && tab.spec.kind !== "transcript" && tab.spec.kind !== "side" && !tab.loaded) void load(tab);
+    if (tab.spec.kind !== "transcript" && tab.spec.kind !== "side") void load(tab);
   }
 
   function show(name) {

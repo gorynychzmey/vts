@@ -584,17 +584,6 @@ document.getElementById("tags-close-btn")?.addEventListener("click", () => {
   tagsDialog?.close();
 });
 
-document.getElementById("task-about-close-btn")?.addEventListener("click", () => {
-  taskAboutDialog?.close();
-});
-
-// Listen on the dialog rather than the button: <dialog> also closes on Esc and
-// from other call sites, and a stale reference here would keep step events
-// redrawing a dialog nobody is looking at (vts-4k1e).
-taskAboutDialog?.addEventListener("close", () => {
-  aboutDialogTask = null;
-});
-
 presetCancelBtn?.addEventListener("click", () => {
   resetPresetForm();
 });

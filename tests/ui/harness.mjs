@@ -170,20 +170,6 @@ export async function openFromHeaderMenu(page, itemSelector) {
   await settled(page);
 }
 
-/** Open a task's About dialog. The card used to carry a clickable stats pill
- *  (duration · size) that opened it; redesign v2 removed the pill to make the
- *  card compact, so the kebab menu row is now the only way in.
- *  `cardSelector` defaults to the first card. */
-export async function openTaskAbout(page, cardSelector = ".task") {
-  await page.click(`${cardSelector} .task-menu-btn`);
-  // `.task-menu.open` IS the menu-opened condition, so wait for the real thing.
-  await page.waitForSelector(`${cardSelector} .task-menu.open .task-about-btn`, { state: "visible" });
-  await page.click(`${cardSelector} .task-menu.open .task-about-btn`);
-  // The About dialog renders its content synchronously once opened; callers read
-  // its geometry, so settle rather than sleep.
-  await settled(page);
-}
-
 const SHOT_DIR = "/tmp/vts-ui-verify";
 export async function screenshot(page, name) {
   fs.mkdirSync(SHOT_DIR, { recursive: true });

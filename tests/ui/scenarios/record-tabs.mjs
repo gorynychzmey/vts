@@ -1,11 +1,11 @@
 // The recording page's tab strip (vts-0ze3): transcript, clean text, summary,
-// one tab per prompt result, log (task only), and the tab remembered per
-// recording.
+// one tab per prompt result, About processing (with runs only), and the tab
+// remembered per recording.
 //
 //  1. A finished recording opens on the transcript; the strip is exactly
 //     transcript, clean text, summary, the user prompt — the vendor summary
-//     row in prompt_results does not get a second tab, and there is no log
-//     without a task.
+//     row in prompt_results does not get a second tab, and there is no
+//     About processing without runs.
 //  2. Summary renders as a document: a markdown "# H" is a heading inside
 //     .record-prose, not a literal "#". VtsMarkdown renders "#" as <h2> (one
 //     level down: the page's own title is above it), as in the MCP view. After a reload the page opens on the
@@ -21,7 +21,7 @@
 //  7. Switching tabs adds no history entries, and leaving the transcript and
 //     coming back keeps its autoscroll on.
 //  8. While the task runs, the clean text and summary tabs exist before their
-//     results do and say when they appear; the log tab shows the task log.
+//     results do and say when they appear; About processing shows the log.
 //  9. The strip works by keyboard: arrows (wrapping), Home and End move
 //     focus and open the tab they reach.
 import { launch } from "../harness.mjs";
@@ -83,6 +83,7 @@ export async function run() {
     id: TASK_ID, status: "running", options: { prompts: [{ source: "system", id: "summary" }] },
   };
   api[`/api/tasks/${TASK_ID}/log`] = "step one started";
+  api[`/api/recordings/${RUN_ID}/runs`] = [api[`/api/tasks/${TASK_ID}`]];
 
   const stub = await startRecordServer({
     api,
@@ -317,7 +318,7 @@ export async function run() {
       const missing = new Set([`/api/recordings/${RUN_ID}/text/summary`, `/api/recordings/${RUN_ID}/text/redacted`]);
       const { page, errors } = await open(`/r/${RUN_ID}`, { allowStatus: (p, s) => s === 404 && missing.has(p) });
       const strip = await tabs(page);
-      const want = ["transcript", "redacted", "summary", "log"];
+      const want = ["transcript", "redacted", "summary", "processing"];
       if (JSON.stringify(strip) !== JSON.stringify(want)) fail(`running task: expected tabs ${JSON.stringify(want)}, got ${JSON.stringify(strip)}`);
       const transcriptNote = await text(page, ".record-panel[data-tab='transcript'] .record-appears-after");
       if (transcriptNote !== "The transcript appears once the speech is recognised.") {
@@ -331,8 +332,8 @@ export async function run() {
       if (!(await waitText(page, ".record-panel[data-tab='redacted']", "The clean text appears as parts of the recording are processed."))) {
         fail(`running task: clean-text 404 should say when it appears, got ${JSON.stringify(await text(page, ".record-panel[data-tab='redacted']"))}`);
       }
-      await click(page, "log");
-      if (!(await waitText(page, ".record-panel[data-tab='log'] pre", "step one started"))) fail("running task: the log tab never showed the log");
+      await click(page, "processing");
+      if (!(await waitText(page, ".record-panel[data-tab='processing'] .record-log", "step one started"))) fail("running task: About processing never showed the log");
       if (errors.length) fail(`running task: ${errors.join("; ")}`);
       await page.close();
     }

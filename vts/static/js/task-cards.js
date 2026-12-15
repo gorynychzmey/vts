@@ -865,13 +865,10 @@ function renderTaskCard(task, options = {}) {
   });
   if (taskAboutBtn) {
     taskAboutBtn.addEventListener("click", () => {
-      // A recording gets its own dialog: the task one is about a RUN.
+      // A run's About lives on its recording's page ("About processing");
+      // a recording card opens the recording's dialog.
       const rec = root._recording;
-      if (rec) {
-        void openRecordingAboutDialog(rec);
-        return;
-      }
-      openTaskAboutDialog(task);
+      if (rec) void openRecordingAboutDialog(rec);
     });
   }
   if (restartSummaryBtn && restartSummaryMenu) {

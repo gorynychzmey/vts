@@ -94,7 +94,6 @@ function patchTaskStatus(taskId, status, errorMessage = "", failureCode = "", qu
   }
   const runtime = taskEl._runtime;
   runtime.baseStatus = String(status || "");
-  refreshAboutLive(taskId, { status: String(status || "") });
   // The backend emits awaiting_step alongside the status when a task pauses for
   // review (processor.py). Without copying it here, runtime.awaitingStep kept
   // its stale value from the last full load, so the resolve-voices button's
@@ -259,23 +258,6 @@ function patchTaskStep(taskId, name, status) {
     }).catch(() => {});
   }
   renderTaskRuntime(taskEl);
-  refreshAboutLive(taskId);
-}
-
-// Redraw ONLY what actually moved in the open dialog, and only for the task it
-// is showing. Re-rendering the whole dialog would rebuild the facts table under
-// the reader's cursor for a change that touches one row of it (vts-4k1e).
-function refreshAboutLive(taskId, { status } = {}) {
-  if (!aboutDialogTask || !taskAboutDialog?.open) return;
-  if (String(aboutDialogTask.id) !== String(taskId)) return;
-  if (status) {
-    // Keep the captured object in step with what is on screen: reopening the
-    // dialog, or a later step event, must not resurrect the old status.
-    aboutDialogTask.status = status;
-    const statusEl = taskAboutDialog.querySelector(".about-status");
-    if (statusEl) statusEl.textContent = statusText(String(status));
-  }
-  renderAboutSteps(aboutDialogTask);
 }
 
 // ---- runtime views ----
