@@ -224,15 +224,6 @@ async function mergeSpeaker(source) {
   });
 }
 
-function jumpToTask(taskId) {
-  const row = findTaskEl(taskId);
-  if (!row) return;
-  speakerRegistryDialog?.close();
-  row.scrollIntoView({ behavior: "smooth", block: "center" });
-  row.classList.add("flash");
-  setTimeout(() => row.classList.remove("flash"), 2000);
-}
-
 async function refreshSpeakerSamples(speakerId) {
   if (!speakerId) {
     renderSamples([]);

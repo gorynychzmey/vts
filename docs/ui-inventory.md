@@ -4,7 +4,7 @@
 
 Every user-facing capability in VTS: what it acts on, what you can do, which states it moves through, which endpoint serves it, and where it lives in the interface. Rows are derived from the FastAPI route table, `vts/static/index.html`, the app scripts in `vts/static/js/`, `vts/static/i18n/en.js`, the `StrEnum`s in `vts/db/models.py`, and the Alembic migrations — nothing here is written from memory.
 
-**Counts:** 66 capabilities · 126 routes (95 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 511 English UI strings.
+**Counts:** 66 capabilities · 126 routes (95 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 510 English UI strings.
 
 ## Capabilities by entity
 
@@ -317,5 +317,6 @@ Migrations that introduced or changed the entities above.
 | `0041_recordings_options` | the recording keeps the options of its current results (vts-6ybt) |
 | `0042_recordings_seen_at` | a recording is New until its owner opens it (vts-6ybt) |
 | `0043_recordings_archived_at` | archive is a recording action (vts-6ybt) |
+| `0044_voice_samples_recording` | a voice sample names the recording it came from (vts-pfdy) |
 | `29ea92208495_prompt_is_system_and_nullable_updated_at` | prompt is_system and nullable updated_at |
 

@@ -212,6 +212,7 @@ async def resolve_task_speakers(
                     audio_format="wav",
                     duration_sec=duration_sec,
                     source_task_id=task_id,
+                    source_recording_id=recording_id,
                 )
                 voice_sample_id = sample.id
 

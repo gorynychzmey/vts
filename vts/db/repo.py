@@ -1762,11 +1762,12 @@ class Repo:
         self, *, speaker_id: uuid.UUID, embedding: list[float], embedding_model: str,
         audio: bytes, audio_format: str, duration_sec: float,
         source_task_id: uuid.UUID | None,
+        source_recording_id: uuid.UUID | None = None,
     ) -> VoiceSample:
         sample = VoiceSample(
             speaker_id=speaker_id, embedding=embedding, embedding_model=embedding_model,
             audio=audio, audio_format=audio_format, duration_sec=duration_sec,
-            source_task_id=source_task_id,
+            source_task_id=source_task_id, source_recording_id=source_recording_id,
         )
         self.session.add(sample)
         await self.session.flush()
@@ -1806,6 +1807,27 @@ class Repo:
         )
         result = await self.session.scalars(stmt)
         return list(result.all())
+
+    async def voice_sample_sources(
+        self, sample_ids: list[uuid.UUID],
+    ) -> dict[uuid.UUID, tuple[uuid.UUID, str | None, str | None, datetime]]:
+        """Where each sample came from: sample id -> (recording id, title,
+        source_url, date). Samples whose recording is gone are absent.
+
+        The date is when the recording was made, else when it was added —
+        the registry shows it beside the name, so it must always exist.
+        """
+        if not sample_ids:
+            return {}
+        stmt = (
+            select(
+                VoiceSample.id, Recording.id, Recording.title, Recording.source_url,
+                func.coalesce(Recording.recorded_at, Recording.created_at),
+            )
+            .join(Recording, Recording.id == VoiceSample.source_recording_id)
+            .where(VoiceSample.id.in_(sample_ids))
+        )
+        return {row[0]: (row[1], row[2], row[3], row[4]) for row in (await self.session.execute(stmt)).all()}
 
     async def get_voice_sample(self, user_id: uuid.UUID, sample_id: uuid.UUID) -> VoiceSample | None:
         stmt = (

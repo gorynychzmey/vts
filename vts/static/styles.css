@@ -4018,6 +4018,11 @@ dialog:not([open]) {
   color: inherit;
   text-decoration: underline;
   cursor: pointer;
+  /* The name shrinks and ellipsizes; the date beside it never does. */
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Voice-resolution dialog ("Доработать"): one row per detected speaker, same
@@ -5906,10 +5911,19 @@ dialog:not([open]) {
 .sample-row-name {
   flex: 1 1 auto;
   min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
   font-size: var(--fs-ui);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.sample-row-date {
+  flex: 0 0 auto;
+  font-size: var(--fs-meta);
+  color: var(--ink-soft);
 }
 
 .sample-row-dur {

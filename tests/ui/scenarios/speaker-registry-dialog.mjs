@@ -24,7 +24,10 @@ const SAMPLES_S1 = [
   {
     id: "sm1",
     duration_sec: 5.2,
-    source_task_id: "44444444-4444-4444-4444-444444444444",
+    source_task_id: null,
+    source_recording_id: "55555555-5555-5555-5555-555555555555",
+    source_recording_title: "Звонок Насти",
+    source_recorded_at: "2026-07-10T10:00:00Z",
     created_at: "2026-07-10T10:00:00Z",
   },
   {
@@ -115,14 +118,14 @@ export async function run() {
       failures.push(`sample src must be a relative buildPath output, got ${JSON.stringify(playedSrc)}`);
     }
 
-    // Fragment with a source_task_id shows a clickable link; the other shows
-    // plain "source removed" text (no link).
+    // Fragment with a source recording shows a clickable link; the other shows
+    // plain "source recording deleted" text (no link).
     const sourceInfo = await page.$$eval(".speaker-samples-list .sample-row-name", (els) =>
       els.map((el) => ({ hasLink: !!el.querySelector("a"), text: el.textContent.trim() }))
     );
-    if (!sourceInfo.some((s) => s.hasLink)) failures.push("no fragment shows a clickable source-task link");
+    if (!sourceInfo.some((s) => s.hasLink)) failures.push("no fragment shows a clickable source-recording link");
     if (!sourceInfo.some((s) => !s.hasLink && s.text.length > 0)) {
-      failures.push("no fragment shows plain text for a null source_task_id");
+      failures.push("no fragment shows plain text for a null source_recording_id");
     }
 
     // --- Selecting the other (empty) speaker shows its own empty state ---

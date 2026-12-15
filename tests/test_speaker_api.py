@@ -278,6 +278,8 @@ async def test_resolution_bind_new_creates_speaker_sample_and_decision(client, a
         from vts.db.models import MatchDecision
 
         recording = await repo.recording_for_task(task_id)
+        # ...and so does the fragment (vts-pfdy): the registry names its source.
+        assert samples[0].source_recording_id == recording.id
         decisions = (await session.scalars(select(MatchDecision))).all()
         assert [(d.speaker_label, d.recording_id) for d in decisions] == [
             ("SPEAKER_00", recording.id)

@@ -273,20 +273,36 @@ function renderSamples(samples) {
 
     const name = document.createElement("span");
     name.className = "sample-row-name";
-    // The source task is the useful identity of a fragment ("where did this
-    // voice come from"), so it stays a link when the task still exists.
-    if (sample.source_task_id) {
+    // The source recording is the useful identity of a fragment ("where did
+    // this voice come from"): its name tells two fragments of one person apart,
+    // and it stays a link while the recording exists. The sample outlives the
+    // recording, so a deleted one reads as such instead of as a dead link.
+    if (sample.source_recording_id) {
+      const label =
+        displayNameFor(sample.source_recording_title, sample.source_recording_url) ||
+        t("library.no_title");
       const link = document.createElement("a");
-      link.href = "#";
+      link.href = `/r/${encodeURIComponent(sample.source_recording_id)}`;
+      // A new tab like every recording link; "opener" keeps the page's Close tab.
+      link.target = "_blank";
+      link.rel = "opener";
       link.className = "speaker-sample-source-link";
-      link.textContent = sample.source_task_title || t("speakers.registry.from_task");
-      link.addEventListener("click", (event) => {
-        event.preventDefault();
-        jumpToTask(sample.source_task_id);
+      link.textContent = label;
+      // The full name only when the row cut it short.
+      link.addEventListener("pointerenter", () => {
+        if (link.scrollWidth > link.clientWidth) link.title = label;
+        else link.removeAttribute("title");
       });
       name.appendChild(link);
+      const when = sample.source_recorded_at ? new Date(sample.source_recorded_at) : null;
+      if (when && !Number.isNaN(when.getTime())) {
+        const date = document.createElement("span");
+        date.className = "sample-row-date";
+        date.textContent = when.toLocaleDateString();
+        name.appendChild(date);
+      }
     } else {
-      name.textContent = t("speakers.registry.from_task_gone");
+      name.textContent = t("speakers.registry.from_recording_gone");
     }
     row.appendChild(name);
 

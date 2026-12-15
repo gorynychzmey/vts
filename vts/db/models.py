@@ -430,6 +430,12 @@ class VoiceSample(Base):
     source_task_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True
     )
+    # The recording the fragment was cut from (vts-pfdy). Runs come and go; the
+    # registry names a fragment by its recording, which survives them. NULL only
+    # once the recording itself is deleted — the sample stays in the profile.
+    source_recording_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("recordings.id", ondelete="SET NULL"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
     __table_args__ = (

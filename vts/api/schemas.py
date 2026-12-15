@@ -873,6 +873,12 @@ class VoiceSampleOut(BaseModel):
     id: str
     duration_sec: float
     source_task_id: str | None = None
+    # The recording the fragment was cut from; all None once it is deleted
+    # (the sample stays). The client names it with its title, else source_url.
+    source_recording_id: str | None = None
+    source_recording_title: str | None = None
+    source_recording_url: str | None = None
+    source_recorded_at: datetime | None = None
     created_at: datetime
 
 

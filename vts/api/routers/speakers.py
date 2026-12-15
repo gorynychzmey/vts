@@ -114,6 +114,22 @@ async def delete_speaker_endpoint(
     return Response(status_code=204)
 
 
+def _sample_out(sample, source) -> VoiceSampleOut:
+    """`source` is Repo.voice_sample_sources' row for the sample, None when its
+    recording is gone."""
+    rec_id, title, url, recorded_at = source if source is not None else (None, None, None, None)
+    return VoiceSampleOut(
+        id=str(sample.id),
+        duration_sec=sample.duration_sec,
+        source_task_id=str(sample.source_task_id) if sample.source_task_id else None,
+        source_recording_id=str(rec_id) if rec_id else None,
+        source_recording_title=title,
+        source_recording_url=url,
+        source_recorded_at=recorded_at,
+        created_at=sample.created_at,
+    )
+
+
 @router.get("/api/speakers/{speaker_id}/samples", response_model=list[VoiceSampleOut])
 async def list_voice_samples_endpoint(
     speaker_id: uuid.UUID,
@@ -125,15 +141,8 @@ async def list_voice_samples_endpoint(
     if sp is None:
         raise HTTPException(status_code=404, detail="Speaker not found")
     samples = await repo.list_voice_samples(speaker_id)
-    return [
-        VoiceSampleOut(
-            id=str(s.id),
-            duration_sec=s.duration_sec,
-            source_task_id=str(s.source_task_id) if s.source_task_id else None,
-            created_at=s.created_at,
-        )
-        for s in samples
-    ]
+    sources = await repo.voice_sample_sources([s.id for s in samples])
+    return [_sample_out(s, sources.get(s.id)) for s in samples]
 
 
 @router.delete("/api/speakers/{speaker_id}/samples/{sample_id}", status_code=204)
@@ -176,12 +185,8 @@ async def move_voice_sample_endpoint(
     if moved is None:
         raise HTTPException(status_code=404, detail="Target speaker not found")
     await session.commit()
-    return VoiceSampleOut(
-        id=str(moved.id),
-        duration_sec=moved.duration_sec,
-        source_task_id=str(moved.source_task_id) if moved.source_task_id else None,
-        created_at=moved.created_at,
-    )
+    sources = await repo.voice_sample_sources([moved.id])
+    return _sample_out(moved, sources.get(moved.id))
 
 
 @router.get(
