@@ -179,6 +179,27 @@ function followLocale(ctx) {
     .observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] });
 }
 
+// The stream opens before the page reads the recording, its task and its
+// speakers, but record/live.js adds its handlers only once the page is drawn:
+// an event in between (the task finishing while the speakers load) would be
+// lost, and the page would show the task as it was read (vts-14qn). This
+// notes which tasks had such events; stop() ends the noting and returns them.
+function noteEarlyEvents() {
+  const seen = new Set();
+  let noting = true;
+  for (const type of ["task_status", "step", "transcript_updated"]) {
+    onServerEvent(type, (payload) => {
+      if (noting && payload && payload.task_id) seen.add(String(payload.task_id));
+    });
+  }
+  return {
+    stop() {
+      noting = false;
+      return seen;
+    },
+  };
+}
+
 async function boot(id) {
   adoptActingUser();
   hideListViews();
@@ -187,6 +208,7 @@ async function boot(id) {
   initHeaderControls();
   await bootstrapCommon();
   await loadUserContext();
+  const early = noteEarlyEvents();
   connectEvents();
   let found;
   try {
@@ -203,6 +225,9 @@ async function boot(id) {
   found.speakers = await loadSpeakers(found.recording.id);
   const ctx = makeContext(found);
   mountRecordPage(ctx);
+  // The task changed while the page was loading: read it again, through the
+  // same coalesced re-read the events use.
+  if (ctx.task && early.stop().has(String(ctx.task.id))) ctx.live.resync();
   followLocale(ctx);
   // Events missed while the stream was down (a transcript that grew, media
   // that went away) are caught up by reading the recording again.
