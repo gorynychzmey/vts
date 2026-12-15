@@ -15,7 +15,9 @@ Two backfills, in this order:
 Unlisted recordings keep a NULL `seen_at`: they arrive as New when they finish.
 
 Downgrade drops only `seen_at`. The listing backfill stays, because
-downgrading never hides a recording. Nothing is deleted.
+downgrading never hides a recording. Nothing is deleted. A downgrade then
+upgrade re-derives `seen_at = listed_at`, so recordings New at the downgrade
+come back seen.
 
 Revision ID: 0042_recordings_seen_at
 Revises: 0041_recordings_options
