@@ -140,6 +140,21 @@ export async function run() {
     if (errors.length) failures.push(`page errors: ${errors.join(" | ")}`);
     await page.close();
 
+    // (g2) any way of opening the page drops New: a middle click (auxclick,
+    // no click event) and a ctrl-click open it in a new tab as well
+    for (const [how, options] of [["middle click", { button: "middle" }], ["ctrl-click", { modifiers: ["Control"] }]]) {
+      const g = await openLibrary(browser, s.baseUrl);
+      await g.page.waitForSelector(row(1), { timeout: 8000 });
+      g.page.on("popup", (p) => { void p.close(); });
+      await g.page.click(`${row(1)} .list-row-link`, options);
+      const gone = await g.page.waitForFunction((sel) => {
+        const chip = document.querySelector(`${sel} .list-row-new`);
+        return !chip || chip.hidden;
+      }, row(1), { timeout: 3000 }).then(() => true, () => false);
+      if (!gone) failures.push(`(g2) a ${how} on the row kept its "New" chip`);
+      await g.page.close();
+    }
+
     // (h) acting as another user: opening keeps New
     const h = await openLibrary(browser, s.baseUrl);
     await h.page.waitForSelector(row(1), { timeout: 8000 });

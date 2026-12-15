@@ -294,7 +294,13 @@ function renderRecordingRow(recording) {
   const node = recordingRowTemplate.content.cloneNode(true);
   const root = node.querySelector(".list-row");
   applyI18n(root);
-  root.querySelector(".list-row-link").addEventListener("click", () => noteRecordingRowOpened(root));
+  const link = root.querySelector(".list-row-link");
+  link.addEventListener("click", () => noteRecordingRowOpened(root));
+  // A middle click opens the link in a new tab too, but fires no `click`
+  // (a right click also fires auxclick and opens nothing).
+  link.addEventListener("auxclick", (event) => {
+    if (event.button === 1) noteRecordingRowOpened(root);
+  });
   paintRecordingRow(root, recording);
   return root;
 }
