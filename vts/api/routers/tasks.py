@@ -821,10 +821,14 @@ async def archive_tasks(
             await repo.set_task_status(task, TaskStatus.archived)
             results[tid] = "archived"
             continue
-        if await archive_recording(session, repo, recording) == "in_progress":
+        outcome = await archive_recording(session, repo, recording)
+        if outcome == "in_progress":
             blocking = archive_blocking_run(await recording_runs(session, recording))
             status = blocking.status.value if blocking is not None else task.status.value
             results[tid] = f"cannot_archive:{status}"
+            continue
+        if outcome == "shared":
+            results[tid] = "cannot_archive:shared"
             continue
         results[tid] = "archived"
     await session.commit()

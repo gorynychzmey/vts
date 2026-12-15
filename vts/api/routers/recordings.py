@@ -428,7 +428,8 @@ async def archive_recording_endpoint(
 ) -> dict[str, str]:
     """Archive a recording: delete its media and keep its text and results.
     It stays in the library and can no longer be reprocessed. 409 while a run
-    of it is in progress; 404 for another user's recording.
+    of it is in progress or another recording shares its files; 404 for another
+    user's recording.
     """
     # vts-6ybt. The docstring is the OpenAPI description, capped at 300
     # characters for ChatGPT Actions.
@@ -439,6 +440,14 @@ async def archive_recording_endpoint(
     if result == "in_progress":
         raise HTTPException(
             status_code=409, detail="A run of this recording is still in progress."
+        )
+    if result == "shared":
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Another recording or task uses this recording's files; "
+                "archiving would delete its media."
+            ),
         )
     moved = [
         (str(run.user_id), str(run.id))

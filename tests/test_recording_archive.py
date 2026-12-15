@@ -533,3 +533,98 @@ async def test_refused_archive_announces_nothing(authed_app, client, tmp_path):
 
     assert (await _archive(client, recording_id)).status_code == 409
     assert redis.published == []
+
+
+# ------------------------------------------- a directory another row claims
+
+SHARED_DETAIL = (
+    "Another recording or task uses this recording's files; "
+    "archiving would delete its media."
+)
+
+
+@pytest.mark.asyncio
+async def test_archive_refuses_when_another_recording_claims_the_directory(
+    authed_app, client, tmp_path,
+):
+    """Archiving strips the directory: when another recording points at it,
+    that recording would lose its media without being asked about."""
+    _app, factory = authed_app
+    _seed_files(tmp_path)
+    async with factory() as s:
+        task = await _run(s, tmp_path, TaskStatus.completed)
+        s.add(Recording(user_id=USER_ID, artifact_dir=str(tmp_path), title="other"))
+        await s.commit()
+        recording_id = task.recording_id
+    before = _tree(tmp_path)
+
+    r = await _archive(client, recording_id)
+
+    assert r.status_code == 409
+    assert r.json() == {"detail": SHARED_DETAIL}
+    assert _tree(tmp_path) == before
+    assert (await _recording(factory, recording_id)).archived_at is None
+    async with factory() as s:
+        assert (await s.get(Task, task.id)).status is TaskStatus.completed
+
+
+@pytest.mark.asyncio
+async def test_archive_refuses_when_a_detached_task_claims_the_directory(
+    authed_app, client, tmp_path,
+):
+    _app, factory = authed_app
+    _seed_files(tmp_path)
+    async with factory() as s:
+        task = await _run(s, tmp_path, TaskStatus.completed)
+        s.add(Task(
+            user_id=USER_ID, source_url="https://example.com/other.mp4",
+            artifact_dir=str(tmp_path), status=TaskStatus.completed, options={},
+        ))
+        await s.commit()
+        recording_id = task.recording_id
+    before = _tree(tmp_path)
+
+    r = await _archive(client, recording_id)
+
+    assert r.status_code == 409
+    assert r.json() == {"detail": SHARED_DETAIL}
+    assert _tree(tmp_path) == before
+    assert (await _recording(factory, recording_id)).archived_at is None
+
+
+@pytest.mark.asyncio
+async def test_task_archive_reports_a_shared_directory(authed_app, client, tmp_path):
+    """The task route must not report "archived" when nothing was archived."""
+    _app, factory = authed_app
+    _seed_files(tmp_path)
+    async with factory() as s:
+        task = await _run(s, tmp_path, TaskStatus.completed)
+        s.add(Recording(user_id=USER_ID, artifact_dir=str(tmp_path), title="other"))
+        await s.commit()
+        task_id, recording_id = task.id, task.recording_id
+    before = _tree(tmp_path)
+
+    r = await client.post("/api/tasks/archive", json={"task_ids": [str(task_id)]})
+
+    assert r.status_code == 200, r.text
+    assert r.json()["results"] == {str(task_id): "cannot_archive:shared"}
+    assert _tree(tmp_path) == before
+    assert (await _recording(factory, recording_id)).archived_at is None
+
+
+@pytest.mark.asyncio
+async def test_archive_of_a_legacy_run_is_not_a_foreign_claim(authed_app, client, tmp_path):
+    """A legacy run has no `recording_id`; it is the recording's own run
+    through `source_task_id`, not another task claiming the directory."""
+    _app, factory = authed_app
+    _seed_files(tmp_path)
+    async with factory() as s:
+        task = await _run(s, tmp_path, TaskStatus.completed)
+        await s.execute(text("UPDATE tasks SET recording_id = NULL WHERE id = :id"), {"id": task.id})
+        await s.commit()
+        recording_id = task.recording_id
+
+    r = await _archive(client, recording_id)
+
+    assert r.status_code == 200, r.text
+    assert _tree(tmp_path) == ["logs/task.log", "outputs/summary.md", "outputs/transcript.txt"]

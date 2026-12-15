@@ -372,7 +372,9 @@ async def archive_recording(session: AsyncSession, repo: Repo, recording: Record
     """Archive a recording (vts-6ybt): free its media, keep its text and results.
 
     Returns "in_progress", changing nothing, while a run of it may still touch
-    the directory. Otherwise strips the directory to what the recording owns,
+    the directory, and "shared", changing nothing, while another recording or
+    a task outside this recording points at the same directory: stripping it
+    would take that one's media too, unasked (the guard delete uses). Otherwise strips the directory to what the recording owns,
     stamps `archived_at` once, moves each finished run to `archived` (so it
     leaves Processing) and lists the recording: an archived recording is not
     in Processing, so it must be in the Library even without text. Works for a
@@ -387,6 +389,13 @@ async def archive_recording(session: AsyncSession, repo: Repo, recording: Record
     runs = await recording_runs(session, recording)
     if archive_blocking_run(runs) is not None:
         return "in_progress"
+    # `source_task_id` too: a legacy run reaches the recording only through
+    # it, and its own directory is not a foreign claim.
+    if recording.artifact_dir and await _directory_claimed_elsewhere(
+        session, recording.artifact_dir,
+        recording_id=recording.id, task_id=recording.source_task_id,
+    ):
+        return "shared"
     # A plain snapshot: the ORM object stays on this thread.
     kept = SimpleNamespace(
         transcript_path=recording.transcript_path, summary_path=recording.summary_path,
