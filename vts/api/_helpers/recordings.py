@@ -21,6 +21,7 @@ between the two never leaves a row pointing at a directory that is gone.
 """
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -30,7 +31,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vts.db.models import AsrSegment, Recording, Task, TaskStatus
 from vts.db.repo import Repo
 from vts.services import task_status
-from vts.services.recording_state import _archived_is_complete, state_after_deleting_run
+from vts.services.recording_state import archived_is_complete, state_after_deleting_run
+
+# The audit line of a delete goes out under this name.
+logger = logging.getLogger("vts.api.recordings")
 
 
 async def recording_of_task(session: AsyncSession, task: Any) -> Recording | None:
@@ -135,10 +139,8 @@ async def delete_recording_and_files(
     "delete this" into an error the user cannot act on.
     """
     import asyncio
-    import logging
     import shutil
 
-    logger = logging.getLogger("vts.api.recordings")
     run_ids = (
         await session.scalars(select(Task.id).where(Task.recording_id == recording.id))
     ).all()
@@ -263,7 +265,7 @@ async def cancel_and_delete_run(session: AsyncSession, repo: Repo, task: Task) -
             archived_complete = (
                 pointer is not None
                 and TaskStatus(pointer.status) is TaskStatus.archived
-                and _archived_is_complete(
+                and archived_is_complete(
                     transcript_path=recording.transcript_path,
                     summary_path=recording.summary_path,
                     prompt_results=recording.prompt_results,
@@ -428,8 +430,6 @@ async def announce_archived(bus: Any, moved: list[tuple[str, str]]) -> None:
     """Say that each run moved to `archived`, so a list open in another tab
     drops or repaints it. Call it after the commit. Best-effort: the archive
     is committed, and an unreachable Redis must not turn it into an error."""
-    import logging
-
     for owner_id, run_id in moved:
         try:
             await bus.publish_event(
@@ -439,6 +439,4 @@ async def announce_archived(bus: Any, moved: list[tuple[str, str]]) -> None:
                 data={"status": TaskStatus.archived.value},
             )
         except Exception:  # noqa: BLE001 - the event is a courtesy to other tabs
-            logging.getLogger("vts.api.recordings").warning(
-                "archive could not announce task_id=%s", run_id, exc_info=True
-            )
+            logger.warning("archive could not announce task_id=%s", run_id, exc_info=True)

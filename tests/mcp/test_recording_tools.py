@@ -324,3 +324,37 @@ def test_player_link_names_the_hits_own_start_not_the_second_before():
     for start, t in [(12.7, "12.7"), (12.7349, "12.735"), (754.0, "754"), (0.25, "0.25"), (None, "0")]:
         links = hit_links(recording_id=rid, start_sec=start, base_url="https://vts.example")
         assert links["player_url"] == f"https://vts.example/r/{rid}?t={t}", start
+
+
+async def test_tool_descriptions_name_only_registered_tools() -> None:
+    """A description that points a client at a tool that does not exist sends
+    it looking for nothing (`delete_task` once named an `archive_task`)."""
+    import re
+
+    tools = await _tools()
+    verbs = "get|list|delete|archive|submit|show|search|rename|tag|create|update|set|retry|regenerate|wait"
+    named = {
+        (tool.name, word)
+        for tool in tools.values()
+        for word in re.findall(rf"`((?:{verbs})_[a-z0-9_]+)`", tool.description or "")
+    }
+    assert sorted((t, w) for t, w in named if w not in tools) == []
+
+
+def test_recording_info_carries_archived_at(tmp_path) -> None:
+    """An archived recording says so over MCP as over HTTP: its media is gone
+    on purpose, not missing."""
+    import uuid
+    from datetime import datetime, timezone
+
+    from vts.db.models import Recording, RecordingState
+    from vts.mcp.tools_registry.recordings import _info
+
+    stamp = datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc)
+    recording = Recording(
+        id=uuid.uuid4(), user_id=uuid.uuid4(), artifact_dir=str(tmp_path),
+        state=RecordingState.complete, created_at=stamp, archived_at=stamp,
+    )
+    assert _info(recording).archived_at == stamp
+    recording.archived_at = None
+    assert _info(recording).archived_at is None

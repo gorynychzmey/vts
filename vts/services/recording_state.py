@@ -29,7 +29,7 @@ def state_for_status(status: TaskStatus) -> RecordingState | None:
     return _STATUS_TO_STATE[TaskStatus(status)]
 
 
-def _archived_is_complete(
+def archived_is_complete(
     *,
     transcript_path: str | None,
     summary_path: str | None,
@@ -77,7 +77,7 @@ def initial_state(
     if mapped is not None:
         return mapped
     if TaskStatus(status) is TaskStatus.archived:
-        if _archived_is_complete(
+        if archived_is_complete(
             transcript_path=transcript_path,
             summary_path=summary_path,
             prompt_results=prompt_results,

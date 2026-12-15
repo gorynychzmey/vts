@@ -193,7 +193,8 @@ def register(mcp: FastMCP) -> None:
         Ask the person before calling this. Do not call it to tidy up, to free
         space, or because a task looks finished or failed: only when they have
         asked for that specific recording to be deleted. If they want the media
-        gone but the text kept, that is `archive_task`, not this.
+        gone but the text kept, that is Archive on the recording's page in the
+        web app, not this.
         """
         session_factory = get_db_session_factory()
         async with session_factory() as session:

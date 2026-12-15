@@ -73,6 +73,7 @@ def _info(
         state=recording.state.value,
         created_at=recording.created_at,
         listed_at=recording.listed_at,
+        archived_at=recording.archived_at,
     )
 
 

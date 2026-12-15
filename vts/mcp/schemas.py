@@ -95,6 +95,13 @@ class RecordingInfo(BaseModel):
             "list is ordered by it; pass it back as before_ts/after_ts with id."
         ),
     )
+    archived_at: datetime | None = Field(
+        default=None,
+        description=(
+            "When the recording was archived: its media was deleted on purpose "
+            "and its text and results kept. Null when it was not archived."
+        ),
+    )
     # The people named in this recording. Voice identification belongs to the
     # recording (vts-0ze3), so a recording whose task was deleted keeps them.
     people: list[str] = Field(default_factory=list)
