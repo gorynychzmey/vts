@@ -160,12 +160,10 @@ function updateLibraryCount(items) {
     libraryEmptyState.textContent = t(key);
   }
   if (libraryCount) {
-    // Unfiltered: the library's size, which does not change as you scroll.
-    // Filtered: how many rows match, since that is the question a filter asks —
-    // and the filter runs over what has been loaded, so say so rather than
-    // implying it searched everything.
-    const filtered = libraryFiltersActive();
-    const shown = filtered ? items.length : (libraryPaging.total || items.length);
+    // The server's total, which does not change as you scroll. The filters
+    // run on the server, so under a filter it is how many recordings match —
+    // the question a filter asks — not how many rows have been loaded.
+    const shown = libraryPaging.total || items.length;
     libraryCount.textContent = String(shown);
     libraryCount.classList.toggle("hidden", !shown);
   }

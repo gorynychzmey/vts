@@ -17,6 +17,7 @@ const STATIC = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)), "../../../vts/static",
 );
 const TOTAL = 97;
+const NEW_TOTAL = 60;
 
 function recordings() {
   return Array.from({ length: TOTAL }, (_, i) => ({
@@ -51,11 +52,13 @@ export async function run() {
         // Cursor paging, like the endpoint: rows strictly after (before_ts,
         // before_id) in newest-first order. An offset is ignored on purpose —
         // a client still paging by offset gets page 1 again and fails below.
-        let rows = recs;
+        // "Only new" matches the newest NEW_TOTAL, more than one page.
+        let rows = q.get("only_new") === "true" ? recs.slice(0, NEW_TOTAL) : recs;
+        const total = rows.length;
         const ts = q.get("before_ts");
         const id = q.get("before_id");
-        if (ts) rows = recs.filter((r) => r.listed_at < ts || (r.listed_at === ts && r.id < id));
-        res.end(JSON.stringify({ items: rows.slice(0, limit), total: TOTAL }));
+        if (ts) rows = rows.filter((r) => r.listed_at < ts || (r.listed_at === ts && r.id < id));
+        res.end(JSON.stringify({ items: rows.slice(0, limit), total }));
         return;
       }
       res.end(JSON.stringify(url === "/api/tasks" ? [] : {}));
@@ -163,6 +166,24 @@ export async function run() {
       failures.push(
         `the hidden library fetched ${requests.length - before} more pages`
       );
+    }
+
+    // Under a filter the count is the server's total of matches, which the
+    // server filtered — not the rows loaded so far (one page).
+    await page.click("#main-tab-library");
+    await page.check("#library-only-new");
+    const filteredCount = await page.waitForFunction(
+      (want) => {
+        const rows = document.querySelectorAll("#library-list .task").length;
+        return document.getElementById("library-count")?.textContent === String(want) && rows > 0 && rows < want;
+      },
+      NEW_TOTAL, { timeout: 5000 },
+    ).then(() => String(NEW_TOTAL), () => page.evaluate(
+      () => `${document.getElementById("library-count")?.textContent} with `
+        + `${document.querySelectorAll("#library-list .task").length} rows`,
+    ));
+    if (filteredCount !== String(NEW_TOTAL)) {
+      failures.push(`under "Only new" the count reads ${filteredCount}, expected the server's ${NEW_TOTAL} matches`);
     }
 
     if (errors.length) failures.push("JS errors: " + JSON.stringify(errors));
