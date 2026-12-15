@@ -1,6 +1,6 @@
 // record/load.js — finds the recording a /r/{id} address names.
-// ES module. It uses the classic scripts' globals (api, apiStatus), which are
-// all defined by the time any module runs.
+// ES module. It uses the classic scripts' globals (api, apiStatus,
+// apiErrorDetail), which are all defined by the time any module runs.
 
 // Neither lookup found a recording: the id is unknown, deleted, or another
 // account's. Any other failure (a 500, no network) is thrown as it came.
@@ -12,6 +12,12 @@ export class RecordNotFound extends Error {
 }
 
 const isNotFound = (err) => apiStatus(err) === 404;
+
+// The API's own word that the recording does not exist (or is another
+// account's): a JSON 404 with this detail. A 404 from anything in between —
+// a proxy answering while the server restarts — says nothing about the
+// recording (vts-if8e).
+const isRecordingGone = (err) => isNotFound(err) && apiErrorDetail(err) === "Recording not found";
 
 // A recording read, or null for a 404 (and for an answer that is not a
 // recording); any other failure is thrown as it came.
@@ -53,8 +59,18 @@ export async function resolveRecording(id) {
 
 // Read a recording already resolved, by its own id: what a re-read of the
 // page uses (the id is known to be a recording id, so no task lookup first).
+// RecordNotFound is final for the page (it shows the recording as deleted),
+// so only the API's own 404 throws it; any other failure — a proxy's 404, an
+// answer that is not a recording — is thrown as an ordinary error, and the
+// page reads again later.
 export async function reloadRecording(recordingId) {
-  const recording = await readRecording(`/api/recordings/${encodeURIComponent(recordingId)}`);
-  if (!recording) throw new RecordNotFound(recordingId);
+  let recording;
+  try {
+    recording = await api(`/api/recordings/${encodeURIComponent(recordingId)}`);
+  } catch (err) {
+    if (isRecordingGone(err)) throw new RecordNotFound(recordingId);
+    throw err;
+  }
+  if (!recording || !recording.id) throw new Error("the recording read answered something other than a recording");
   return withTask(recording);
 }

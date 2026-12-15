@@ -30,6 +30,11 @@ import { taskUnfinished } from "./task-state.js";
 // one re-read for the burst, not one per event.
 const REFRESH_COALESCE_MS = 300;
 
+// A re-read that failed (the server restarting, a proxy answering for it) is
+// tried again by itself, backing off: an event may never come to trigger it.
+const RETRY_FIRST_MS = 1000;
+const RETRY_MAX_MS = 30000;
+
 // The runtime fields only events fill; a re-read of the task does not carry
 // them, so taking the read's values would throw the live progress away.
 const LIVE_ONLY_FIELDS = ["download", "segment", "diarize", "mediaPhase", "llamaStatus"];
@@ -148,19 +153,36 @@ export function mountLive(ctx) {
   let timer = null;
   let inFlight = false;
   let again = false;
+  let retryTimer = null;
+  let retryMs = 0;
+
+  function scheduleRetry() {
+    if (recordingGone) return;
+    retryMs = retryMs ? Math.min(retryMs * 2, RETRY_MAX_MS) : RETRY_FIRST_MS;
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      scheduleRefresh();
+    }, retryMs);
+  }
 
   async function runRefresh() {
     timer = null;
     inFlight = true;
+    let failed = false;
     try {
       await ctx.refresh();
+      retryMs = 0;
     } catch (err) {
+      failed = true;
       console.warn("re-reading the recording failed", err);
     } finally {
       inFlight = false;
       if (again) {
         again = false;
         scheduleRefresh();
+      } else if (failed) {
+        scheduleRetry();
       }
     }
   }
@@ -192,6 +214,8 @@ export function mountLive(ctx) {
   // read again, not even after a reconnect.
   function markGone() {
     recordingGone = true;
+    clearTimeout(retryTimer);
+    retryTimer = null;
     stopFollowing();
   }
 

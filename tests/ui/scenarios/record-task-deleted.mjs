@@ -116,7 +116,9 @@ export async function run() {
       }
       if ((delGone && path.startsWith(`/api/recordings/${DEL_ID}`))
         || (goneGone && path.startsWith(`/api/recordings/${GONE_ID}`))) {
-        json(res, { detail: "Not Found" }, 404);
+        // The API's own answer for a recording that is gone; a bare 404
+        // (a proxy's) would not mark it deleted (vts-if8e).
+        json(res, { detail: "Recording not found" }, 404);
         return true;
       }
       return answerLookup(res, path);

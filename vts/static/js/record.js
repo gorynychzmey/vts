@@ -138,6 +138,8 @@ function makeContext(found) {
           loadSpeakers(ctx.recording.id),
         ]);
       } catch (err) {
+        // Only the API's own 404 (load.js): anything else is thrown to
+        // live.js, which reads again later.
         if (!(err instanceof RecordNotFound)) throw err;
         if (mine !== ctx.generation) return;
         // The recording went with its task: keep what the page shows,
