@@ -15,7 +15,9 @@
 //  5. The autoscroll label follows the language chosen in the app.
 //  6. A .wav source plays in <audio> as a compact bar fixed at the bottom on
 //     a desktop; on a phone it goes to the top once its place scrolls away.
-//     A source without an audio extension plays in <video>.
+//     The element follows the served file's kind (media_kind), not the
+//     source URL: a page URL whose download is audio plays in <audio> as
+//     that bar, a video file in <video> (vts-1fta).
 //  7. The page opened normally does not start playback on its own.
 //  8. After the event stream reconnects the page reads the transcript again;
 //     an unchanged one is left as it was (scroll, highlight, autoscroll).
@@ -31,6 +33,7 @@ export const name = "record-transcript";
 
 const REC_ID = "0d0d0d0d-1111-4222-8333-000000000001";
 const VIDEO_ID = "0d0d0d0d-1111-4222-8333-000000000002";
+const AUDIO_PAGE_ID = "0d0d0d0d-1111-4222-8333-000000000003";
 
 // 20 blocks x 2 sentences, one sentence every 2 s: cue N starts at 2N seconds.
 // Several times taller than the transcript box, so a manual scroll from the
@@ -54,10 +57,19 @@ export async function run() {
   const wav = silentWav(90);
   const stub = await startRecordServer({
     api: recordApi(
-      [recording(REC_ID), recording(VIDEO_ID, { source_url: "http://x/watch" })],
-      { [REC_ID]: blocks(), [VIDEO_ID]: blocks() },
+      [
+        recording(REC_ID),
+        recording(VIDEO_ID, { source_url: "http://x/watch", media_kind: "video" }),
+        // An audio-only download of a page URL (a podcast, a YouTube
+        // audio): no extension to go by, and the served file is audio.
+        recording(AUDIO_PAGE_ID, { source_url: "https://www.youtube.com/watch?v=abc", media_kind: "audio" }),
+      ],
+      { [REC_ID]: blocks(), [VIDEO_ID]: blocks(), [AUDIO_PAGE_ID]: blocks() },
     ),
-    media: { [`/api/recordings/${REC_ID}/media`]: wav, [`/api/recordings/${VIDEO_ID}/media`]: wav },
+    media: {
+      [`/api/recordings/${REC_ID}/media`]: wav, [`/api/recordings/${VIDEO_ID}/media`]: wav,
+      [`/api/recordings/${AUDIO_PAGE_ID}/media`]: wav,
+    },
     onRequest: (req, res, { path }) => answerLookup(res, path),
   });
   const browser = await launch();
@@ -413,8 +425,18 @@ export async function run() {
       const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${VIDEO_ID}`);
       const tag = await page.waitForSelector("#record-media-slot video, #record-media-slot audio", { timeout: 8000 })
         .then((el) => el.evaluate((e) => e.tagName), () => null);
-      if (tag !== "VIDEO") fail(`a source without an audio extension should play in <video>, got ${tag}`);
+      if (tag !== "VIDEO") fail(`a video file should play in <video>, got ${tag}`);
       if (errors.length) fail(`video: ${errors.join("; ")}`);
+      await page.close();
+    }
+    {
+      const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${AUDIO_PAGE_ID}`);
+      const got = await page.waitForSelector("#record-media-slot video, #record-media-slot audio", { timeout: 8000 })
+        .then((el) => el.evaluate((e) => ({ tag: e.tagName, bar: e.parentElement.classList.contains("is-audio") })), () => null);
+      if (JSON.stringify(got) !== JSON.stringify({ tag: "AUDIO", bar: true })) {
+        fail(`an audio file from a page URL should play in <audio> as the compact bar, got ${JSON.stringify(got)}`);
+      }
+      if (errors.length) fail(`audio from a page URL: ${errors.join("; ")}`);
       await page.close();
     }
   } finally {

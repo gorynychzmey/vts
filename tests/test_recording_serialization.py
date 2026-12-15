@@ -120,3 +120,23 @@ def test_prompt_results_list_only_results_whose_file_is_there(tmp_path: Path) ->
         ],
     )
     assert _serialize(rec).prompt_results == [present, pending, failed]
+
+
+def test_media_kind_is_the_kind_of_the_file_the_server_serves(tmp_path: Path) -> None:
+    """vts-1fta: the recording page picks <audio> or <video> by `media_kind`,
+    which names the file GET /media serves, not the source URL. A YouTube or
+    podcast URL has no extension at all, and an audio-only download is still
+    audio. The file order is _find_media_file's: video.mkv over
+    audio.combined.* over audio.original.*."""
+    media = tmp_path / "media"
+    media.mkdir()
+    page_url = "https://www.youtube.com/watch?v=abc"
+
+    assert _serialize(_recording(artifact_dir=str(tmp_path), source_url=page_url)).media_kind is None
+
+    (media / "audio.original.mp3").write_bytes(b"x")
+    assert _serialize(_recording(artifact_dir=str(tmp_path), source_url=page_url)).media_kind == "audio"
+
+    (media / "video.mkv").write_bytes(b"x")
+    out = _serialize(_recording(artifact_dir=str(tmp_path), source_url="file://call.m4a"))
+    assert out.media_kind == "video"

@@ -22,7 +22,8 @@ export function recording(id, overrides = {}) {
     id, source_task_id: null, title: "Recording", title_is_custom: false,
     source_url: "http://x/recording.wav", duration_sec: 90, language: "en", tags: [],
     has_transcript: true, state: "complete", has_redacted: false, has_summary: false,
-    has_media: true, prompt_results: [],
+    // The served file's kind (RecordingOut.media_kind): a WAV is audio.
+    has_media: true, media_kind: "audio", prompt_results: [],
     created_at: "2026-12-12T10:00:00Z", listed_at: "2026-12-12T10:05:00Z", updated_at: "2026-12-12T10:05:00Z",
     ...overrides,
   };

@@ -52,6 +52,7 @@ from vts.db.repo import RecordingFilters, Repo
 from vts.services.auth import AuthenticatedUser, resolve_user_from_request
 from vts.services.redis_bus import RedisBus
 from vts.services.corpus_search import search_corpus
+from vts.services.media_kind import media_kind
 from vts.services.speaker_resolution import recording_speakers_view
 from vts.services.recording_artifacts import (
     RecordingArtifactMissing,
@@ -97,6 +98,7 @@ def _serialize(recording: Recording, tags: list[Tag] | None = None) -> Recording
     redacted = _artifact_path(recording, "redacted") if (
         artifact_dir or recording.redacted_path
     ) else None
+    media_file = _find_media_file(recording.artifact_dir)
     return RecordingOut(
         id=recording.id,
         source_task_id=recording.source_task_id,
@@ -110,7 +112,8 @@ def _serialize(recording: Recording, tags: list[Tag] | None = None) -> Recording
         state=recording.state.value,
         has_redacted=bool(redacted and redacted.exists()),
         has_summary=bool(summary and Path(summary).exists()),
-        has_media=_find_media_file(recording.artifact_dir) is not None,
+        has_media=media_file is not None,
+        media_kind=media_kind(media_file) if media_file is not None else None,
         prompt_results=_listed_prompt_results(recording),
         options=recording.options,
         recorded_at=recording.recorded_at,

@@ -589,6 +589,11 @@ class RecordingOut(BaseModel):
     # Whether the recording HAS media, which is not the same as media having
     # been deleted: most recordings never had any on their own.
     has_media: bool = False
+    # What the media file the server serves is ("audio" or "video"), so a
+    # client picks the element by the file rather than guessing from the
+    # source URL (a YouTube or podcast URL has no extension); null without
+    # media (vts-1fta).
+    media_kind: Literal["video", "audio"] | None = None
     # A recording's own prompt results, snapshotted from the task that produced
     # it — so a "Memo" tab appears in the library and survives that task.
     prompt_results: list[dict] = []

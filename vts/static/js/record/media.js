@@ -6,10 +6,6 @@ import { readDeepLink } from "./deeplink.js";
 import { speakerClass, speakersKey } from "./side.js";
 import { taskUnfinished } from "./task-state.js";
 
-// What the server's media_kind() calls audio; anything else (or no extension
-// at all, as a page URL has) plays in a <video>.
-const AUDIO_EXTENSIONS = new Set(["m4a", "mp3", "wav", "ogg", "opus", "flac", "aac"]);
-
 // A task archived or canceled takes the media off the page whatever files
 // are left (a canceled task's media file is still on disk): the page shows
 // the recording without media, as it does when the event arrives.
@@ -20,10 +16,11 @@ export function mediaAvailable(ctx) {
   return !(ctx.task && MEDIA_GONE_STATUSES.has(String(ctx.task.status || "")));
 }
 
-export function mediaKind(sourceUrl) {
-  const path = String(sourceUrl || "").split(/[?#]/)[0];
-  const m = /\.([a-z0-9]+)$/i.exec(path);
-  return m && AUDIO_EXTENSIONS.has(m[1].toLowerCase()) ? "audio" : "video";
+// The element for the file /media serves: the server names its kind
+// (media_kind), since the source URL often has no extension to go by (a
+// YouTube or podcast page) and is not the file served anyway (vts-1fta).
+export function mediaKind(recording) {
+  return recording && recording.media_kind === "audio" ? "audio" : "video";
 }
 
 // Mount the media into `slotEl` and the transcript into the transcript panel,
@@ -54,7 +51,7 @@ export function mountMedia(ctx, slotEl) {
   let shownBlocks = [];
 
   function makeMediaElement() {
-    const kind = mediaKind(ctx.recording.source_url);
+    const kind = mediaKind(ctx.recording);
     const el = document.createElement(kind);
     el.controls = true;
     // Enough to seek to a cited moment; never autoplay: arriving at someone's
