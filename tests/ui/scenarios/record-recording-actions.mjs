@@ -382,6 +382,12 @@ export async function run() {
           const asked = dialogs[from];
           if (!asked || asked.type !== "confirm" || asked.message !== text) fail(`de ${action}: asked ${JSON.stringify(asked)}`);
         }
+        // A forced reconnect re-reads the page: anything the dismissed
+        // confirms let through was sent before that.
+        const reads = () => stub.requests.filter((u) => u.split("?")[0] === `/api/recordings/${DE}`).length;
+        const readsBefore = reads();
+        stub.dropEvents();
+        if (!(await waitUntil(() => reads() > readsBefore, 6000))) fail("de: the page did not re-read after a reconnect");
         // Opening it marked it seen; nothing else may have been sent.
         if (writes.some((w) => w.path !== `/api/recordings/${DE}/seen`
           && (w.path.includes(DE) || (w.body && JSON.stringify(w.body).includes(DE_T))))) {
@@ -431,11 +437,16 @@ export async function run() {
         const closed = await page.waitForFunction(() => document.getElementById("record-tags-edit").hidden, null, { timeout: 2000 })
           .then(() => true, () => false);
         if (!closed) fail("tags: the second Esc should close the editor");
-        if (puts() !== 0) fail(`tags: clicks inside and Esc must not save, ${puts()} PUT sent`);
         const chips = await page.evaluate(() => [...document.querySelectorAll("#record-meta .tag-chip")].map((c) => c.textContent.trim()));
         if (JSON.stringify(chips) !== '["alpha"]') fail(`tags: after Esc the meta line shows ${JSON.stringify(chips)}`);
       }
+      const tagReads = () => stub.requests.filter((u) => u.split("?")[0] === "/api/tags").length;
+      const readsBefore = tagReads();
       if (ok && (await choose(page, "tags failed", "tags"))) {
+        // Reopening reads the tags again: a save that Esc or the clicks let
+        // through was sent before that read, so the count is final here.
+        if (!(await waitUntil(() => tagReads() > readsBefore, 3000))) fail("tags: reopening the editor did not read the tags");
+        if (puts() !== 0) fail(`tags: clicks inside and Esc must not save, ${puts()} PUT sent`);
         failTagPut = true;
         await page.fill("#record-tags-edit .tag-field-input", "gamma").catch(() => fail("tags failed: no input"));
         await page.keyboard.press("Enter");
