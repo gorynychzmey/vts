@@ -382,7 +382,8 @@ function applyTagChange(id, oldName, newName) {
     ? tags.filter((tag) => !sameId(tag))
     : tags.map((tag) => (sameId(tag) ? { ...tag, name: newName } : tag)));
   document.querySelectorAll(".task").forEach((card) => {
-    const tags = card._runtime && card._runtime.tags;
+    // A Library row has no runtime; it holds its recording's tags.
+    const tags = card._runtime ? card._runtime.tags : card._recording && tagList(card._recording.tags);
     if (Array.isArray(tags) && tags.some(sameId)) setCardTags(card, patch(tags));
   });
   libraryItems = libraryItems.map((item) => {

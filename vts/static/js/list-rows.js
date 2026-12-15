@@ -1,4 +1,4 @@
-// list-rows.js — the Processing list's two-line rows (vts-6ybt).
+// list-rows.js — the two-line rows of the Processing and Library lists (vts-6ybt).
 // Classic script: shares the global scope with the files index.html loads before it.
 //
 // A row does not expand. Line 1 is the status dot, the title (a link to the
@@ -8,6 +8,7 @@
 // Everything else lives on the recording page.
 
 const taskRowTemplate = document.getElementById("task-row-template");
+const recordingRowTemplate = document.getElementById("recording-row-template");
 
 // The recording page for an id (a task id or a recording id; the page takes
 // both). `from: "library"` makes the page's way back name the Library.
@@ -192,4 +193,83 @@ async function dropTaskRow(taskEl) {
   updateHeadTail();
   updateSentinel();
   void refreshTasksCount(state.taskPaging.epoch);
+}
+
+// ---- Library rows ----------------------------------------------------------
+// A recording, not a run: no status dot and no action. Line 1 is the title
+// and "New" while the owner has not opened it; line 2 is what a library is
+// scanned by — date, duration, who speaks — plus one note when the recording
+// is not simply there (still processing, incomplete, archived), then tags.
+// The row carries no task id: task-list lookups key off data-task-id.
+
+const ROW_SPEAKERS_SHOWN = 3;
+
+function recordingRowSpeakers(names) {
+  const list = Array.isArray(names) ? names.filter(Boolean) : [];
+  if (!list.length) return "";
+  const shown = list.slice(0, ROW_SPEAKERS_SHOWN).join(", ");
+  const more = list.length - ROW_SPEAKERS_SHOWN;
+  return more > 0 ? `${shown} ${t("library.more_speakers", { n: more })}` : shown;
+}
+
+// Archived first: an archived recording has lost its media whatever state its
+// last run left it in.
+function recordingRowNote(recording) {
+  if (recording.archived_at) return t("library.state_archived");
+  if (recording.state === "processing") return t("library.state_processing");
+  if (recording.state === "incomplete") return t("library.state_incomplete");
+  return "";
+}
+
+function recordingRowMeta(recording) {
+  const parts = [];
+  const when = recording.recorded_at || recording.listed_at;
+  const date = when ? new Date(when) : null;
+  if (date && !Number.isNaN(date.getTime())) parts.push(date.toLocaleDateString());
+  if (typeof recording.duration_sec === "number" && recording.duration_sec > 0) {
+    parts.push(formatDuration(recording.duration_sec));
+  }
+  const speakers = recordingRowSpeakers(recording.speaker_names);
+  if (speakers) parts.push(speakers);
+  const note = recordingRowNote(recording);
+  if (note) parts.push(note);
+  return parts.join(" · ");
+}
+
+// Also the live repaint of a shown row and the repaint after a locale switch:
+// everything is set, nothing appended.
+function paintRecordingRow(root, recording) {
+  root._recording = recording;
+  root.dataset.recordingId = String(recording.id || "");
+  if (recording.source_task_id) root.dataset.sourceTaskId = String(recording.source_task_id);
+  else delete root.dataset.sourceTaskId;
+  const link = root.querySelector(".list-row-link");
+  root.querySelector(".list-row-title").textContent = displayNameFor(recording.title, recording.source_url);
+  link.href = recordingPageHref(recording.id, { from: "library" });
+  // Seen on the server ends the local mark, so a recording that becomes new
+  // again (a finished reprocessing) shows it again.
+  if (recording.seen_at) root._seenLocally = false;
+  root.querySelector(".list-row-new").hidden = Boolean(recording.seen_at) || Boolean(root._seenLocally);
+  root.querySelector(".list-row-meta").textContent = recordingRowMeta(recording);
+  renderTaskTags(root);
+}
+
+// Opening the page is what marks a recording seen (the page tells the
+// server). The row follows at once rather than at the next load — except for
+// an admin acting as the user, which does not count as the owner opening it,
+// and a recording still processing, which the page does not mark.
+function noteRecordingRowOpened(root) {
+  const recording = root._recording;
+  if (!recording || state.actingAs || recording.state === "processing") return;
+  root._seenLocally = true;
+  root.querySelector(".list-row-new").hidden = true;
+}
+
+function renderRecordingRow(recording) {
+  const node = recordingRowTemplate.content.cloneNode(true);
+  const root = node.querySelector(".list-row");
+  applyI18n(root);
+  root.querySelector(".list-row-link").addEventListener("click", () => noteRecordingRowOpened(root));
+  paintRecordingRow(root, recording);
+  return root;
 }

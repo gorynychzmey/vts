@@ -628,10 +628,9 @@
       </section>
       </div><!-- /#view-tasks -->
 
-      <!-- The Library view (vts-lib2). Same shape as the task list — a
-           searchable list of expandable cards with tabs and a menu — minus
-           everything that belongs to a JOB rather than to a recording: no
-           progress, no status, no log tab, no restart or diarize actions. -->
+      <!-- The Library view (vts-lib2). A searchable list of two-line rows
+           (vts-6ybt); each opens the recording page, where everything else
+           lives. -->
       <div id="view-library" class="main-view" role="tabpanel"
            aria-labelledby="main-tab-library" hidden>
         <section class="task-section">
@@ -716,6 +715,12 @@
                 <button type="button" data-match="any" aria-pressed="false"><span data-i18n="tags.filter.any">any</span></button>
               </div>
             </div>
+            <!-- Server-side like the other filters (vts-6ybt): a recording is
+                 new until its owner first opens its page. -->
+            <label class="filter-only-new" for="library-only-new">
+              <input type="checkbox" id="library-only-new" />
+              <span data-i18n="library.only_new">Only new</span>
+            </label>
             <button type="button" id="library-clear" class="icon-btn ghost hidden"
                     title="Clear filters" aria-label="Clear filters"
                     data-i18n-title="filters.clear" data-i18n-aria-label="filters.clear">
@@ -955,6 +960,22 @@
             <span class="list-row-progress-track"><span class="list-row-progress-fill"></span></span>
             <span class="list-row-progress-text mono"></span>
           </span>
+          <span class="task-tags hidden"></span>
+        </div>
+      </article>
+    </template>
+
+    <!-- A Library row (vts-6ybt): no status and no action. Line 1 is the
+         title (a link stretched over the row) and the "New" chip; line 2 the
+         date, duration, speakers and one note, then the tags. -->
+    <template id="recording-row-template">
+      <article class="task list-row recording-row">
+        <div class="list-row-line list-row-head">
+          <a class="list-row-link" target="_blank" rel="opener"><span class="list-row-title"></span></a>
+          <span class="list-row-new" data-i18n="library.new" hidden>New</span>
+        </div>
+        <div class="list-row-line list-row-sub">
+          <span class="list-row-meta"></span>
           <span class="task-tags hidden"></span>
         </div>
       </article>

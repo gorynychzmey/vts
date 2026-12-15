@@ -1,14 +1,9 @@
-// Tags on cards (vts-qwcj): the read-only row and "Edit tags".
+// Tags on rows (vts-qwcj, vts-6ybt): read-only chips.
 //
-// A Processing row and a library card show the same recording's tags in a
-// `.task-tags` row (hidden when there are none). On the row they are
-// read-only (vts-6ybt): tags are edited on the recording page or the library
-// card. "Edit tags" in the library card's menu swaps the row for the tag
-// field; Enter on an empty input or leaving the field saves, Esc cancels. The
-// save goes to PUT /api/recordings/{rid}/tags with the FULL list, and the card
-// then shows the SERVER's answer (here sorted differently from what was typed,
-// so a card painting its own guess fails). The same recording's Processing
-// row, when loaded, is patched too.
+// A Processing row and a Library row show the same recording's tags in a
+// `.task-tags` row (hidden when there are none). On both they are read-only:
+// tags are edited on the recording page ("Edit tags", asserted in
+// record-actions.mjs). A long tag must not push a phone-width page sideways.
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -144,34 +139,9 @@ async function waitRow(page, card, want) {
   }, [card, want], { timeout: 4000 }).then(() => true).catch(() => false);
 }
 
-async function openEditor(page, card) {
-  await page.click(`${card} .task-menu-btn`);
-  const item = await page.waitForSelector(`${card} .task-menu.open .task-edit-tags-btn`, { state: "visible", timeout: 3000 })
-    .then(() => true).catch(() => false);
-  if (!item) return false;
-  await page.click(`${card} .task-menu.open .task-edit-tags-btn`);
-  return page.waitForSelector(`${card} .task-tags-edit .tag-field-input`, { state: "visible", timeout: 3000 })
-    .then(() => true).catch(() => false);
-}
-
-const editorOpen = (page, card) => page.evaluate((c) => {
-  const el = document.querySelector(`${c} .task-tags-edit`);
-  return !!el && !el.classList.contains("hidden") && el.offsetParent !== null;
-}, card);
-
-async function waitRequest(requests, from, pred, timeout = 4000) {
-  const end = Date.now() + timeout;
-  while (Date.now() < end) {
-    const hit = requests.slice(from).find(pred);
-    if (hit) return hit;
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  return null;
-}
-
 export async function run() {
   const failures = [];
-  const { state, server, baseUrl, requests } = await startServer();
+  const { server, baseUrl } = await startServer();
   const browser = await launch();
   try {
     const page = await browser.newPage({ viewport: { width: 1200, height: 1000 } });
@@ -200,121 +170,30 @@ export async function run() {
     if (emptyShown) failures.push("a card with no tags must hide its tags row");
 
     await page.click("#main-tab-library");
-    await page.waitForSelector(LIB_CARD, { timeout: 8000 }).catch(() => {});
+    if (!(await page.waitForSelector(LIB_CARD, { timeout: 8000 }).then(() => true, () => false))) {
+      failures.push("the library never showed the recording's row");
+    }
     if (!(await waitRow(page, LIB_CARD, ["Бизнес-клуб"]))) {
-      failures.push(`the library card should show the recording's tags; row: ${JSON.stringify(await rowNames(page, LIB_CARD))}`);
+      failures.push(`the library row should show the recording's tags; row: ${JSON.stringify(await rowNames(page, LIB_CARD))}`);
+    }
+
+    // ---- the rows' tags are read-only, in both lists ----
+    const readOnly = (card) => page.evaluate((c) => ({
+      editor: !!document.querySelector(`${c} .task-tags-edit`),
+      button: !!document.querySelector(`${c} .task-edit-tags-btn, ${c} .task-menu-btn`),
+      clickable: [...document.querySelectorAll(`${c} .task-tags .tag-chip`)].some((ch) => ch.querySelector("button")),
+    }), card);
+    const libEditable = await readOnly(LIB_CARD);
+    if (libEditable.editor || libEditable.button || libEditable.clickable) {
+      failures.push(`a Library row's tags must be read-only: ${JSON.stringify(libEditable)}`);
     }
     await page.click("#main-tab-tasks");
-    await page.waitForSelector(TASK_CARD, { state: "visible", timeout: 3000 }).catch(() => {});
-
-    // ---- the row's tags are read-only ----
-    const editable = await page.evaluate((c) => ({
-      editor: !!document.querySelector(`${c} .task-tags-edit`),
-      button: !!document.querySelector(`${c} .task-edit-tags-btn`),
-      clickable: [...document.querySelectorAll(`${c} .task-tags .tag-chip`)].some((ch) => ch.querySelector("button")),
-    }), TASK_CARD);
+    if (!(await page.waitForSelector(TASK_CARD, { state: "visible", timeout: 3000 }).then(() => true, () => false))) {
+      failures.push("the Processing row did not come back into view");
+    }
+    const editable = await readOnly(TASK_CARD);
     if (editable.editor || editable.button || editable.clickable) {
       failures.push(`a Processing row's tags must be read-only: ${JSON.stringify(editable)}`);
-    }
-
-    // ---- library card: leaving the field saves via the recording route ----
-    await page.click("#main-tab-library");
-    await page.waitForSelector(LIB_CARD, { state: "visible", timeout: 3000 }).catch(() => {});
-    if (!(await openEditor(page, LIB_CARD))) {
-      failures.push("\"Edit tags\" on a library card did not open the tag field");
-    } else {
-      const shown = await page.$$eval(`${LIB_CARD} .task-tags-edit .tag-chip-label`, (els) => els.map((e) => e.textContent));
-      if (JSON.stringify(shown) !== JSON.stringify(["Бизнес-клуб"])) {
-        failures.push(`the editor should start from the card's tags; chips: ${JSON.stringify(shown)}`);
-      }
-      const inp = `${LIB_CARD} .task-tags-edit .tag-field-input`;
-      // Two chips typed, one removed again: the save carries what is left.
-      await page.type(inp, "Альфа");
-      await page.keyboard.press("Enter");
-      await page.type(inp, "Гамма");
-      await page.keyboard.press("Enter");
-      const from = requests.length;
-      await page.evaluate((c) => {
-        const chip = [...document.querySelectorAll(`${c} .task-tags-edit .tag-chip`)]
-          .find((ch) => ch.querySelector(".tag-chip-label")?.textContent === "Гамма");
-        chip?.querySelector(".tag-chip-remove")?.setAttribute("data-test-target", "1");
-      }, LIB_CARD);
-      await page.click(`${LIB_CARD} [data-test-target="1"]`, { timeout: 3000 }).catch(() => {});
-      // Removing a chip must not count as leaving the field.
-      if (requests.slice(from).some((r) => r.method === "PUT")) failures.push("clicking × saved immediately instead of keeping the editor open");
-      // Somewhere harmless outside the card: the already-active Library tab.
-      await page.click("#main-tab-library");
-      const put = await waitRequest(requests, from, (r) => r.method === "PUT" && r.path.endsWith("/tags"));
-      if (!put) failures.push("leaving the tag field on a library card sent no PUT");
-      else {
-        if (put.path !== `/api/recordings/${REC}/tags`) failures.push(`a library card saved to ${put.path}, expected /api/recordings/${REC}/tags`);
-        if (JSON.stringify(put.body && put.body.names) !== JSON.stringify(["Бизнес-клуб", "Альфа"])) {
-          failures.push(`library PUT names = ${JSON.stringify(put.body && put.body.names)}, expected ["Бизнес-клуб", "Альфа"]`);
-        }
-      }
-      if (!(await waitRow(page, LIB_CARD, ["Альфа", "Бизнес-клуб"]))) {
-        failures.push(`after save the library card should show the server's list; row: ${JSON.stringify(await rowNames(page, LIB_CARD))}`);
-      }
-      if (await editorOpen(page, LIB_CARD)) failures.push("the editor should close after a save");
-      if (!(await waitRow(page, TASK_CARD, ["Альфа", "Бизнес-клуб"]))) {
-        failures.push(`the Processing row should be patched from the library save; row: ${JSON.stringify(await rowNames(page, TASK_CARD))}`);
-      }
-    }
-
-    // ---- a click inside the editor that is not on the input keeps it open;
-    //      Esc closes the suggestion list first, then cancels ----
-    if (await openEditor(page, LIB_CARD)) {
-      const from = requests.length;
-      await page.click(`${LIB_CARD} .task-tags-edit .tag-chip-label`, { timeout: 3000 }).catch(() => {});
-      await page.click(`${LIB_CARD} .task-tags-edit .tag-field`, { position: { x: 3, y: 3 }, timeout: 3000 }).catch(() => {});
-      await page.waitForTimeout(300); // a stray leave-save would land within this
-      if (requests.slice(from).some((r) => r.method === "PUT")) failures.push("clicking a chip label / empty space in the editor saved it");
-      if (!(await editorOpen(page, LIB_CARD))) failures.push("clicking a chip label / empty space in the editor closed it");
-      await page.evaluate((c) => {
-        document.querySelector(`${c} .task-tags-edit .tag-chip .tag-chip-remove`)?.setAttribute("data-test-target", "2");
-      }, LIB_CARD);
-      await page.click(`${LIB_CARD} [data-test-target="2"]`, { timeout: 3000 }).catch(() => {});
-      const listOpen = () => page.evaluate((c) => {
-        const l = document.querySelector(`${c} .task-tags-edit .tag-suggestions`);
-        return !!l && !l.classList.contains("hidden");
-      }, LIB_CARD);
-      if (!(await listOpen())) failures.push("the suggestion list should be open while editing (setup for the Esc check)");
-      await page.keyboard.press("Escape");
-      if (await listOpen()) failures.push("the first Esc should close the suggestion list");
-      if (!(await editorOpen(page, LIB_CARD))) failures.push("the first Esc (list open) must close the list, not the editor");
-      await page.keyboard.press("Escape");
-      const closed = await page.waitForFunction((c) => {
-        const el = document.querySelector(`${c} .task-tags-edit`);
-        return !el || el.classList.contains("hidden") || el.offsetParent === null;
-      }, LIB_CARD, { timeout: 3000 }).then(() => true).catch(() => false);
-      if (!closed) failures.push("Esc should close the tag editor");
-      await page.waitForTimeout(300); // a stray blur-save would land within this
-      if (requests.slice(from).some((r) => r.method === "PUT")) failures.push("Esc must cancel, but a PUT was sent");
-      if (!(await waitRow(page, LIB_CARD, ["Альфа", "Бизнес-клуб"]))) {
-        failures.push(`after Esc the card should show its tags unchanged; row: ${JSON.stringify(await rowNames(page, LIB_CARD))}`);
-      }
-    } else {
-      failures.push("could not reopen the library card's tag editor for the Esc check");
-    }
-
-    // ---- a failed save says so inside the editor, which stays open ----
-    if (await openEditor(page, LIB_CARD)) {
-      state.failPut = true;
-      const inp = `${LIB_CARD} .task-tags-edit .tag-field-input`;
-      await page.type(inp, "Зета");
-      await page.keyboard.press("Enter");
-      await page.keyboard.press("Enter");
-      const msg = await page.waitForFunction((c) => {
-        const el = document.querySelector(`${c} .task-tags-edit .tag-row-error`);
-        return el && !el.classList.contains("hidden") && el.offsetParent !== null ? el.textContent : false;
-      }, LIB_CARD, { timeout: 3000 }).then((h) => h.jsonValue()).catch(() => null);
-      if (msg !== "Bad tag name") failures.push(`a failed card tag save should show the server's reason in the editor; got ${JSON.stringify(msg)}`);
-      if (!(await editorOpen(page, LIB_CARD))) failures.push("after a failed save the editor should stay open for a retry");
-      state.failPut = false;
-      await page.keyboard.press("Escape");
-      await page.keyboard.press("Escape");
-    } else {
-      failures.push("could not reopen the library card's tag editor for the failed-save check");
     }
 
     // ---- mobile: a 64-character tag on a Processing row (read-only) ----

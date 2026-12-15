@@ -356,6 +356,12 @@ function applyI18nToPage() {
   // differs per locale while the rename is rolled out (de: Ohrchiv).
   document.title = t("app.name");
   applyI18n(document);
+  // Library rows compose line 2 from translated words; repaint them in place.
+  if (typeof paintRecordingRow === "function") {
+    document.querySelectorAll(".recording-row").forEach((row) => {
+      if (row._recording) paintRecordingRow(row, row._recording);
+    });
+  }
 }
 
 function setVersionLabel(version) {

@@ -3,24 +3,26 @@
 //
 // Two separate gaps, one symptom — the library showing what is no longer so:
 //
-//  * Delete. A library card calls the same removeTask() as a task card, but it
-//    carries no data-task-id on purpose (a recording is not a task), so
-//    removeTask's findTaskEl() never reached it. The card stayed until a
-//    manual refresh.
+//  * Delete. Library rows carry no actions (vts-6ybt): a recording is deleted
+//    on its page, in another tab, or over MCP. The Library learns of it
+//    through the task events it already follows: a task_status for a shown
+//    row asks the server for that task's recording, and when the list no
+//    longer has it, the recording's own read (404) confirms it is gone.
 //  * User switch. refreshAll() is the impersonation path and reloads tasks,
 //    prompts and presets — but the library was loaded once, lazily, behind a
 //    `libraryLoaded` flag that nothing reset. Switching user kept showing the
 //    previous user's recordings.
 //
-// Plus the guard that keeps the delete fix honest: the recording delete
-// answers 404 for an id it did not delete, and a card removed on THAT would
-// misreport the user's data. It must stay.
+// Plus the guard that keeps the delete honest: when only the RUN went (the
+// task lookup finds nothing) but the recording still reads, the row stays —
+// removing it would misreport the user's data.
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { launch, clickReal } from "../harness.mjs";
+import { waitUntil } from "../library-live-stub.mjs";
 
 const STATIC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../vts/static");
 
@@ -38,6 +40,15 @@ function rec(id, taskId, title) {
 export async function run() {
   const failures = [];
   const deletes = []; // path of every DELETE
+  let sse = null;
+  const push = (event, payload) => {
+    if (!sse) return false;
+    sse.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+    return true;
+  };
+  // Runs deleted while their recording stays: a task lookup finds nothing.
+  const goneRuns = new Set();
+  const recordingReads = []; // id of every GET /api/recordings/{id}
   // Per-user server state, keyed by as_user (empty = the admin themself).
   const libraries = {
     "": [
@@ -51,26 +62,35 @@ export async function run() {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://x");
     const asUser = url.searchParams.get("as_user") || "";
+    if (url.pathname === "/api/events") {
+      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
+      res.write(": connected\n\n");
+      sse = res;
+      req.on("close", () => { if (sse === res) sse = null; });
+      return;
+    }
     if (url.pathname.startsWith("/api/")) {
       res.setHeader("Content-Type", "application/json");
+      if (req.method === "DELETE") deletes.push(url.pathname);
       if (url.pathname === "/api/recordings") {
-        const items = libraries[asUser] || [];
-        res.end(JSON.stringify({ items, total: items.length }));
+        let items = libraries[asUser] || [];
+        const taskIds = url.searchParams.getAll("task_id");
+        if (taskIds.length) {
+          items = items.filter((r) => taskIds.includes(r.source_task_id) && !goneRuns.has(r.source_task_id));
+        }
+        res.end(JSON.stringify({ items, total: (libraries[asUser] || []).length }));
         return;
       }
-      if (req.method === "DELETE") deletes.push(url.pathname);
-      // A library card deletes its RECORDING (vts-6ybt): DELETE /api/tasks
-      // would forget one run and leave the recording standing.
-      const recDelete = url.pathname.match(/^\/api\/recordings\/([^/]+)$/);
-      if (recDelete && req.method === "DELETE") {
-        const id = decodeURIComponent(recDelete[1]);
-        if (id === "r-stuck") {
+      const recRead = url.pathname.match(/^\/api\/recordings\/([^/]+)$/);
+      if (recRead && req.method === "GET") {
+        recordingReads.push(decodeURIComponent(recRead[1]));
+        const found = (libraries[asUser] || []).find((r) => r.id === decodeURIComponent(recRead[1]));
+        if (!found) {
           res.statusCode = 404;
           res.end(JSON.stringify({ detail: "Recording not found" }));
           return;
         }
-        libraries[asUser] = (libraries[asUser] || []).filter((r) => r.id !== id);
-        res.end(JSON.stringify({ status: "deleted" }));
+        res.end(JSON.stringify(found));
         return;
       }
       const table = {
@@ -118,30 +138,38 @@ export async function run() {
       return failures;
     }
 
-    const deleteFromLibrary = async (recId) => {
-      const card = `#library-list [data-recording-id="${recId}"]`;
-      await clickReal(page, `${card} .task-menu-btn`);
-      await page.waitForTimeout(150);
-      await clickReal(page, `${card} .delete-btn`);
-      await page.waitForTimeout(500);
-    };
+    if (!(await waitUntil(() => Boolean(sse), 5000))) {
+      failures.push("setup: the page never opened the event stream");
+      return failures;
+    }
 
-    // --- A. DELETED -> GONE FROM THE LIBRARY ------------------------------
-    await deleteFromLibrary("r-gone");
+    // --- A. DELETED ELSEWHERE -> GONE FROM THE LIBRARY ---------------------
+    // The recording page deleted r-gone; its run's cancel arrives as a status.
+    libraries[""] = libraries[""].filter((r) => r.id !== "r-gone");
+    push("task_status", { task_id: "t-gone", data: { status: "canceled" } });
+    const gone = await page.waitForFunction(
+      () => !document.querySelector('#library-list [data-recording-id="r-gone"]'),
+      null, { timeout: 5000 },
+    ).then(() => true, () => false);
+    if (!gone) failures.push("a recording deleted elsewhere stayed in the library after its task's event");
     const afterDelete = await titles(page);
     if (JSON.stringify(afterDelete) !== JSON.stringify(["r-keep", "r-stuck"])) {
-      failures.push(`after deleting from the library it shows ${JSON.stringify(afterDelete)}, expected ["r-keep","r-stuck"]`);
-    }
-    if (JSON.stringify(deletes) !== JSON.stringify(["/api/recordings/r-gone"])) {
-      failures.push(`deleting a library card sent ${JSON.stringify(deletes)}, expected ["/api/recordings/r-gone"]`);
+      failures.push(`after the delete the library shows ${JSON.stringify(afterDelete)}, expected ["r-keep","r-stuck"]`);
     }
     const count = await page.$eval("#library-count", (e) => e.textContent.trim()).catch(() => "");
     if (count !== "2") failures.push(`the library count reads ${JSON.stringify(count)} after a deletion, expected "2"`);
+    if (deletes.length) failures.push(`the library itself sent ${JSON.stringify(deletes)}; it deletes nothing`);
 
-    // --- B. NOT DELETED -> STAYS ------------------------------------------
-    await deleteFromLibrary("r-stuck");
+    // --- B. ONLY THE RUN WENT -> THE RECORDING STAYS -----------------------
+    goneRuns.add("t-stuck");
+    push("task_status", { task_id: "t-stuck", data: { status: "canceled" } });
+    // The lookup is debounced; the row's fate is decided by the read.
+    if (!(await waitUntil(() => recordingReads.includes("r-stuck"), 5000))) {
+      failures.push("B: the library never read r-stuck after its run's lookup came back empty");
+    }
+    await page.waitForTimeout(200); // the drop, if any, lands right after the read
     if (!(await titles(page)).includes("r-stuck")) {
-      failures.push("a recording the server did NOT delete (not_found) vanished from the library anyway");
+      failures.push("a recording whose run alone was deleted (it still reads) vanished from the library");
     }
 
     // --- C. USER SWITCH -> THE OTHER USER'S LIBRARY -----------------------

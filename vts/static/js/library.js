@@ -7,12 +7,9 @@
 // jobs produced, and they outlive them. One list had to speak both vocabularies
 // at once; two views let each show only what applies.
 //
-// The Library reuses renderTaskCard rather than growing a second card
-// implementation. The card is marked `data-card-kind="recording"` and reads
-// its content from /api/recordings/{id}/… (cardContentUrl), so it works after
-// its task is gone; task-addressed actions use the recording's source_task_id.
-// What belongs to a job (progress, status, log, restart, diarize) is hidden by
-// that marker instead of being reimplemented.
+// The Library shows recordings as two-line rows (renderRecordingRow in
+// list-rows.js, vts-6ybt). A row opens the recording page, which reads by
+// recording and holds every action; the row itself acts on nothing.
 
 const mainTabs = document.querySelectorAll(".main-tab");
 const libraryList = document.getElementById("library-list");
@@ -28,6 +25,7 @@ const librarySearchBtn = document.getElementById("library-search-btn");
 const libraryFrom = document.getElementById("library-from");
 const libraryTo = document.getElementById("library-to");
 const libraryClear = document.getElementById("library-clear");
+const libraryOnlyNew = document.getElementById("library-only-new");
 
 let libraryLoaded = false;
 // Whose list the library holds or is loading: the `as_user` it was requested
@@ -127,72 +125,11 @@ mainTabs.forEach((tab) => {
   tab.addEventListener("click", () => showMainView(tab.dataset.view || "tasks"));
 });
 
-// A recording, shaped like the task the card expects. Only the fields
-// createRuntime actually reads are supplied; everything job-shaped is left
-// absent on purpose, so a card cannot show progress for something that is not
-// running.
-function recordingAsTask(recording) {
-  return {
-    // Task-addressed actions go through this id, the task's when there is
-    // one; content and the player go through recording_id (vts-lzad).
-    id: recording.source_task_id || recording.id,
-    recording_id: recording.id,
-    source_url: recording.source_url || "",
-    source_title: displayNameFor(recording.title, recording.source_url),
-    status: "completed",
-    created_at: recording.created_at,
-    updated_at: recording.updated_at,
-    steps: [],
-    // The card decides which tabs exist from these. A recording has whatever
-    // its artifacts say it has — probed server-side, since archiving removes
-    // the media while the transcript stays.
-    transcript_path: recording.has_transcript ? "present" : null,
-    // The processed transcript is its own artifact and its own tab; without
-    // this the tab sat disabled even for recordings that have one.
-    redacted_path: recording.has_redacted ? "present" : null,
-    summary_path: recording.has_summary ? "present" : null,
-    media_path: recording.has_media ? "present" : null,
-    // A user prompt's result ("Memo") is a tab too. These are snapshotted onto
-    // the recording, so they are here even when the task is long gone.
-    options: {
-      prompts: (recording.prompt_results || []).map((r) => ({ source: r.source, id: r.id })),
-      prompt_results: recording.prompt_results || [],
-    },
-    capabilities: {},
-    progress: {},
-    stats: {},
-    tags: recording.tags || [],
-  };
-}
-
-function buildLibraryCard(item) {
-  // renderTaskCard returns the card ELEMENT itself, so the marker goes on it
-  // — not on something inside it.
-  const root = renderTaskCard(recordingAsTask(item), { kind: "recording" });
-  root.dataset.recordingId = String(item.id || "");
-  root._recording = item;
-  // A recording is not a task, and must not answer to a task's id: several
-  // lookups key off data-task-id, and a library card carrying one made the
-  // task list think it was already rendered. The id it needs for artifact
-  // URLs lives on _runtime, which is unaffected.
-  if (item.source_task_id) {
-    root.dataset.sourceTaskId = String(item.source_task_id);
-  }
-  root.removeAttribute("data-task-id");
-  if (!item.source_task_id) {
-    // The task is gone. The content stays readable through the recording, but
-    // nothing that acts on the task is offered.
-    root.dataset.detached = "1";
-  }
-  applyLibraryMeta(root, item);
-  return root;
-}
-
 function renderLibraryList(items) {
   if (!libraryList) return;
   libraryList.textContent = "";
   for (const item of items) {
-    libraryList.appendChild(buildLibraryCard(item));
+    libraryList.appendChild(renderRecordingRow(item));
   }
   updateLibraryCount(items);
 }
@@ -202,16 +139,21 @@ function findLibraryCardForTask(taskId) {
   return libraryList.querySelector(`[data-source-task-id="${CSS.escape(String(taskId))}"]`);
 }
 
+// Whether any Library filter narrows the list.
+function libraryFiltersActive() {
+  return Boolean(
+    (libraryQ?.value || "").trim() || (libraryFrom?.value || "") || (libraryTo?.value || "")
+    || tagFilterNames("library").length || libraryOnlyNew?.checked
+  );
+}
+
 function updateLibraryCount(items) {
   if (libraryEmptyState) {
     // Nothing is said under content-search results: the answer to that search
     // is the passages above, and "nothing here yet" beneath them contradicted
     // it. A filter that matched nothing is not an empty library either.
     const searching = libraryHits ? !libraryHits.hidden : false;
-    const filteredNow = Boolean(
-      (libraryQ?.value || "").trim() || (libraryFrom?.value || "") || (libraryTo?.value || "")
-      || tagFilterNames("library").length
-    );
+    const filteredNow = libraryFiltersActive();
     const key = filteredNow ? "library.no_matches" : "library.empty";
     libraryEmptyState.hidden = items.length > 0 || searching;
     libraryEmptyState.dataset.i18n = key;
@@ -222,35 +164,11 @@ function updateLibraryCount(items) {
     // Filtered: how many rows match, since that is the question a filter asks —
     // and the filter runs over what has been loaded, so say so rather than
     // implying it searched everything.
-    const filtered = Boolean(
-      (libraryQ?.value || "").trim() || (libraryFrom?.value || "") || (libraryTo?.value || "")
-      || tagFilterNames("library").length
-    );
+    const filtered = libraryFiltersActive();
     const shown = filtered ? items.length : (libraryPaging.total || items.length);
     libraryCount.textContent = String(shown);
     libraryCount.classList.toggle("hidden", !shown);
   }
-}
-
-// Duration, language and what the recording still has — the facts a library
-// row is scanned by, and the ones that survive the media being archived.
-function applyLibraryMeta(root, item) {
-  const holder = root.querySelector(".task-meta-row") || root.querySelector(".task-header-row");
-  if (!holder) return;
-  // Also the live repaint of a shown card (vts-lzad): replace, never stack.
-  root.querySelectorAll(".library-meta").forEach((el) => el.remove());
-  const meta = document.createElement("div");
-  meta.className = "library-meta";
-  const parts = [];
-  if (typeof item.duration_sec === "number" && item.duration_sec > 0) {
-    parts.push(formatDuration(item.duration_sec));
-  }
-  if (item.language) parts.push(String(item.language).toUpperCase());
-  if (item.state === "processing") parts.push(t("library.state_processing"));
-  else if (item.state === "incomplete") parts.push(t("library.state_incomplete"));
-  if (!item.source_task_id) parts.push(t("library.detached"));
-  meta.textContent = parts.join(" · ");
-  if (parts.length) holder.appendChild(meta);
 }
 
 function updateLibrarySentinel() {
@@ -283,6 +201,7 @@ function libraryFilterParams(params) {
   // Through the END of the "to" day: the input is a date, so a recording
   // made that afternoon must match rather than be cut off at midnight.
   if (to) params.set("created_to", `${to}T23:59:59Z`);
+  if (libraryOnlyNew?.checked) params.set("only_new", "true");
   return appendTagParams(params, "library");
 }
 
@@ -361,7 +280,7 @@ async function loadLibraryPage() {
     } else {
       // Later pages are appended: rebuilding the list would collapse the
       // cards the user has open above.
-      for (const item of items) libraryList.appendChild(buildLibraryCard(item));
+      for (const item of items) libraryList.appendChild(renderRecordingRow(item));
       updateLibraryCount(libraryItems);
     }
   } catch {
@@ -442,6 +361,9 @@ async function runLibraryLookup(taskId) {
   const myEpoch = p.epoch;
   try {
     const params = libraryFilterParams(new URLSearchParams({ task_id: taskId, limit: "1" }));
+    // A shown row is asked about without "Only new": a row opened since the
+    // load stays until the next one, and its answer must not read as gone.
+    if (findLibraryCardForTask(taskId)) params.delete("only_new");
     let payload;
     try {
       payload = await api(`/api/recordings?${params.toString()}`);
@@ -452,8 +374,15 @@ async function runLibraryLookup(taskId) {
     // the answer describes a list that is no longer on screen.
     if (myEpoch !== p.epoch || !libraryLoaded || !p.firstPageLoaded) return;
     const item = payload && Array.isArray(payload.items) ? payload.items[0] : null;
-    if (!item) return; // not listed (no text yet) or outside the filters
     const card = findLibraryCardForTask(taskId);
+    if (!item) {
+      // Not listed yet (no text) or outside the filters: nothing to show. For
+      // a shown row it may also mean the recording was deleted elsewhere (its
+      // page, another tab, MCP) — or only this run was, and the recording
+      // lives on under another. Its own read tells the two apart.
+      if (card) await dropLibraryRowIfGone(card.dataset.recordingId, myEpoch);
+      return;
+    }
     if (card) {
       repaintLibraryCard(card, item);
       return;
@@ -475,14 +404,23 @@ async function runLibraryLookup(taskId) {
   }
 }
 
-// A shown card takes the fresh recording without being rebuilt: rebuilding
-// would collapse an open card and lose its tab and scroll.
+// A row whose recording the server no longer has (404) leaves the list; any
+// other answer, or a failure, keeps it until the next load.
+async function dropLibraryRowIfGone(recordingId, epoch) {
+  if (!recordingId) return;
+  try {
+    await api(`/api/recordings/${encodeURIComponent(recordingId)}`);
+  } catch (err) {
+    if (apiStatus(err) === 404 && epoch === libraryPaging.epoch) {
+      dropLibraryCardForTask(recordingId);
+    }
+  }
+}
+
+// A shown row takes the fresh recording in place.
 function repaintLibraryCard(card, item) {
-  card._recording = item;
   libraryItems = libraryItems.map((r) => (String(r.id) === String(item.id) ? item : r));
-  applyLibraryMeta(card, item);
-  if (card._runtime) card._runtime.tags = tagList(item.tags);
-  renderTaskTags(card);
+  paintRecordingRow(card, item);
 }
 
 // Banner click: what entered the library above the top card, newest on top,
@@ -521,7 +459,7 @@ async function loadNewerRecordings() {
       p.newIds.delete(String(item.source_task_id || item.id));
       if (known.has(String(item.id))) continue;
       libraryItems.unshift(item);
-      libraryList?.prepend(buildLibraryCard(item));
+      libraryList?.prepend(renderRecordingRow(item));
     }
     updateLibraryCursors();
     updateLibraryCount(libraryItems);
@@ -549,11 +487,8 @@ function applyLibraryFilter() {
   // The rows now arrive already filtered, so this only renders them and
   // reflects whether a filter is active. Re-filtering here would reintroduce
   // the bug it used to cause: the client can only ever see loaded pages.
-  const needle = (libraryQ?.value || "").trim();
-  const from = (libraryFrom?.value || "").trim();
-  const to = (libraryTo?.value || "").trim();
   if (libraryClear) {
-    libraryClear.classList.toggle("hidden", !needle && !from && !to && !tagFilterNames("library").length);
+    libraryClear.classList.toggle("hidden", !libraryFiltersActive());
   }
   renderLibraryList(libraryItems);
 }
@@ -584,6 +519,9 @@ libraryQ?.addEventListener("keydown", (event) => {
 
 libraryFrom?.addEventListener("change", () => reloadLibraryFiltered(0));
 libraryTo?.addEventListener("change", () => reloadLibraryFiltered(0));
+// Under "Only new" a row opened since stays until the next load: the list
+// does not reshuffle under the user's hand.
+libraryOnlyNew?.addEventListener("change", () => reloadLibraryFiltered(0));
 
 // Content search as an explicit action. Enter still works, but nothing on
 // screen said so — a button beside the field is what makes it discoverable.
@@ -595,6 +533,7 @@ libraryClear?.addEventListener("click", () => {
   if (libraryQ) libraryQ.value = "";
   if (libraryFrom) libraryFrom.value = "";
   if (libraryTo) libraryTo.value = "";
+  if (libraryOnlyNew) libraryOnlyNew.checked = false;
   setTagFilter("library", [], "all");
   if (libraryHits) libraryHits.hidden = true;
   reloadLibraryFiltered(0);

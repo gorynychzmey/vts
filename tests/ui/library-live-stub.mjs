@@ -1,6 +1,6 @@
 // A stub server for the live-library scenarios (vts-lzad): it orders and pages
 // /api/recordings like the endpoint (newest first by (listed_at, id), cursors,
-// `task_id` lookups, the `q` name filter) and holds the SSE stream open so a
+// `task_id` lookups, the `q` name filter, `only_new`) and holds the SSE stream open so a
 // scenario can push task events into it. A stub answering /api/events with
 // JSON makes the page reconnect and reload lists on its own, which hides a
 // missing live update.
@@ -61,7 +61,8 @@ export async function startLibraryLiveServer(library, opts = {}) {
         const p = new URLSearchParams(qs || "");
         requests.push(p);
         const q = (p.get("q") || "").toLowerCase();
-        const match = (r) => !q || (r.title || "").toLowerCase().includes(q);
+        const onlyNew = p.get("only_new") === "true";
+        const match = (r) => (!q || (r.title || "").toLowerCase().includes(q)) && (!onlyNew || !r.seen_at);
         const taskIds = p.getAll("task_id");
         let items;
         if (taskIds.length) {

@@ -7168,3 +7168,65 @@ dialog:not([open]) {
     width: 3rem;
   }
 }
+
+/* ---- Library rows (vts-6ybt) ----------------------------------------------
+   The same two-line row without a status dot or an action: line 1 is the
+   title and the "New" chip, line 2 date · duration · speakers · note, then
+   the tags. */
+.recording-row .list-row-sub {
+  /* No dot to clear. */
+  padding-left: 0;
+}
+
+.list-row-new {
+  flex: 0 0 auto;
+  padding: 0.05rem 0.5rem;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: var(--fs-meta);
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.list-row-new[hidden] {
+  display: none;
+}
+
+.list-row-meta {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* "Only new" beside the other Library filters. */
+.filter-only-new {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: 0 0 auto;
+  font-size: 0.85rem;
+  color: var(--ink-soft);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.filter-only-new input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+/* A chip on a row stays one line: wrapping its name made the row three lines
+   tall at phone width. The tags yield room to line 2's text and clip. */
+.list-row-sub .task-tags .tag-chip {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.recording-row .list-row-sub .task-tags {
+  max-width: 45%;
+}

@@ -18,8 +18,9 @@
 //
 // The other half of the ask — the finished card's info line reporting the file
 // count — went with the card: a finished run is not on the Processing list
-// (vts-6ybt). The file count belongs to the recording (its page and Library
-// row), and is asserted there.
+// (vts-6ybt). The file count belongs to the recording: the Library row does
+// not show it (line 2 is date · duration · speakers), so it is owed to the
+// recording page's "About processing" source-files line (Task 8).
 import http from "http";
 import fs from "fs";
 import path from "path";

@@ -1,7 +1,7 @@
 // Every way into a recording opens the recording page (vts-0ze3, spec "Entry
 // points" and "Tabs, not history"):
 //
-//  1. A library card's title and a library search hit link to /r/{id}, in a
+//  1. A library row's title and a library search hit link to /r/{id}, in a
 //     new tab. (The Processing row's title link — the task card's title and
 //     menu entry before it — is asserted in processing-rows.mjs, which also
 //     clicks it and checks the tab keeps window.opener; the task About dialog's
@@ -14,8 +14,8 @@
 //  4. Links from the library say so (from=library), so the page's way back
 //     names the Library; links from the task list say nothing.
 //
-// A library card has no "Open recording" menu entry by design (styles.css
-// hides .task-player-btn on recording cards); its title is the way in.
+// A library row has no menu (vts-6ybt); its title, stretched over the row,
+// is the way in.
 import { startStubServer, launch, openPage } from "../harness.mjs";
 
 export const name = "record-entry-links";
@@ -102,8 +102,8 @@ export async function run() {
         const title = await page.evaluate(([title, shape]) => {
           const fn = new Function(`return (${shape})`)();
           const card = [...document.querySelectorAll("#view-library .task")]
-            .find((c) => c.querySelector(".task-link-text")?.textContent.trim() === title);
-          return card ? fn(card.querySelector(".task-link")) : null;
+            .find((c) => c.querySelector(".list-row-title")?.textContent.trim() === title);
+          return card ? fn(card.querySelector(".list-row-link")) : null;
         }, [label === "library card" ? "Archived interview" : "Empty recording", linkShape.toString()]);
         checkLink(failures, `${label}: title`, title, `/r/${id}?from=library`);
       }

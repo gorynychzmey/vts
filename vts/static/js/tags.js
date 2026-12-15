@@ -507,7 +507,8 @@ function renderTaskTags(taskEl) {
   if (!taskEl || taskEl._editingTags) return;
   const row = taskEl.querySelector(".task-tags");
   if (!row) return;
-  const tags = (taskEl._runtime && taskEl._runtime.tags) || [];
+  // A Library row has no runtime: its tags are the recording's (vts-6ybt).
+  const tags = (taskEl._runtime ? taskEl._runtime.tags : taskEl._recording?.tags) || [];
   row.replaceChildren(...tags.map((tag) => buildTagChip(tag.name)));
   row.classList.toggle("hidden", !tags.length);
 }

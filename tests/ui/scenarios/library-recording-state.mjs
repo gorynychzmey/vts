@@ -53,7 +53,7 @@ export async function run() {
     const meta = await page.evaluate((ids) => {
       const out = {};
       for (const [state, id] of Object.entries(ids)) {
-        const el = document.querySelector(`#library-list [data-recording-id="${id}"] .library-meta`);
+        const el = document.querySelector(`#library-list [data-recording-id="${id}"] .list-row-meta`);
         out[state] = el ? el.textContent.trim() : null;
       }
       return out;
