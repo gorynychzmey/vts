@@ -68,14 +68,30 @@ function rowStepLine(runtime) {
   return stepLineText(runtime, step || "");
 }
 
+// HH:MM of a timestamp in ms, local time, 24-hour; "" when there is none.
+function clockTime(ms) {
+  if (!Number.isFinite(ms)) return "";
+  const at = new Date(ms);
+  return `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+}
+
 // Line 2: the state of the run in words, and whether the progress bar shows.
+// A running run also says when it started (Ruling 8, mock-up B).
 function rowStateLine(runtime) {
   const status = runtime.baseStatus;
   // specific statuses, not groups: each one has its own wording.
   if (status === "queued") {
     return { text: statusWords(status, runtime.queuePosition, runtime.queue), progress: false };
   }
-  if (status === "running" || status === "waiting") {
+  if (status === "running") {
+    const started = clockTime(runtime.taskStartedAt);
+    const line = rowStepLine(runtime);
+    return {
+      text: started ? t("processing.running_line", { line, time: started }) : line,
+      progress: true,
+    };
+  }
+  if (status === "waiting") {
     return { text: rowStepLine(runtime), progress: true };
   }
   if (status === "paused") {

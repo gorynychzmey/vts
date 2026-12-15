@@ -285,6 +285,7 @@ window.__VTS_I18N.de = {
 "record.waiting_voices": "Wartet auf Stimmzuordnung",
 "processing.empty": "Gerade wird nichts verarbeitet. Fertige Aufnahmen sind in der Bibliothek.",
 "processing.paused_line": "Pausiert · {line}",
+"processing.running_line": "{line} · gestartet um {time}",
 "processing.pause": "Pausieren",
 "processing.resume": "Fortsetzen",
 "main_tabs.library": "Bibliothek",

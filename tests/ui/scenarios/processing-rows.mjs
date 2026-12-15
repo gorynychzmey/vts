@@ -126,7 +126,8 @@ async function startServer(rows, extraTasks = {}, hook = null) {
 }
 
 async function openList(browser, baseUrl, { viewport = { width: 1100, height: 900 }, init } = {}) {
-  const page = await browser.newPage({ viewport });
+  // UTC: line 2 of a running row shows its start time, asserted literally.
+  const page = await browser.newPage({ viewport, timezoneId: "UTC" });
   const errors = [];
   page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
   page.on("console", (m) => {
@@ -208,7 +209,8 @@ export async function run() {
     const buttons = await page.$$eval(`${row(0)} button`, (els) => els.filter((b) => !b.hidden).length);
     if (buttons !== 1) failures.push(`(c) a running row shows ${buttons} buttons, expected exactly one`);
     const line2 = await page.evaluate((sels) => sels.map((s) => document.querySelector(`${s} .list-row-state`)?.textContent.trim()), [row(0), row(1), row(2), row(3)]);
-    if (!/^Step \d+ of \d+: /.test(line2[0] || "")) failures.push(`(c) running line 2 reads ${JSON.stringify(line2[0])}, expected "Step N of M: …"`);
+    // Ruling 8: a running run says when it started (its first step, 12:00:01 UTC).
+    if (!/^Step \d+ of \d+: .+ · started 12:00$/.test(line2[0] || "")) failures.push(`(c) running line 2 reads ${JSON.stringify(line2[0])}, expected "Step N of M: … · started 12:00"`);
     if (!/^Paused · Step \d+ of \d+: /.test(line2[1] || "")) failures.push(`(c) paused line 2 reads ${JSON.stringify(line2[1])}`);
     const waitingLine = await page.$eval(`${row(6)} .list-row-state`, (el) => el.textContent.trim());
     if (!/^Step \d+ of \d+: /.test(waitingLine)) failures.push(`(c) waiting line 2 reads ${JSON.stringify(waitingLine)}, expected "Step N of M: …"`);

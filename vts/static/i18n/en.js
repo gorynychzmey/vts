@@ -285,6 +285,7 @@ window.__VTS_I18N.en = {
 "record.waiting_voices": "Waiting for voice labels",
 "processing.empty": "Nothing is being processed. Finished recordings are in the Library.",
 "processing.paused_line": "Paused · {line}",
+"processing.running_line": "{line} · started {time}",
 "processing.pause": "Pause",
 "processing.resume": "Resume",
 "main_tabs.library": "Library",

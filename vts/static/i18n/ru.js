@@ -285,6 +285,7 @@ window.__VTS_I18N.ru = {
 "record.waiting_voices": "Ждёт разметки голосов",
 "processing.empty": "Сейчас ничего не обрабатывается. Готовые записи — в Библиотеке.",
 "processing.paused_line": "Пауза · {line}",
+"processing.running_line": "{line} · начато в {time}",
 "processing.pause": "Пауза",
 "processing.resume": "Продолжить",
 "main_tabs.library": "Библиотека",
