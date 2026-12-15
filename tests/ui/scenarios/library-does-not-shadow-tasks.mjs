@@ -3,8 +3,9 @@
 // Reported: stand in the Library, reload, switch to Tasks — empty list, while
 // the count still said 97 and "Load more" was offered.
 //
-// Cause: a recording card is built by renderTaskCard and was given its source
-// TASK's id, so it carried the same `data-task-id`. appendTaskCard's dedupe
+// Cause: a recording card was then built by the task-card renderer (since
+// removed: Library rows are list rows now) and was given its source TASK's id,
+// so it carried the same `data-task-id`. appendTaskCard's dedupe
 // guard searched the whole document, so once the Library had loaded — and it
 // loads first when it is the remembered view — every task looked "already
 // rendered" and none was added. Nothing cleared the list; it was never filled,

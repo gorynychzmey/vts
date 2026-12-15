@@ -4,8 +4,9 @@
 // completes (a live task_status event), through the same path a deleted card
 // took (dropTaskRow). The invariants are unchanged.
 //
-// Reported 2026-09-10 (vts-lism) as the open edge of 01e2f92: removeTask()
-// stopped calling loadTasks() and now drops the one card, which is what keeps
+// Reported 2026-09-10 (vts-lism) as the open edge of 01e2f92: the delete
+// handler of the time (removeTask, since replaced by dropTaskRow) stopped
+// calling loadTasks() and dropped the one card, which is what keeps
 // the pages below the first alive. When that card is the only one left in the
 // DOM, updateHeadTail() reads an empty list and head/tail become null — and a
 // null tail is what both #task-load-more (hidden) and loadNextPage() (returns
@@ -25,8 +26,8 @@
 // screen that leads to them. Any fix that leaves a way through passes.
 //
 // Second, smaller edge in the same handler: renderTasks() ends with
-// updateEmptyState() and removeTask() does not, so a filtered list emptied by
-// deletion shows neither cards nor the "no matches" line — a blank area.
+// updateEmptyState() and the delete handler did not, so a filtered list emptied
+// by deletion showed neither cards nor the "no matches" line — a blank area.
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
