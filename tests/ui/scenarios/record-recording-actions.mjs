@@ -12,6 +12,10 @@
 //  d. The newest run is running: "Cancel processing" shows and Archive does
 //     not. Cancel sends DELETE /api/tasks {"task_ids": [<run>]}; when that
 //     took the recording too, the page shows the deleted state.
+//     Two more cancel cases: a NEW run that already left text, cancelled →
+//     the recording stays, "incomplete", with no run (Archive and Delete
+//     offered, no Cancel); a FAILED newest run cancelled → that run goes (not
+//     the run holding the results) and the recording is complete again.
 //  e. A finished run that can resolve speakers offers "Edit voices…", which
 //     opens the voice resolution dialog for that run; a run waiting for
 //     voice labels offers the page's "Resolve voices" button instead.
@@ -36,6 +40,8 @@ const WAITING = `${base}06`;
 const DE = `${base}07`;
 const DE_ARCH = `${base}08`;
 const TAGS = `${base}09`;
+const KEEP = `${base}10`;
+const RETRY = `${base}11`;
 const ARCH_T = `${base}a2`;
 const REFUSE_T = `${base}a3`;
 const RUNNING_T = `${base}a4`;
@@ -43,6 +49,9 @@ const VOICES_T = `${base}a5`;
 const WAITING_T = `${base}a6`;
 const DE_T = `${base}a7`;
 const TAGS_T = `${base}a9`;
+const KEEP_T = `${base}b0`;
+const RETRY_FAILED_T = `${base}b1`;
+const RETRY_DONE_T = `${base}b2`;
 
 const NO_CAPS = { can_restart_summary: false, can_restart_final_summary: false, can_resolve_speakers: false };
 const REFUSAL = "A run of this recording is still in progress.";
@@ -90,6 +99,10 @@ export async function run() {
     [DE]: recording(DE, { source_task_id: DE_T, state: "incomplete", title: "Deutsch" }),
     [DE_ARCH]: recording(DE_ARCH, { title: "Archiviert", has_media: false, archived_at: "2026-12-13T10:00:00Z" }),
     [TAGS]: recording(TAGS, { source_task_id: TAGS_T, title: "Tags", tags: [{ id: "t1", name: "alpha" }] }),
+    // A new run that already left text, still going.
+    [KEEP]: recording(KEEP, { source_task_id: KEEP_T, state: "processing", title: "Kept" }),
+    // Complete once; a newer run failed.
+    [RETRY]: recording(RETRY, { source_task_id: RETRY_DONE_T, state: "incomplete", title: "Retried" }),
   };
   const tasks = {
     [ARCH_T]: makeRun(ARCH_T, "completed"),
@@ -101,10 +114,14 @@ export async function run() {
     }),
     [DE_T]: makeRun(DE_T, "failed", { capabilities: { ...NO_CAPS, can_resolve_speakers: true } }),
     [TAGS_T]: makeRun(TAGS_T, "completed"),
+    [KEEP_T]: makeRun(KEEP_T, "running"),
+    [RETRY_FAILED_T]: makeRun(RETRY_FAILED_T, "failed", { created_at: "2026-12-12T11:00:00Z" }),
+    [RETRY_DONE_T]: makeRun(RETRY_DONE_T, "completed"),
   };
   const runsOf = {
     [ARCH]: [ARCH_T], [REFUSE]: [REFUSE_T], [RUNNING]: [RUNNING_T], [VOICES]: [VOICES_T],
     [WAITING]: [WAITING_T], [DE]: [DE_T], [TAGS]: [TAGS_T],
+    [KEEP]: [KEEP_T], [RETRY]: [RETRY_FAILED_T, RETRY_DONE_T],
   };
   const gone = new Set();
   let failTagPut = false;
@@ -155,6 +172,18 @@ export async function run() {
       if (req.method === "DELETE" && path === "/api/tasks") {
         // Cancelling the recording's only run took the recording with it.
         for (const tid of body.task_ids) if (tid === RUNNING_T) gone.add(RUNNING);
+        // A new run that left text: the recording stays, with no run, incomplete.
+        if (body.task_ids.includes(KEEP_T)) {
+          recs[KEEP] = { ...recs[KEEP], source_task_id: null, state: "incomplete" };
+          runsOf[KEEP] = [];
+          delete tasks[KEEP_T];
+        }
+        // The failed newest run goes; the recording is back to its finished run.
+        if (body.task_ids.includes(RETRY_FAILED_T)) {
+          recs[RETRY] = { ...recs[RETRY], state: "complete" };
+          runsOf[RETRY] = [RETRY_DONE_T];
+          delete tasks[RETRY_FAILED_T];
+        }
         json(res, { results: Object.fromEntries(body.task_ids.map((id) => [id, "deleted"])) });
         return true;
       }
@@ -324,6 +353,58 @@ export async function run() {
         }
       }
       if (errors.length) fail(`running: ${errors.join("; ")}`);
+      await context.close();
+    }
+
+    // ---- d2: a new run that left text, cancelled: the recording stays ----
+    {
+      const { context, page, errors, ok } = await openRecording(KEEP, "kept");
+      if (ok) {
+        await checkMatrix(page, "kept", ["rename", "tags", "download", "cancel", "delete"]);
+        const from = writes.length;
+        if (await choose(page, "kept", "cancel")) {
+          const chip = await page.waitForFunction(
+            () => document.querySelector("#record-meta .record-status")?.textContent.trim() === "incomplete",
+            null, { timeout: 4000 },
+          ).then(() => true, () => false);
+          if (!chip) fail(`kept: after Cancel the status reads ${JSON.stringify(await page.$eval("#record-meta .record-status", (el) => el.textContent.trim()).catch(() => null))}, expected "incomplete"`);
+          const del = writes.slice(from).filter((w) => w.method === "DELETE");
+          if (del.length !== 1 || del[0].path !== "/api/tasks" || JSON.stringify(del[0].body) !== JSON.stringify({ task_ids: [KEEP_T] })) {
+            fail(`kept: expected one DELETE /api/tasks {"task_ids":["${KEEP_T}"]}, got ${JSON.stringify(del)}`);
+          }
+          if (!(await page.isHidden("#record-deleted"))) fail("kept: the page says the recording was deleted");
+          if (!(await page.isVisible("#record-actions"))) fail("kept: the recording lost its actions");
+          const text = await page.$eval("#record-panel-transcript", (el) => el.textContent);
+          if (!text.includes("sentence 0")) fail("kept: the transcript is gone from the page");
+          await checkMatrix(page, "kept after", ["rename", "tags", "download", "archive", "delete"]);
+        }
+      }
+      if (errors.length) fail(`kept: ${errors.join("; ")}`);
+      await context.close();
+    }
+
+    // ---- d3: a failed newest run cancelled (deleted): the run goes ----
+    {
+      const { context, page, errors, ok } = await openRecording(RETRY, "retried");
+      if (ok) {
+        await checkMatrix(page, "retried", ["rename", "tags", "download", "cancel", "archive", "delete"]);
+        const from = writes.length;
+        if (await choose(page, "retried", "cancel")) {
+          const chip = await page.waitForFunction(
+            () => document.querySelector("#record-meta .record-status")?.textContent.trim() === "completed",
+            null, { timeout: 4000 },
+          ).then(() => true, () => false);
+          if (!chip) fail("retried: after Cancel the recording does not read completed again");
+          const del = writes.slice(from).filter((w) => w.method === "DELETE");
+          // The failed run, not the run the results came from.
+          if (del.length !== 1 || del[0].path !== "/api/tasks" || JSON.stringify(del[0].body) !== JSON.stringify({ task_ids: [RETRY_FAILED_T] })) {
+            fail(`retried: expected one DELETE /api/tasks {"task_ids":["${RETRY_FAILED_T}"]}, got ${JSON.stringify(del)}`);
+          }
+          if (!(await page.isHidden("#record-deleted"))) fail("retried: the page says the recording was deleted");
+          await checkMatrix(page, "retried after", ["rename", "tags", "download", "archive", "delete"]);
+        }
+      }
+      if (errors.length) fail(`retried: ${errors.join("; ")}`);
       await context.close();
     }
 
