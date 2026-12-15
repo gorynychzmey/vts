@@ -368,6 +368,35 @@ export async function run() {
     if (l.errors.length) failures.push(`(l) page errors: ${l.errors.join(" | ")}`);
     await l.page.close();
 
+    // ---- (m) a run gone without its event: the action's re-read drops it ----
+    // Deleted (or cancelled) on its page while this tab missed the event: the
+    // row still offers its action. The click's re-read is what learns it —
+    // a 404 for a deleted run, a status outside Processing for a cancelled
+    // one — and the row must leave instead of staying stale.
+    const rowsM = dataset();
+    const sM = await startServer(rowsM);
+    servers.push(sM);
+    const m = await openList(browser, sM.baseUrl);
+    const pillM = () => m.page.$eval("#tasks-count", (el) => el.textContent.trim());
+    const pillMIs = (want) => m.page
+      .waitForFunction((w) => document.getElementById("tasks-count")?.textContent.trim() === w, want, { timeout: 4000 })
+      .then(() => true, () => false);
+    if (!(await pillMIs("7"))) failures.push(`(m) setup: the pill reads ${JSON.stringify(await pillM())}, expected "7"`);
+    rowsM.splice(rowsM.findIndex((r) => r.id === id(1)), 1); // deleted elsewhere: reads 404
+    const readsM = sM.reads.length;
+    await m.page.click(`${row(1)} .list-row-action`); // Resume
+    const left1 = await m.page.waitForFunction((sel) => !document.querySelector(sel), row(1), { timeout: 4000 }).then(() => true, () => false);
+    if (!left1) failures.push("(m) a run whose re-read answered 404 kept its row");
+    rowsM.find((r) => r.id === id(5)).status = "canceled"; // cancelled elsewhere
+    await m.page.click(`${row(5)} .list-row-action`); // Pause
+    const reread5 = await waitUntil(() => sM.reads.slice(readsM).includes(`/api/tasks/${id(5)}`), 3000);
+    if (!reread5) failures.push("(m) setup: Pause on run 5 did not re-read it");
+    const left5 = await m.page.waitForFunction((sel) => !document.querySelector(sel), row(5), { timeout: 4000 }).then(() => true, () => false);
+    if (!left5) failures.push("(m) a run whose re-read says canceled kept its row");
+    if (!(await pillMIs("5"))) failures.push(`(m) the pill reads ${JSON.stringify(await pillM())} after two rows left, expected "5"`);
+    if (m.errors.length) failures.push(`(m) page errors: ${m.errors.join(" | ")}`);
+    await m.page.close();
+
     // ---- (g) locale switch: labels follow, the icon stays ------------------
     const s2 = await startServer(dataset());
     servers.push(s2);

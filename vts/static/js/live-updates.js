@@ -6,17 +6,29 @@
 // recreates every card collapsed and loses the open transcript tab; this keeps
 // the card's expanded/tab state intact (bug #3, vts-552). Mirrors the in-place
 // patch patchTaskStatus already does for completed/failed tasks.
+//
+// A Processing row whose run is gone (404: deleted elsewhere) or has left
+// Processing (cancelled or completed, its event missed) leaves the list, as
+// patchTaskStatus does for a pushed status (vts-6ybt).
 async function refreshTaskInPlace(taskId) {
   const taskEl = findTaskEl(taskId);
   if (!taskEl || !taskEl._runtime) return;
+  const runtime = taskEl._runtime;
+  const leaveList = () => {
+    if (!taskEl.isConnected || !taskEl.classList.contains("list-row")) return false;
+    void dropTaskRow(taskEl);
+    updateQueueWatcherFromDom();
+    return true;
+  };
   let task;
   try {
     task = await api(`/api/tasks/${encodeURIComponent(taskId)}`);
-  } catch {
+  } catch (err) {
+    if (apiStatus(err) === 404) leaveList();
     return;
   }
-  const runtime = taskEl._runtime;
   if (taskEl._runtime !== runtime || !task) return;
+  if (task.status && !statusPred.inProcessing(String(task.status)) && leaveList()) return;
   runtime.baseStatus = String(task.status || runtime.baseStatus);
   runtime.awaitingStep = typeof task.awaiting_step === "string" ? task.awaiting_step : "";
   if (task.capabilities) runtime.capabilities = task.capabilities;
