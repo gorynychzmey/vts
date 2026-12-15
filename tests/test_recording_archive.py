@@ -535,6 +535,81 @@ async def test_refused_archive_announces_nothing(authed_app, client, tmp_path):
     assert redis.published == []
 
 
+@pytest.mark.asyncio
+async def test_task_archive_announces_each_run_it_archived(authed_app, client, tmp_path):
+    """POST /api/tasks/archive archives the whole recording, as the recording
+    route does, and announces the same events: every run it moved, once, even
+    when two runs of the recording are in the batch."""
+    app, factory = authed_app
+    redis = _RecordingRedis()
+    app.state.redis = redis
+    _seed_files(tmp_path)
+    async with factory() as s:
+        oldest = await _run(s, tmp_path, TaskStatus.archived)
+        recording = await s.get(Recording, oldest.recording_id)
+        repo = Repo(s)
+        middle = await repo.create_task_for_recording(recording, {})
+        middle.created_at = oldest.created_at + timedelta(minutes=1)
+        middle.status = TaskStatus.completed
+        newest = await repo.create_task_for_recording(recording, {})
+        newest.created_at = oldest.created_at + timedelta(minutes=2)
+        newest.status = TaskStatus.failed
+        await s.commit()
+        moved = {str(middle.id), str(newest.id)}
+
+    r = await client.post(
+        "/api/tasks/archive", json={"task_ids": [str(newest.id), str(middle.id)]}
+    )
+
+    assert r.status_code == 200, r.text
+    events = [msg for _channel, msg in redis.published if msg.get("event") == "task_status"]
+    assert sorted(msg["task_id"] for msg in events) == sorted(moved)
+    assert all(msg["data"] == {"status": "archived"} for msg in events)
+    assert all(msg["user_id"] == str(USER_ID) for msg in events)
+
+
+@pytest.mark.asyncio
+async def test_task_archive_of_a_task_without_recording_announces_it(
+    authed_app, client, tmp_path,
+):
+    app, factory = authed_app
+    redis = _RecordingRedis()
+    app.state.redis = redis
+    _seed_files(tmp_path)
+    async with factory() as s:
+        task = Task(
+            user_id=USER_ID, source_url="https://example.com/old.mp4",
+            artifact_dir=str(tmp_path), status=TaskStatus.completed, options={},
+        )
+        s.add(task)
+        await s.commit()
+        task_id = str(task.id)
+
+    r = await client.post("/api/tasks/archive", json={"task_ids": [task_id]})
+
+    assert r.json()["results"] == {task_id: "archived"}
+    events = [msg for _channel, msg in redis.published if msg.get("event") == "task_status"]
+    assert [(m["task_id"], m["data"]) for m in events] == [(task_id, {"status": "archived"})]
+
+
+@pytest.mark.asyncio
+async def test_refused_task_archive_announces_nothing(authed_app, client, tmp_path):
+    app, factory = authed_app
+    redis = _RecordingRedis()
+    app.state.redis = redis
+    _seed_files(tmp_path)
+    async with factory() as s:
+        first = await _run(s, tmp_path, TaskStatus.completed)
+        recording = await s.get(Recording, first.recording_id)
+        await Repo(s).create_task_for_recording(recording, {})
+        await s.commit()
+
+    r = await client.post("/api/tasks/archive", json={"task_ids": [str(first.id)]})
+
+    assert r.json()["results"] == {str(first.id): "cannot_archive:queued"}
+    assert redis.published == []
+
+
 # ------------------------------------------- a directory another row claims
 
 SHARED_DETAIL = (

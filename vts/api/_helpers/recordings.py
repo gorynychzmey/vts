@@ -22,7 +22,7 @@ between the two never leaves a row pointing at a directory that is gone.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -368,7 +368,17 @@ def archive_blocking_run(runs: list[Task]) -> Task | None:
     )
 
 
-async def archive_recording(session: AsyncSession, repo: Repo, recording: Recording) -> str:
+class ArchiveOutcome(NamedTuple):
+    """What `archive_recording` did: "archived", "in_progress" or "shared",
+    and the runs it moved to `archived` as (owner id, run id) pairs."""
+
+    status: str
+    moved: list[tuple[str, str]]
+
+
+async def archive_recording(
+    session: AsyncSession, repo: Repo, recording: Recording
+) -> ArchiveOutcome:
     """Archive a recording (vts-6ybt): free its media, keep its text and results.
 
     Returns "in_progress", changing nothing, while a run of it may still touch
@@ -379,6 +389,7 @@ async def archive_recording(session: AsyncSession, repo: Repo, recording: Record
     leaves Processing) and lists the recording: an archived recording is not
     in Processing, so it must be in the Library even without text. Works for a
     recording with no run; repeating it changes nothing and returns "archived".
+    The runs it moved are announced by `announce_archived` after the commit.
     """
     import asyncio
     from types import SimpleNamespace
@@ -388,14 +399,14 @@ async def archive_recording(session: AsyncSession, repo: Repo, recording: Record
 
     runs = await recording_runs(session, recording)
     if archive_blocking_run(runs) is not None:
-        return "in_progress"
+        return ArchiveOutcome("in_progress", [])
     # `source_task_id` too: a legacy run reaches the recording only through
     # it, and its own directory is not a foreign claim.
     if recording.artifact_dir and await _directory_claimed_elsewhere(
         session, recording.artifact_dir,
         recording_id=recording.id, task_id=recording.source_task_id,
     ):
-        return "shared"
+        return ArchiveOutcome("shared", [])
     # A plain snapshot: the ORM object stays on this thread.
     kept = SimpleNamespace(
         transcript_path=recording.transcript_path, summary_path=recording.summary_path,
@@ -403,9 +414,31 @@ async def archive_recording(session: AsyncSession, repo: Repo, recording: Record
     await asyncio.to_thread(archive_artifact_dir, recording.artifact_dir, kept)
     if recording.archived_at is None:
         recording.archived_at = utcnow()
+    moved: list[tuple[str, str]] = []
     for run in runs:
         if TaskStatus(run.status) in _ARCHIVED_FROM_STATUSES:
             await repo.set_task_status(run, TaskStatus.archived)
+            moved.append((str(run.user_id), str(run.id)))
     repo.ensure_listed(recording)
     await session.flush()
-    return "archived"
+    return ArchiveOutcome("archived", moved)
+
+
+async def announce_archived(bus: Any, moved: list[tuple[str, str]]) -> None:
+    """Say that each run moved to `archived`, so a list open in another tab
+    drops or repaints it. Call it after the commit. Best-effort: the archive
+    is committed, and an unreachable Redis must not turn it into an error."""
+    import logging
+
+    for owner_id, run_id in moved:
+        try:
+            await bus.publish_event(
+                user_id=owner_id,
+                task_id=run_id,
+                event="task_status",
+                data={"status": TaskStatus.archived.value},
+            )
+        except Exception:  # noqa: BLE001 - the event is a courtesy to other tabs
+            logging.getLogger("vts.api.recordings").warning(
+                "archive could not announce task_id=%s", run_id, exc_info=True
+            )
