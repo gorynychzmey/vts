@@ -139,7 +139,12 @@ function makeContext(found) {
         [fresh, speakers, runs] = await Promise.all([
           reloadRecording(ctx.recording.id),
           loadSpeakers(ctx.recording.id),
-          loadRuns(ctx.recording.id),
+          // A failed read of the runs keeps the ones shown, as for the
+          // speakers: the recording itself was read.
+          loadRuns(ctx.recording.id).catch((err) => {
+            console.warn("re-reading the recording's runs failed", err);
+            return null;
+          }),
         ]);
       } catch (err) {
         // Only the API's own 404 (load.js): anything else is thrown to
@@ -161,7 +166,7 @@ function makeContext(found) {
       if (mine !== ctx.generation) return;
       ctx.recording = fresh.recording;
       ctx.task = fresh.task;
-      ctx.runs = runs;
+      if (runs) ctx.runs = runs;
       // A re-read that cannot read the speakers keeps the ones shown: losing
       // them would drop the column and repaint the transcript on a blip.
       if (speakers) ctx.speakers = speakers;

@@ -285,6 +285,14 @@ CAPABILITIES: list[Cap] = [
     },
     {
         "entity": "Task",
+        "action": "Read one run's current state",
+        "label": "main_tabs.processing",
+        "endpoints": ["GET /api/tasks/{task_id}"],
+        "screen": "Recording page (its run: progress strip, actions) and a Processing row's in-place refresh",
+        "states": "any",
+    },
+    {
+        "entity": "Task",
         "action": "Rename",
         "label": "action.edit_name",
         "endpoints": ["PATCH /api/tasks/{task_id}"],

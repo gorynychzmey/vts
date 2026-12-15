@@ -19,8 +19,10 @@
 //     step's elapsed time, so the hour the run sat paused between steps is not
 //     in it; it keeps counting while the run runs.
 //  d. A step event re-reads the runs: transcribe_segments turns completed
-//     without a page reload, the facts stay, and the reader's open/closed
-//     choice per run survives the re-render.
+//     (class and outcome text) and the next step shows as running, without a
+//     page reload; the facts stay, as the same nodes (a reader's selection
+//     survives); the reader's open/closed choice per run survives the
+//     re-render; a task_status event changes the chip and the status row.
 //  e. The multi-file run lists its files in concat order with the order rule
 //     and reports "3 files"; the single-file run shows neither.
 //  f. The log is shown once, for the newest run, with its stamps in local
@@ -28,6 +30,8 @@
 //     inside a message stays).
 //  g. A recording whose /runs is [] has no processing tab.
 //  h. #task-about-dialog is gone from the page.
+//  j. A paused run whose interrupted step is still "running" shows the
+//     server's work time and does not count on (only a running run counts).
 //  i. Phone 375 px: neither the page nor the panel scrolls sideways, with a
 //     long source URL and a long log line.
 import { launch } from "../harness.mjs";
@@ -38,6 +42,8 @@ export const name = "record-about-processing";
 
 const REC_ID = "0e0e0e0e-8888-4000-8000-000000000001";
 const BARE_ID = "0e0e0e0e-8888-4000-8000-000000000002";
+const PAUSED_ID = "0e0e0e0e-8888-4000-8000-000000000003";
+const PAUSED_RUN = "0e0e0e0e-8888-4000-8000-0000000000a3";
 const NEW_RUN = "0e0e0e0e-8888-4000-8000-0000000000a2";
 const OLD_RUN = "0e0e0e0e-8888-4000-8000-0000000000a1";
 const LONG_URL = "https://example.com/" + "a-very-long-path-segment-".repeat(12) + "end";
@@ -120,17 +126,37 @@ export async function run() {
     [
       recording(REC_ID, { source_task_id: NEW_RUN, state: "processing", has_transcript: false }),
       recording(BARE_ID),
+      recording(PAUSED_ID, { source_task_id: PAUSED_RUN, state: "processing" }),
     ],
-    { [BARE_ID]: [{ label: "Speaker 1", speaker: "SPEAKER_00", sentences: [{ start: 0, end: 2, text: "sentence 0" }] }] },
+    {
+      [BARE_ID]: [{ label: "Speaker 1", speaker: "SPEAKER_00", sentences: [{ start: 0, end: 2, text: "sentence 0" }] }],
+      [PAUSED_ID]: [{ label: "Speaker 1", speaker: "SPEAKER_00", sentences: [{ start: 0, end: 2, text: "sentence 0" }] }],
+    },
   );
   api["/api/prompts"] = [{ source: "user", id: "u1", name: "My memo", editable: true }];
   api[`/api/tasks/${NEW_RUN}/log`] = LOG;
   api[`/api/tasks/${OLD_RUN}/log`] = "the old run's log";
   api[`/api/recordings/${BARE_ID}/runs`] = [];
+  // A run paused (or canceled, or re-queued) while a step ran: the server
+  // leaves that step "running" with no finish. It is not working, so its
+  // figure is the server's and it does not count on.
+  const paused = {
+    id: PAUSED_RUN, status: "paused", queue: null, queue_position: null,
+    source_url: "http://x/paused", source_title: "Paused", created_at: isoAgo(7300), updated_at: isoAgo(3600),
+    options: { transcript: true, prompts: [] },
+    steps: [
+      step("download", "completed", isoAgo(7300), isoAgo(7270)),
+      step("extract_audio", "running", isoAgo(7200)),
+    ],
+    capabilities: {}, progress: {}, stats: { processing_seconds: 42 },
+  };
+  api[`/api/recordings/${PAUSED_ID}/runs`] = [paused];
+  api[`/api/tasks/${PAUSED_RUN}`] = paused;
+  api[`/api/tasks/${PAUSED_RUN}/log`] = "2026-08-18 13:37:02,579 INFO paused";
 
   const stub = await startRecordServer({
     api,
-    media: { [`/api/recordings/${REC_ID}/media`]: silentWav(30), [`/api/recordings/${BARE_ID}/media`]: silentWav(30) },
+    media: { [`/api/recordings/${REC_ID}/media`]: silentWav(30), [`/api/recordings/${BARE_ID}/media`]: silentWav(30), [`/api/recordings/${PAUSED_ID}/media`]: silentWav(30) },
     onRequest(req, res, { path }) {
       const answer = (body) => {
         res.setHeader("Content-Type", "application/json");
@@ -287,18 +313,67 @@ export async function run() {
 
       // d: the reader closes the newest run, keeps the older open; a step event
       await page.click(`#record-panel-processing details.record-run[data-task-id="${NEW_RUN}"] > summary`);
+      const stepState = (re) => page.evaluate(([id, src]) => {
+        const rows = [...document.querySelectorAll(`#record-panel-processing details.record-run[data-task-id="${id}"] .about-step-row`)];
+        const row = rows.find((r) => new RegExp(src).test(r.querySelector(".about-step-name")?.textContent || ""));
+        return row ? { state: (row.querySelector(".about-step-state")?.textContent || "").trim(), cls: row.className } : null;
+      }, [NEW_RUN, re.source]);
+      const transcribeBefore = await stepState(/Segment transcription/);
+      // The cells the reader may have selected: a re-read updates them in
+      // place rather than building the block again (vts-4k1e).
+      await page.evaluate((id) => {
+        const d = document.querySelector(`#record-panel-processing details.record-run[data-task-id="${id}"]`);
+        window.__idCell = d.querySelector(".about-id");
+        window.__firstStep = d.querySelector(".about-step-row");
+      }, NEW_RUN);
       current = newRun();
       current.steps[3] = step("transcribe_segments", "completed", isoAgo(5), isoAgo(0));
-      const pushed = stub.push("step", { task_id: NEW_RUN, data: { name: "transcribe_segments", status: "completed" } });
+      current.steps.push(step("diarize", "running", isoAgo(0)));
+      stub.push("step", { task_id: NEW_RUN, data: { name: "transcribe_segments", status: "completed" } });
+      const pushed = stub.push("step", { task_id: NEW_RUN, data: { name: "diarize", status: "running" } });
       if (!pushed) fail("d: no event stream to push into");
       const followed = await page.waitForFunction((id) => {
         const rows = [...document.querySelectorAll(`#record-panel-processing details.record-run[data-task-id="${id}"] .about-step-row`)];
         return rows.some((r) => /Segment transcription/.test(r.textContent) && r.classList.contains("status-completed"));
       }, NEW_RUN, { timeout: 4000 }).then(() => true, () => false);
       if (!followed) fail("d: transcribe_segments did not turn completed after the step event");
+      const transcribeAfter = await stepState(/Segment transcription/);
+      if (!transcribeBefore || !transcribeAfter || transcribeBefore.state === transcribeAfter.state || transcribeAfter.state !== "completed") {
+        fail(`d: the step's outcome text did not follow: ${JSON.stringify([transcribeBefore, transcribeAfter])}`);
+      }
+      const next = await stepState(/Speaker detection/);
+      if (!next || !/status-running/.test(next.cls) || next.state !== "running") fail(`d: the next step does not show as running: ${JSON.stringify(next)}`);
+      const kept = await page.evaluate((id) => {
+        const d = document.querySelector(`#record-panel-processing details.record-run[data-task-id="${id}"]`);
+        return {
+          facts: d.querySelectorAll(".about-facts .about-row:not(.hidden)").length,
+          idCell: window.__idCell?.isConnected === true && d.contains(window.__idCell),
+          firstStep: window.__firstStep?.isConnected === true,
+        };
+      }, NEW_RUN);
+      if (kept.facts < 5) fail(`d: the facts table was wiped by the live update: ${JSON.stringify(kept)}`);
+      if (!kept.idCell) fail("d: the re-read built the run's facts again (a reader's selection would be lost)");
+      if (!kept.firstStep) fail("d: the re-read built unchanged step rows again");
       list = await readRuns(page);
       if (JSON.stringify(list.map((r) => r.open)) !== JSON.stringify([false, true])) {
         fail(`d: the reader's open/closed choice did not survive the re-read: ${JSON.stringify(list.map((r) => r.open))}`);
+      }
+
+      // d: the run's status follows a task_status event, in the chip and the table
+      current = { ...current, status: "completed", steps: current.steps.map((st) => (st.status === "running" ? { ...st, status: "completed", finished_at: isoAgo(0) } : st)) };
+      stub.push("task_status", { task_id: NEW_RUN, data: { status: "completed" } });
+      const statusFollowed = await page.waitForFunction((id) => {
+        const d = document.querySelector(`#record-panel-processing details.record-run[data-task-id="${id}"]`);
+        const chip = d?.querySelector("summary .task-status");
+        return chip && chip.classList.contains("status-completed") && chip.textContent.trim() === "completed"
+          && d.querySelector(".about-status")?.textContent.trim() === "completed";
+      }, NEW_RUN, { timeout: 4000 }).then(() => true, () => false);
+      if (!statusFollowed) {
+        const seen = await page.evaluate((id) => {
+          const d = document.querySelector(`#record-panel-processing details.record-run[data-task-id="${id}"]`);
+          return { chip: d?.querySelector("summary .task-status")?.textContent, row: d?.querySelector(".about-status")?.textContent };
+        }, NEW_RUN);
+        fail(`d: the status did not follow a task_status event: ${JSON.stringify(seen)}`);
       }
       const reloads = stub.requests.filter((u) => u === `/r/${REC_ID}`).length;
       if (reloads !== 1) fail(`d: the page was loaded ${reloads} times`);
@@ -315,6 +390,28 @@ export async function run() {
       const tabs = await page.evaluate(() => [...document.querySelectorAll("#record-tabs .tab-btn")].map((b) => b.dataset.tab));
       if (tabs.includes("processing") || tabs.includes("log")) fail(`g: a recording without runs has ${JSON.stringify(tabs)}`);
       if (errors.length) fail(`g: ${errors.join("; ")}`);
+      await page.close();
+    }
+
+    // ---- j: a paused run with a step left "running" ----
+    {
+      const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${PAUSED_ID}`, { allowStatus: missing });
+      const tab = await page.waitForSelector("#record-tab-processing", { timeout: 8000 }).then(() => true, () => false);
+      if (!tab) fail("j: the paused run's recording has no processing tab");
+      else {
+        await page.click("#record-tab-processing");
+        await page.waitForSelector("#record-panel-processing details.record-run", { timeout: 4000 }).catch((e) => fail(`j: no run: ${e.message}`));
+        const read = () => page.evaluate(() => ({
+          summary: (document.querySelector("#record-panel-processing .record-run-time")?.textContent || "").trim(),
+          row: (document.querySelector("#record-panel-processing .about-total-time")?.textContent || "").trim(),
+        }));
+        const first = await read();
+        if (first.summary !== "00:42" || first.row !== "00:42") fail(`j: a paused run should show the server's 00:42, got ${JSON.stringify(first)}`);
+        await page.waitForTimeout(1500);
+        const later = await read();
+        if (JSON.stringify(later) !== JSON.stringify(first)) fail(`j: a paused run's work time counts on: ${JSON.stringify([first, later])}`);
+      }
+      if (errors.length) fail(`j: ${errors.join("; ")}`);
       await page.close();
     }
 

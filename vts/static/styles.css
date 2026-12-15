@@ -2785,12 +2785,6 @@ input[type="file"] {
   min-width: 0;
 }
 
-/* The value column may shrink below a long URL's width: it wraps instead of
-   pushing the page sideways on a phone. */
-.run-about .about-grid {
-  grid-template-columns: max-content minmax(0, 1fr);
-}
-
 .record-run-log {
   margin-top: 1rem;
 }
@@ -4263,9 +4257,11 @@ dialog:not([open]) {
    across all rows (the first column sizes to the widest label, e.g. the long
    "Verarbeitetes Transkript"). Rows use display:contents so their cells land
    directly in the shared tracks. */
+/* minmax(0, …): the value column may shrink below a long URL's width, so the
+   URL wraps instead of pushing a phone's page sideways. */
 :is(#recording-about-dialog, .run-about) .about-grid {
   display: grid;
-  grid-template-columns: max-content 1fr;
+  grid-template-columns: max-content minmax(0, 1fr);
   gap: 0.25rem 1rem;
   align-items: baseline;
 }

@@ -462,6 +462,11 @@ function setAboutBool(el, value) {
   if (!el) {
     return;
   }
+  // Unchanged: left alone (the block is filled again on every re-read).
+  if (el.classList.contains(value ? "is-yes" : "is-no") && el.querySelector("svg")
+    && el.getAttribute("aria-label") === (value ? t("about.yes") : t("about.no"))) {
+    return;
+  }
   el.classList.add("about-bool");
   el.classList.toggle("is-yes", value);
   el.classList.toggle("is-no", !value);
@@ -474,12 +479,16 @@ function setAboutBool(el, value) {
 // says. Work time is the sum of the steps' own durations, not the span from
 // the first start: a run can sit paused or awaiting input for hours between
 // steps, and that is not work (the backend's _processing_seconds_for_task
-// counts the same way). A step still running adds its time so far, so a
-// running run's figure counts on; otherwise the server's figure is used.
+// counts the same way). In a running run, a step still running adds its
+// time so far, so the figure counts on; otherwise the server's figure is used.
 function runWorkSeconds(task, now = Date.now()) {
   let running = 0;
   let anyRunning = false;
-  for (const step of task.steps || []) {
+  // Only a running run is working. A pause, a cancel, an archive or a
+  // re-queue interrupts a step without finishing it, so its step can still
+  // read "running" (the card gates its timer the same way).
+  const working = String(task.status || "") === "running";
+  for (const step of working ? task.steps || [] : []) {
     if (step.status !== "running" || step.finished_at) continue;
     const started = parseIsoMs(step.started_at);
     if (started === null) continue;
@@ -507,9 +516,12 @@ function renderRunAbout(task, rootEl) {
   const stats = parseTaskStats(task);
   const runtime = { stats, baseStatus: String(task.status || "") };
   const q = (sel) => rootEl.querySelector(sel);
+  // Only a changed cell is written: renderRunAbout runs again on every
+  // re-read, and rewriting an unchanged one would drop the reader's
+  // selection in it (vts-4k1e).
   const setText = (sel, value) => {
     const el = q(sel);
-    if (el) el.textContent = value;
+    if (el && el.textContent !== value) el.textContent = value;
   };
   const sourceUrl = task.source_url || "";
   const isUpload = sourceUrl.startsWith("file://");
@@ -527,10 +539,11 @@ function renderRunAbout(task, rootEl) {
       // about.order_* key to all three locale files too, or it renders raw.
       const orderKey = `about.order_${options.source_files_order || "filename"}`;
       const lines = sourceFiles.map((f, i) => `${i + 1}. ${f.name}`);
-      filesEl.textContent = `${t("about.source_files")} (${t(orderKey)}): ${lines.join("; ")}`;
+      const text = `${t("about.source_files")} (${t(orderKey)}): ${lines.join("; ")}`;
+      if (filesEl.textContent !== text) filesEl.textContent = text;
       filesEl.classList.remove("hidden");
     } else {
-      filesEl.textContent = "";
+      if (filesEl.textContent) filesEl.textContent = "";
       filesEl.classList.add("hidden");
     }
   }
@@ -582,7 +595,7 @@ function renderRunAbout(task, rootEl) {
   const sourceUrlEl = q(".about-source-url");
   const showUrlRow = !isUpload && !!sourceUrl;
   if (sourceUrlEl) {
-    sourceUrlEl.textContent = sourceUrl;
+    if (sourceUrlEl.textContent !== sourceUrl) sourceUrlEl.textContent = sourceUrl;
     if (isHttpUrl(sourceUrl)) {
       sourceUrlEl.href = sourceUrl;
       sourceUrlEl.target = "_blank";
@@ -604,8 +617,13 @@ function renderRunAbout(task, rootEl) {
     setText(".about-raw-chars", fmt.raw);
     setText(".about-processed-chars", fmt.processed);
     setText(".about-summary-chars", fmt.summary);
-    tbody.replaceChildren();
-    aboutPromptTimings(task).forEach((row) => {
+    const rows = aboutPromptTimings(task);
+    const key = JSON.stringify(rows);
+    if (tbody.dataset.key !== key) {
+      tbody.dataset.key = key;
+      tbody.replaceChildren();
+    }
+    if (!tbody.children.length) rows.forEach((row) => {
       const tr = document.createElement("tr");
       const nameTd = document.createElement("td");
       nameTd.textContent = row.name;
@@ -651,7 +669,6 @@ function renderAboutSteps(task, rootEl) {
   const wrap = rootEl?.querySelector(".about-steps");
   const section = rootEl?.querySelector(".about-steps-section");
   if (!wrap) return;
-  wrap.replaceChildren();
   const raw = stepsWithLiveStatus(task);
   // The API returns steps sorted ALPHABETICALLY by name (serialization.py sorts
   // on item.name), which puts "detect_language" before "download" and makes the
@@ -671,43 +688,41 @@ function renderAboutSteps(task, rootEl) {
     return String(a.name).localeCompare(String(b.name));
   });
   section?.classList.toggle("hidden", steps.length === 0);
-  if (!steps.length) return;
+  // Rows are reused and only changed cells written: the block is filled
+  // again on every re-read, and the reader may have selected a row's text.
+  while (wrap.children.length > steps.length) wrap.lastElementChild.remove();
+  const put = (el, text) => {
+    if (el.textContent !== text) el.textContent = text;
+  };
 
   steps.forEach((step, i) => {
-    const row = document.createElement("div");
-    row.className = "about-step-row";
+    let row = wrap.children[i];
+    if (!row) {
+      row = document.createElement("div");
+      for (const cls of ["about-step-dot", "about-step-name", "about-step-state", "about-step-time mono"]) {
+        const cell = document.createElement("span");
+        cell.className = cls;
+        row.appendChild(cell);
+      }
+      wrap.appendChild(row);
+    }
     const status = String(step.status || "");
     // Same status vocabulary as the task card's dot, so the colours mean the
     // same thing in both places.
-    row.classList.add(`status-${status || "pending"}`);
-
-    const dot = document.createElement("span");
-    dot.className = "about-step-dot";
-    row.appendChild(dot);
-
-    const name = document.createElement("span");
-    name.className = "about-step-name";
-    name.textContent = `${i + 1}. ${stepText(step.name)}`;
-    row.appendChild(name);
-
-    const state = document.createElement("span");
-    state.className = "about-step-state";
-    state.textContent = status ? statusText(status) : t("about.step_pending");
-    row.appendChild(state);
-
-    const dur = document.createElement("span");
-    dur.className = "about-step-time mono";
+    const cls = `about-step-row status-${status || "pending"}`;
+    if (row.className !== cls) row.className = cls;
+    put(row.querySelector(".about-step-name"), `${i + 1}. ${stepText(step.name)}`);
+    put(row.querySelector(".about-step-state"), status ? statusText(status) : t("about.step_pending"));
     // Only a step that actually ran has a duration; a pending one would render
     // a misleading 0:00.
     const startedMs = parseIsoMs(step.started_at);
     const finishedMs = parseIsoMs(step.finished_at);
-    dur.textContent =
+    put(
+      row.querySelector(".about-step-time"),
       startedMs && finishedMs && finishedMs >= startedMs
         ? formatDuration(Math.round((finishedMs - startedMs) / 1000))
-        : "";
-    row.appendChild(dur);
-
-    wrap.appendChild(row);
+        : "",
+    );
   });
 }
 

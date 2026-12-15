@@ -56,7 +56,11 @@ function writeTime(details, task) {
   if (aboutTime && aboutTime.textContent !== text) aboutTime.textContent = text;
 }
 
+// A run whose work time counts on: the run is running and a step of it is.
+// A paused, canceled or re-queued run can keep a step "running" that nobody
+// works on (runWorkSeconds gates the same way).
 function hasRunningStep(task) {
+  if (String(task.status || "") !== "running") return false;
   return (task.steps || []).some((step) => step.status === "running" && !step.finished_at && step.started_at);
 }
 
@@ -85,18 +89,22 @@ function makeRun(task, st) {
 function fillRun(details, task) {
   details._task = task;
   const created = task.created_at ? new Date(task.created_at).toLocaleString() : "";
-  details.querySelector(".record-run-heading").textContent = t("record.run_heading", { date: created });
+  const heading = t("record.run_heading", { date: created });
+  const headingEl = details.querySelector(".record-run-heading");
+  if (headingEl.textContent !== heading) headingEl.textContent = heading;
   setTaskStatusAppearance(details._status, String(task.status || ""), task.queue_position, task.queue);
-  const template = document.getElementById("run-about-template");
-  const about = template?.content.firstElementChild?.cloneNode(true);
-  const body = details.querySelector(".record-run-body");
-  if (about) {
-    applyI18n(about);
-    renderRunAbout(task, about);
-    body.replaceChildren(about);
-  } else {
-    body.replaceChildren();
+  // The About block is cloned once per run and filled again in place on
+  // every re-read: renderRunAbout writes only the cells that changed, so a
+  // reader's selection survives a live update (vts-4k1e).
+  let about = details.querySelector(".record-run-body > .run-about");
+  if (!about) {
+    about = document.getElementById("run-about-template")?.content.firstElementChild?.cloneNode(true);
+    if (about) {
+      applyI18n(about);
+      details.querySelector(".record-run-body").replaceChildren(about);
+    }
   }
+  if (about) renderRunAbout(task, about);
   writeTime(details, task);
 }
 
