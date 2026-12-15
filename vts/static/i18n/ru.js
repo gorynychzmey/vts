@@ -328,6 +328,7 @@ window.__VTS_I18N.ru = {
 "record.tab.summary": "Сводка",
 "record.tab.processing": "Об обработке",
 "record.run_heading": "Запуск {date}",
+"record.run_work_time": "Время обработки",
 "record.log_heading": "Журнал",
 "record.tab.speakers": "Спикеры",
 "record.tab.about": "О записи",

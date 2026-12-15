@@ -70,12 +70,20 @@ function makeRun(task, st) {
   details.dataset.taskId = String(task.id);
   const summary = document.createElement("summary");
   summary.className = "record-run-summary";
+  // The summary is display:flex, which removes the browser's own disclosure
+  // marker; this chevron stands in for it and turns when the run is open.
+  const chevron = document.createElement("span");
+  chevron.className = "record-run-chevron";
+  chevron.setAttribute("aria-hidden", "true");
   const heading = document.createElement("span");
   heading.className = "record-run-heading";
   const status = document.createElement("span");
   const time = document.createElement("span");
   time.className = "record-run-time mono";
-  summary.append(heading, status, time);
+  // A bare duration beside the chip says nothing; name it.
+  time.setAttribute("data-i18n-title", "record.run_work_time");
+  time.title = t("record.run_work_time");
+  summary.append(chevron, heading, status, time);
   // setTaskStatusAppearance owns the chip's class list.
   details._status = status;
   const body = document.createElement("div");

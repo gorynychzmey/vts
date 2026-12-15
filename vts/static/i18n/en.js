@@ -328,6 +328,7 @@ window.__VTS_I18N.en = {
 "record.tab.summary": "Summary",
 "record.tab.processing": "About processing",
 "record.run_heading": "Run of {date}",
+"record.run_work_time": "Work time",
 "record.log_heading": "Log",
 "record.tab.speakers": "Speakers",
 "record.tab.about": "About",

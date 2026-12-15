@@ -2443,7 +2443,10 @@ input[type="file"] {
 
 .record-run-summary {
   display: flex;
-  flex-wrap: wrap;
+  /* One line at phone width too: the heading takes what the chip and the work
+     time leave and wraps inside itself, so the time never drops to a line of
+     its own. */
+  flex-wrap: nowrap;
   align-items: center;
   gap: 0.35rem 0.75rem;
   padding: 0.6rem 0.85rem;
@@ -2457,8 +2460,35 @@ input[type="file"] {
   border-radius: var(--r-xl);
 }
 
+.record-run-chevron {
+  flex: 0 0 auto;
+  width: 0.45rem;
+  height: 0.45rem;
+  border-right: 2px solid var(--ink-mute);
+  border-bottom: 2px solid var(--ink-mute);
+  /* Points right when closed, down when open. */
+  transform: rotate(-45deg);
+  transition: transform 0.15s ease;
+}
+
+.record-run[open] > .record-run-summary > .record-run-chevron {
+  transform: rotate(45deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .record-run-chevron {
+    transition: none;
+  }
+}
+
+.record-run-summary .task-status,
+.record-run-time {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
 .record-run-heading {
-  flex: 1 1 12rem;
+  flex: 1 1 0;
   min-width: 0;
   font-weight: 600;
   color: var(--ink);

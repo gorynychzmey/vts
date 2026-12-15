@@ -328,6 +328,7 @@ window.__VTS_I18N.de = {
 "record.tab.summary": "Zusammenfassung",
 "record.tab.processing": "Zur Verarbeitung",
 "record.run_heading": "Lauf vom {date}",
+"record.run_work_time": "Bearbeitungszeit",
 "record.log_heading": "Protokoll",
 "record.tab.speakers": "Sprecher",
 "record.tab.about": "Info",
