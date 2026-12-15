@@ -436,6 +436,25 @@
 - [ ] **Step 4: Run** the full UI suite. Expected: PASS.
 - [ ] **Step 5: Commit** `feat: recording-level archive, delete and cancel on the recording page; owner open marks seen (vts-6ybt)`.
 
+### Task 9b: A voice sample names the recording it came from (vts-pfdy)
+
+Victor 2026-12-14: in "Manage voices" every sample reads "from task…" — two different fragments of one person look like duplicates, and the link opens a task card that this stage removes. `speaker-registry.js:~282` reads `sample.source_task_title`, which `VoiceSampleOut` never sends.
+
+**Files:**
+- Create: `alembic/versions/0044_voice_samples_recording.py` (verify the head first).
+- Modify: `vts/db/models.py` (`VoiceSample.source_recording_id UUID NULL REFERENCES recordings(id) ON DELETE SET NULL`), the writers of voice samples (`vts/services/speaker_resolution.py` `add_voice_sample` callers, `vts/pipeline/steps/speaker_match.py`), `vts/db/repo.py` (`add_voice_sample(..., source_recording_id)`, `list_voice_samples` joins the recording), `vts/api/schemas.py` (`VoiceSampleOut` gains `source_recording_id: str | None`, `source_recording_title: str | None`, `source_recorded_at: datetime | None`), `vts/static/js/speaker-registry.js`, i18n en/ru/de.
+- Test: `tests/test_voice_sample_source.py` (new), a `tests/ui` scenario for the registry row.
+
+**Interfaces:**
+- Backfill: `UPDATE voice_samples vs SET source_recording_id = t.recording_id FROM tasks t WHERE t.id = vs.source_task_id`. A sample survives a run delete and a recording delete (Victor: samples stay in the person's profile); the recording link goes NULL only when the recording itself is deleted.
+- Row text: the recording's display name (`displayNameFor`) and its date, as a link to `/r/{recording_id}` in a new tab (`rel="opener"`), with the full title in a tooltip when truncated. When the recording is gone: `speakers.registry.from_recording_gone` ("source recording deleted"). Remove `speakers.registry.from_task` and `from_task_gone` if nothing else uses them, plus the `jumpToTask` call here.
+
+- [ ] **Step 1: Write the failing tests:** API returns title, date and id for a sample whose run was deleted but whose recording lives; NULL fields after the recording is deleted (sample kept); backfill exact; UI: two samples from two recordings show two different titles linking to `/r/<id>`.
+- [ ] **Step 2: Run** them. Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** touched tests and the full UI suite. Expected: PASS.
+- [ ] **Step 5: Commit** `fix(ui): a voice sample names its source recording (vts-pfdy)`.
+
 ### Task 10: Remove the expanding card code
 
 **Files:**
