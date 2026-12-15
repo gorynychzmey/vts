@@ -258,12 +258,18 @@ async def get_recording_media(
     if u is None and exp is None and sig is None:
         user = await resolve_user_from_request(request, session, settings)
         owner_id = uuid.UUID(user.id)
+        # One URL for every user, and a browser cache is not keyed by cookie:
+        # after a logout on a shared browser, the next user must not replay
+        # this media from cache (vts-omnn). Range requests still work.
+        cache_control = "private, no-store"
     else:
         if u is None or exp is None or sig is None:
             raise not_found
         if not verify_media_signature(media_signing_key(settings), recording_id, u, exp, sig):
             raise not_found
         owner_id = u
+        # A signed URL is unique per user and expiry, so caching it is safe.
+        cache_control = "private, max-age=600"
     recording = await Repo(session).get_recording_for_user(owner_id, recording_id)
     if recording is None:
         raise not_found
@@ -274,7 +280,7 @@ async def get_recording_media(
         path=str(media_file),
         media_type=media_content_type(media_file),
         # Personal media; nothing shared in between should keep it.
-        headers={"Cache-Control": "private, max-age=600"},
+        headers={"Cache-Control": cache_control},
     )
 
 

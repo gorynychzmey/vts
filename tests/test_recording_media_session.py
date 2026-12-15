@@ -55,7 +55,26 @@ async def test_owner_session_plays_recording_media(session_app, client):
     assert r.status_code == 200
     assert r.content == _BYTES
     assert r.headers["content-type"].startswith("audio/")
-    assert r.headers["cache-control"] == "private, max-age=600"
+
+
+async def test_session_media_is_not_stored_by_the_browser(session_app, client):
+    """vts-omnn: the session URL is the same for every user, and a browser
+    cache is not keyed by cookie; after a logout on a shared browser the next
+    user must not replay the previous one's media from cache."""
+    _app, recording, _owner, _settings = session_app
+    r = await client.get(f"/api/recordings/{recording.id}/media", headers=_as(_OWNER_EMAIL))
+    assert r.headers["cache-control"] == "private, no-store"
+
+
+async def test_session_media_still_seeks_with_range(session_app, client):
+    _app, recording, _owner, _settings = session_app
+    r = await client.get(
+        f"/api/recordings/{recording.id}/media",
+        headers={**_as(_OWNER_EMAIL), "Range": "bytes=10-19"},
+    )
+    assert r.status_code == 206
+    assert r.content == _BYTES[10:20]
+    assert r.headers["cache-control"] == "private, no-store"
 
 
 async def test_other_users_recording_is_404_with_session(session_app, client):
@@ -90,6 +109,8 @@ async def test_signed_link_still_works_without_session(session_app, client):
     r = await client.get(path)
     assert r.status_code == 200
     assert r.content == _BYTES
+    # A signed URL is unique per user and expiry, so it may stay cached.
+    assert r.headers["cache-control"] == "private, max-age=600"
 
 
 async def test_unauthenticated_without_signature_is_401(monkeypatch):
