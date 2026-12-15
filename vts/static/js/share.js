@@ -3,7 +3,7 @@
 
 // ---------- Share dialog ----------
 //
-// One question only — WHICH artifact. See collectShareOptions / shareTabArtifact
+// One question only — WHICH artifact. See shareTabArtifact
 // for why there is no "via Telegram / WhatsApp / mail" choice.
 //
 // The dialog knows nothing about cards. It is opened with a share SOURCE:

@@ -4,7 +4,7 @@
 
 Every user-facing capability in VTS: what it acts on, what you can do, which states it moves through, which endpoint serves it, and where it lives in the interface. Rows are derived from the FastAPI route table, `vts/static/index.html`, the app scripts in `vts/static/js/`, `vts/static/i18n/en.js`, the `StrEnum`s in `vts/db/models.py`, and the Alembic migrations — nothing here is written from memory.
 
-**Counts:** 65 capabilities · 126 routes (95 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 457 English UI strings.
+**Counts:** 65 capabilities · 126 routes (95 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 447 English UI strings.
 
 ## Capabilities by entity
 
@@ -49,7 +49,7 @@ Every user-facing capability in VTS: what it acts on, what you can do, which sta
 | Read a recording's transcript | Show in transcript | works after the originating task is deleted; windowed with around_sec | `GET /api/recordings/{recording_id}/transcript` | Library tab — 'Show in transcript' on a search hit |
 | Read a recording's tabs | Transcript | read from the recording, so they work after the originating task is deleted | `GET /api/recordings/{recording_id}/text/{variant}`<br>`GET /api/recordings/{recording_id}/subtitles`<br>`GET /api/recordings/{recording_id}/results/{source}/{ref}` | Recording page — tabs (transcript, clean text, summary, prompt results); subtitles through Share |
 | Rename a recording | Rename recording | a chosen name stops following the task; clearing it resumes | `PATCH /api/recordings/{recording_id}` | Library tab — recording card menu |
-| Edit tags | Edit tags | replaces the recording's whole set by names; missing tags are created | `PUT /api/tasks/{task_id}/tags`<br>`PUT /api/recordings/{recording_id}/tags` | Task and library card menu — “Edit tags” swaps the card's `.task-tags` row for the tag field |
+| Edit tags | Edit tags | replaces the recording's whole set by names; missing tags are created | `PUT /api/tasks/{task_id}/tags`<br>`PUT /api/recordings/{recording_id}/tags` | Recording page ⋮ menu — “Edit tags” opens the tag field (the recording's endpoint; the task one is API only) |
 | Search the corpus | — | returns nothing below the relevance threshold, never the nearest passages | `GET /api/search` | API and the search_transcripts MCP tool (no page yet) |
 | Open a recording | Library | owner-scoped, 404 otherwise | `GET /api/recordings/{recording_id}` | Library tab — recording card |
 | Open the recording of a task | — | listed or not; 404 for another user's task or a task without a recording | `GET /api/recordings/by-task/{task_id}` | Recording page opened by a task id; the WebMCP `delete_task` tool |
@@ -59,7 +59,7 @@ Every user-facing capability in VTS: what it acts on, what you can do, which sta
 
 | Action | Label (en) | States | Endpoint(s) | Screen |
 | --- | --- | --- | --- | --- |
-| Suggest and create tags | Tags | a preset stores tag ids; saving it creates missing tags first | `GET /api/tags`<br>`POST /api/tags` | Tag field — new-task form (`#task-tags-field`), preset editor (`#preset-tags-field`), card “Edit tags” |
+| Suggest and create tags | Tags | a preset stores tag ids; saving it creates missing tags first | `GET /api/tags`<br>`POST /api/tags` | Tag field — new-task form (`#task-tags-field`), preset editor (`#preset-tags-field`), the recording page's “Edit tags” |
 | Manage tags (rename, delete) | Manage tags | unused tags show no count; a rename to an existing name is a 409 shown inline; delete unlinks it from every recording | `PATCH /api/tags/{tag_id}`<br>`DELETE /api/tags/{tag_id}` | Header menu — “Manage tags” (`#tags-dialog`): name · count rows, inline rename, delete with confirmation, create field |
 
 ### Speaker (voice)

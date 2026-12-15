@@ -405,7 +405,7 @@ CAPABILITIES: list[Cap] = [
             "PUT /api/tasks/{task_id}/tags",
             "PUT /api/recordings/{recording_id}/tags",
         ],
-        "screen": "Task and library card menu — “Edit tags” swaps the card's `.task-tags` row for the tag field",
+        "screen": "Recording page ⋮ menu — “Edit tags” opens the tag field (the recording's endpoint; the task one is API only)",
         "states": "replaces the recording's whole set by names; missing tags are created",
     },
     {
@@ -413,7 +413,7 @@ CAPABILITIES: list[Cap] = [
         "action": "Suggest and create tags",
         "label": "tags.label",
         "endpoints": ["GET /api/tags", "POST /api/tags"],
-        "screen": "Tag field — new-task form (`#task-tags-field`), preset editor (`#preset-tags-field`), card “Edit tags”",
+        "screen": "Tag field — new-task form (`#task-tags-field`), preset editor (`#preset-tags-field`), the recording page's “Edit tags”",
         "states": "a preset stores tag ids; saving it creates missing tags first",
     },
     {

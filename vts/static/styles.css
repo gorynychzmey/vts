@@ -2174,7 +2174,7 @@ input[type="file"] {
   color: var(--ink-soft);
 }
 
-/* About reuses the dialogs' rows (aboutRow()), laid out for a narrow column. */
+/* About uses aboutRow()'s rows, laid out for a narrow column. */
 .record-about .about-row {
   display: grid;
   grid-template-columns: minmax(0, 7rem) minmax(0, 1fr);
