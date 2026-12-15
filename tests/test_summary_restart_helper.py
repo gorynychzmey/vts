@@ -140,3 +140,32 @@ async def test_a_failed_commit_leaves_the_files_intact(factory, tmp_path, monkey
         assert row.status == TaskStatus.completed
         rec = await Repo(s).recording_for_task(task_id)
         assert rec.summary_path == str(art / "summary" / "final.md")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_file_removal_after_the_commit_is_logged_not_raised(
+    factory, tmp_path, monkeypatch, caplog,
+):
+    """One policy with restart_final_with_prompts (vts-w76h): once the commit
+    says "queued" the restart has happened, so a file removal that fails
+    afterwards is logged, not reported as a failed restart. The stale files
+    are overwritten by the re-run."""
+    import vts.services.summary_restart as summary_restart
+
+    art = tmp_path / "task"
+    task_id = await _seed(factory, art)
+
+    def _denied(_task) -> None:
+        raise PermissionError("read-only artefact dir")
+
+    monkeypatch.setattr(summary_restart, "_reset_summary_artifacts", _denied)
+    async with factory() as s:
+        task = await _get_with_steps(s, task_id)
+        with caplog.at_level("WARNING", logger="vts.services.summary_restart"):
+            await reset_task_for_summary_restart(Repo(s), task)
+
+    async with factory() as s:
+        assert (await _get_with_steps(s, task_id)).status == TaskStatus.queued
+    assert [r.getMessage() for r in caplog.records if r.name == "vts.services.summary_restart"] == [
+        f"summary restart: removing old summary files of task {task_id} failed"
+    ]

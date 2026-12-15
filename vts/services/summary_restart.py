@@ -43,6 +43,23 @@ logger = logging.getLogger(__name__)
 WORKER_HELD_STATUSES = (TaskStatus.running, TaskStatus.waiting)
 
 
+async def _remove_after_commit(remove: Any, arg: Any, task_id: Any) -> None:
+    """Delete a restart's old files, after the commit that queued the task.
+
+    The commit is the point of no return: the DB already says "queued", so a
+    failed removal only leaves stale files for the re-run to overwrite. It is
+    logged, not raised — raising would report a failure for a restart that
+    happened. Both restarts follow this one policy.
+    """
+    try:
+        await asyncio.to_thread(remove, arg)
+    except Exception:
+        logger.warning(
+            "summary restart: removing old summary files of task %s failed",
+            task_id, exc_info=True,
+        )
+
+
 async def reset_task_for_summary_restart(repo: Repo, task: Task) -> None:
     """Re-queue ``task`` for a full summary re-run: DB first, files after.
 
@@ -72,7 +89,7 @@ async def reset_task_for_summary_restart(repo: Repo, task: Task) -> None:
     # Committed: from here on the DB says "queued", so losing the process
     # mid-deletion leaves stale files for the next run to overwrite rather
     # than a completed task whose artefacts are gone.
-    await asyncio.to_thread(_reset_summary_artifacts, task)
+    await _remove_after_commit(_reset_summary_artifacts, task, task.id)
 
 
 class SummaryRestartRefused(Exception):
@@ -113,15 +130,7 @@ async def restart_final_with_prompts(
     await repo.set_task_summary_progress(task, 0, 0)
     await repo.set_task_status(task, TaskStatus.queued)
     await repo.session.commit()
-    # Committed: the DB says "queued" with an empty result index, so a failed
-    # removal only leaves stale files for the re-run to overwrite. Log it and
-    # carry on; raising here would report a failure for a restart that happened.
-    try:
-        await asyncio.to_thread(remove_finalize_result_files, artifact_dir)
-    except Exception:
-        logger.warning(
-            "restart_final: removing old result files of task %s failed",
-            task.id, exc_info=True,
-        )
+    # Committed: the DB says "queued" with an empty result index.
+    await _remove_after_commit(remove_finalize_result_files, artifact_dir, task.id)
     await bus.notify_queued()
     return "queued"

@@ -188,6 +188,7 @@ export async function run() {
     // ---- 3. transcript_updated ----
     entries = blocks("first");
     rec.has_transcript = true;
+    const readsBeforeUpdate = entryReads();
     stub.push("transcript_updated", { task_id: TASK_ID });
     await page.waitForFunction(() => document.querySelectorAll("#record-panel-transcript .cue").length === 40,
       null, { timeout: 5000 }).catch(() => {});
@@ -203,6 +204,9 @@ export async function run() {
     // (ported from player-behaviour) another task's event is not this page's.
     // First let the re-read the last event scheduled run its course.
     await page.waitForTimeout(700);
+    // One event, one read of the entries (vts-w76h): the coalesced re-read
+    // reloads the transcript, so the event must not read it a second time.
+    if (entryReads() - readsBeforeUpdate !== 1) fail(`one transcript_updated read the entries ${entryReads() - readsBeforeUpdate} times, expected 1`);
     const readsBeforeOther = entryReads();
     entries = blocks("other");
     stub.push("transcript_updated", { task_id: OTHER_TASK });

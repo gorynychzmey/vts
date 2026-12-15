@@ -21,8 +21,8 @@
 //   segment_summary_text the clean text, one window at a time: the event
 //                        carries what the pipeline appends to the redacted
 //                        transcript, so it streams into the Clean text tab
-//   transcript_updated   re-reads the transcript (and, coalesced, the rest:
-//                        a voice resolution renames speakers)
+//   transcript_updated   re-reads the recording, its transcript with it
+//                        (coalesced; a voice resolution renames speakers)
 // A reconnect re-reads everything through record.js's onEventsResync.
 import { taskUnfinished } from "./task-state.js";
 
@@ -263,7 +263,8 @@ export function mountLive(ctx) {
   });
   onServerEvent("transcript_updated", (payload) => {
     if (!mine(payload)) return;
-    void ctx.media?.loadTranscript();
+    // The coalesced re-read reloads the transcript with the rest (a voice
+    // resolution renames speakers): reading it here too read it twice.
     scheduleRefresh();
   });
 

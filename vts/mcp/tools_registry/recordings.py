@@ -273,7 +273,9 @@ def register(mcp: FastMCP) -> None:
         recording does not carry. Other tags on the recording are left alone,
         and a tag no recording carries any more stays in `list_tags` with
         count 0. Names are trimmed, compared case-insensitively and at most 64
-        characters; an invalid name is rejected before anything changes.
+        characters; an invalid name in `add` is rejected before anything
+        changes, while `remove` is lenient: a name that cannot match any tag
+        is simply not removed.
         """
         add_names = tag_names_or_422(add)
         remove_names = tag_names_lenient(remove)

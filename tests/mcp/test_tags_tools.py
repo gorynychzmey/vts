@@ -449,3 +449,17 @@ async def test_list_tags_carries_the_id_a_preset_stores(mcp_client, factory, cor
             "create_preset", {"name": "p", "options": {"tags": [str(work.id)]}}
         )
         assert made.data.options["tags"] == [str(work.id)]
+
+
+async def test_tag_recording_description_promises_rejection_only_for_add():
+    """The description is what an LLM client goes by (vts-w76h): `add`
+    rejects an invalid name before anything changes, `remove` is lenient
+    (test_tag_recording_remove_works_for_a_stored_odd_name), and the text
+    must not promise more."""
+    from vts.mcp.server import build_mcp_server
+
+    tools = {t.name: t for t in await build_mcp_server().list_tools()}
+    description = " ".join((tools["tag_recording"].description or "").split())
+    assert "an invalid name in `add` is rejected before anything changes" in description
+    assert "`remove` is lenient" in description
+    assert "an invalid name is rejected before anything changes" not in description

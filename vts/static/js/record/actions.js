@@ -21,6 +21,7 @@
 //   Archive                  a task that is finished and not archived
 //   Delete                   a task
 import { closeTab, recordingName, renderHeader } from "./header.js";
+import { mediaAvailable } from "./media.js";
 import { resultTabs } from "./tabs.js";
 
 function shareLabel(tab) {
@@ -77,7 +78,9 @@ export function menuEntries(ctx) {
   return {
     rename: true,
     tags: true,
-    download: Boolean(ctx.recording.has_media),
+    // The page's own rule: a canceled or archived task's media is shown as
+    // not available, so the menu does not offer to download it either.
+    download: mediaAvailable(ctx),
     restart: Boolean(ctx.task) && statusPred.canRestartSummary(ctx.task),
     apply: Boolean(ctx.task) && statusPred.canRestartFinalSummary(ctx.task),
     archive: archivable,

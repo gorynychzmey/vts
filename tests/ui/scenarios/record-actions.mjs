@@ -18,7 +18,8 @@
 //     then still sends exactly one PATCH (the actions are mounted once).
 //  9. Archive follows the status flags (statusPred.canArchive, as the cards
 //     do): a canceled task is not offered Archive (the server refuses it),
-//     a task awaiting input is (vts-06ea).
+//     a task awaiting input is (vts-06ea). Download follows the page's own
+//     media rule (mediaAvailable): not for a canceled task.
 //  8. Restart and Apply follow the task's capabilities, as on the cards: a
 //     finished task whose capabilities say no offers neither (but still
 //     Archive). A rename the server refuses keeps the editor open and says
@@ -345,8 +346,9 @@ export async function run() {
       [DET_ID, "detached", ["rename", "tags", "download"]],
       [NOCAP_ID, "finished, no restart", ["rename", "tags", "download", "archive", "delete"]],
       // The server refuses to archive a canceled task and archives one that
-      // awaits input (vts-06ea).
-      [CANCEL_ID, "canceled", ["rename", "tags", "download", "delete"]],
+      // awaits input (vts-06ea). A canceled task's page says its media is not
+      // available, so the menu does not offer to download it (vts-w76h).
+      [CANCEL_ID, "canceled", ["rename", "tags", "delete"]],
       [WAIT_ID, "awaiting input", ["rename", "tags", "download", "archive", "delete"]],
     ]) {
       const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
