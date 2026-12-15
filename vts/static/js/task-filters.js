@@ -48,11 +48,17 @@ const tasksCountEl = document.getElementById("tasks-count");
  *  `epoch` is the paging epoch at request time; a response that arrives after
  *  the filters changed again is dropped rather than shown against the new list.
  */
+let tasksCountSeq = 0;
+
 async function refreshTasksCount(epoch) {
   if (!tasksCountEl) return;
+  // Only the newest request may write the pill: an older answer arriving last
+  // would show a stale total.
+  const seq = ++tasksCountSeq;
   try {
     const params = appendFilterParams(new URLSearchParams());
     const body = await api(`/api/tasks/count?${params.toString()}`);
+    if (seq !== tasksCountSeq) return;
     if (epoch !== undefined && epoch !== state.taskPaging.epoch) return;
     const total = Number(body && body.total);
     if (!Number.isFinite(total)) {
@@ -64,6 +70,7 @@ async function refreshTasksCount(epoch) {
   } catch (err) {
     // A failed count must not look like "you have 0 tasks": hide the pip and
     // leave the list, which is the real content, speaking for itself.
+    if (seq !== tasksCountSeq) return;
     console.error("Failed to load task count", err);
     tasksCountEl.classList.add("hidden");
   }

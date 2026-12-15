@@ -375,6 +375,69 @@ export async function run() {
       releaseN();
     }
 
+    // ---- (o) one count request when a shown run leaves Processing ----------
+    const rowsO = dataset();
+    let countsO = 0;
+    const sO = await startServer(rowsO, {}, async (req, res, { path }) => {
+      if (path === "/api/tasks/count") countsO += 1;
+      return false;
+    });
+    servers.push(sO);
+    {
+      const o = await openList(browser, sO.baseUrl);
+      await o.page.waitForSelector(row(6), { timeout: 8000 });
+      await o.page.waitForFunction(() => document.getElementById("tasks-count")?.textContent.trim() === "7", null, { timeout: 4000 });
+      await waitUntil(() => sO.eventConnections() > 0, 3000);
+      const before = countsO;
+      rowsO.find((r) => r.id === id(0)).status = "completed";
+      sO.push("task_status", { task_id: id(0), data: { status: "completed" } });
+      await o.page.waitForFunction(() => document.getElementById("tasks-count")?.textContent.trim() === "6", null, { timeout: 4000 });
+      // Nothing more is coming: a request still on its way would show as a second one.
+      await o.page.waitForTimeout(400);
+      if (countsO - before !== 1) failures.push(`(o) a shown run leaving Processing made ${countsO - before} count request(s), expected 1`);
+      await o.page.close();
+    }
+
+    // ---- (p) an older count answer arriving last does not win ---------------
+    let countsP = 0;
+    let holdNextP = false;
+    let releaseP;
+    const gateP = new Promise((resolve) => { releaseP = resolve; });
+    const sP = await startServer(dataset(), {}, async (req, res, { path }) => {
+      if (path !== "/api/tasks/count") return false;
+      countsP += 1;
+      if (holdNextP) {
+        // the count the test asks for first: slow, and stale
+        holdNextP = false;
+        await gateP;
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ total: 99 }));
+        return true;
+      }
+      return false;
+    });
+    servers.push(sP);
+    try {
+      const pp = await openList(browser, sP.baseUrl);
+      await pp.page.waitForFunction(() => document.getElementById("tasks-count")?.textContent.trim() === "7", null, { timeout: 4000 });
+      await pp.page.waitForTimeout(300); // the initial load's own requests are done
+      const askedP = countsP;
+      holdNextP = true;
+      await pp.page.evaluate(() => { void refreshTasksCount(state.taskPaging.epoch); }); // slow, stale
+      if (!(await waitUntil(() => countsP > askedP, 3000))) failures.push("(p) setup: the held count request never arrived");
+      // A different URL (the browser would otherwise queue an identical GET behind the held one).
+      await pp.page.evaluate(() => { filterInputs.q.value = "x"; void refreshTasksCount(state.taskPaging.epoch); }); // fast, current
+      if (!(await waitUntil(() => countsP > askedP + 1, 3000))) failures.push("(p) setup: the second count request never arrived");
+      await pp.page.waitForTimeout(150);
+      releaseP();
+      await pp.page.waitForTimeout(300);
+      const pill = await pp.page.$eval("#tasks-count", (el) => el.textContent.trim());
+      if (pill !== "7") failures.push(`(p) the pill reads ${JSON.stringify(pill)} after a stale count answered last, expected "7"`);
+      await pp.page.close();
+    } finally {
+      releaseP();
+    }
+
     // ---- (l) a burst of clicks on the action is one action -----------------
     // The answer is held back, so the second click lands while the first POST
     // is in flight; once it settles the button works again.

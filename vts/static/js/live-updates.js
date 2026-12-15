@@ -515,6 +515,9 @@ function connectEvents() {
   });
   state.eventSource.addEventListener("task_status", (event) => {
     const payload = JSON.parse(event.data);
+    // Asked before the patch: a shown row that leaves Processing is dropped by
+    // it, and the drop refreshes the count itself.
+    const hadRow = Boolean(findTaskEl(payload.task_id));
     patchTaskStatus(payload.task_id, payload.data.status, payload.data.error, payload.data.failure_code, payload.data.queue, payload.data.awaiting_step);
     // "A task the list does not show yet" is the list's question; a
     // recording page has no list, so every other task's event is just noise.
@@ -522,7 +525,7 @@ function connectEvents() {
       // A run that left Processing before its row was loaded (page 2 still
       // coming, or beyond the scroll) has no row to drop, but the count the
       // pill shows has changed.
-      if (!statusPred.inProcessing(String(payload.data.status || ""))) {
+      if (!hadRow && !statusPred.inProcessing(String(payload.data.status || ""))) {
         void refreshTasksCount(state.taskPaging.epoch);
       }
       void maybeFlagNewerTask(payload.task_id, payload.data.status);
