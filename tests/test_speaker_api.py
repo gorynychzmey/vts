@@ -1563,3 +1563,39 @@ async def test_resolution_malformed_voice_sample_id_422s(client, authed_app, tmp
     )
     assert r.status_code == 422, r.text
     assert r.json()["detail"] == "voice_sample_id is not a valid id: 'nope'"
+
+
+@pytest.mark.asyncio
+async def test_accepting_an_auto_match_without_fragment_adds_no_sample(
+    client, authed_app, tmp_path
+):
+    """What the dialog sends for an untouched auto match (Ruling 10,
+    vts-6ybt): the binding is saved, no voice sample is added and nothing is
+    embedded."""
+    from vts.db.repo import Repo
+
+    app, factory = authed_app
+    task_id, _clip = await _seed_task_with_preview(factory, tmp_path)
+    async with factory() as session:
+        speaker = await Repo(session).create_speaker(uuid.UUID(_TEST_USER_ID), "Anna")
+        await session.commit()
+        speaker_id = speaker.id
+    backend = _FakeDiarizationBackend()
+    _override_diarization_backend(app, backend)
+
+    r = await client.post(
+        f"/api/tasks/{task_id}/speakers",
+        json={
+            "resolutions": [{
+                "speaker_label": "SPEAKER_00", "action": "accept_auto",
+                "speaker_id": str(speaker_id), "add_fragment": False,
+                "outcome": "auto_accepted",
+            }],
+            "continue_task": False,
+        },
+    )
+
+    assert r.status_code == 200, r.text
+    async with factory() as session:
+        assert await Repo(session).list_voice_samples(speaker_id) == []
+    assert backend.embed_calls == []

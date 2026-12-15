@@ -106,7 +106,7 @@ function buildVoiceRow(label, match, allSpeakers) {
       ? options[0].speaker_id
       : NEW_PERSON_VALUE;
   }
-  return {
+  const row = {
     label,
     outcome,
     // The transcript-consistent "Голос N" / name label shown to the operator,
@@ -125,7 +125,10 @@ function buildVoiceRow(label, match, allSpeakers) {
     selection: initialSelection,
     initialSelection,
     newName: "",
-    addFragment: outcome !== "miss", // default ON for grey/auto; irrelevant (hidden) for miss's initial "add new"
+    // Set from addFragmentDefault() below; follows the selection until the
+    // operator ticks or unticks the box themselves.
+    addFragment: false,
+    addFragmentTouched: false,
     // Set once the user actually changes the dropdown away from a bound
     // candidate that had a fragment saved by THIS task in a prior save of
     // this same dialog session — drives the rollback confirm. Real backend
@@ -144,13 +147,25 @@ function buildVoiceRow(label, match, allSpeakers) {
     share: typeof match.share === "number" ? match.share : 0,
     seconds: typeof match.seconds === "number" ? match.seconds : 0,
   };
+  row.addFragment = addFragmentDefault(row);
+  return row;
+}
+
+// Whether saving this row's binding also stores its clip as a voice sample,
+// unless the operator says otherwise. Confirming an auto match adds none
+// (Ruling 10, vts-6ybt): the matcher already knows the voice, and every
+// confirmation adding a sample is how samples piled up. Binding a voice by
+// hand (grey, or an auto match given to someone else) keeps the clip; a miss
+// starts unticked, as it always has.
+function addFragmentDefault(row) {
+  if (row.outcome === "auto") return row.selection !== row.matchedSpeakerId;
+  return row.outcome !== "miss";
 }
 
 function isVoiceRowDirty(row) {
   if (row.selection !== row.initialSelection) return true;
   if (row.selection === NEW_PERSON_VALUE && row.newName.trim()) return true;
-  const defaultAddFragment = row.outcome !== "miss";
-  if (row.selection !== NEW_PERSON_VALUE && row.addFragment !== defaultAddFragment) return true;
+  if (row.selection !== NEW_PERSON_VALUE && row.addFragment !== addFragmentDefault(row)) return true;
   if (row.noise !== row.noiseInitial) return true;
   return false;
 }
@@ -298,7 +313,10 @@ function buildSpeakerRow(row, opts) {
     if (row.selection === NEW_PERSON_VALUE) nameInput.focus();
   });
   nameInput.addEventListener("input", () => { row.newName = nameInput.value; });
-  fragmentCheckbox.addEventListener("change", () => { row.addFragment = fragmentCheckbox.checked; });
+  fragmentCheckbox.addEventListener("change", () => {
+    row.addFragment = fragmentCheckbox.checked;
+    row.addFragmentTouched = true;
+  });
 
   // Similarity chips: the matcher's nearest candidates, one click from binding.
   // Only for rows nobody is bound to — anything inside the auto threshold was
@@ -455,6 +473,15 @@ function onVoiceRowRebind(row, newValue, previousValue) {
     }
   }
   row.selection = newValue;
+  // The default follows the binding (an auto match given to someone else is
+  // a bind by hand) until the operator sets the box themselves.
+  if (!row.addFragmentTouched) {
+    row.addFragment = addFragmentDefault(row);
+    const box = voiceListEl?.querySelector(
+      `[data-speaker-label="${CSS.escape(row.label)}"] .voice-add-fragment input`
+    );
+    if (box) box.checked = row.addFragment;
+  }
 }
 
 // Maps outcome + prior/current binding to the MatchDecision.outcome the

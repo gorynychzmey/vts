@@ -14,6 +14,10 @@
 //  4. A similarity chip binds by hand and stores the clip (bind_existing,
 //     add_fragment true). The save does not continue the run, and the page
 //     raises no error after it.
+//  4b. Confirming an AUTO match adds no voice sample (Ruling 10): an
+//     untouched auto voice saves accept_auto with add_fragment false and its
+//     box unticked; an auto voice rebound to someone else is an explicit
+//     bind and keeps the clip (bind_existing, add_fragment true).
 //  5. Live: a page open while the run diarizes shows the "Resolve voices (N)"
 //     button once a task_status awaiting_input event arrives, and the button
 //     opens the dialog with the run's voices and "Save & continue".
@@ -48,6 +52,16 @@ const MATCHES = {
   SPEAKER_03: {
     outcome: "auto", speaker_id: ANNA, distance: 0.1, share: 0.05, seconds: 30, display_label: "Voice 4",
     candidates: [{ speaker_id: ANNA, name: "Anna", distance: 0.1 }],
+  },
+  // Auto-bound to Boris and left as it is.
+  SPEAKER_04: {
+    outcome: "auto", speaker_id: BORIS, distance: 0.12, share: 0.04, seconds: 25, display_label: "Voice 5",
+    candidates: [{ speaker_id: BORIS, name: "Boris", distance: 0.12 }],
+  },
+  // Auto-bound to Anna, then given to Boris by hand.
+  SPEAKER_05: {
+    outcome: "auto", speaker_id: ANNA, distance: 0.15, share: 0.03, seconds: 20, display_label: "Voice 6",
+    candidates: [{ speaker_id: ANNA, name: "Anna", distance: 0.15 }],
   },
 };
 
@@ -145,10 +159,10 @@ export async function run() {
         .then(() => true, () => false);
       if (!entry) fail("finished: no Edit voices… entry in the ⋮ menu");
       const open = entry && await page.waitForFunction(
-        () => document.getElementById("voice-resolution-dialog")?.open && document.querySelectorAll("#voice-list .voice-row").length === 4,
+        () => document.getElementById("voice-resolution-dialog")?.open && document.querySelectorAll("#voice-list .voice-row").length === 6,
         null, { timeout: 3000 },
       ).then(() => true, () => false);
-      if (entry && !open) fail("finished: Edit voices… did not open the dialog with the run's four voices");
+      if (entry && !open) fail("finished: Edit voices… did not open the dialog with the run's six voices");
       if (open) {
         // 1
         if (await page.isVisible("#voice-save-continue")) fail('finished: "Save & continue" shows although nothing is paused');
@@ -174,6 +188,12 @@ export async function run() {
         await page.click(`${rowOf("SPEAKER_01")} .speaker-chip`, { timeout: 2000 }).catch(() => fail("chip: no similarity chip on the grey voice"));
         if ((await rowState(page, "SPEAKER_01"))?.select !== ANNA) fail("chip: Anna's chip did not bind the voice");
 
+        // 4b
+        const box = (label) => page.$eval(`${rowOf(label)} .voice-add-fragment input`, (el) => el.checked);
+        if (await box("SPEAKER_04")) fail("auto: the add-fragment box is ticked on an untouched auto match");
+        await page.selectOption(`${rowOf("SPEAKER_05")} .voice-select`, BORIS);
+        if (!(await box("SPEAKER_05"))) fail("auto: rebinding an auto match to another person left the add-fragment box unticked");
+
         await page.click("#voice-save");
         await waitUntil(() => posts.length > 0, 3000);
         if (posts.length !== 1) fail(`save: expected one POST /speakers, got ${posts.length}`);
@@ -192,6 +212,14 @@ export async function run() {
           const noise = by.SPEAKER_03;
           if (noise?.is_noise !== true || noise.action !== "leave_anonymous" || noise.speaker_id) {
             fail(`noise: a voice marked noise must drop its person, saved as ${JSON.stringify(noise)}`);
+          }
+          const kept = by.SPEAKER_04;
+          if (kept?.action !== "accept_auto" || kept.speaker_id !== BORIS || kept.add_fragment !== false) {
+            fail(`auto: confirming an auto match must not add a sample, got ${JSON.stringify(kept)}`);
+          }
+          const rebound = by.SPEAKER_05;
+          if (rebound?.action !== "bind_existing" || rebound.speaker_id !== BORIS || rebound.add_fragment !== true) {
+            fail(`auto: an auto match rebound by hand keeps its clip, got ${JSON.stringify(rebound)}`);
           }
           if (posts[0].continue_task !== false) fail("save: Save on a finished run must not continue it");
         }
