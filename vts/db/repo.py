@@ -1363,13 +1363,19 @@ class Repo:
         """Stamp `seen_at` the first time the owner opens a finished recording.
 
         A recording still processing is not marked: there is nothing to have
-        seen yet. Returns whether it is seen afterwards.
+        seen yet. Nor is one whose newest run is still in Processing — failed
+        included: a failed run waits for Retry, and the result its retry
+        brings must reach the Library New. Returns whether it is seen
+        afterwards.
 
         One UPDATE that sets `updated_at` to itself: opening a recording does
         not change it, and the column's `onupdate` would otherwise stamp it.
         COALESCE keeps a stamp a concurrent open wrote first.
         """
         if recording.seen_at is None and recording.state != RecordingState.processing:
+            newest = await self.latest_task_for_recording(recording.user_id, recording.id)
+            if newest is not None and task_status.in_processing(TaskStatus(newest.status)):
+                return False
             seen_at = await self.session.scalar(
                 update(Recording)
                 .where(Recording.id == recording.id)

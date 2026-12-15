@@ -61,7 +61,8 @@ async function cancelRunConfirmed(taskId) {
 }
 
 // The owner has seen the recording: it stops being New. The server ignores
-// it for an admin acting as the owner and for a recording still processing.
+// it for an admin acting as the owner, for a recording still processing and
+// for one whose newest run is still in Processing. Answers {seen_at}.
 async function markRecordingSeen(recordingId) {
-  await api(`/api/recordings/${encodeURIComponent(recordingId)}/seen`, { method: "POST" });
+  return api(`/api/recordings/${encodeURIComponent(recordingId)}/seen`, { method: "POST" });
 }

@@ -279,3 +279,69 @@ async def test_marking_seen_keeps_updated_at(authed_app, client):
         )).one()
     assert row.updated_at == old
     assert row.seen_at is not None
+
+
+async def test_a_failed_newest_run_keeps_the_recording_new(authed_app, client, tmp_path):
+    """A failed run is still in Processing (it waits for Retry), so opening
+    its page is not seeing a result: the recording must reach the Library New
+    when the retry completes. A failed run sets the state to `incomplete`,
+    which a gate on `state != processing` alone let through."""
+    from vts.db.models import Task, TaskStatus
+
+    _app, factory = authed_app
+    (tmp_path / "outputs").mkdir()
+    (tmp_path / "outputs" / "transcript.txt").write_text("hello", encoding="utf-8")
+    async with factory() as session:
+        repo = Repo(session)
+        task = await repo.create_task(
+            user_id=_OWNER, source_url="https://example.com/talk.mp4",
+            options={"language": "ru"}, artifact_dir=str(tmp_path), source_title="Talk",
+        )
+        await repo.set_task_status(task, TaskStatus.failed)
+        await session.commit()
+        task_id, rid = task.id, task.recording_id
+    async with factory() as session:
+        assert (await session.get(Recording, rid)).state == RecordingState.incomplete
+
+    r = await client.post(f"/api/recordings/{rid}/seen")
+    assert r.status_code == 200
+    assert r.json() == {"seen_at": None}
+    assert (await _seen_at(factory, rid)) is None
+
+    # Retry: the same run is queued again and completes with a transcript.
+    async with factory() as session:
+        repo = Repo(session)
+        task = await session.get(Task, task_id)
+        await repo.set_task_status(task, TaskStatus.queued)
+        await repo.set_task_status(task, TaskStatus.running)
+        await repo.set_task_content(
+            task, transcript_path=str(tmp_path / "outputs" / "transcript.txt"),
+        )
+        await repo.upsert_recording_for_task(task)
+        await repo.set_task_status(task, TaskStatus.completed)
+        await session.commit()
+    async with factory() as session:
+        recording = await session.get(Recording, rid)
+        assert recording.listed_at is not None
+        assert recording.state == RecordingState.complete
+        assert recording.seen_at is None
+
+
+async def test_a_completed_newest_run_is_marked_seen(authed_app, client, tmp_path):
+    """The gate looks at the newest run: once it completed, opening marks."""
+    from vts.db.models import TaskStatus
+
+    _app, factory = authed_app
+    async with factory() as session:
+        repo = Repo(session)
+        task = await repo.create_task(
+            user_id=_OWNER, source_url="https://example.com/talk.mp4",
+            options={}, artifact_dir=str(tmp_path), source_title="Talk",
+        )
+        await repo.upsert_recording_for_task(task)
+        await repo.set_task_status(task, TaskStatus.completed)
+        await session.commit()
+        rid = task.recording_id
+
+    r = await client.post(f"/api/recordings/{rid}/seen")
+    assert r.json()["seen_at"] is not None

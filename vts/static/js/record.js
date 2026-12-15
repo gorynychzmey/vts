@@ -92,13 +92,21 @@ export function mountRecordPage(ctx, { reload = true } = {}) {
 // (vts-6ybt): it stops being New. Checked after every render, so a run that
 // completes while the owner watches marks it then (the live re-read renders
 // again). Not for an admin acting as the owner, nor once the page has
-// marked it; a failed POST is tried again on the next render.
+// marked it; nor while the newest run is still in Processing — a failed one
+// included: it waits for Retry, and what the retry brings must reach the
+// Library New. These checks come before the latch, so a render they turn
+// away does not use it up. A failed POST, or one the server refused (it
+// answers seen_at null), is tried again on the next render.
 function markSeenIfDue(ctx) {
   const recording = ctx.recording;
   if (ctx.seenMarked || ctx.deleted || state.actingAs) return;
   if (!recording || recording.seen_at || recording.state === "processing") return;
+  const newest = Array.isArray(ctx.runs) ? ctx.runs[0] : null;
+  if (newest && statusPred.inProcessing(String(newest.status || ""))) return;
   ctx.seenMarked = true;
-  markRecordingSeen(recording.id).catch((err) => {
+  markRecordingSeen(recording.id).then((answer) => {
+    if (!answer || !answer.seen_at) ctx.seenMarked = false;
+  }, (err) => {
     console.warn("marking the recording seen failed", err);
     ctx.seenMarked = false;
   });
