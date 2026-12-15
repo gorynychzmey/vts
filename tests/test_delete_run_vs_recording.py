@@ -252,12 +252,13 @@ async def test_deleting_an_archived_run_keeps_the_recording_complete(
 
 
 @pytest.mark.asyncio
-async def test_deleting_a_running_run_cancels_it_and_leaves_the_recording_state(
+async def test_deleting_a_running_run_cancels_it_and_restores_the_current_runs_state(
     authed_app, client, tmp_path,
 ):
     """A run still going is told to stop (the worker must not keep writing into
-    a directory whose run is gone), but the delete itself leaves the
-    recording's state as it was."""
+    a directory whose run is gone). It was the newest run, so the recording
+    stops saying `processing` and follows the run that holds the results:
+    completed, so `complete`."""
     app, factory = authed_app
     artifact_dir = tmp_path / "rec"
     _seed_files(artifact_dir)
@@ -275,8 +276,143 @@ async def test_deleting_a_running_run_cancels_it_and_leaves_the_recording_state(
     assert len(cancels) == 1 and cancels[0].endswith(f"task:{second_id}:cancel")
     async with factory() as s:
         recording = await s.get(Recording, recording_id)
-        assert recording.state == RecordingState.processing
+        assert recording.state == RecordingState.complete
         assert (await s.scalars(select(Task.id))).all() == [first_id]
+
+
+@pytest.mark.asyncio
+async def test_deleting_an_active_first_run_with_content_leaves_the_recording_incomplete(
+    authed_app, client, tmp_path,
+):
+    """The only run is still going and the recording is listed: the recording
+    stays, and with no finished run behind it it is `incomplete`, not
+    `processing` forever. It stays listed."""
+    _app, factory = authed_app
+    artifact_dir = tmp_path / "rec"
+    _seed_files(artifact_dir)
+    async with factory() as s:
+        first = await _first_run(s, artifact_dir, listed=True)
+        first.status = TaskStatus.running
+        recording = await s.get(Recording, first.recording_id)
+        recording.state = RecordingState.processing
+        await s.commit()
+        first_id, recording_id = first.id, first.recording_id
+        listed_before = recording.listed_at
+        assert listed_before is not None
+
+    assert await _delete_tasks(client, first_id) == {str(first_id): "deleted"}
+
+    async with factory() as s:
+        recording = await s.get(Recording, recording_id)
+        assert recording is not None
+        assert recording.state == RecordingState.incomplete
+        assert recording.listed_at == listed_before
+
+
+@pytest.mark.asyncio
+async def test_deleting_the_active_current_run_leaves_the_recording_incomplete(
+    authed_app, client, tmp_path,
+):
+    """The newest run wrote the results and is running again: deleting it
+    leaves the pointer NULL, and a recording whose results have no run behind
+    them is `incomplete`."""
+    _app, factory = authed_app
+    artifact_dir = tmp_path / "rec"
+    _seed_files(artifact_dir)
+    async with factory() as s:
+        first = await _first_run(s, artifact_dir, listed=True)
+        second = await _second_run(s, first.recording_id, current=True)
+        second.status = TaskStatus.running
+        (await s.get(Recording, first.recording_id)).state = RecordingState.processing
+        await s.commit()
+        second_id, recording_id = second.id, first.recording_id
+        assert (await s.get(Recording, recording_id)).source_task_id == second_id
+
+    assert await _delete_tasks(client, second_id) == {str(second_id): "deleted"}
+
+    async with factory() as s:
+        recording = await s.get(Recording, recording_id)
+        assert recording.source_task_id is None
+        assert recording.state == RecordingState.incomplete
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("pointer_status", "expected"),
+    [
+        (TaskStatus.failed, RecordingState.incomplete),
+        (TaskStatus.canceled, RecordingState.incomplete),
+        (TaskStatus.archived, RecordingState.complete),
+    ],
+)
+async def test_deleting_an_active_newest_run_follows_the_pointer_run(
+    authed_app, client, tmp_path, pointer_status, expected,
+):
+    """The recording takes the state of the run it points at: a failed or
+    canceled one leaves it incomplete, an archived one is judged by whether the
+    recording holds what that run asked for (transcript and summary here)."""
+    _app, factory = authed_app
+    artifact_dir = tmp_path / "rec"
+    _seed_files(artifact_dir)
+    async with factory() as s:
+        first = await _first_run(s, artifact_dir, listed=True)
+        first.status = pointer_status
+        first.options = {"language": "ru"}
+        second = await _second_run(s, first.recording_id, current=False)
+        second.status = TaskStatus.running
+        recording = await s.get(Recording, first.recording_id)
+        recording.state = RecordingState.processing
+        recording.summary_path = str(artifact_dir / "outputs" / "summary.md")
+        await s.commit()
+        second_id, recording_id = second.id, first.recording_id
+        assert recording.source_task_id == first.id
+        assert recording.transcript_path
+
+    assert await _delete_tasks(client, second_id) == {str(second_id): "deleted"}
+
+    async with factory() as s:
+        assert (await s.get(Recording, recording_id)).state == expected
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        (dict(was_active=True, is_newest=True, deleted_is_pointer=False,
+              pointer_status=TaskStatus.completed, archived_complete=False),
+         RecordingState.complete),
+        (dict(was_active=True, is_newest=True, deleted_is_pointer=False,
+              pointer_status=TaskStatus.failed, archived_complete=False),
+         RecordingState.incomplete),
+        (dict(was_active=True, is_newest=True, deleted_is_pointer=False,
+              pointer_status=TaskStatus.canceled, archived_complete=True),
+         RecordingState.incomplete),
+        (dict(was_active=True, is_newest=True, deleted_is_pointer=False,
+              pointer_status=TaskStatus.archived, archived_complete=True),
+         RecordingState.complete),
+        (dict(was_active=True, is_newest=True, deleted_is_pointer=False,
+              pointer_status=TaskStatus.archived, archived_complete=False),
+         RecordingState.incomplete),
+        (dict(was_active=True, is_newest=True, deleted_is_pointer=True,
+              pointer_status=TaskStatus.running, archived_complete=True),
+         RecordingState.incomplete),
+        (dict(was_active=True, is_newest=True, deleted_is_pointer=False,
+              pointer_status=None, archived_complete=True),
+         RecordingState.incomplete),
+        (dict(was_active=True, is_newest=True, deleted_is_pointer=False,
+              pointer_status=TaskStatus.paused, archived_complete=True),
+         None),
+        (dict(was_active=False, is_newest=True, deleted_is_pointer=True,
+              pointer_status=None, archived_complete=False),
+         None),
+        (dict(was_active=True, is_newest=False, deleted_is_pointer=True,
+              pointer_status=None, archived_complete=False),
+         None),
+    ],
+)
+def test_state_after_deleting_run_table(kwargs, expected):
+    from vts.services.recording_state import state_after_deleting_run
+
+    assert state_after_deleting_run(**kwargs) is expected
 
 
 @pytest.mark.asyncio

@@ -48,7 +48,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from vts import __version__
 from vts.api._helpers.artifact_store import _archive_task_artifacts, _reset_final_summary_artifacts, _reset_final_summary_step
 from vts.api._helpers.recording_content import recording_for_task_or_404, recording_result
-from vts.api._helpers.recordings import delete_task, rename_recording_for_task
+from vts.api._helpers.recordings import cancel_and_delete_run, rename_recording_for_task
 from vts.api._helpers.serialization import can_pause_task, can_restart_final_summary_task, can_restart_summary_task, can_resume_task, load_recording_tags, serialize_task, serialize_task_compact, tag_outs
 from vts.api._helpers.task_input import _ALLOWED_UPLOAD_SUFFIXES, _enqueue_uploaded_task, _get_cached_queue_positions, _get_lane_positions, _normalize_delivery_json, _normalize_prompts_json, normalize_display_name, stage_dependencies_or_422, tag_filter_or_none, tag_names_from_form, tag_names_or_422
 from vts.api.deps import (
@@ -752,12 +752,11 @@ async def delete_tasks(
             *[bus.request_cancel(t.id) for t in tasks_to_delete],
         )
         for task in tasks_to_delete:
-            await repo.cancel_run_before_delete(task)
             # One run goes; its recording stays with its files and segments,
             # unless the run left nothing behind (vts-6ybt). Deleting
             # everything is DELETE /api/recordings/{id}. The directory comes
             # back only when it may go, and goes after the commit.
-            artifact = await delete_task(session, task)
+            artifact = await cancel_and_delete_run(session, repo, task)
             if artifact is not None:
                 artifacts_to_remove.append(artifact)
     await session.commit()

@@ -86,3 +86,37 @@ def initial_state(
             return RecordingState.complete
         return RecordingState.incomplete
     return RecordingState.processing  # paused / waiting / awaiting_input
+
+
+def state_after_deleting_run(
+    *,
+    was_active: bool,
+    is_newest: bool,
+    deleted_is_pointer: bool,
+    pointer_status: TaskStatus | None,
+    archived_complete: bool,
+) -> RecordingState | None:
+    """State a recording takes when its newest, still-active run is deleted.
+
+    A finished run, or one that is not the newest, changes nothing: deleting
+    history says nothing about the results the recording holds. An active
+    newest run is what kept the recording `processing`, so once it goes the
+    recording follows the run its results came from (`source_task_id`, the
+    "pointer"): completed means `complete`, failed or canceled `incomplete`,
+    archived is judged by `archived_complete` (whether the recording holds what
+    that run asked for). With no such run (the pointer is the deleted run
+    itself, or NULL) nothing vouches for the results: `incomplete`.
+    None means unchanged.
+    """
+    if not was_active or not is_newest:
+        return None
+    if deleted_is_pointer or pointer_status is None:
+        return RecordingState.incomplete
+    status = TaskStatus(pointer_status)
+    if status is TaskStatus.completed:
+        return RecordingState.complete
+    if status in (TaskStatus.failed, TaskStatus.canceled):
+        return RecordingState.incomplete
+    if status is TaskStatus.archived:
+        return RecordingState.complete if archived_complete else RecordingState.incomplete
+    return None

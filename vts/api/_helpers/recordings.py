@@ -27,7 +27,10 @@ from typing import Any
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vts.db.models import Recording, Task
+from vts.db.models import Recording, Task, TaskStatus
+from vts.db.repo import Repo
+from vts.services import task_status
+from vts.services.recording_state import _archived_is_complete, state_after_deleting_run
 
 
 async def recording_of_task(session: AsyncSession, task: Any) -> Recording | None:
@@ -210,6 +213,54 @@ async def delete_task(session: AsyncSession, task: Any) -> Path | None:
         await session.flush()
     await session.execute(delete(Task).where(Task.id == task.id))
     return None
+
+
+async def cancel_and_delete_run(session: AsyncSession, repo: Repo, task: Task) -> Path | None:
+    """Cancel a run if it is still going, settle its recording's state, delete it.
+
+    Whether the run was active is read BEFORE it is marked canceled (after that
+    it looks finished). The state is settled while `source_task_id` still names
+    the pointer run, then `delete_task` does the rest. Returns what
+    `delete_task` returns.
+    """
+    was_active = not task_status.is_finished(task.status)
+    await repo.cancel_run_before_delete(task)
+    if was_active:
+        recording = await recording_of_task(session, task)
+        if recording is not None:
+            newest_id = await session.scalar(
+                select(Task.id)
+                .where(Task.recording_id == recording.id)
+                .order_by(Task.created_at.desc(), Task.id.desc())
+                .limit(1)
+            )
+            pointer_id = recording.source_task_id
+            pointer = (
+                await session.get(Task, pointer_id)
+                if pointer_id is not None and pointer_id != task.id
+                else None
+            )
+            archived_complete = (
+                pointer is not None
+                and TaskStatus(pointer.status) is TaskStatus.archived
+                and _archived_is_complete(
+                    transcript_path=recording.transcript_path,
+                    summary_path=recording.summary_path,
+                    prompt_results=recording.prompt_results,
+                    options=pointer.options or {},
+                )
+            )
+            state = state_after_deleting_run(
+                was_active=True,
+                is_newest=newest_id == task.id,
+                deleted_is_pointer=pointer_id in (None, task.id),
+                pointer_status=pointer.status if pointer is not None else None,
+                archived_complete=archived_complete,
+            )
+            if state is not None:
+                recording.state = state
+                await session.flush()
+    return await delete_task(session, task)
 
 
 async def rename_recording_for_task(session: AsyncSession, task: Any) -> None:

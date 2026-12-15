@@ -700,10 +700,9 @@ class Repo:
     async def cancel_run_before_delete(self, task: Task) -> None:
         """Mark a run about to be deleted as canceled, if it is still going.
 
-        A finished run has nothing to cancel and keeps its status. Either way
-        the recording's state is left alone (vts-6ybt): deleting a run forgets
-        its history, it says nothing about the results the recording holds,
-        so it must not relabel complete results as incomplete.
+        A finished run has nothing to cancel and keeps its status. This does
+        not touch the recording's state: settling it after an active newest run
+        goes is `cancel_and_delete_run`'s job (vts-6ybt).
         """
         if task_status.is_finished(task.status):
             return
