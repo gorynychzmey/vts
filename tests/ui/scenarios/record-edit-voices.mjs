@@ -18,6 +18,9 @@
 //     untouched auto voice saves accept_auto with add_fragment false and its
 //     box unticked; an auto voice rebound to someone else is an explicit
 //     bind and keeps the clip (bind_existing, add_fragment true).
+//  4c. The run's summary exists: saving asks first that the changes reach the
+//     summary only when it is restarted (the confirm read the task list,
+//     which the page does not have, and never fired).
 //  5. Live: a page open while the run diarizes shows the "Resolve voices (N)"
 //     button once a task_status awaiting_input event arrives, and the button
 //     opens the dialog with the run's voices and "Save & continue".
@@ -91,6 +94,7 @@ export async function run() {
 
   const doneTask = {
     id: DONE_T, status: "completed", options: {}, steps: [], created_at: "2026-12-12T10:00:00Z", stats: {},
+    summary_path: "/a/outputs/summary.md",
     capabilities: { can_restart_summary: false, can_restart_final_summary: false, can_resolve_speakers: true },
   };
   let liveTask = {
@@ -149,7 +153,8 @@ export async function run() {
     // ---- 1-4: a finished run ----
     {
       const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${DONE}`);
-      page.on("dialog", (d) => d.accept());
+      const asked = [];
+      page.on("dialog", (d) => { asked.push(d.message()); void d.accept(); });
       const up = await page.waitForFunction(
         () => document.getElementById("record-panel-transcript")?.textContent.includes("sentence 0"), null, { timeout: 8000 },
       ).then(() => true, () => false);
@@ -220,6 +225,11 @@ export async function run() {
           const rebound = by.SPEAKER_05;
           if (rebound?.action !== "bind_existing" || rebound.speaker_id !== BORIS || rebound.add_fragment !== true) {
             fail(`auto: an auto match rebound by hand keeps its clip, got ${JSON.stringify(rebound)}`);
+          }
+          const summaryConfirm = "Your changes will only take effect if the summary is restarted; "
+            + "the current summary will be produced from the old list. Continue?";
+          if (JSON.stringify(asked) !== JSON.stringify([summaryConfirm])) {
+            fail(`summary: saving voices of a run with a summary asked ${JSON.stringify(asked)}, expected the summary confirm once`);
           }
           if (posts[0].continue_task !== false) fail("save: Save on a finished run must not continue it");
         }

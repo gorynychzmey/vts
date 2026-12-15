@@ -273,7 +273,7 @@ export function mountLive(ctx) {
   });
 
   voiceBtn.addEventListener("click", () => {
-    if (ctx.task) void openVoiceDialog(ctx.task.id, true);
+    if (ctx.task) void openVoiceDialog(ctx.task.id, true, ctx.task);
   });
 
   refresh();

@@ -532,12 +532,12 @@ function anyVoiceLeftAnonymous() {
 }
 
 // Edit-after-summarization confirm (spec "Правка после начала суммаризации"):
-// fires only if the task's summary has already started/finished. Reuses the
-// same task list the main render loop already fetched rather than a fresh
-// request — the dialog is opened from a rendered task row.
-function taskSummaryStarted(taskId) {
-  const taskEl = findTaskEl(taskId);
-  const runtime = taskEl && taskEl._runtime;
+// fires when the run's summary has already started or finished — then a
+// voice change reaches it only through a restart. Judged from the task the
+// dialog was opened with (the recording page has no task list); a list row
+// that passes none is looked up among the rendered rows.
+function taskSummaryStarted(taskId, task) {
+  const runtime = task ? createRuntime(task) : findTaskEl(taskId)?._runtime;
   if (!runtime) return false;
   if (runtime.summaryReady) return true;
   const currentStep = String(runtime.currentStepName || "");
@@ -552,11 +552,10 @@ async function submitVoiceResolutions(continueTask) {
   if (continueTask && anyVoiceLeftAnonymous()) {
     if (!window.confirm(t("voices.confirm.anonymous"))) return;
   }
-  // Only warn about post-summarization edits when this dialog is reopened on
-  // a task that already has a saved binding from a prior visit (i.e. this is
-  // truly an edit, not the first-time resolution before anything downstream ran).
-  const hadPriorSave = voiceDialogState.rows.some((row) => row.savedBinding !== null);
-  if (hadPriorSave && taskSummaryStarted(voiceDialogState.taskId)) {
+  // A summary that started was made from the old voices, whether or not this
+  // dialog saved before: the rows are rebuilt on every open, so a "saved in
+  // a prior visit" test could never be true here.
+  if (taskSummaryStarted(voiceDialogState.taskId, voiceDialogState.task)) {
     if (!window.confirm(t("voices.confirm.edit_after_summary"))) return;
   }
   const resolutions = buildResolutions();
@@ -605,7 +604,9 @@ function closeVoiceDialog(opts = {}) {
   if (voiceDialog?.open) voiceDialog.close();
 }
 
-async function openVoiceDialog(taskId, paused) {
+// `task`, when the caller has it (the recording page), is the run the
+// voices belong to: the summary confirm reads it.
+async function openVoiceDialog(taskId, paused, task = null) {
   if (!voiceDialog) return;
   showVoiceDialogError("");
   let matches;
@@ -623,6 +624,7 @@ async function openVoiceDialog(taskId, paused) {
   const labels = Object.keys(matches || {}).sort();
   voiceDialogState = {
     taskId,
+    task,
     paused: Boolean(paused),
     // Rows sorted by speaking share, loudest first (vts-552).
     rows: labels

@@ -271,7 +271,7 @@ export function mountActions(ctx, slotEl) {
       await openRestartFinalDialog(ctx.task, { onDone: () => ctx.refresh() });
     },
     async edit_voices() {
-      await openVoiceDialog(ctx.task.id, false);
+      await openVoiceDialog(ctx.task.id, false, ctx.task);
     },
     async cancel() {
       // The run goes; the re-read shows what is left (the recording without
