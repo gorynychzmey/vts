@@ -152,6 +152,8 @@ class RecordingFilters:
     exclude_task_ids: list[uuid.UUID] | None = None
     tags: list[str] | None = None
     tag_match: Literal["all", "any"] = "all"
+    # Only recordings the owner has not opened yet (`seen_at IS NULL`).
+    only_new: bool = False
 
 
 class Repo:
@@ -969,6 +971,8 @@ class Repo:
             stmt = stmt.where(
                 _tag_clause(filters.tags, filters.tag_match, lambda rec: rec.id == Recording.id)
             )
+        if filters.only_new:
+            stmt = stmt.where(Recording.seen_at.is_(None))
         return stmt
 
     async def list_recordings(
@@ -1356,6 +1360,23 @@ class Repo:
             .where(Task.id.in_(task_ids))
         )
         return {task_id: recording for task_id, recording in rows.all()}
+
+    @staticmethod
+    def mark_recording_seen(recording: "Recording") -> bool:
+        """Stamp `seen_at` the first time the owner opens a finished recording.
+
+        A recording still processing is not marked: there is nothing to have
+        seen yet. Returns whether it is seen afterwards.
+        """
+        if recording.seen_at is None and recording.state != RecordingState.processing:
+            recording.seen_at = utcnow()
+        return recording.seen_at is not None
+
+    @staticmethod
+    def mark_recording_new(recording: "Recording") -> None:
+        """Make the recording New again. Stage 3 calls it when a reprocessing
+        run completes, so the changed results are noticed."""
+        recording.seen_at = None
 
     @staticmethod
     def ensure_listed(recording: "Recording") -> None:

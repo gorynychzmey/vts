@@ -610,6 +610,8 @@ class RecordingOut(BaseModel):
     # When the recording entered the library; the library order and the keyset
     # cursor use it (vts-lzad).
     listed_at: datetime | None = None
+    # When the owner first opened it; null means New (vts-6ybt).
+    seen_at: datetime | None = None
     updated_at: datetime
 
 

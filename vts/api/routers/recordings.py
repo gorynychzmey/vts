@@ -119,6 +119,7 @@ def _serialize(recording: Recording, tags: list[Tag] | None = None) -> Recording
         recorded_at=recording.recorded_at,
         created_at=recording.created_at,
         listed_at=recording.listed_at,
+        seen_at=recording.seen_at,
         updated_at=recording.updated_at,
     )
 
@@ -138,6 +139,7 @@ async def list_recordings(
     task_id: list[uuid.UUID] | None = Query(default=None),
     tag: list[str] | None = Query(default=None),
     tag_match: Literal["all", "any"] = "all",
+    only_new: bool = False,
     user: AuthenticatedUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_session_dep),
 ) -> RecordingListOut:
@@ -164,7 +166,7 @@ async def list_recordings(
     filters = RecordingFilters(
         q=q, created_from=created_from, created_to=created_to,
         task_ids=task_id or None,
-        tags=tag_filter_or_none(tag), tag_match=tag_match,
+        tags=tag_filter_or_none(tag), tag_match=tag_match, only_new=only_new,
     )
     items = await repo.list_recordings(
         user_id, limit=limit, offset=offset, before=before, after=after,
@@ -208,6 +210,24 @@ async def get_recording(
     repo = Repo(session)
     recording = await recording_for_user_or_404(repo, uuid.UUID(user.id), recording_id)
     return _serialize(recording, await load_recording_tags(repo, recording))
+
+
+@router.post("/api/recordings/{recording_id}/seen")
+async def mark_recording_seen(
+    recording_id: uuid.UUID,
+    user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session_dep),
+) -> dict[str, datetime | None]:
+    """The owner opened the recording: it stops being New. Idempotent — the
+    first stamp stays. An admin acting as the owner changes nothing (the owner
+    has not seen it) and gets the current value; a recording still processing
+    is not marked. 404 for another user's recording."""
+    repo = Repo(session)
+    recording = await recording_for_user_or_404(repo, uuid.UUID(user.id), recording_id)
+    if user.requested_by == user.acting_as:
+        repo.mark_recording_seen(recording)
+        await session.commit()
+    return {"seen_at": recording.seen_at}
 
 
 @router.get("/api/recordings/{recording_id}/speakers", response_model=RecordingSpeakersOut)

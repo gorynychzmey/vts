@@ -546,6 +546,9 @@ class Recording(Base):
     # Set once, never moved: the library is ordered by it, so a recording that
     # is listed later lands on top and cursor pages stay stable.
     listed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # When the owner first opened it (vts-6ybt); NULL means New. Not touched by
+    # an admin acting as the owner.
+    seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
     )
