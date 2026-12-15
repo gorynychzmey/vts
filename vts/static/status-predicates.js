@@ -18,6 +18,7 @@
     canResume: (s) => flag(s, "can_resume"),
     canArchive: (s) => flag(s, "can_archive"),
     needsInput: (s) => flag(s, "needs_input"),
+    inProcessing: (s) => flag(s, "in_processing"),
     canRestartSummary: (rt) => Boolean(rt && rt.capabilities && rt.capabilities.can_restart_summary),
     canRestartFinalSummary: (rt) => Boolean(rt && rt.capabilities && rt.capabilities.can_restart_final_summary),
   };

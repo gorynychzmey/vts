@@ -75,6 +75,7 @@ from vts.db.repo import Repo
 from vts.services import task_status as _ts
 from vts.services.auth import AuthenticatedUser
 from vts.services.redis_bus import RedisBus
+from vts.services.speaker_resolution import recording_speakers_view
 from vts.services.storage import task_dir
 from vts.services.summary_restart import WORKER_HELD_STATUSES as _WORKER_HELD_STATUSES
 from vts.services.summary_restart import reset_task_for_summary_restart
@@ -337,6 +338,7 @@ async def list_tasks(
     source_type: str | None = None,
     tag: list[str] | None = Query(default=None),
     tag_match: Literal["all", "any"] = "all",
+    view: Literal["all", "processing"] = "all",
     user: AuthenticatedUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_session_dep),
     redis: Redis = Depends(get_redis),
@@ -345,7 +347,7 @@ async def list_tasks(
     """List the user's tasks, newest first. Page with `limit`/`offset` or the
     `before_*`/`after_*` cursors plus `order`; `compact=true` for slim records.
     Filter with `q`, `created_from`/`created_to`, `source_type` (`file`|`url`),
-    `tag` (repeatable) and `tag_match` (`all`|`any`)."""
+    `tag` (repeatable) and `tag_match`; `view=processing` for in-progress runs."""
     if limit is not None and limit < 0:
         raise HTTPException(status_code=422, detail="limit must be non-negative")
     if offset < 0:
@@ -386,7 +388,7 @@ async def list_tasks(
     filtering = any(
         v is not None and v != "" for k, v in filters.items() if k != "tag_match"
     )
-    if before is not None or after is not None or filtering:
+    if before is not None or after is not None or filtering or view == "processing":
         # A filtered request goes through the cursor query even without a
         # cursor: it is the only one that knows the filters, and it
         # degrades to "newest first, limited" when no cursor is given —
@@ -397,6 +399,7 @@ async def list_tasks(
             after=after,
             order=order,
             limit=limit if limit is not None else settings.tasks_page_size,
+            processing=view == "processing",
             **filters,
         )
     else:
@@ -416,21 +419,43 @@ async def list_tasks(
         recording = recordings.get(task.id)
         return tags_by_recording.get(recording.id, []) if recording else []
 
+    # Only rows waiting on the speaker dialog pay for the speakers view.
+    unresolved: dict[uuid.UUID, int] = {}
+    for task in tasks:
+        recording = recordings.get(task.id)
+        if (
+            recording is not None
+            and task.status == TaskStatus.awaiting_input
+            and task.awaiting_step == "match_speakers"
+        ):
+            speakers = (
+                await recording_speakers_view(repo, uuid.UUID(user.id), recording)
+            )["speakers"]
+            unresolved[task.id] = sum(
+                1 for s in speakers if s["name"] is None and not s["is_noise"]
+            )
+
     if compact:
-        return [
+        compact_rows = [
             serialize_task_compact(
                 task, queue_positions, asr_progress, summary_progress, lane_positions,
                 recordings.get(task.id), tags=_tags(task),
             )
             for task in tasks
         ]
-    return [
+        for row in compact_rows:
+            row.unresolved_voices = unresolved.get(row.id)
+        return compact_rows
+    rows = [
         serialize_task(
             task, queue_positions, asr_progress, summary_progress, lane_positions,
             recordings.get(task.id), tags=_tags(task),
         )
         for task in tasks
     ]
+    for row in rows:
+        row.unresolved_voices = unresolved.get(row.id)
+    return rows
 
 
 @router.get("/api/tasks/queue-positions", include_in_schema=False)
@@ -453,6 +478,7 @@ async def count_tasks(
     source_type: str | None = None,
     tag: list[str] | None = Query(default=None),
     tag_match: Literal["all", "any"] = "all",
+    view: Literal["all", "processing"] = "all",
     user: AuthenticatedUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_session_dep),
 ) -> JSONResponse:
@@ -484,6 +510,7 @@ async def count_tasks(
         source_type=source_type,
         tags=tag_filter_or_none(tag),
         tag_match=tag_match,
+        processing=view == "processing",
     )
     return JSONResponse({"total": total})
 

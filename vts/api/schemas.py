@@ -499,6 +499,9 @@ class TaskOut(BaseModel):
     # Deleting the task forgets one run; deleting everything goes through
     # this id (DELETE /api/recordings/{recording_id}).
     recording_id: UUID | None = None
+    # Speakers still without a name, for a run waiting on the speaker dialog
+    # (awaiting_step == "match_speakers"); null for every other run.
+    unresolved_voices: int | None = None
 
     @field_serializer("created_at")
     def _ser_created_at(self, v: datetime) -> str:
@@ -531,6 +534,7 @@ class TaskCompactOut(BaseModel):
     stats: TaskStatsOut = Field(default_factory=TaskStatsOut)
     # The recording's tags, sorted by name (vts-qwcj).
     tags: list[TagOut] = Field(default_factory=list)
+    unresolved_voices: int | None = None
 
     @field_serializer("created_at")
     def _ser_created_at(self, v: datetime) -> str:

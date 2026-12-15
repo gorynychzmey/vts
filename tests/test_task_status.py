@@ -65,6 +65,7 @@ def test_status_flags_covers_all_statuses_and_matches_predicates():
             "is_finished": ts.is_finished(s), "shows_progress": ts.shows_progress(s),
             "can_pause": ts.can_pause(s), "can_resume": ts.can_resume(s),
             "can_archive": ts.can_archive(s), "needs_input": ts.needs_input(s),
+            "in_processing": ts.in_processing(s),
         }
 
 
@@ -78,3 +79,9 @@ def test_awaiting_input_predicates():
     assert ts.needs_input(s) is True
     # No other status needs input.
     assert ts.needs_input(TaskStatus.running) is False
+
+
+def test_in_processing_set():
+    assert {s for s in ALL if ts.in_processing(s)} == {
+        TaskStatus.queued, TaskStatus.running, TaskStatus.waiting,
+        TaskStatus.paused, TaskStatus.awaiting_input, TaskStatus.failed}

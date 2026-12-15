@@ -6,14 +6,14 @@ export const name = "status-predicates";
 // real Python source of truth). The frontend must derive every button's
 // enablement from THESE flags, never from its own status literals (vts-c2n).
 const FLAGS = {
-  queued:    { is_active:false, is_pending:true,  is_finished:false, shows_progress:false, can_pause:true,  can_resume:false, can_archive:false },
-  running:   { is_active:true,  is_pending:false, is_finished:false, shows_progress:true,  can_pause:true,  can_resume:false, can_archive:false },
-  waiting:   { is_active:true,  is_pending:true,  is_finished:false, shows_progress:true,  can_pause:true,  can_resume:false, can_archive:false },
-  paused:    { is_active:false, is_pending:false, is_finished:false, shows_progress:false, can_pause:false, can_resume:true,  can_archive:false },
-  completed: { is_active:false, is_pending:false, is_finished:true,  shows_progress:true,  can_pause:false, can_resume:false, can_archive:true  },
-  failed:    { is_active:false, is_pending:false, is_finished:true,  shows_progress:true,  can_pause:false, can_resume:true,  can_archive:true  },
-  archived:  { is_active:false, is_pending:false, is_finished:true,  shows_progress:false, can_pause:false, can_resume:false, can_archive:false },
-  canceled:  { is_active:false, is_pending:false, is_finished:true,  shows_progress:false, can_pause:false, can_resume:false, can_archive:false },
+  queued:    { is_active:false, is_pending:true,  is_finished:false, shows_progress:false, can_pause:true,  can_resume:false, can_archive:false, in_processing:true },
+  running:   { is_active:true,  is_pending:false, is_finished:false, shows_progress:true,  can_pause:true,  can_resume:false, can_archive:false, in_processing:true },
+  waiting:   { is_active:true,  is_pending:true,  is_finished:false, shows_progress:true,  can_pause:true,  can_resume:false, can_archive:false, in_processing:true },
+  paused:    { is_active:false, is_pending:false, is_finished:false, shows_progress:false, can_pause:false, can_resume:true,  can_archive:false, in_processing:true },
+  completed: { is_active:false, is_pending:false, is_finished:true,  shows_progress:true,  can_pause:false, can_resume:false, can_archive:true, in_processing:false },
+  failed:    { is_active:false, is_pending:false, is_finished:true,  shows_progress:true,  can_pause:false, can_resume:true,  can_archive:true, in_processing:true },
+  archived:  { is_active:false, is_pending:false, is_finished:true,  shows_progress:false, can_pause:false, can_resume:false, can_archive:false, in_processing:false },
+  canceled:  { is_active:false, is_pending:false, is_finished:true,  shows_progress:false, can_pause:false, can_resume:false, can_archive:false, in_processing:false },
 };
 
 // One task per status, so each button's enablement is checked against the flag.

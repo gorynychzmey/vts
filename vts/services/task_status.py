@@ -31,6 +31,12 @@ SKIPPABLE_ON_START_STATUSES = {TaskStatus.canceled, TaskStatus.completed, TaskSt
 TERMINAL_FOR_WAIT_STATUSES = FINISHED_STATUSES
 # A task paused waiting for a human to resolve ambiguous speaker matches.
 NEEDS_INPUT_STATUSES = {TaskStatus.awaiting_input}
+# What the Processing tab lists: a run that is not done and not cancelled. A run
+# leaves it by succeeding or by the user cancelling (which deletes the run).
+PROCESSING_STATUSES = {
+    TaskStatus.queued, TaskStatus.running, TaskStatus.waiting,
+    TaskStatus.paused, TaskStatus.awaiting_input, TaskStatus.failed,
+}
 
 
 def is_active(status: TaskStatus) -> bool:
@@ -73,6 +79,10 @@ def needs_input(status: TaskStatus) -> bool:
     return status in NEEDS_INPUT_STATUSES
 
 
+def in_processing(status: TaskStatus) -> bool:
+    return status in PROCESSING_STATUSES
+
+
 def status_flags() -> dict[str, dict[str, bool]]:
     """Pure-status flags for the frontend, delivered once at bootstrap."""
     return {
@@ -85,6 +95,7 @@ def status_flags() -> dict[str, dict[str, bool]]:
             "can_resume": can_resume(s),
             "can_archive": can_archive(s),
             "needs_input": needs_input(s),
+            "in_processing": in_processing(s),
         }
         for s in TaskStatus
     }

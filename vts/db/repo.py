@@ -391,6 +391,7 @@ class Repo:
         tag_match: Literal["all", "any"] = "all",
         task_ids: list[uuid.UUID] | None = None,
         exclude_task_ids: list[uuid.UUID] | None = None,
+        processing: bool = False,
     ) -> list[Task]:
         """Cursor page of a user's tasks within the open interval
         ``after < (created_at, id) < before`` (either bound optional), with an
@@ -419,6 +420,8 @@ class Repo:
             stmt = stmt.where(Task.id.in_(task_ids))
         if exclude_task_ids:
             stmt = stmt.where(Task.id.notin_(exclude_task_ids))
+        if processing:
+            stmt = self._apply_processing(stmt)
         stmt = self._apply_task_filters(
             stmt, q=q, created_from=created_from,
             created_to=created_to, source_type=source_type,
@@ -436,6 +439,22 @@ class Repo:
         result = await self.session.scalars(stmt)
         return list(result.all())
 
+    @staticmethod
+    def _apply_processing(stmt):
+        """Narrow a task statement to the Processing set (vts-6ybt): runs in a
+        Processing status that belong to a recording and have no newer run of
+        it. A legacy task without a recording has no page to open, so it would
+        be a dead row; it stays reachable through the unfiltered list."""
+        newer = aliased(Task)
+        return stmt.where(
+            Task.status.in_(task_status.PROCESSING_STATUSES),
+            Task.recording_id.is_not(None),
+            ~exists().where(
+                newer.recording_id == Task.recording_id,
+                tuple_(newer.created_at, newer.id) > tuple_(Task.created_at, Task.id),
+            ),
+        )
+
     async def count_tasks_page(
         self,
         user_id: uuid.UUID,
@@ -449,6 +468,7 @@ class Repo:
         tag_match: Literal["all", "any"] = "all",
         task_ids: list[uuid.UUID] | None = None,
         exclude_task_ids: list[uuid.UUID] | None = None,
+        processing: bool = False,
     ) -> int:
         """How many of the user's tasks match these filters, ignoring paging.
 
@@ -467,6 +487,8 @@ class Repo:
             stmt = stmt.where(Task.id.in_(task_ids))
         if exclude_task_ids:
             stmt = stmt.where(Task.id.notin_(exclude_task_ids))
+        if processing:
+            stmt = self._apply_processing(stmt)
         stmt = self._apply_task_filters(
             stmt, q=q, created_from=created_from,
             created_to=created_to, source_type=source_type,
