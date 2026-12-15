@@ -9,9 +9,20 @@ function apiBatchPost(url, body, method = "POST") {
   });
 }
 
+// After pause or resume, repaint the one row in place when it is on screen:
+// loadTasks() rebuilds the list from its first page, which threw away the
+// pages below it and the row the user had just acted on.
+async function refreshAfterAction(taskId) {
+  if (findTaskEl(taskId)) {
+    await refreshTaskInPlace(taskId);
+    return;
+  }
+  await loadTasks();
+}
+
 async function pauseTask(taskId) {
   await apiBatchPost("/api/tasks/pause", { task_ids: [taskId] });
-  await loadTasks();
+  await refreshAfterAction(taskId);
 }
 
 async function resumeTask(taskId) {
@@ -25,7 +36,7 @@ async function resumeTask(taskId) {
     return;
   }
   await apiBatchPost("/api/tasks/resume", { task_ids: [taskId] });
-  await loadTasks();
+  await refreshAfterAction(taskId);
 }
 
 // The by-id half of every menu action lives in a *Confirmed() function: ask,

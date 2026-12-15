@@ -373,9 +373,9 @@ function statusWords(status, queuePosition = null, queue = null) {
   return statusText(status);
 }
 
-// "Step N of M: step" for the run's active step.
-function stepLineText(runtime) {
-  const activeStep = resolveActiveStep(runtime);
+// "Step N of M: step" for the run's active step, or for `step` when given.
+function stepLineText(runtime, step = resolveActiveStep(runtime)) {
+  const activeStep = step;
   if (!activeStep) {
     return t("step.waiting", { total: runtime.enabledSteps.length });
   }
@@ -1120,7 +1120,7 @@ async function maybeFlagNewerTask(taskId, status) {
     // Nothing on screen. With every page read, the list is simply empty and
     // the row goes straight in; otherwise the list is still loading and will
     // bring it.
-    if (p.exhausted && !p.loading) insertTaskRowInOrder(task);
+    if (p.exhausted && !p.loading && insertTaskRowInOrder(task)) void reconcileCreatedTask(task.id);
     return;
   }
   if (isNewerThan(task.created_at, task.id, p.head)) {
@@ -1128,8 +1128,10 @@ async function maybeFlagNewerTask(taskId, status) {
     showNewTasksBanner();
     return;
   }
-  if (isNewerThan(task.created_at, task.id, p.tail) || p.exhausted) {
-    insertTaskRowInOrder(task);
+  if ((isNewerThan(task.created_at, task.id, p.tail) || p.exhausted) && insertTaskRowInOrder(task)) {
+    // The read may predate a status event that found no row yet (queued, then
+    // running at once): catch the row up, as a created task's card is.
+    void reconcileCreatedTask(task.id);
   }
 }
 

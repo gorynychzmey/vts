@@ -59,6 +59,14 @@ function runRowAction(rowEl) {
   else if (action.kind === "voices") void openVoiceDialog(runtime.id, true);
 }
 
+// The step a run stands at. A paused or waiting run has no step running, so
+// it names the step it resumes at: the first enabled step not finished yet.
+function rowStepLine(runtime) {
+  const step = resolveActiveStep(runtime)
+    || runtime.enabledSteps.find((name) => !isStepFinishedStatus(runtime.stepStatusByName[name] || ""));
+  return stepLineText(runtime, step || "");
+}
+
 // Line 2: the state of the run in words, and whether the progress bar shows.
 function rowStateLine(runtime) {
   const status = runtime.baseStatus;
@@ -67,10 +75,10 @@ function rowStateLine(runtime) {
     return { text: statusWords(status, runtime.queuePosition, runtime.queue), progress: false };
   }
   if (status === "running" || status === "waiting") {
-    return { text: stepLineText(runtime), progress: true };
+    return { text: rowStepLine(runtime), progress: true };
   }
   if (status === "paused") {
-    return { text: t("processing.paused_line", { line: stepLineText(runtime) }), progress: false };
+    return { text: t("processing.paused_line", { line: rowStepLine(runtime) }), progress: false };
   }
   if (statusPred.needsInput(status)) {
     return {
@@ -166,6 +174,7 @@ function insertTaskRowInOrder(task) {
   updateHeadTail();
   updateSentinel();
   updateQueueWatcherFromDom();
+  void refreshTasksCount(state.taskPaging.epoch);
   return true;
 }
 

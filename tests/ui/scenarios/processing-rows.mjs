@@ -70,9 +70,12 @@ function listAnswer(rows, q) {
   return pool.slice(0, Number(q.get("limit") || PAGE));
 }
 
-async function startServer(rows, extraTasks = {}) {
+// hook(req, res, ctx): answers a request itself when it returns true (may
+// be async, e.g. to delay one read).
+async function startServer(rows, extraTasks = {}, hook = null) {
   const lists = [];
   const posts = [];
+  const reads = [];
   const stub = await startRecordServer({
     api: {
       "/api/status-config": { status_flags: STATUS_FLAGS, tasks_page_size: PAGE },
@@ -83,7 +86,9 @@ async function startServer(rows, extraTasks = {}) {
       "/api/presets": [],
       "/api/me/default_preset": {},
     },
-    onRequest(req, res, { path, query }) {
+    async onRequest(req, res, ctx) {
+      if (hook && (await hook(req, res, ctx))) return true;
+      const { path, query } = ctx;
       const q = new URLSearchParams(query);
       const json = (body) => { res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(body)); return true; };
       if (req.method !== "GET" && path.startsWith("/api/tasks")) {
@@ -109,12 +114,15 @@ async function startServer(rows, extraTasks = {}) {
           return json({ SPEAKER_00: voice("Voice 1", 0.6), SPEAKER_01: voice("Voice 2", 0.4) });
         }
         const found = extraTasks[m[1]] || rows.find((r) => r.id === m[1]);
-        if (found) return json(found);
+        if (found) {
+          reads.push(path);
+          return json(found);
+        }
       }
       return false;
     },
   });
-  return { ...stub, lists, posts };
+  return { ...stub, lists, posts, reads };
 }
 
 async function openList(browser, baseUrl, { viewport = { width: 1100, height: 900 }, init } = {}) {
@@ -170,7 +178,9 @@ export async function run() {
     if (!s1.lists.length) failures.push("(a) the page never asked for /api/tasks");
     if (noView.length) failures.push(`(a) ${noView.length} list request(s) without view=processing: ${noView.map(String).join(" | ")}`);
     // The list is short, so the sentinel pulls page 2 in on its own.
-    await page.waitForFunction((sel) => !!document.querySelector(sel), row(6), { timeout: 4000 }).catch(() => {});
+    const paged0 = await page.waitForFunction((sel) => !!document.querySelector(sel), row(6), { timeout: 4000 })
+      .then(() => true, () => false);
+    if (!paged0) failures.push("(a) page 2 never loaded on its own");
     const first = await rowIds(page);
     const want = [0, 1, 2, 3, 4, 5, 6].map(id);
     if (JSON.stringify(first) !== JSON.stringify(want)) {
@@ -199,7 +209,9 @@ export async function run() {
     if (buttons !== 1) failures.push(`(c) a running row shows ${buttons} buttons, expected exactly one`);
     const line2 = await page.evaluate((sels) => sels.map((s) => document.querySelector(`${s} .list-row-state`)?.textContent.trim()), [row(0), row(1), row(2), row(3)]);
     if (!/^Step \d+ of \d+: /.test(line2[0] || "")) failures.push(`(c) running line 2 reads ${JSON.stringify(line2[0])}, expected "Step N of M: …"`);
-    if (!/^Paused · Step /.test(line2[1] || "")) failures.push(`(c) paused line 2 reads ${JSON.stringify(line2[1])}`);
+    if (!/^Paused · Step \d+ of \d+: /.test(line2[1] || "")) failures.push(`(c) paused line 2 reads ${JSON.stringify(line2[1])}`);
+    const waitingLine = await page.$eval(`${row(6)} .list-row-state`, (el) => el.textContent.trim());
+    if (!/^Step \d+ of \d+: /.test(waitingLine)) failures.push(`(c) waiting line 2 reads ${JSON.stringify(waitingLine)}, expected "Step N of M: …"`);
     if (line2[2] !== "Waiting for voice labels") failures.push(`(c) awaiting line 2 reads ${JSON.stringify(line2[2])}`);
     if (!line2[3]) failures.push("(c) the failed row says nothing on line 2");
     const bar = await page.evaluate((sel) => {
@@ -229,12 +241,19 @@ export async function run() {
     const popups = [];
     page.on("popup", (p) => { popups.push(p); void p.close(); });
     const resumes = s1.posts.length;
+    const listsBefore = s1.lists.length;
+    const readsBefore = s1.reads.length;
     await page.click(`${row(1)} .list-row-action`);
     const posted = await waitUntil(() => s1.posts.length > resumes, 3000);
     if (!posted) failures.push("(d) the Resume button sent nothing");
     else if (s1.posts[resumes] !== "/api/tasks/resume") failures.push(`(d) the Resume button posted ${s1.posts[resumes]}`);
-    await page.waitForTimeout(500);
+    // The row is re-read in place; the list is not rebuilt from page 1.
+    const reread = await waitUntil(() => s1.reads.slice(readsBefore).includes(`/api/tasks/${id(1)}`), 3000);
+    if (!reread) failures.push("(d) after Resume the row was not re-read");
+    await page.waitForTimeout(300); // a stray popup or reload would land within this
     if (popups.length) failures.push("(d) a click on the action button also opened the recording page");
+    if (s1.lists.length !== listsBefore) failures.push(`(d) Resume reloaded the list (${s1.lists.length - listsBefore} list request(s))`);
+    if (!(await page.$(row(6)))) failures.push("(d) Resume threw away page 2");
 
     // (e) a run that completes leaves the list; nothing is announced as new
     await waitUntil(() => s1.eventConnections() > 0, 3000);
@@ -245,16 +264,15 @@ export async function run() {
     await page.waitForTimeout(400);
     if (await page.$eval("#new-tasks-banner", (b) => !b.hidden)) failures.push("(e) the completed run raised the 'New tasks' banner");
 
-    // (f) page 2 loaded, the first page's last row completes → the rows below
-    // stay. Resume reloaded the first page; "Load more" brings page 2 back.
-    if (!(await page.$(row(6)))) await page.evaluate(() => document.getElementById("task-load-more")?.click());
+    // (f) page 2 loaded, the first page's last row completes → the rows below stay
     const paged = await page.waitForFunction((sel) => !!document.querySelector(sel), row(6), { timeout: 4000 }).then(() => true, () => false);
     if (!paged) failures.push("(f) page 2 did not load; the rest of (f) proves nothing");
     else {
       rows.find((r) => r.id === id(3)).status = "completed";
       s1.push("task_status", { task_id: id(3), data: { status: "completed" } });
-      await page.waitForFunction((sel) => !document.querySelector(sel), row(3), { timeout: 4000 }).catch(() => {});
-      await page.waitForTimeout(300);
+      const left3 = await page.waitForFunction((sel) => !document.querySelector(sel), row(3), { timeout: 4000 })
+        .then(() => true, () => false);
+      if (!left3) failures.push("(f) run 3's row stayed after it completed");
       const after = await rowIds(page);
       const left = [1, 2, 4, 5, 6].map(id);
       if (JSON.stringify(after) !== JSON.stringify(left)) failures.push(`(f) after run 3 completed the list is ${JSON.stringify(after)}, expected runs 1,2,4,5,6`);
@@ -283,7 +301,9 @@ export async function run() {
     s1.dropEvents();
     rows.find((r) => r.id === id(2)).status = "completed";
     await waitUntil(() => s1.eventConnections() > conns, 6000);
-    await page.waitForTimeout(800);
+    const gone2 = await page.waitForFunction((sel) => !document.querySelector(sel), row(2), { timeout: 4000 })
+      .then(() => true, () => false);
+    if (!gone2) failures.push("(h) run 2, finished while the stream was down, kept its row after the reconnect");
     const afterDrop = await rowIds(page);
     if (JSON.stringify(afterDrop) !== JSON.stringify(beforeDrop)) failures.push(`(h) after a reconnect the list is ${JSON.stringify(afterDrop)}, expected ${JSON.stringify(beforeDrop)} (run 2 completed while the stream was down)`);
     const noViewNow = s1.lists.filter((q) => q.get("view") !== "processing");
@@ -298,7 +318,9 @@ export async function run() {
     await g.page.click("#header-menu-btn");
     await g.page.click("#locale-toggle-btn");
     await g.page.click("#locale-toggle-btn");
-    await g.page.waitForFunction(() => document.documentElement.lang === "de", null, { timeout: 4000 }).catch(() => {});
+    const switched = await g.page.waitForFunction(() => document.documentElement.lang === "de", null, { timeout: 4000 })
+      .then(() => true, () => false);
+    if (!switched) failures.push("(g) setup: the locale never switched to de");
     const de = await g.page.evaluate((sels) => sels.map((s) => {
       const btn = document.querySelector(`${s} .list-row-action`);
       return btn ? { text: btn.textContent.trim(), svg: !!btn.querySelector("svg") } : null;
@@ -314,6 +336,8 @@ export async function run() {
     const s3 = await startServer(rows3);
     servers.push(s3);
     const h = await openList(browser, s3.baseUrl);
+    // Events pushed before the page holds the stream are lost.
+    if (!(await waitUntil(() => s3.eventConnections() > 0, 5000))) failures.push("(h2) setup: the event stream never opened");
     const t0 = id(0);
     s3.push("transcript_segment_text", { task_id: t0, data: { text: "hello there" } });
     s3.push("segment_summary_text", { task_id: t0, data: { text: "a note" } });
@@ -355,7 +379,51 @@ export async function run() {
     const appeared = await e.waitForFunction((sel) => !!document.querySelector(sel), `#task-list [data-task-id="${fresh.id}"]`, { timeout: 4000 }).then(() => true, () => false);
     if (!appeared) failures.push("(empty) a run queued from elsewhere did not appear on the empty list");
     if (await e.$eval("#task-empty", (el) => !el.hidden)) failures.push("(empty) #task-empty still shows next to the new row");
+    const pill = await e.waitForFunction(() => document.getElementById("tasks-count")?.textContent.trim() === "1", null, { timeout: 3000 })
+      .then(() => "1", async () => e.$eval("#tasks-count", (el) => el.textContent.trim()).catch(() => null));
+    if (pill !== "1") failures.push(`(empty) the count pill reads ${JSON.stringify(pill)} after the row came in, expected "1"`);
     await e.close();
+
+    // ---- (h4) a run that enters and moves on at once ------------------------
+    // `queued` then `running` arrive back to back; each starts a read of the
+    // task. The first read (taken while it was queued) answers first and puts
+    // the row in; the second finds the row there and is dropped; the
+    // `running` event already passed with no row to patch. The row must still
+    // end up running.
+    const rows7 = [task(98, 30, "completed")];
+    const quick = task(51, 58, "queued", { queue_position: 1 });
+    let quickReads = 0;
+    const s7 = await startServer(rows7, {}, async (req, res, { path }) => {
+      if (req.method !== "GET" || path !== `/api/tasks/${quick.id}`) return false;
+      quickReads += 1;
+      const snapshot = JSON.stringify(quick);
+      const delay = quickReads === 1 ? 300 : quickReads === 2 ? 900 : 0;
+      await new Promise((r) => setTimeout(r, delay));
+      res.setHeader("Content-Type", "application/json");
+      res.end(snapshot);
+      return true;
+    });
+    servers.push(s7);
+    const q7 = await browser.newPage({ viewport: { width: 1100, height: 800 } });
+    await q7.goto(s7.baseUrl, { waitUntil: "domcontentloaded" });
+    await q7.waitForFunction(() => document.getElementById("task-empty")?.hidden === false, null, { timeout: 6000 })
+      .then(() => true, () => failures.push("(h4) setup: the empty list never showed"));
+    await waitUntil(() => s7.eventConnections() > 0, 3000);
+    rows7.push(quick);
+    s7.push("task_status", { task_id: quick.id, data: { status: "queued" } });
+    await waitUntil(() => quickReads >= 1, 2000);
+    quick.status = "running";
+    quick.queue_position = null;
+    s7.push("task_status", { task_id: quick.id, data: { status: "running" } });
+    const running = await q7.waitForFunction(
+      (sel) => document.querySelector(sel)?.classList.contains("status-running"),
+      `#task-list [data-task-id="${quick.id}"]`, { timeout: 5000 },
+    ).then(() => true, () => false);
+    if (!running) {
+      const cls = await q7.$eval(`#task-list [data-task-id="${quick.id}"]`, (el) => el.className).catch(() => "no row");
+      failures.push(`(h4) a run that went queued → running at once is stuck at ${JSON.stringify(cls)}`);
+    }
+    await q7.close();
 
     // ---- (i) phone width, (j) dark theme ------------------------------------
     const s5 = await startServer(dataset());
