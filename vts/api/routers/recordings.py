@@ -32,7 +32,7 @@ from vts.api._helpers.recording_content import (
     serve_recording_text,
 )
 from vts.api._helpers.recordings import archive_recording, delete_recording_and_files, rename_recording
-from vts.api._helpers.serialization import load_recording_tags, tag_outs
+from vts.api._helpers.serialization import load_recording_tags, serialize_task, tag_outs
 from vts.api._helpers.task_input import tag_filter_or_none, tag_names_or_422
 from vts.api.deps import get_current_user, get_redis, get_session_dep, get_settings_dep
 from vts.api.schemas import (
@@ -44,6 +44,7 @@ from vts.api.schemas import (
     SearchResultOut,
     TagNamesIn,
     TagOut,
+    TaskOut,
     TranscriptEntryOut,
 )
 from vts.core.config import Settings
@@ -79,7 +80,10 @@ def _listed_prompt_results(recording: Recording) -> list[dict]:
     ]
 
 
-def _serialize(recording: Recording, tags: list[Tag] | None = None) -> RecordingOut:
+def _serialize(
+    recording: Recording, tags: list[Tag] | None = None,
+    speaker_names: list[str] | None = None,
+) -> RecordingOut:
     """A recording as the library shows it.
 
     The four `has_*` flags are probed from disk rather than stored: archiving
@@ -122,6 +126,7 @@ def _serialize(recording: Recording, tags: list[Tag] | None = None) -> Recording
         seen_at=recording.seen_at,
         archived_at=recording.archived_at,
         can_reprocess=media_file is not None and recording.archived_at is None,
+        speaker_names=speaker_names or [],
         updated_at=recording.updated_at,
     )
 
@@ -177,9 +182,12 @@ async def list_recordings(
     # Counted with the SAME filters, so the number beside the heading describes
     # the result set rather than the corpus.
     total = await repo.count_recordings(user_id, filters=filters)
-    tags = await repo.tags_for_recordings([r.id for r in items])
+    ids = [r.id for r in items]
+    tags = await repo.tags_for_recordings(ids)
+    names = await repo.speaker_names_for_recordings(user_id, ids)
     return RecordingListOut(
-        items=[_serialize(r, tags.get(r.id)) for r in items], total=int(total or 0),
+        items=[_serialize(r, tags.get(r.id), names.get(r.id)) for r in items],
+        total=int(total or 0),
     )
 
 
@@ -212,6 +220,22 @@ async def get_recording(
     repo = Repo(session)
     recording = await recording_for_user_or_404(repo, uuid.UUID(user.id), recording_id)
     return _serialize(recording, await load_recording_tags(repo, recording))
+
+
+@router.get("/api/recordings/{recording_id}/runs", response_model=list[TaskOut])
+async def get_recording_runs(
+    recording_id: uuid.UUID,
+    user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session_dep),
+) -> list[TaskOut]:
+    """Every run of the recording, newest first, with its steps — the history
+    behind the row's state. Empty when the recording has no runs; 404 for
+    another user's recording."""
+    repo = Repo(session)
+    user_id = uuid.UUID(user.id)
+    recording = await recording_for_user_or_404(repo, user_id, recording_id)
+    runs = await repo.tasks_for_recording(user_id, recording_id, load_steps=True)
+    return [serialize_task(run, recording=recording) for run in runs]
 
 
 @router.post("/api/recordings/{recording_id}/seen")

@@ -288,14 +288,17 @@ class Repo:
         return task
 
     async def tasks_for_recording(
-        self, user_id: uuid.UUID, recording_id: uuid.UUID
+        self, user_id: uuid.UUID, recording_id: uuid.UUID, *, load_steps: bool = False
     ) -> list[Task]:
-        """Every run of a recording, newest first (vts-6ybt)."""
+        """Every run of a recording, newest first (vts-6ybt). `load_steps`
+        eager-loads each run's steps, for a caller that serializes them."""
         stmt = (
             select(Task)
             .where(Task.user_id == user_id, Task.recording_id == recording_id)
             .order_by(Task.created_at.desc(), Task.id.desc())
         )
+        if load_steps:
+            stmt = stmt.options(selectinload(Task.steps))
         return list((await self.session.scalars(stmt)).all())
 
     async def latest_task_for_recording(

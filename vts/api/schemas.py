@@ -618,6 +618,10 @@ class RecordingOut(BaseModel):
     # Whether a new run of this recording can start: it needs the media, and
     # an archived recording has none (vts-6ybt).
     can_reprocess: bool = False
+    # Named people on the recording, in order of first appearance; filled by
+    # the list endpoint only (one query per page), empty on a single read
+    # (vts-6ybt).
+    speaker_names: list[str] = []
     updated_at: datetime
 
 
