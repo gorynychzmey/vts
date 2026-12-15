@@ -75,7 +75,7 @@ from vts.db.repo import Repo
 from vts.services import task_status as _ts
 from vts.services.auth import AuthenticatedUser
 from vts.services.redis_bus import RedisBus
-from vts.services.speaker_resolution import recording_speakers_view
+from vts.services.speaker_resolution import unresolved_voices_by_task
 from vts.services.storage import task_dir
 from vts.services.summary_restart import WORKER_HELD_STATUSES as _WORKER_HELD_STATUSES
 from vts.services.summary_restart import reset_task_for_summary_restart
@@ -419,21 +419,9 @@ async def list_tasks(
         recording = recordings.get(task.id)
         return tags_by_recording.get(recording.id, []) if recording else []
 
-    # Only rows waiting on the speaker dialog pay for the speakers view.
-    unresolved: dict[uuid.UUID, int] = {}
-    for task in tasks:
-        recording = recordings.get(task.id)
-        if (
-            recording is not None
-            and task.status == TaskStatus.awaiting_input
-            and task.awaiting_step == "match_speakers"
-        ):
-            speakers = (
-                await recording_speakers_view(repo, uuid.UUID(user.id), recording)
-            )["speakers"]
-            unresolved[task.id] = sum(
-                1 for s in speakers if s["name"] is None and not s["is_noise"]
-            )
+    unresolved = await unresolved_voices_by_task(
+        repo, uuid.UUID(user.id), tasks, recordings
+    )
 
     if compact:
         compact_rows = [
@@ -532,10 +520,16 @@ async def get_task(
     asr_progress = await repo.get_asr_progress_for_tasks([task.id])
     summary_progress = {task.id: summary_progress_for_task(task)}
     recording = await repo.recording_for_task(task.id)
-    return serialize_task(
+    out = serialize_task(
         task, queue_positions, asr_progress, summary_progress, lane_positions, recording,
         tags=await load_recording_tags(repo, recording),
     )
+    out.unresolved_voices = (
+        await unresolved_voices_by_task(
+            repo, uuid.UUID(user.id), [task], {task.id: recording} if recording else {}
+        )
+    ).get(task.id)
+    return out
 
 
 @router.patch("/api/tasks/{task_id}", response_model=TaskOut)
@@ -561,10 +555,16 @@ async def update_task(
     asr_progress = await repo.get_asr_progress_for_tasks([task.id])
     summary_progress = {task.id: summary_progress_for_task(task)}
     recording = await repo.recording_for_task(task.id)
-    return serialize_task(
+    out = serialize_task(
         task, queue_positions, asr_progress, summary_progress, lane_positions, recording,
         tags=await load_recording_tags(repo, recording),
     )
+    out.unresolved_voices = (
+        await unresolved_voices_by_task(
+            repo, uuid.UUID(user.id), [task], {task.id: recording} if recording else {}
+        )
+    ).get(task.id)
+    return out
 
 
 @router.put("/api/tasks/{task_id}/tags", response_model=list[TagOut])

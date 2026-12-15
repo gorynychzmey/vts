@@ -451,3 +451,32 @@ async def recording_speakers_view(repo: Repo, user_id: uuid.UUID, recording: Rec
         )
     ]
     return {"diarized": True, "speakers": speakers}
+
+
+async def unresolved_voices_by_task(
+    repo: Repo,
+    user_id: uuid.UUID,
+    tasks: Iterable[Any],
+    recordings: dict[uuid.UUID, Recording],
+) -> dict[uuid.UUID, int]:
+    """How many voices still lack a name, per task waiting on the speaker dialog.
+
+    The one source of a task payload's `unresolved_voices`: the list and every
+    single-task payload (GET/PATCH /api/tasks/{id}) call this, so a live row
+    refresh keeps the "(N)" the list showed. Only rows waiting on the speaker
+    dialog pay for the speakers view; `recordings` maps task id → recording.
+    """
+    unresolved: dict[uuid.UUID, int] = {}
+    for task in tasks:
+        recording = recordings.get(task.id)
+        if (
+            recording is None
+            or task.status != TaskStatus.awaiting_input
+            or task.awaiting_step != "match_speakers"
+        ):
+            continue
+        speakers = (await recording_speakers_view(repo, user_id, recording))["speakers"]
+        unresolved[task.id] = sum(
+            1 for s in speakers if s["name"] is None and not s["is_noise"]
+        )
+    return unresolved

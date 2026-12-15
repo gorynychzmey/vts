@@ -137,8 +137,39 @@ async def test_awaiting_task_reports_unresolved_voices(client, factory, monkeypa
             {"name": None, "is_noise": False},
         ]}
 
-    monkeypatch.setattr("vts.api.routers.tasks.recording_speakers_view", fake_view)
+    monkeypatch.setattr("vts.services.speaker_resolution.recording_speakers_view", fake_view)
     for url in ("/api/tasks?view=processing", "/api/tasks?view=processing&compact=true"):
         by_id = {t["id"]: t for t in (await client.get(url)).json()}
         assert by_id[str(waiting_id)]["unresolved_voices"] == 2
         assert by_id[str(running_id)]["unresolved_voices"] is None
+
+
+async def test_single_task_payloads_carry_unresolved_voices(client, factory, monkeypatch):
+    """A live row refresh reads GET /api/tasks/{id}; it must keep the "(N)"."""
+    async with factory() as s:
+        repo = Repo(s)
+        waiting = await repo.create_task(USER_ID, "https://example.com/w", {}, "/tmp/x")
+        waiting.status = TaskStatus.awaiting_input
+        waiting.awaiting_step = "match_speakers"
+        running = await repo.create_task(USER_ID, "https://example.com/r", {}, "/tmp/x")
+        running.status = TaskStatus.running
+        await s.commit()
+        waiting_id, running_id = waiting.id, running.id
+
+    async def fake_view(repo, user_id, recording):
+        return {"diarized": True, "speakers": [
+            {"name": None, "is_noise": False},
+            {"name": None, "is_noise": False},
+            {"name": None, "is_noise": False},
+            {"name": "Anna", "is_noise": False},
+        ]}
+
+    monkeypatch.setattr(
+        "vts.services.speaker_resolution.recording_speakers_view", fake_view
+    )
+    r = await client.get(f"/api/tasks/{waiting_id}")
+    assert r.status_code == 200
+    assert r.json()["unresolved_voices"] == 3
+    r = await client.patch(f"/api/tasks/{waiting_id}", json={"display_name": "x"})
+    assert r.json()["unresolved_voices"] == 3
+    assert (await client.get(f"/api/tasks/{running_id}")).json()["unresolved_voices"] is None
