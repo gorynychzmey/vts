@@ -226,29 +226,37 @@ async function dropTaskRow(taskEl) {
 // as a different tag. The ones that do not fit are counted in a "+N" chip, and
 // when not even that fits the tags stay out of the way of the text.
 
-// A box that left the page (its row was dropped or the list rebuilt) reports a
-// size change once more; that is where it is let go.
-const rowTagsObserver = typeof ResizeObserver === "function"
-  ? new ResizeObserver((entries) => {
-    for (const { target } of entries) {
-      if (target.isConnected) fitRowTags(target);
-      else {
-        rowTagsObserver.unobserve(target);
-        target._tagsWatched = false;
-      }
-    }
-  })
-  : null;
+// Rows are not observed one by one: an element that is display:none (a
+// tag-less row, a row on the hidden tab) reports no size at all, not even on
+// removal, so a per-row observer could never let go of it. The two lists are
+// watched instead, once: a width change (rotation, the tab becoming visible)
+// refits every row, and a row added later is fitted as it arrives.
+function refitRowTags(list) {
+  list.querySelectorAll(".list-row .task-tags:not(.hidden)").forEach(fitRowTags);
+}
 
-// Fit when the tags change and whenever the box's width changes (rotation, a
-// longer line 2 after a locale switch, the tab becoming visible). Observing
-// starts with a notification of its own, so the first fit is that one.
+function watchRowList(list) {
+  if (!list || list._rowsWatched || typeof ResizeObserver !== "function") return;
+  list._rowsWatched = true;
+  new ResizeObserver(() => refitRowTags(list)).observe(list);
+  new MutationObserver((records) => {
+    for (const record of records) {
+      record.addedNodes.forEach((node) => {
+        if (node.nodeType !== 1) return;
+        node.querySelectorAll(".task-tags:not(.hidden)").forEach(fitRowTags);
+      });
+    }
+  }).observe(list, { childList: true });
+  // Web fonts change chip and text widths once they load.
+  if (document.fonts && document.fonts.ready) void document.fonts.ready.then(() => refitRowTags(list));
+}
+
+watchRowList(document.getElementById("task-list"));
+watchRowList(document.getElementById("library-list"));
+
+// The tags of a row changed: fit them (a row not on the page yet is fitted
+// when the list receives it).
 function watchRowTags(box) {
-  if (rowTagsObserver && !box._tagsWatched) {
-    box._tagsWatched = true;
-    rowTagsObserver.observe(box);
-    return;
-  }
   fitRowTags(box);
 }
 

@@ -179,24 +179,54 @@ export async function run() {
     }
     {
       // (e) a row whose tags did not change keeps its chips on a re-render
-      // (a progress event repaints the row on every tick), and a row removed
-      // from the page is unobserved.
+      // (a progress event repaints the row on every tick). Rows are never
+      // observed one by one: a hidden or removed row reports nothing, so a
+      // per-row observer could not let go of it. Only the two lists are.
       const init = () => {
-        window.__unobserved = 0;
-        const orig = ResizeObserver.prototype.unobserve;
-        ResizeObserver.prototype.unobserve = function (el) { window.__unobserved += 1; return orig.call(this, el); };
+        window.__observed = [];
+        const orig = ResizeObserver.prototype.observe;
+        ResizeObserver.prototype.observe = function (el) { window.__observed.push(el.id || el.className); return orig.apply(this, arguments); };
       };
-      const { ctx, page, errors } = await openLibraryAs(browser, lib.baseUrl, { width: 1100, uiLocale: "en", init });
+      const { ctx, page, errors } = await openLibraryAs(browser, lib.baseUrl, { width: 375, uiLocale: "en", init });
       await page.evaluate((sel) => {
         const box = document.querySelector(`${sel} .task-tags`);
         box.firstElementChild.dataset.mark = "kept";
         paintRecordingRow(document.querySelector(sel), document.querySelector(sel)._recording);
-      }, row(1));
-      const kept = await page.evaluate((sel) => document.querySelector(`${sel} .task-tags`).firstElementChild.dataset.mark, row(1));
+      }, row(2));
+      const kept = await page.evaluate((sel) => document.querySelector(`${sel} .task-tags`).firstElementChild.dataset.mark, row(2));
       if (kept !== "kept") failures.push("(e) repainting a row with unchanged tags rebuilt its chips");
-      await page.evaluate((sel) => document.querySelector(sel).remove(), row(2));
-      const freed = await page.waitForFunction(() => window.__unobserved > 0, null, { timeout: 3000 }).then(() => true, () => false);
-      if (!freed) failures.push("(e) a row removed from the page is still observed (no unobserve)");
+      // tags some -> none, a row removed, and a row removed while the tab is hidden
+      await page.evaluate((sel) => {
+        const el = document.querySelector(sel);
+        el._recording = { ...el._recording, tags: [] };
+        renderTaskTags(el);
+      }, row(1));
+      await page.evaluate((sel) => document.querySelector(sel).remove(), row(1));
+      await page.click("#main-tab-tasks").catch(() => page.click("[data-view=tasks]"));
+      await page.evaluate((sel) => document.querySelector(sel).remove(), row(3));
+      const observed = await page.evaluate(() => window.__observed.slice());
+      if (JSON.stringify(observed.sort()) !== JSON.stringify(["library-list", "task-list"])) {
+        failures.push(`(e) ResizeObserver watched ${JSON.stringify(observed)}, expected only the two lists`);
+      }
+      // After a language switch the line's words change width: no chip is cut.
+      await page.evaluate(() => { state.locale = "de"; applyI18nToPage(); });
+      for (const n of [2]) {
+        const r = await readRow(page, n);
+        const cutDe = r.chips.filter((c) => c.shown && (!c.whole || c.clipped));
+        if (cutDe.length) failures.push(`(e) row ${n} has cut chip(s) after a language switch: ${JSON.stringify(cutDe)}`);
+      }
+      await page.evaluate(() => { state.locale = "en"; applyI18nToPage(); });
+      // (f) a row added later is fitted at once: no chip cut at 375 px
+      await page.click("#main-tab-library");
+      await page.evaluate((r) => {
+        const el = renderRecordingRow(r);
+        libraryList.prepend(el);
+      }, { ...dataset()[0], id: rid(9), title: "Added later" });
+      await page.waitForTimeout(150);
+      const added = await readRow(page, 9);
+      const addedCut = added.chips.filter((c) => c.shown && (!c.whole || c.clipped));
+      if (addedCut.length) failures.push(`(f) a row added later has cut chip(s): ${JSON.stringify(addedCut)}`);
+      if (added.chips.some((c) => c.shown) === false) failures.push("(f) a row added later shows no tag chip at all");
       failures.push(...errors);
       await ctx.close();
     }
