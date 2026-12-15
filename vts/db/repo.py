@@ -13,6 +13,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, selectinload, undefer
+from sqlalchemy.orm.attributes import set_committed_value
 
 from vts.db.models import (
     ApiToken,
@@ -1364,15 +1365,29 @@ class Repo:
         )
         return {task_id: recording for task_id, recording in rows.all()}
 
-    @staticmethod
-    def mark_recording_seen(recording: "Recording") -> bool:
+    async def mark_recording_seen(self, recording: "Recording") -> bool:
         """Stamp `seen_at` the first time the owner opens a finished recording.
 
         A recording still processing is not marked: there is nothing to have
         seen yet. Returns whether it is seen afterwards.
+
+        One UPDATE that sets `updated_at` to itself: opening a recording does
+        not change it, and the column's `onupdate` would otherwise stamp it.
+        COALESCE keeps a stamp a concurrent open wrote first.
         """
         if recording.seen_at is None and recording.state != RecordingState.processing:
-            recording.seen_at = utcnow()
+            seen_at = await self.session.scalar(
+                update(Recording)
+                .where(Recording.id == recording.id)
+                .values(
+                    seen_at=func.coalesce(Recording.seen_at, utcnow()),
+                    updated_at=Recording.updated_at,
+                )
+                .returning(Recording.seen_at)
+                .execution_options(synchronize_session=False)
+            )
+            # The row holds it now; the loaded object is told, not changed.
+            set_committed_value(recording, "seen_at", seen_at)
         return recording.seen_at is not None
 
     @staticmethod

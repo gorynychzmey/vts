@@ -257,7 +257,7 @@ async def mark_recording_seen(
     repo = Repo(session)
     recording = await recording_for_user_or_404(repo, uuid.UUID(user.id), recording_id)
     if user.requested_by == user.acting_as:
-        repo.mark_recording_seen(recording)
+        await repo.mark_recording_seen(recording)
         await session.commit()
     return {"seen_at": recording.seen_at}
 

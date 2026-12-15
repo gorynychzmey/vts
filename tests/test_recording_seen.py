@@ -250,3 +250,27 @@ def test_migration_backfills_listing_and_seen(chain):
 
     command.upgrade(cfg, HEAD)
     assert _rows()[ids["download_only"]]["seen_at"] == T1
+
+
+async def test_marking_seen_keeps_updated_at(authed_app, client):
+    """Opening a recording is not a change to it: `updated_at` (onupdate)
+    must stay what it was."""
+    _app, factory = authed_app
+    rid = await _recording(factory)
+    old = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    async with factory() as session:
+        await session.execute(
+            text("UPDATE recordings SET updated_at = :t WHERE id = :id"), {"t": old, "id": rid}
+        )
+        await session.commit()
+
+    r = await client.post(f"/api/recordings/{rid}/seen")
+
+    assert r.status_code == 200
+    assert r.json()["seen_at"] is not None
+    async with factory() as session:
+        row = (await session.execute(
+            select(Recording.updated_at, Recording.seen_at).where(Recording.id == rid)
+        )).one()
+    assert row.updated_at == old
+    assert row.seen_at is not None
