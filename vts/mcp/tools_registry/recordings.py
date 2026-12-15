@@ -36,6 +36,7 @@ from vts.mcp.schemas import (
     TranscriptEntry,
 )
 from vts.services.diarization.merge import label_map, speaker_label_word
+from vts.services.prompt_registry import ref_key
 from vts.services.subtitles import render_webvtt
 from vts.api._helpers.artifact_store import recording_label_language
 from vts.api._helpers.recordings import rename_recording
@@ -104,7 +105,7 @@ def recording_prompt_result(recording: Recording, ref: str) -> PromptResult:
             content=content,
         )
     available = [
-        f"{e.get('source', '')}:{e.get('id', '')}"
+        ref_key(e.get("source", ""), e.get("id", ""))
         for e in recording_result_entries(recording)
     ]
     raise HTTPException(

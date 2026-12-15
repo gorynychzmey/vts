@@ -140,11 +140,13 @@ def stage_dependencies_or_422(
     """The stage-dependency rules of POST /api/tasks, for an upload's
     normalized options (`_normalize_prompts_json`, `_normalize_delivery_json`).
     Uploads have no speaker_no_manual_stop option."""
+    from vts.services.prompt_registry import ref_key
+
     error = stage_dependency_error(
         transcript=transcript,
         diarize=diarize,
         speaker_no_manual_stop=False,
-        prompts=[f"{p['source']}:{p['id']}" for p in prompts],
+        prompts=[ref_key(p["source"], p["id"]) for p in prompts],
         delivery_variants=[d.get("variant") for d in delivery],
     )
     if error is not None:

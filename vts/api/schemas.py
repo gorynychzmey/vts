@@ -377,11 +377,13 @@ class TaskCreateRequest(BaseModel):
         # merged request instead, which carries no preset (vts-qfru).
         if self.preset is not None:
             return self
+        from vts.services.prompt_registry import ref_key
+
         error = stage_dependency_error(
             transcript=self.transcript,
             diarize=self.diarize,
             speaker_no_manual_stop=self.speaker_no_manual_stop,
-            prompts=[f"{p.source}:{p.id}" for p in self.prompts],
+            prompts=[ref_key(p.source, p.id) for p in self.prompts],
             delivery_variants=[d.variant for d in self.delivery],
         )
         if error is not None:

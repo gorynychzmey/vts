@@ -256,3 +256,17 @@ async def test_upload_prompt_delivery_needs_that_prompt_selected(client, path):
     )
     assert resp.status_code == 422, resp.text
     assert resp.json()["detail"] == f"delivery variant {variant!r} needs that prompt selected"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", _UPLOAD_PATHS)
+async def test_upload_prompt_delivery_of_a_selected_prompt_is_accepted(client, path):
+    """The upload's prompt key matches the variant format "source:id"
+    (vts-s8kr): delivering a selected prompt's result passes the rule."""
+    target_id = await _target(client)
+    resp = await _submit(
+        client, path,
+        prompts=json.dumps([{"source": "system", "id": "summary"}]),
+        delivery=json.dumps([{"deliver_to": target_id, "variant": "system:summary"}]),
+    )
+    assert resp.status_code == 200, resp.text

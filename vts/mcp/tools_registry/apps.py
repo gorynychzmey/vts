@@ -49,6 +49,7 @@ from vts.db.session import get_db_session_factory
 from vts.mcp.annotations import READ_ONLY, RERUN_PROMPTS, UPDATE
 from vts.mcp.auth import mcp_authenticate
 from vts.mcp.ui import player_view_html, search_view_html, speakers_view_html, summary_view_html
+from vts.services.prompt_registry import ref_key
 
 PLAYER_URI = "ui://vts/player"
 SEARCH_URI = "ui://vts/search"
@@ -124,7 +125,7 @@ def prompt_results_index(recording: Any) -> list[dict[str, str]]:
     for entry in readable_result_entries(recording):
         if entry.get("status") not in (None, "completed"):
             continue
-        ref = f"{entry.get('source', '')}:{entry.get('id', '')}"
+        ref = ref_key(entry.get("source", ""), entry.get("id", ""))
         if ref in seen or ref == ":":
             continue
         seen.add(ref)
@@ -218,7 +219,7 @@ def regenerate_state(task: Any) -> dict[str, Any]:
     if task is None:
         return {"available": False, "reason": "task_deleted", "current": [], "poll_sec": REGENERATE_POLL_SEC}
     current = [
-        f"{p.get('source', '')}:{p.get('id', '')}"
+        ref_key(p.get("source", ""), p.get("id", ""))
         for p in (task.options or {}).get("prompts") or []
         if isinstance(p, dict)
     ]
@@ -435,7 +436,7 @@ def register(mcp: FastMCP) -> None:
         index = prompt_results_index(recording)
         try:
             result = recording_prompt_result(recording, ref)
-            wanted, markdown = f"{result.source}:{result.id}", result.content
+            wanted, markdown = ref_key(result.source, result.id), result.content
         except HTTPException as exc:
             # A result the recording knows of but cannot serve yet — a
             # regeneration deletes the files and marks the entries pending —
@@ -444,7 +445,7 @@ def register(mcp: FastMCP) -> None:
             # A ref the recording never had stays an error naming what exists.
             wanted = (ref or "").strip() or "system:summary"
             known = wanted == "system:summary" or any(
-                f"{e.get('source', '')}:{e.get('id', '')}" == wanted
+                ref_key(e.get("source", ""), e.get("id", "")) == wanted
                 for e in recording_result_entries(recording)
             )
             if exc.status_code != 404 or not known:
@@ -548,7 +549,7 @@ def register(mcp: FastMCP) -> None:
                 ) from None
             finally:
                 await redis.aclose()
-        names = ", ".join(f"{r['source']}:{r['id']}" for r in refs)
+        names = ", ".join(ref_key(r["source"], r["id"]) for r in refs)
         return ToolResult(
             content=(
                 f"Re-running {len(refs)} prompt(s) ({names}) for «{recording.title or 'Untitled recording'}». "
@@ -558,7 +559,7 @@ def register(mcp: FastMCP) -> None:
             structured_content={
                 "task_id": str(task.id),
                 "status": status,
-                "prompts": [f"{r['source']}:{r['id']}" for r in refs],
+                "prompts": [ref_key(r["source"], r["id"]) for r in refs],
             },
         )
 

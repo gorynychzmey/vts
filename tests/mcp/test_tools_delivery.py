@@ -282,3 +282,41 @@ async def test_explicit_delivery_replaces_preset_delivery(tmp_path: Path, settin
     )
 
     assert repo.tasks[result.task_id].options["delivery"] == [{"deliver_to": explicit.id}]
+
+
+async def test_submit_delivering_a_selected_prompt_is_accepted(tmp_path: Path, settings):
+    """The prompt key the stage rule compares with a delivery variant is
+    "source:id" (vts-as1i, vts-s8kr): a selected prompt's result may be
+    delivered."""
+    user = FakeUser(id=str(uuid.uuid4()), username="alice")
+    repo = FakeRepo()
+    cred = await _conn(user, repo, settings)
+    target = await _dest(user, repo, settings, cred, name="out")
+
+    result = await submit_video(
+        url="https://example.com/abc", user=user, repo=repo, bus=FakeBus(),
+        artifacts_root=tmp_path,
+        prompts=[{"source": "system", "id": "summary"}],
+        delivery=[{"deliver_to": target.id, "variant": "system:summary"}],
+    )
+    assert repo.tasks[result.task_id].options["delivery"] == [
+        {"deliver_to": target.id, "variant": "system:summary"}
+    ]
+
+
+async def test_submit_delivering_an_unselected_prompt_is_rejected(tmp_path: Path, settings):
+    user = FakeUser(id=str(uuid.uuid4()), username="alice")
+    repo = FakeRepo()
+    cred = await _conn(user, repo, settings)
+    target = await _dest(user, repo, settings, cred, name="out")
+    variant = f"user:{uuid.uuid4()}"
+
+    with pytest.raises(HTTPException) as exc:
+        await submit_video(
+            url="https://example.com/abc", user=user, repo=repo, bus=FakeBus(),
+            artifacts_root=tmp_path,
+            prompts=[{"source": "system", "id": "summary"}],
+            delivery=[{"deliver_to": target.id, "variant": variant}],
+        )
+    assert exc.value.status_code == 422
+    assert exc.value.detail == f"delivery variant {variant!r} needs that prompt selected"

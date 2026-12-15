@@ -37,7 +37,7 @@ from vts.services.preset_registry import (
     parse_preset_ref,
     system_preset_keys,
 )
-from vts.services.prompt_registry import list_system_prompts, parse_ref, ref_to_dict
+from vts.services.prompt_registry import list_system_prompts, parse_ref, ref_key, ref_to_dict
 from vts.services.source_url import InvalidSourceUrl, validate_source_url
 from vts.services.recording_artifacts import (
     RecordingArtifactMissing,
@@ -235,7 +235,7 @@ async def submit_video(
         transcript=transcript,
         diarize=diarize,
         speaker_no_manual_stop=False,
-        prompts=[f"{p.get('source')}:{p.get('id')}" for p in norm],
+        prompts=[ref_key(p.get("source"), p.get("id")) for p in norm],
         delivery_variants=[
             None if d.get("variant") is None else str(d.get("variant"))
             for d in delivery_refs
