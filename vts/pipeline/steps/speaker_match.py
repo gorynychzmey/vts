@@ -175,8 +175,7 @@ class MatchSpeakersStep(Step):
                 return
             # The bindings belong to the task's recording and outlive the task
             # (vts-0ze3); a legacy task without one passes None.
-            recording = await repo.recording_for_task(task_id)
-            recording_id = recording.id if recording is not None else None
+            recording_id = await repo.recording_id_for_task(task_id)
             for label, match in matches.items():
                 matched = match["outcome"] == MatchOutcome.auto and match.get("speaker_id")
                 await repo.record_decision(

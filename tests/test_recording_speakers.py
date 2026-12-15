@@ -228,3 +228,25 @@ async def test_noise_resave_numbering_follows_rerendered_text(authed_app, client
         ("SPEAKER_01", "Speaker 1"), ("SPEAKER_02", "Speaker 2"),
     ]
     assert [row["is_noise"] for row in listed] == [False, False, True]
+
+
+@pytest.mark.asyncio
+async def test_deleted_person_reads_as_unnamed(authed_app, client, tmp_path):
+    """The column's names and noise flags come from the same latest decisions
+    (vts-40lh): a label bound to a person who was deleted since has no name."""
+    from sqlalchemy import select
+
+    from vts.db.models import Speaker
+
+    _app, factory = authed_app
+    _task, rid = await _seed(factory, tmp_path, diarization=_DIAR)
+    async with factory() as session:
+        vasya = (await session.scalars(select(Speaker).where(Speaker.name == "Vasya"))).one()
+        await session.delete(vasya)
+        await session.commit()
+    r = await client.get(f"/api/recordings/{rid}/speakers")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"diarized": True, "speakers": [
+        {**_EXPECTED[0], "name": None},
+        _EXPECTED[1],
+    ]}

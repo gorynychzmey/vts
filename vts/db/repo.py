@@ -1951,18 +1951,17 @@ class Repo:
         )
         return [r[0] for r in (await self.session.execute(stmt)).all() if r[0]]
 
-    async def decisions_for_task(
-        self, user_id: uuid.UUID, task_id: uuid.UUID,
+    async def _latest_decisions(
+        self, user_id: uuid.UUID, key: Any, value: uuid.UUID,
     ) -> dict[str, dict[str, Any]]:
-        """Per-label LATEST decision for this task: bound speaker_id, that
-        speaker's current name, and is_noise.
+        """Per-label LATEST decision where `key` (a task or a recording column)
+        is `value`: bound speaker_id, that speaker's current name, is_noise.
 
-        Used to seed the reopened voice-resolution dialog with what the operator
-        actually saved, not the stale auto-match in speaker_matches.json (bug #1,
-        vts-552). LEFT join to Speaker so a decision that left the label anonymous
-        (speaker_id NULL) or whose person was deleted still appears — the caller
-        needs to distinguish "decided anonymous" from "no decision at all". Latest
-        wins per label via ascending order (mirrors speaker_names_for_task).
+        LEFT join to Speaker so a decision that left the label anonymous
+        (speaker_id NULL) or whose person was deleted still appears — callers
+        need to distinguish "decided anonymous" from "no decision at all".
+        Latest wins per label via ascending order, the same reduction as
+        `_latest_names_by_label`.
         """
         stmt = (
             select(
@@ -1972,10 +1971,7 @@ class Repo:
                 MatchDecision.is_noise,
             )
             .outerjoin(Speaker, MatchDecision.speaker_id == Speaker.id)
-            .where(
-                MatchDecision.user_id == user_id,
-                MatchDecision.source_task_id == task_id,
-            )
+            .where(MatchDecision.user_id == user_id, key == value)
             .order_by(MatchDecision.created_at.asc(), MatchDecision.id.asc())
         )
         rows = await self.session.execute(stmt)
@@ -1989,6 +1985,17 @@ class Repo:
                 "is_noise": bool(is_noise),
             }
         return latest
+
+    async def decisions_for_task(
+        self, user_id: uuid.UUID, task_id: uuid.UUID,
+    ) -> dict[str, dict[str, Any]]:
+        """Per-label LATEST decision for this task (`_latest_decisions`).
+
+        Used to seed the reopened voice-resolution dialog with what the operator
+        actually saved, not the stale auto-match in speaker_matches.json (bug #1,
+        vts-552).
+        """
+        return await self._latest_decisions(user_id, MatchDecision.source_task_id, task_id)
 
     async def speaker_names_for_recording(
         self, user_id: uuid.UUID, recording_id: uuid.UUID,
@@ -2035,35 +2042,9 @@ class Repo:
     async def decisions_for_recording(
         self, user_id: uuid.UUID, recording_id: uuid.UUID,
     ) -> dict[str, dict[str, Any]]:
-        """Per-label LATEST decision for this recording: bound speaker_id, that
-        speaker's current name, and is_noise.
-
-        The recording-keyed form of `decisions_for_task`, with the same shape
-        and rules (LEFT join, so an anonymous or noise decision still appears).
-        """
-        stmt = (
-            select(
-                MatchDecision.speaker_label,
-                MatchDecision.speaker_id,
-                Speaker.name,
-                MatchDecision.is_noise,
-            )
-            .outerjoin(Speaker, MatchDecision.speaker_id == Speaker.id)
-            .where(
-                MatchDecision.user_id == user_id,
-                MatchDecision.recording_id == recording_id,
-            )
-            .order_by(MatchDecision.created_at.asc(), MatchDecision.id.asc())
-        )
-        rows = await self.session.execute(stmt)
-        latest: dict[str, dict[str, Any]] = {}
-        for label, speaker_id, name, is_noise in rows.all():
-            latest[str(label)] = {
-                "speaker_id": str(speaker_id) if (speaker_id and name is not None) else None,
-                "name": str(name) if name is not None else None,
-                "is_noise": bool(is_noise),
-            }
-        return latest
+        """Per-label LATEST decision for this recording: the recording-keyed
+        form of `decisions_for_task`, same shape and rules."""
+        return await self._latest_decisions(user_id, MatchDecision.recording_id, recording_id)
 
     async def noise_labels_from_decisions(
         self, user_id: uuid.UUID, task_id: uuid.UUID,
@@ -2162,6 +2143,12 @@ class Repo:
         if row is None:
             return None
         return (row[0], row[1])
+
+    async def recording_id_for_task(self, task_id: uuid.UUID) -> uuid.UUID | None:
+        """The id of the recording this task produced, or None for a legacy
+        task without one — what `record_decision` takes as `recording_id`."""
+        recording = await self.recording_for_task(task_id)
+        return recording.id if recording is not None else None
 
     async def record_decision(
         self, *, user_id: uuid.UUID, source_task_id: uuid.UUID | None, speaker_label: str,

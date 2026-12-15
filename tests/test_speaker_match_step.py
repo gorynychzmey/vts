@@ -95,8 +95,8 @@ class _FakeRepo:
 
     recording = SimpleNamespace(id=uuid.UUID("00000000-0000-0000-0000-000000000ec0"))
 
-    async def recording_for_task(self, task_id):
-        return self.recording
+    async def recording_id_for_task(self, task_id):
+        return self.recording.id
 
     async def get_task_by_id(self, task_id):
         return None

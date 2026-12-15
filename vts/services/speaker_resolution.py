@@ -94,8 +94,7 @@ async def resolve_task_speakers(
 
     # The bindings belong to the recording the task produced, so they outlive
     # the task (vts-0ze3). A legacy task without a recording passes None.
-    recording = await repo.recording_for_task(task_id)
-    recording_id = recording.id if recording is not None else None
+    recording_id = await repo.recording_id_for_task(task_id)
 
     # Everything below runs on the ONE request-scoped `session` and is
     # committed exactly once at the end (or not at all, on error) — a
@@ -427,13 +426,14 @@ async def recording_speakers_view(repo: Repo, user_id: uuid.UUID, recording: Rec
         speaker_label_word(recording_label_language(recording)),
         extra_labels=diarized,
     )
-    names = await repo.speaker_names_for_recording(user_id, recording.id)
     decisions = await repo.decisions_for_recording(user_id, recording.id)
     speakers = [
         {
             "label": label,
             "display_label": display,
-            "name": names.get(label),
+            # The latest decision's person, None when it binds nobody or the
+            # person was deleted (the `speaker_names_for_recording` rule).
+            "name": decisions.get(label, {}).get("name"),
             "share": shares.get(label),
             "is_noise": bool(decisions.get(label, {}).get("is_noise")),
             "order": order,
