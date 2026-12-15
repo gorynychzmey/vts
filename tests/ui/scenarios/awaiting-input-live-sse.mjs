@@ -1,6 +1,10 @@
 // Regression (vts-552): three defects that all surface when a task enters
 // awaiting_input via a LIVE SSE event (the real path), not on page load:
 //
+// On the Processing list (vts-6ybt) the task is a two-line row: the resolve
+// button is the row's one action (`.list-row-action`, kind "voices"), the
+// status is the dot's label and line 2, and a row has one progress bar.
+//
 //  1. Resolve button hidden. The backend emits
 //     task_status { status: "awaiting_input", awaiting_step: "match_speakers" },
 //     but the frontend task_status handler read only status/error/failure_code/
@@ -24,6 +28,7 @@ import http from "http";
 import fs from "fs";
 import path from "path";
 import { STATIC_DIR, DEFAULT_API, launch } from "../harness.mjs";
+import { STATUS_FLAGS } from "../status-flags.mjs";
 
 async function openPageStreaming(browser, baseUrl) {
   const page = await browser.newPage({ viewport: { width: 1100, height: 700 } });
@@ -51,16 +56,9 @@ const CT = {
 
 // Mirrors vts.services.task_status.status_flags(): awaiting_input is NOT active
 // and shows_progress is false — the frontend must honour that.
-const FLAGS = {
-  running: {
-    is_active: true, is_pending: false, is_finished: false, shows_progress: true,
-    can_pause: true, can_resume: false, can_archive: false, needs_input: false,
-  },
-  awaiting_input: {
-    is_active: false, is_pending: false, is_finished: false, shows_progress: false,
-    can_pause: false, can_resume: true, can_archive: true, needs_input: true,
-  },
-};
+// The server's flags (status-flags.mjs): a partial map reads every
+// missing flag as false, which takes rows off the Processing list.
+const FLAGS = STATUS_FLAGS;
 
 // Starts life running with diarize enabled, no awaiting_step yet — exactly the
 // state a task is in the instant before match_speakers pauses it.
@@ -90,7 +88,12 @@ const RUNNING_TASK = {
 };
 
 async function startServer() {
-  const api = { ...DEFAULT_API, "/api/status-config": { status_flags: FLAGS }, "/api/tasks": [RUNNING_TASK] };
+  const api = {
+    ...DEFAULT_API, "/api/status-config": { status_flags: FLAGS }, "/api/tasks": [RUNNING_TASK],
+    // The row re-reads a task that starts waiting on input (for the voice
+    // count); the server answers with the paused task, as it would.
+    [`/api/tasks/${TASK_ID}`]: { ...RUNNING_TASK, status: "awaiting_input", awaiting_step: "match_speakers", unresolved_voices: 2 },
+  };
   let sseRes = null;
   const server = http.createServer((req, res) => {
     const url = req.url.split("?")[0];
@@ -142,15 +145,18 @@ export async function run() {
       return failures;
     }
 
+    // The row's one action; "hidden" unless it is the resolve-voices action.
     const resolveBtn = () => page.evaluate((i) => {
-      const el = document.querySelector(`[data-task-id="${i}"] .resolve-voices-btn`);
-      return el ? { present: true, hidden: el.classList.contains("hidden"), disabled: el.disabled === true } : { present: false };
+      const el = document.querySelector(`[data-task-id="${i}"] .list-row-action`);
+      return el
+        ? { present: true, hidden: el.hidden || el.dataset.kind !== "voices", disabled: el.disabled === true }
+        : { present: false };
     }, TASK_ID);
 
     // BEFORE: still running — the resolve button must not be shown.
     const before = await resolveBtn();
     if (!before.present) {
-      failures.push("no .resolve-voices-btn in the task template");
+      failures.push("no .list-row-action in the row template");
       return failures;
     }
     if (!before.hidden) {
@@ -172,65 +178,53 @@ export async function run() {
     }
 
     // 2. Status label must be localized, not the raw "awaiting_input" token.
+    // The dot's label and line 2 both say it in words.
     const statusText = await page.evaluate((i) => {
-      const el = document.querySelector(`[data-task-id="${i}"] .task-status`);
-      return el ? (el.textContent || "").trim() : null;
+      const dot = document.querySelector(`[data-task-id="${i}"] .task-dot`);
+      const line = document.querySelector(`[data-task-id="${i}"] .list-row-state`);
+      return dot && line ? `${dot.getAttribute("aria-label") || ""} | ${(line.textContent || "").trim()}` : null;
     }, TASK_ID);
     if (statusText === null) {
-      failures.push("no .task-status element found");
+      failures.push("no status dot / line 2 found on the row");
     } else if (/awaiting_input/.test(statusText)) {
       failures.push(`status label shows raw token "${statusText}" — status.awaiting_input i18n key missing`);
-    } else if (!statusText) {
+    } else if (/^ \|| \| $/.test(statusText)) {
       failures.push("status label is empty for awaiting_input");
     }
 
     // 3. No indeterminate "working" progress runner: awaiting_input is not
     // active, so the local step progress must not animate as if processing.
     const prog = await page.evaluate((i) => {
-      const el = document.querySelector(`[data-task-id="${i}"] .local-progress`);
+      const el = document.querySelector(`[data-task-id="${i}"] .list-row-progress`);
       if (!el) return null;
-      return { indeterminate: el.classList.contains("indeterminate") };
+      return { shown: !el.hidden, indeterminate: el.classList.contains("indeterminate") };
     }, TASK_ID);
-    if (prog && prog.indeterminate) {
-      failures.push("local progress shows an indeterminate 'working' runner while awaiting_input (should be idle)");
+    if (!prog) failures.push("no .list-row-progress on the row");
+    else if (prog.shown) {
+      failures.push(`the row shows a progress bar while awaiting_input (should be idle): ${JSON.stringify(prog)}`);
     }
 
-    // 4. Step label must not snap back to an early step (vts-h3u). Like the
+    // 4. Line 2 must not snap back to an early step (vts-h3u). Like the
     // completed case (vts-ovn), resolveActiveStep fell through to the download
     // heuristic (a leftover SSE download flag) for awaiting_input, so the label
-    // read "step 1/2 of N" — an early pipeline step — instead of the last step
-    // that actually ran. Reproduce the leftover flag, then sample the label
-    // across the ticker window and assert the worst index is the last step.
+    // read "step 1/2 of N" — an early pipeline step. A row waiting on voices
+    // says what it waits for; reproduce the leftover flag, then sample line 2
+    // across the ticker window and assert it never shows a step.
     await page.evaluate((i) => {
       const el = document.querySelector(`[data-task-id="${i}"]`);
       if (el && el._runtime) el._runtime.download.hasVideo = true;
     }, TASK_ID);
-    const parseStepIndex = (text) => {
-      const nums = String(text || "").match(/\d+/g);
-      return nums && nums.length >= 2 ? { index: Number(nums[0]), total: Number(nums[1]) } : null;
-    };
-    let worstIndex = null;
-    let worstLabel = "";
-    let total = null;
+    const seen = new Set();
     for (let k = 0; k < 18; k++) {
       await page.waitForTimeout(100);
-      const label = await page.evaluate((i) => {
-        const el = document.querySelector(`[data-task-id="${i}"] .step-label`);
-        return el ? el.textContent : "";
-      }, TASK_ID);
-      const parsed = parseStepIndex(label);
-      if (!parsed) continue;
-      total = parsed.total;
-      if (worstIndex === null || parsed.index < worstIndex) {
-        worstIndex = parsed.index;
-        worstLabel = label;
-      }
+      seen.add(await page.evaluate((i) => {
+        const el = document.querySelector(`[data-task-id="${i}"] .list-row-state`);
+        return el ? el.textContent.trim() : "";
+      }, TASK_ID));
     }
-    if (worstIndex !== null && total !== null && worstIndex !== total) {
-      failures.push(
-        `awaiting_input task showed step ${worstIndex} of ${total} in the step label; ` +
-        `expected the last completed step (${total} of ${total}). Worst label: ${JSON.stringify(worstLabel)}`
-      );
+    const lines = [...seen];
+    if (lines.length !== 1 || lines[0] !== "Waiting for voice labels") {
+      failures.push(`awaiting_input row's line 2 read ${JSON.stringify(lines)} across the ticker window; expected only "Waiting for voice labels"`);
     }
 
     if (errors.length) failures.push("JS errors: " + JSON.stringify(errors));

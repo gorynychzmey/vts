@@ -45,7 +45,7 @@ export function initHeaderControls() {
   const back = document.getElementById("record-back");
   const label = back?.querySelector("[data-i18n]");
   if (label) {
-    const key = backView() === "library" ? "record.back_library" : "record.back_tasks";
+    const key = backView() === "library" ? "record.back_library" : "record.back_processing";
     label.setAttribute("data-i18n", key);
     label.textContent = t(key);
   }

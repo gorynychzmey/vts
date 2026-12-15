@@ -1,83 +1,48 @@
 // Verifies: closed restart dialog is hidden (not leaking onto the page);
-// it opens from the task menu; it closes via the X button. This is the exact
+// it opens from the recording page's ⋮ menu ("Apply a prompt…" — the task
+// card's restart sub-menu left the list with the cards, vts-6ybt); it closes
+// via the X button. This is the exact
 // regression class that shipped (display:flex overrode closed <dialog> display:none).
-import { startStubServer, launch, openPage, isVisible, dialogOpen, clickReal, screenshot } from "../harness.mjs";
+import { launch, isVisible, dialogOpen, clickReal, screenshot } from "../harness.mjs";
+import { startFinishedRecording, openFinished, openRecordMenu } from "../record-page-stub.mjs";
 
 export const name = "restart-dialog";
 
-const COMPLETED_TASK = {
-  id: "11111111-1111-1111-1111-111111111111",
-  source_url: "http://x/v", source_title: "Test",
-  status: "completed", summary_path: "/x/summary/final.md",
-  options: {
-    prompts: [{ source: "system", id: "summary" }],
-    prompt_results: [{ source: "system", id: "summary", name: "Summary", path: "/x", status: "completed" }],
-  },
-  steps: [
-    { name: "summarize_windows", status: "completed", started_at: "2026-06-28T10:00:00Z", finished_at: "2026-06-28T10:01:00Z" },
-    { name: "summarize_final", status: "completed", started_at: "2026-06-28T10:01:00Z", finished_at: "2026-06-28T10:02:00Z" },
-  ],
-  // The real API always sends these (vts.api.main.can_restart_*_task); for a
-  // completed task with a selected summary prompt and completed summarize_windows
-  // both are true. The frontend reads them instead of re-deriving the rule (vts-c2n).
-  capabilities: { can_restart_summary: true, can_restart_final_summary: true },
-  created_at: "2026-06-28T10:00:00Z", updated_at: "2026-06-28T10:02:00Z",
-  progress: { transcribe: { current: 1, total: 1 }, summary: { current: 2, total: 2 } }, stats: {},
-};
-
 export async function run() {
-  const { server, baseUrl } = await startStubServer({
-    "/api/tasks": [COMPLETED_TASK],
-    "/api/presets": [
-      { source: "system", id: "default", name: "Default", editable: false,
-        options: { language: null, audio_only: false, transcript: true,
-                   prompts: [{ source: "system", id: "summary" }] } },
-      { source: "user", id: "p1", name: "Memo preset", editable: true,
-        options: { language: null, audio_only: false, transcript: true,
-                   prompts: [{ source: "user", id: "u1" }] } },
-    ],
-    "/api/me/default_preset": { source: "system", id: "default" },
+  const { stub, url } = await startFinishedRecording({
+    api: {
+      "/api/presets": [
+        { source: "system", id: "default", name: "Default", editable: false,
+          options: { language: null, audio_only: false, transcript: true,
+                     prompts: [{ source: "system", id: "summary" }] } },
+        { source: "user", id: "p1", name: "Memo preset", editable: true,
+          options: { language: null, audio_only: false, transcript: true,
+                     prompts: [{ source: "user", id: "u1" }] } },
+      ],
+      "/api/me/default_preset": { source: "system", id: "default" },
+    },
   });
   const browser = await launch();
   const failures = [];
   try {
-    // Taller than the default: this scenario clicks the task menu, which opens
-    // below the new-task form. The form grows with each option added to it, so
-    // at the default 700px the menu falls off-screen and the click fails on
-    // viewport bounds instead of on the behaviour under test.
-    const { page, errors } = await openPage(browser, baseUrl, { width: 1100, height: 1000 });
+    const { page, errors, ready } = await openFinished(browser, url, { viewport: { width: 1100, height: 1000 } });
+    if (!ready) failures.push("the recording page never came up");
 
     // CLOSED STATE (the critical assertion): the dialog must be hidden before any open.
     if (await isVisible(page, "#restart-final-dialog")) {
       failures.push("closed restart dialog is VISIBLE (should be display:none)");
     }
 
-    // The restart menu button must exist on the rendered task row.
-    if (!(await page.$(".restart-summary-btn"))) {
-      failures.push("no .restart-summary-btn on the rendered task row");
+    if (!(await openRecordMenu(page))) {
+      failures.push("the ⋮ menu did not open");
     } else {
-      // Open the menu, then click "Restart final summary only".
-      //
-      // Use a locator, not an ElementHandle: the stub serves no SSE endpoint, so
-      // EventSource.onerror fires and reconnects every 2s, and each reconnect
-      // calls loadTasks() -> renderTasks(), replacing the task row. A handle
-      // grabbed before that detaches ("Element is not attached to the DOM") if
-      // the click lands after a re-render — a race that any timing change can
-      // expose. A locator re-resolves at click time.
-      // Restart lives inside the task kebab now (redesign v2), so the kebab has
-      // to be opened before its rows are clickable.
-      await clickReal(page, ".task-menu-btn");
-      await page.waitForTimeout(200);
-      await clickReal(page, ".restart-summary-btn");
-      await page.waitForTimeout(200);
-      const finalBtn = page.locator(".restart-summary-final-btn").first();
-      if ((await finalBtn.count()) === 0) {
-        failures.push("no .restart-summary-final-btn in menu");
-      } else if (await finalBtn.isDisabled()) {
-        failures.push(".restart-summary-final-btn is disabled (gate)");
+      const applyBtn = '#record-actions .btn-menu.open [data-action="apply"]';
+      if (!(await page.$(applyBtn))) {
+        failures.push('no "Apply a prompt…" entry in the ⋮ menu');
       } else {
-        await finalBtn.click();
-        await page.waitForTimeout(300);
+        await clickReal(page, applyBtn);
+        await page.waitForFunction(() => document.getElementById("restart-final-dialog")?.open, null, { timeout: 3000 })
+          .then(() => true, () => false);
 
         if (!(await dialogOpen(page, "restart-final-dialog"))) {
           failures.push("restart dialog did not open from the menu");
@@ -121,7 +86,7 @@ export async function run() {
     if (errors.length) failures.push("JS errors: " + JSON.stringify(errors));
   } finally {
     await browser.close();
-    server.close();
+    stub.close();
   }
   return failures;
 }

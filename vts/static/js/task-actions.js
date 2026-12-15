@@ -109,26 +109,21 @@ async function removeTask(taskId, recordingId = "") {
     await loadTasks();
     return;
   }
-  taskEl.remove();
-  if (!taskList.querySelector(".task")) {
-    // That was the last card on screen. updateHeadTail() would now read an
-    // empty list and null the cursor, and a null tail is what BOTH
-    // #task-load-more (hidden) and loadNextPage() (returns at once) read as
-    // "there is no next page" — so every row below would be unreachable until
-    // something unrelated rebuilt the list. Normally the sentinel observer
-    // refills the list long before it runs dry; the reachable way in is a page
-    // fetch that already failed, after which this is the only card left.
-    // The full path costs one request on a screen that has nothing to preserve
-    // anyway, and it restores the empty-state line that renderTasks() ends on.
-    await loadTasks();
-    return;
-  }
-  // The cursors are derived from the first and last card in the DOM, so they
-  // must be recomputed: deleting the tail would otherwise leave paging asking
-  // for rows after a task that no longer exists.
-  updateHeadTail();
-  updateSentinel();
-  void refreshTasksCount(state.taskPaging.epoch);
+  // The same path a row takes when its run leaves Processing (dropTaskRow).
+  //
+  // When it was the last row on screen: updateHeadTail() would now read an
+  // empty list and null the cursor, and a null tail is what BOTH
+  // #task-load-more (hidden) and loadNextPage() (returns at once) read as
+  // "there is no next page" — so every row below would be unreachable until
+  // something unrelated rebuilt the list. The reachable way in is a page fetch
+  // that already failed, after which this is the only row left. The full path
+  // costs one request on a screen that has nothing to preserve anyway, and it
+  // restores the empty-state line that renderTasks() ends on.
+  //
+  // Otherwise the cursors are derived from the first and last row in the DOM,
+  // so they must be recomputed: deleting the tail would otherwise leave paging
+  // asking for rows after a task that no longer exists.
+  await dropTaskRow(taskEl);
 }
 
 function buildMediaFilename(taskId, sourceTitle, serverFilename) {
@@ -260,7 +255,8 @@ async function resyncAfterReconnect() {
       .catch((err) => console.warn("resync handler failed", err));
   });
   if (recordPageId()) return;
-  const cards = Array.from(document.querySelectorAll(".task"));
+  // The task list's rows only: the Library's cards are `.task` too.
+  const cards = Array.from(taskList.querySelectorAll(".task"));
   if (!cards.length) {
     // Nothing on screen to preserve, so the cheap path is also the correct
     // one (first load, or the list genuinely empty).
@@ -274,8 +270,12 @@ async function resyncAfterReconnect() {
   // button) across the whole list if any response came back partial. Patching
   // from the list keeps the cards' DOM — and their expanded state — intact.
   let fresh;
+  const pageSize = state.taskPaging.pageSize;
   try {
-    fresh = await api(`/api/tasks?limit=${state.taskPaging.pageSize}`);
+    // The list's own filters and view: a run that is no longer in Processing
+    // must not come back as a row.
+    const params = appendFilterParams(new URLSearchParams({ limit: String(pageSize) }));
+    fresh = await api(`/api/tasks?${params.toString()}`);
   } catch {
     return; // still offline; the next reconnect will try again
   }
@@ -293,13 +293,21 @@ async function resyncAfterReconnect() {
       typeof task.awaiting_step === "string" ? task.awaiting_step : undefined,
     );
   });
-  // Anything on the fresh page we don't have a card for was created while the
-  // stream was down; prepend it rather than rebuilding.
+  // A row the fresh page should hold and does not left Processing while the
+  // stream was down (it completed, or was cancelled). The fresh page covers
+  // everything from its last row up — or the whole list when it is not full.
+  const freshIds = new Set(fresh.map((task) => String(task && task.id)));
+  const last = fresh[fresh.length - 1];
+  const covers = (el) => fresh.length < pageSize
+    || !isNewerThan(last.created_at, last.id, cursorOf(el));
+  const gone = cards.filter((el) => !freshIds.has(el.dataset.taskId) && covers(el));
+  for (const el of gone) await dropTaskRow(el);
+  // Anything on the fresh page we don't have a row for entered Processing
+  // while the stream was down; put it in its place rather than rebuilding.
   const known = new Set(cards.map((el) => el.dataset.taskId));
   fresh
     .filter((task) => task && task.id && !known.has(String(task.id)))
-    .reverse()
-    .forEach((task) => prependTaskCard(task));
+    .forEach((task) => insertTaskRowInOrder(task));
   updateHeadTail();
   void refreshQueuePositions();
 }

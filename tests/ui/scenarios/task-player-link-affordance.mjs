@@ -1,7 +1,8 @@
 // vts-at8 / VOS-111: the task title opens the recording page (uploads AND link
-// tasks); a ▶ menu entry does the same; the original URL is a real clickable
-// link shown under the title; a non-http source_url (javascript:) must NOT
-// become a clickable href (vts-dcc self-XSS guard).
+// tasks); a non-http source_url (javascript:) must NOT become a clickable href
+// (vts-dcc self-XSS guard). On the Processing list (vts-6ybt) the row's title
+// is its only link; the ▶ menu entry and the original-URL line went with the
+// card (the recording page shows the source).
 //
 // Since vts-0ze3 the title and the menu entry link to /r/{id} whether or not
 // the media is still there: the recording page shows a recording without
@@ -9,7 +10,7 @@
 // .expired, ▶ hidden); that gate is gone on purpose, and the card now asserts
 // the link stays, while its original link and the "media deleted" note
 // (checked in card-and-form-compaction) still say the media is gone.
-import { startStubServer, launch, openPage, isVisible, computed } from "../harness.mjs";
+import { startStubServer, launch, openPage } from "../harness.mjs";
 
 export const name = "task-player-link-affordance";
 
@@ -69,70 +70,38 @@ export async function run() {
     const { page, errors } = await openPage(browser, baseUrl);
     await page.waitForTimeout(200);
 
-    const cards = await page.evaluate(() => {
-      const out = [];
-      document.querySelectorAll(".task").forEach((task) => {
-        const link = task.querySelector(".task-link");
-        const player = task.querySelector(".task-player-btn");
-        const source = task.querySelector(".task-source");
-        out.push({
-          linkHref: link?.getAttribute("href") || "",
-          linkExpired: !!link?.classList.contains("expired"),
-          playerHidden: !!player?.classList.contains("hidden"),
-          playerHref: player?.getAttribute("href") || "",
-          playerTitleI18n: player?.getAttribute("data-i18n-title") || "",
-          sourceHref: source?.getAttribute("href") || "",
-          sourceHidden: !!source?.classList.contains("hidden"),
-          sourceText: source?.textContent || "",
-        });
-      });
-      return out;
-    });
+    // A Processing row (vts-6ybt): the title is the only link, and it is
+    // always our own recording page. The original URL is on that page, not on
+    // the row, so a hostile source_url has no anchor to land in.
+    const rows = await page.evaluate(() =>
+      [...document.querySelectorAll("#task-list .task")].map((row) => ({
+        id: row.dataset.taskId,
+        linkHref: row.querySelector(".list-row-link")?.getAttribute("href") || "",
+        linkTarget: row.querySelector(".list-row-link")?.getAttribute("target") || "",
+        title: row.querySelector(".list-row-title")?.textContent || "",
+        hrefs: [...row.querySelectorAll("[href]")].map((a) => a.getAttribute("href")),
+      })),
+    );
 
-    if (cards.length !== 4) {
-      failures.push(`expected 4 cards, got ${cards.length}`);
+    if (rows.length !== 4) {
+      failures.push(`expected 4 rows, got ${rows.length}`);
       return failures;
     }
-    const [ready, expired, xss, upload] = cards;
-
-    // 1) LINK_READY: name -> /r/, ▶ visible -> /r/, original url linked.
-    if (ready.linkHref !== `/r/${LINK_READY.id}`) failures.push(`link-ready title href not the recording page: ${ready.linkHref}`);
-    if (ready.linkExpired) failures.push("link-ready title marked expired");
-    if (ready.playerHidden) failures.push("link-ready ▶ player icon hidden");
-    if (ready.playerHref !== `/r/${LINK_READY.id}`) failures.push(`link-ready ▶ href not the recording page: ${ready.playerHref}`);
-    if (ready.playerTitleI18n !== "tasks.open_recording") failures.push(`▶ tooltip i18n key wrong: ${ready.playerTitleI18n}`);
-    if (ready.sourceHref !== "https://example.com/watch?v=abc") failures.push(`link-ready source href wrong: ${ready.sourceHref}`);
-    if (ready.sourceHidden) failures.push("link-ready original-url line hidden (should always show for link tasks)");
-
-    // 2) LINK_EXPIRED: the media is gone, the recording page is not — name and
-    //    ▶ still link to it; source link stays.
-    if (expired.linkHref !== `/r/${LINK_EXPIRED.id}`) failures.push(`media-gone title href not the recording page: ${expired.linkHref}`);
-    if (expired.linkExpired) failures.push("media-gone title still marked .expired (not a link)");
-    if (expired.playerHidden) failures.push("media-gone ▶ menu entry hidden");
-    if (expired.playerHref !== `/r/${LINK_EXPIRED.id}`) failures.push(`media-gone ▶ href not the recording page: ${expired.playerHref}`);
-    if (expired.sourceHref !== "https://example.com/watch?v=gone") failures.push(`expired source href wrong: ${expired.sourceHref}`);
-
-    // 3) LINK_XSS: no javascript: href anywhere — the title is our own page.
-    if (xss.linkHref !== `/r/${LINK_XSS.id}`) failures.push(`xss title href is not the recording page: ${xss.linkHref}`);
-    if (xss.sourceHref) failures.push(`xss source has javascript: href (vts-dcc): ${xss.sourceHref}`);
-    if (xss.sourceText !== "javascript:alert(document.cookie)") {
-      // text is fine; only the href must be absent. Just sanity that it renders.
+    const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+    for (const [label, task] of [["link-ready", LINK_READY], ["media-gone", LINK_EXPIRED], ["xss", LINK_XSS], ["upload", UPLOAD_READY]]) {
+      const r = byId[task.id];
+      if (!r) { failures.push(`${label}: no row`); continue; }
+      // The recording page with or without media (vts-0ze3).
+      if (r.linkHref !== `/r/${task.id}`) failures.push(`${label} title href is not the recording page: ${JSON.stringify(r.linkHref)}`);
+      if (r.linkTarget !== "_blank") failures.push(`${label} title does not open a new tab: ${JSON.stringify(r.linkTarget)}`);
+      if (JSON.stringify(r.hrefs) !== JSON.stringify([`/r/${task.id}`])) {
+        failures.push(`${label} row carries links other than its recording page: ${JSON.stringify(r.hrefs)}`);
+      }
     }
-
-    // 4) UPLOAD_READY: name -> player, ▶ visible, source line hidden (file://).
-    if (upload.linkHref !== `/r/${UPLOAD_READY.id}`) failures.push(`upload title href not the recording page: ${upload.linkHref}`);
-    if (upload.playerHidden) failures.push("upload ▶ player icon hidden");
-    if (upload.sourceHref) failures.push(`upload source has href (no original url for file://): ${upload.sourceHref}`);
-    if (!upload.sourceHidden) failures.push("upload original-url line shown without a display name");
-
-    // The ▶ tooltip text must actually resolve (i18n applied), not stay as key.
-    const playerTooltip = await computed(page, ".task-player-btn", "cursor").catch(() => "");
-    if (playerTooltip === "") { /* cursor probe optional; not a hard fail */ }
-    const tipText = await page.evaluate(() => {
-      const p = document.querySelector(".task-player-btn");
-      return p?.getAttribute("data-tooltip") || p?.getAttribute("title") || "";
-    });
-    if (!tipText) failures.push("▶ player icon has no resolved tooltip text (data-tooltip/title empty)");
+    // A non-http source_url is never a link (vts-dcc): shown as text at most.
+    if (byId[LINK_XSS.id]?.hrefs.some((h) => /^javascript:/i.test(h))) failures.push("xss row has a javascript: href (vts-dcc)");
+    // An upload is named by its file.
+    if (byId[UPLOAD_READY.id]?.title !== "clip.mp3") failures.push(`upload row title is ${JSON.stringify(byId[UPLOAD_READY.id]?.title)}, expected "clip.mp3"`);
 
     if (errors.length) failures.push("JS errors: " + JSON.stringify(errors));
   } finally {

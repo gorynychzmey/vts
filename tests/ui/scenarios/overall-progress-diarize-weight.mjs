@@ -13,6 +13,7 @@ import http from "http";
 import fs from "fs";
 import path from "path";
 import { STATIC_DIR, launch } from "../harness.mjs";
+import { STATUS_FLAGS } from "../status-flags.mjs";
 
 export const name = "overall-progress-diarize-weight";
 
@@ -25,9 +26,9 @@ const CT = {
   ".webmanifest": "application/manifest+json",
 };
 
-const FLAGS = {
-  running: { is_active:true, is_pending:false, is_finished:false, shows_progress:true, can_pause:true, can_resume:false, can_archive:false },
-};
+// The server's flags (status-flags.mjs): a partial map reads every
+// missing flag as false, which takes rows off the Processing list.
+const FLAGS = STATUS_FLAGS;
 
 const HEAD = ["download", "extract_audio", "trim_initial_silence", "segment_audio", "detect_language", "transcribe_segments"];
 
@@ -98,7 +99,7 @@ async function startServer() {
 
 async function overallPercent(page, id) {
   return page.evaluate((taskId) => {
-    const el = document.querySelector(`[data-task-id="${taskId}"] .overall-progress .step-progress-text`);
+    const el = document.querySelector(`[data-task-id="${taskId}"] .list-row-progress-text`);
     const m = el && el.textContent.match(/(\d+)%/);
     return m ? Number(m[1]) : null;
   }, id);
@@ -117,7 +118,7 @@ export async function run() {
       await page.waitForSelector(`[data-task-id="${id}"]`, { timeout: 5000 });
     }
     await page.waitForFunction(
-      (ids) => ids.every((id) => /\d+%/.test(document.querySelector(`[data-task-id="${id}"] .overall-progress .step-progress-text`)?.textContent || "")),
+      (ids) => ids.every((id) => /\d+%/.test(document.querySelector(`[data-task-id="${id}"] .list-row-progress-text`)?.textContent || "")),
       [DIARIZED, PLAIN],
       { timeout: 5000 },
     ).catch(() => {});

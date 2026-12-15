@@ -69,6 +69,9 @@ function createRuntime(task) {
     // Set only on a library card: the recording it shows, which addresses its
     // content and its player (vts-lzad). A task card has none.
     recordingId: String(task.recording_id || ""),
+    // Voices still without a name, for a run waiting on the speaker dialog;
+    // null for every other run (vts-6ybt).
+    unresolvedVoices: Number.isInteger(task.unresolved_voices) ? task.unresolved_voices : null,
     // The recording's tags, [{id, name}] sorted by the server (vts-qwcj).
     tags: tagList(task.tags),
     currentStepName: runningStep ? runningStep.name : failedStep ? failedStep.name : "",
@@ -351,22 +354,41 @@ function computeOverallProgress(runtime) {
   return { value: overall, indeterminate: false, text: `${Math.round(overall * 100)}%` };
 }
 
-function setTaskStatusAppearance(statusEl, status, queuePosition = null, queue = null) {
+// A status in words, with the queue position or the lane when there is one.
+function statusWords(status, queuePosition = null, queue = null) {
   if (status === "waiting") {
     if (queue && queuePosition) {
-      statusEl.textContent = t("status.waiting_pos", { queue: t(`queue.${queue}`), position: queuePosition });
-    } else if (queue) {
+      return t("status.waiting_pos", { queue: t(`queue.${queue}`), position: queuePosition });
+    }
+    if (queue) {
       // Lane known but position not yet fetched (SSE waiting event carries the
       // lane, the per-lane position arrives on the next task-list refresh).
-      statusEl.textContent = t("progress.waiting_lane", { queue: t(`queue.${queue}`) });
-    } else {
-      statusEl.textContent = t("status.waiting");
+      return t("progress.waiting_lane", { queue: t(`queue.${queue}`) });
     }
-  } else if (status === "queued" && queuePosition) {
-    statusEl.textContent = t("status.queued_pos", { position: queuePosition });
-  } else {
-    statusEl.textContent = statusText(status);
+    return t("status.waiting");
   }
+  if (status === "queued" && queuePosition) {
+    return t("status.queued_pos", { position: queuePosition });
+  }
+  return statusText(status);
+}
+
+// "Step N of M: step" for the run's active step.
+function stepLineText(runtime) {
+  const activeStep = resolveActiveStep(runtime);
+  if (!activeStep) {
+    return t("step.waiting", { total: runtime.enabledSteps.length });
+  }
+  const stepIndex = runtime.enabledSteps.indexOf(activeStep) + 1;
+  return t("step.line", {
+    index: Math.max(stepIndex, 1),
+    total: runtime.enabledSteps.length,
+    step: stepText(activeStep)
+  });
+}
+
+function setTaskStatusAppearance(statusEl, status, queuePosition = null, queue = null) {
+  statusEl.textContent = statusWords(status, queuePosition, queue);
   statusEl.className = "task-status";
   statusEl.classList.add(`status-${status}`);
 }
@@ -520,6 +542,10 @@ function renderTaskRuntime(taskEl) {
   if (!taskEl || !taskEl._runtime || !taskEl._elements) {
     return;
   }
+  if (taskEl.classList.contains("list-row")) {
+    renderTaskRowRuntime(taskEl);
+    return;
+  }
   const runtime = taskEl._runtime;
   const elements = taskEl._elements;
 
@@ -628,18 +654,7 @@ function renderTaskRuntime(taskEl) {
       finalSeconds > 0 ? formatDuration(finalSeconds) : "";
   }
 
-  const activeStep = resolveActiveStep(runtime);
-  const stepIndex = runtime.enabledSteps.indexOf(activeStep) + 1;
-  const normalizedIndex = Math.max(stepIndex, 1);
-  if (activeStep) {
-    elements.stepLabelEl.textContent = t("step.line", {
-      index: normalizedIndex,
-      total: runtime.enabledSteps.length,
-      step: stepText(activeStep)
-    });
-  } else {
-    elements.stepLabelEl.textContent = t("step.waiting", { total: runtime.enabledSteps.length });
-  }
+  elements.stepLabelEl.textContent = stepLineText(runtime);
 
   // specific status, not a group: step stopwatch runs only while executing.
   if (runtime.baseStatus === "running" && runtime.currentStepStartedAt) {
@@ -985,14 +1000,16 @@ function renderTaskCard(task, options = {}) {
   return root;
 }
 
+// The Processing list shows two-line rows (list-rows.js); the names stay, so
+// every caller that adds a run to the list keeps working.
 function appendTaskCard(task) {
   if (findTaskEl(task.id)) return;
-  taskList.appendChild(renderTaskCard(task));
+  taskList.appendChild(renderTaskRow(task));
 }
 
 function prependTaskCard(task) {
   if (findTaskEl(task.id)) return;
-  taskList.insertBefore(renderTaskCard(task), taskList.firstChild);
+  taskList.insertBefore(renderTaskRow(task), taskList.firstChild);
 }
 
 function renderTasks(tasks) {
@@ -1070,12 +1087,19 @@ function showNewTasksBanner() {
   b.hidden = false;
 }
 
-async function maybeFlagNewerTask(taskId) {
+// A run not on screen reported a status. If that status puts it in
+// Processing, find out where it belongs: above the newest row on screen it is
+// announced by the "New tasks" banner; between the rows on screen it is
+// inserted in its place (a restart sends an old run back to the queue); below
+// the last loaded row the next page brings it.
+async function maybeFlagNewerTask(taskId, status) {
   const p = state.taskPaging;
+  if (!statusPred.inProcessing(status)) return;
   // Never announce this tab's own creation as somebody else's new task: its
   // card is on its way in from the create/upload response (vts-3iw).
   if (p.ownIds.has(taskId)) return;
   if (p.newIds.has(taskId) || findTaskEl(taskId)) return;
+  const epoch = p.epoch;
   let task;
   try {
     task = await api(`/api/tasks/${encodeURIComponent(taskId)}`);
@@ -1088,9 +1112,24 @@ async function maybeFlagNewerTask(taskId) {
   // its id would still be added to newIds, inflating the banner count for a
   // task that is already visible (vts-7ud).
   if (p.newIds.has(taskId) || findTaskEl(taskId)) return;
+  // The read is newer than the event: the run may have left Processing since,
+  // and a filtered list only takes what its filters match.
+  if (!statusPred.inProcessing(task.status) || !taskMatchesFilters(task)) return;
+  if (epoch !== p.epoch) return;
+  if (!p.head) {
+    // Nothing on screen. With every page read, the list is simply empty and
+    // the row goes straight in; otherwise the list is still loading and will
+    // bring it.
+    if (p.exhausted && !p.loading) insertTaskRowInOrder(task);
+    return;
+  }
   if (isNewerThan(task.created_at, task.id, p.head)) {
     p.newIds.add(taskId);
     showNewTasksBanner();
+    return;
+  }
+  if (isNewerThan(task.created_at, task.id, p.tail) || p.exhausted) {
+    insertTaskRowInOrder(task);
   }
 }
 

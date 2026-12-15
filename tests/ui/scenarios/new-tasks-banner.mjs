@@ -15,6 +15,7 @@ import http from "http";
 import fs from "fs";
 import path from "path";
 import { STATIC_DIR, DEFAULT_API, launch } from "../harness.mjs";
+import { STATUS_FLAGS } from "../status-flags.mjs";
 
 export const name = "new-tasks-banner";
 
@@ -29,10 +30,9 @@ const CT = {
   ".webmanifest": "application/manifest+json",
 };
 
-const FLAGS = {
-  queued:    { is_active:false, is_pending:true,  is_finished:false, shows_progress:false, can_pause:true,  can_resume:false, can_archive:false },
-  completed: { is_active:false, is_pending:false, is_finished:true,  shows_progress:true,  can_pause:false, can_resume:false, can_archive:true  },
-};
+// The server's flags (status-flags.mjs): a partial map reads every
+// missing flag as false, which takes rows off the Processing list.
+const FLAGS = STATUS_FLAGS;
 
 function task(id, status, createdAt) {
   return {

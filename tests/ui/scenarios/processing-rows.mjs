@@ -1,0 +1,381 @@
+// The Processing tab (vts-6ybt, spec "Lists" 1-4, mock-up "B"): the task list
+// shows only runs still being processed, as two-line rows that never expand.
+// Line 1: status dot, the title (a link to the recording page stretched over
+// the row) and at most ONE action — Pause / Resume / "Resolve voices (N)" /
+// Retry. Line 2: the step and progress, the queue, the error or the wait.
+// Rows enter and leave live.
+//
+// The stub serves the list like the endpoint: `view=processing` answers the
+// Processing set; any list request WITHOUT it also gets finished runs, so a
+// request that forgot the view puts a completed row on screen.
+import { launch } from "../harness.mjs";
+import { startRecordServer, waitUntil } from "../record-stub.mjs";
+import { STATUS_FLAGS } from "../status-flags.mjs";
+
+export const name = "processing-rows";
+
+const PAGE = 4;
+const OPTIONS = { transcript: true, diarize: true, prompts: [{ source: "system", id: "summary" }] };
+
+function id(n) {
+  return `${String(n).padStart(8, "0")}-6666-4000-8000-000000000000`;
+}
+
+function ts(sec) {
+  return `2026-12-14T12:00:${String(sec).padStart(2, "0")}.000000+00:00`;
+}
+
+function task(n, sec, status, extra = {}) {
+  return {
+    id: id(n), recording_id: `rec-${n}`, source_url: `https://example.com/v${n}`,
+    source_title: `Run ${n}`, status, awaiting_step: null, unresolved_voices: null,
+    queue: null, queue_position: null, transcript_path: null, summary_path: null,
+    media_path: null, error_message: null, failure_code: null,
+    options: OPTIONS, steps: [], tags: [],
+    capabilities: { can_restart_summary: false, can_restart_final_summary: false, can_resolve_speakers: false },
+    created_at: ts(sec), updated_at: ts(sec),
+    progress: { transcribe: { current: 0, total: 0 }, summary: { current: 0, total: 0 } },
+    stats: {}, ...extra,
+  };
+}
+
+const STARTED = { name: "download", status: "completed", attempt: 1, started_at: ts(1), finished_at: ts(2), message: null };
+
+function dataset() {
+  return [
+    task(99, 59, "completed"), // finished: never on the Processing list
+    task(0, 50, "running", { steps: [STARTED, { name: "transcribe", status: "running", attempt: 1, started_at: ts(3), finished_at: null, message: null }] }),
+    task(1, 48, "paused", { steps: [STARTED] }),
+    task(2, 46, "awaiting_input", { awaiting_step: "match_speakers", unresolved_voices: 2 }),
+    task(3, 44, "failed", { error_message: "ffmpeg exited with 1", steps: [{ ...STARTED, status: "failed" }] }),
+    task(4, 40, "queued", { queue_position: 2 }),
+    task(5, 38, "running", { steps: [STARTED] }),
+    task(6, 36, "waiting", { queue: "llm", steps: [STARTED] }),
+    task(98, 30, "completed"),
+  ];
+}
+
+// Newest first by (created_at, id), with the endpoint's cursors.
+function listAnswer(rows, q) {
+  const processing = q.get("view") === "processing";
+  let pool = rows.filter((r) => !processing || STATUS_FLAGS[r.status].in_processing);
+  pool = pool.slice().sort((a, b) => (a.created_at === b.created_at ? (a.id < b.id ? 1 : -1) : a.created_at < b.created_at ? 1 : -1));
+  const key = (r) => [r.created_at, r.id];
+  const lt = (a, b) => a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
+  if (q.get("before_ts")) pool = pool.filter((r) => lt(key(r), [q.get("before_ts"), q.get("before_id")]));
+  if (q.get("after_ts")) {
+    pool = pool.filter((r) => lt([q.get("after_ts"), q.get("after_id")], key(r)));
+    if (q.get("order") === "asc") pool.reverse();
+  }
+  return pool.slice(0, Number(q.get("limit") || PAGE));
+}
+
+async function startServer(rows, extraTasks = {}) {
+  const lists = [];
+  const posts = [];
+  const stub = await startRecordServer({
+    api: {
+      "/api/status-config": { status_flags: STATUS_FLAGS, tasks_page_size: PAGE },
+      "/api/speakers": [],
+      "/api/delivery-adapters": { adapters: [] },
+      "/api/delivery-credentials": [],
+      "/api/delivery-targets": [],
+      "/api/presets": [],
+      "/api/me/default_preset": {},
+    },
+    onRequest(req, res, { path, query }) {
+      const q = new URLSearchParams(query);
+      const json = (body) => { res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(body)); return true; };
+      if (req.method !== "GET" && path.startsWith("/api/tasks")) {
+        posts.push(path);
+        return json(path.endsWith("/speakers") ? { status: "ok" } : { results: {} });
+      }
+      if (path === "/api/tasks") {
+        lists.push(q);
+        return json(listAnswer(rows, q));
+      }
+      if (path === "/api/tasks/count") {
+        return json({ total: listAnswer(rows, new URLSearchParams({ view: q.get("view") || "", limit: "999" })).length });
+      }
+      if (path === "/api/tasks/queue-positions") return json({});
+      const m = /^\/api\/tasks\/([^/]+)(\/speaker-matches)?$/.exec(path);
+      if (m) {
+        if (m[2]) {
+          const voice = (label, share) => ({
+            outcome: "grey", speaker_id: null, distance: 0.4, share, seconds: 60, noise: false,
+            display_label: label, decided_speaker_id: null, decided_name: null, decided_is_noise: null,
+            candidates: [],
+          });
+          return json({ SPEAKER_00: voice("Voice 1", 0.6), SPEAKER_01: voice("Voice 2", 0.4) });
+        }
+        const found = extraTasks[m[1]] || rows.find((r) => r.id === m[1]);
+        if (found) return json(found);
+      }
+      return false;
+    },
+  });
+  return { ...stub, lists, posts };
+}
+
+async function openList(browser, baseUrl, { viewport = { width: 1100, height: 900 }, init } = {}) {
+  const page = await browser.newPage({ viewport });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
+  page.on("console", (m) => {
+    if (m.type() === "error" && !m.text().includes("EventSource") && !m.text().startsWith("Failed to load resource")) {
+      errors.push("console.error: " + m.text());
+    }
+  });
+  if (init) await page.addInitScript(init);
+  await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector(`#task-list [data-task-id="${id(0)}"]`, { timeout: 8000 });
+  return { page, errors };
+}
+
+const rowIds = (page) => page.$$eval("#task-list > .task", (els) => els.map((el) => el.dataset.taskId));
+const row = (n) => `#task-list [data-task-id="${id(n)}"]`;
+const actionText = (page, n) => page.evaluate((sel) => {
+  const btn = document.querySelector(`${sel} .list-row-action`);
+  return btn && !btn.hidden ? btn.textContent.trim() : null;
+}, row(n));
+
+function contrastScript(sel) {
+  const parse = (c) => { const m = c.match(/rgba?\(([^)]+)\)/); if (!m) return null; const p = m[1].split(",").map(Number); return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 }; };
+  const lum = ({ r, g, b }) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+  const bgOf = (el) => { for (let e = el; e; e = e.parentElement) { const c = parse(getComputedStyle(e).backgroundColor); if (c && c.a >= 0.99) return c; } return parse(getComputedStyle(document.body).backgroundColor); };
+  const el = document.querySelector(sel);
+  if (!el || !el.textContent.trim()) return null;
+  const [a, b] = [lum(parse(getComputedStyle(el).color)), lum(bgOf(el))].sort((x, y) => y - x);
+  return Math.round(((a + 0.05) / (b + 0.05)) * 100) / 100;
+}
+
+export async function run() {
+  const failures = [];
+  const browser = await launch();
+  const servers = [];
+  try {
+    // ---- (a)-(d), (e), (f), (h3): one list, events pushed into it ----------
+    const rows = dataset();
+    const older = task(7, 47, "queued", { queue_position: 1 }); // between run 1 and run 2
+    const s1 = await startServer(rows, { [older.id]: older });
+    servers.push(s1);
+    const { page, errors } = await openList(browser, s1.baseUrl);
+
+    // The tab is called Processing.
+    const tabLabel = await page.$eval("#main-tab-tasks", (b) => b.textContent.trim());
+    if (tabLabel !== "Processing") failures.push(`the list's tab reads ${JSON.stringify(tabLabel)}, expected "Processing"`);
+
+    // (a) every list request asks for the Processing view
+    const noView = s1.lists.filter((q) => q.get("view") !== "processing");
+    if (!s1.lists.length) failures.push("(a) the page never asked for /api/tasks");
+    if (noView.length) failures.push(`(a) ${noView.length} list request(s) without view=processing: ${noView.map(String).join(" | ")}`);
+    // The list is short, so the sentinel pulls page 2 in on its own.
+    await page.waitForFunction((sel) => !!document.querySelector(sel), row(6), { timeout: 4000 }).catch(() => {});
+    const first = await rowIds(page);
+    const want = [0, 1, 2, 3, 4, 5, 6].map(id);
+    if (JSON.stringify(first) !== JSON.stringify(want)) {
+      failures.push(`(a) the list shows ${JSON.stringify(first)}, expected runs 0-6 newest first (no completed run)`);
+    }
+
+    // (b) two-line rows, never expanding
+    const shape = await page.evaluate(() => Array.from(document.querySelectorAll("#task-list > .task")).map((el) => ({
+      row: el.classList.contains("list-row"), body: !!el.querySelector(".task-body"),
+      height: Math.round(el.getBoundingClientRect().height),
+    })));
+    shape.forEach((s, i) => {
+      if (!s.row) failures.push(`(b) row ${i} is not a .list-row`);
+      if (s.body) failures.push(`(b) row ${i} has a .task-body (an expanding card)`);
+      if (s.height > 72) failures.push(`(b) row ${i} is ${s.height}px tall at 1100px, expected at most 72`);
+    });
+
+    // (c) one action per status
+    const actions = {};
+    for (const n of [0, 1, 2, 3]) actions[n] = await actionText(page, n);
+    const expected = { 0: "Pause", 1: "Resume", 2: "Resolve voices (2)", 3: "Retry" };
+    for (const [n, label] of Object.entries(expected)) {
+      if (actions[n] !== label) failures.push(`(c) run ${n} (${rows.find((r) => r.id === id(n)).status}) action reads ${JSON.stringify(actions[n])}, expected "${label}"`);
+    }
+    const buttons = await page.$$eval(`${row(0)} button`, (els) => els.filter((b) => !b.hidden).length);
+    if (buttons !== 1) failures.push(`(c) a running row shows ${buttons} buttons, expected exactly one`);
+    const line2 = await page.evaluate((sels) => sels.map((s) => document.querySelector(`${s} .list-row-state`)?.textContent.trim()), [row(0), row(1), row(2), row(3)]);
+    if (!/^Step \d+ of \d+: /.test(line2[0] || "")) failures.push(`(c) running line 2 reads ${JSON.stringify(line2[0])}, expected "Step N of M: …"`);
+    if (!/^Paused · Step /.test(line2[1] || "")) failures.push(`(c) paused line 2 reads ${JSON.stringify(line2[1])}`);
+    if (line2[2] !== "Waiting for voice labels") failures.push(`(c) awaiting line 2 reads ${JSON.stringify(line2[2])}`);
+    if (!line2[3]) failures.push("(c) the failed row says nothing on line 2");
+    const bar = await page.evaluate((sel) => {
+      const p = document.querySelector(`${sel} .list-row-progress`);
+      return p && !p.hidden ? p.querySelector(".list-row-progress-text").textContent.trim() : null;
+    }, row(0));
+    if (!/^\d+%$/.test(bar || "")) failures.push(`(c) the running row's progress reads ${JSON.stringify(bar)}, expected "N%"`);
+
+    // (d) the title is the recording page link; the row opens it, the button does not
+    const link = await page.$eval(`${row(1)} .list-row-link`, (a) => ({ href: a.getAttribute("href"), target: a.target, rel: a.rel }));
+    if (link.href !== `/r/${id(1)}`) failures.push(`(d) title href is ${JSON.stringify(link.href)}, expected "/r/${id(1)}"`);
+    if (link.target !== "_blank") failures.push(`(d) title target is ${JSON.stringify(link.target)}`);
+    if (link.rel !== "opener") failures.push(`(d) title rel is ${JSON.stringify(link.rel)}`);
+    const box = await page.$eval(`${row(1)} .list-row-sub`, (el) => { const r = el.getBoundingClientRect(); return { x: r.x + 4, y: r.y + r.height / 2 }; });
+    const popupWait = page.waitForEvent("popup", { timeout: 4000 }).then((p) => p).catch(() => null);
+    await page.mouse.click(box.x, box.y);
+    const popup = await popupWait;
+    if (!popup) failures.push("(d) a click on the row body (line 2) opened nothing");
+    else {
+      const path = new URL(popup.url()).pathname;
+      if (path !== `/r/${id(1)}`) failures.push(`(d) the row opened ${path}, expected /r/${id(1)}`);
+      // "Close tab" on the page hands focus back through window.opener.
+      const opener = await popup.evaluate(() => window.opener !== null).catch((e) => `unreadable: ${e.message}`);
+      if (opener !== true) failures.push(`(d) the recording tab lost window.opener (${opener})`);
+      await popup.close();
+    }
+    const popups = [];
+    page.on("popup", (p) => { popups.push(p); void p.close(); });
+    const resumes = s1.posts.length;
+    await page.click(`${row(1)} .list-row-action`);
+    const posted = await waitUntil(() => s1.posts.length > resumes, 3000);
+    if (!posted) failures.push("(d) the Resume button sent nothing");
+    else if (s1.posts[resumes] !== "/api/tasks/resume") failures.push(`(d) the Resume button posted ${s1.posts[resumes]}`);
+    await page.waitForTimeout(500);
+    if (popups.length) failures.push("(d) a click on the action button also opened the recording page");
+
+    // (e) a run that completes leaves the list; nothing is announced as new
+    await waitUntil(() => s1.eventConnections() > 0, 3000);
+    rows.find((r) => r.id === id(0)).status = "completed";
+    s1.push("task_status", { task_id: id(0), data: { status: "completed" } });
+    const gone = await page.waitForFunction((sel) => !document.querySelector(sel), row(0), { timeout: 4000 }).then(() => true, () => false);
+    if (!gone) failures.push("(e) a completed run's row is still on the Processing list");
+    await page.waitForTimeout(400);
+    if (await page.$eval("#new-tasks-banner", (b) => !b.hidden)) failures.push("(e) the completed run raised the 'New tasks' banner");
+
+    // (f) page 2 loaded, the first page's last row completes → the rows below
+    // stay. Resume reloaded the first page; "Load more" brings page 2 back.
+    if (!(await page.$(row(6)))) await page.evaluate(() => document.getElementById("task-load-more")?.click());
+    const paged = await page.waitForFunction((sel) => !!document.querySelector(sel), row(6), { timeout: 4000 }).then(() => true, () => false);
+    if (!paged) failures.push("(f) page 2 did not load; the rest of (f) proves nothing");
+    else {
+      rows.find((r) => r.id === id(3)).status = "completed";
+      s1.push("task_status", { task_id: id(3), data: { status: "completed" } });
+      await page.waitForFunction((sel) => !document.querySelector(sel), row(3), { timeout: 4000 }).catch(() => {});
+      await page.waitForTimeout(300);
+      const after = await rowIds(page);
+      const left = [1, 2, 4, 5, 6].map(id);
+      if (JSON.stringify(after) !== JSON.stringify(left)) failures.push(`(f) after run 3 completed the list is ${JSON.stringify(after)}, expected runs 1,2,4,5,6`);
+      if (await page.$eval("#task-empty", (el) => !el.hidden)) failures.push("(f) #task-empty shows under a list that still has rows");
+    }
+
+    // (h3) an older run sent back to the queue is inserted in its place
+    rows.push(older);
+    s1.push("task_status", { task_id: older.id, data: { status: "queued" } });
+    const inserted = await page.waitForFunction((sel) => !!document.querySelector(sel), `#task-list [data-task-id="${older.id}"]`, { timeout: 4000 }).then(() => true, () => false);
+    if (!inserted) failures.push("(h3) a run re-queued inside the loaded range did not appear");
+    else {
+      const order = await rowIds(page);
+      const at = order.indexOf(older.id);
+      if (order[at - 1] !== id(1) || order[at + 1] !== id(2)) {
+        failures.push(`(h3) the re-queued run sits at ${at} in ${JSON.stringify(order)}, expected between runs 1 and 2`);
+      }
+    }
+    if (await page.$eval("#new-tasks-banner", (b) => !b.hidden)) failures.push("(h3) the re-queued older run raised the 'New tasks' banner");
+
+    // (h) an SSE reconnect keeps the rows and their order. Run 2 (inside the
+    // first page) completes while the stream is down: its event is lost, so
+    // the reconnect's re-read is what takes it off.
+    const beforeDrop = (await rowIds(page)).filter((tid) => tid !== id(2));
+    const conns = s1.eventConnections();
+    s1.dropEvents();
+    rows.find((r) => r.id === id(2)).status = "completed";
+    await waitUntil(() => s1.eventConnections() > conns, 6000);
+    await page.waitForTimeout(800);
+    const afterDrop = await rowIds(page);
+    if (JSON.stringify(afterDrop) !== JSON.stringify(beforeDrop)) failures.push(`(h) after a reconnect the list is ${JSON.stringify(afterDrop)}, expected ${JSON.stringify(beforeDrop)} (run 2 completed while the stream was down)`);
+    const noViewNow = s1.lists.filter((q) => q.get("view") !== "processing");
+    if (noViewNow.length) failures.push(`(h) the reconnect asked for the list without view=processing (${noViewNow.length})`);
+    if (errors.length) failures.push(`list page errors: ${errors.join(" | ")}`);
+
+    // ---- (g) locale switch: labels follow, the icon stays ------------------
+    const s2 = await startServer(dataset());
+    servers.push(s2);
+    const g = await openList(browser, s2.baseUrl);
+    // en → ru → de; the menu stays open between the two clicks.
+    await g.page.click("#header-menu-btn");
+    await g.page.click("#locale-toggle-btn");
+    await g.page.click("#locale-toggle-btn");
+    await g.page.waitForFunction(() => document.documentElement.lang === "de", null, { timeout: 4000 }).catch(() => {});
+    const de = await g.page.evaluate((sels) => sels.map((s) => {
+      const btn = document.querySelector(`${s} .list-row-action`);
+      return btn ? { text: btn.textContent.trim(), svg: !!btn.querySelector("svg") } : null;
+    }), [row(1), row(2)]);
+    if (de[0]?.text !== "Fortsetzen") failures.push(`(g) in de the paused row's action reads ${JSON.stringify(de[0]?.text)}, expected "Fortsetzen"`);
+    if (!de[0]?.svg) failures.push("(g) after the locale switch the action button lost its <svg>");
+    if (de[1]?.text !== "Stimmen zuordnen (2)") failures.push(`(g) in de the awaiting row's action reads ${JSON.stringify(de[1]?.text)}, expected "Stimmen zuordnen (2)"`);
+    if (g.errors.length) failures.push(`(g) page errors: ${g.errors.join(" | ")}`);
+    await g.page.close();
+
+    // ---- (h2) card-only events and the voice dialog on a row ---------------
+    const rows3 = dataset();
+    const s3 = await startServer(rows3);
+    servers.push(s3);
+    const h = await openList(browser, s3.baseUrl);
+    const t0 = id(0);
+    s3.push("transcript_segment_text", { task_id: t0, data: { text: "hello there" } });
+    s3.push("segment_summary_text", { task_id: t0, data: { text: "a note" } });
+    s3.push("step", { task_id: t0, data: { name: "transcribe", status: "completed" } });
+    s3.push("transcript_updated", { task_id: t0, data: {} });
+    const r0 = rows3.find((r) => r.id === t0);
+    Object.assign(r0, { status: "awaiting_input", awaiting_step: "match_speakers", unresolved_voices: 3 });
+    s3.push("task_status", { task_id: t0, data: { status: "awaiting_input", awaiting_step: "match_speakers" } });
+    const voices = await h.page.waitForFunction((sel) => document.querySelector(`${sel} .list-row-action`)?.textContent.trim() === "Resolve voices (3)", row(0), { timeout: 4000 }).then(() => true, () => false);
+    if (!voices) failures.push(`(h2) after awaiting_input the action reads ${JSON.stringify(await actionText(h.page, 0))}, expected "Resolve voices (3)"`);
+    if (h.errors.length) failures.push(`(h2) events on a row raised: ${h.errors.join(" | ")}`);
+    const errCount = h.errors.length;
+    await h.page.click(`${row(0)} .list-row-action`);
+    const open = await h.page.waitForFunction(() => document.getElementById("voice-resolution-dialog")?.open, null, { timeout: 4000 }).then(() => true, () => false);
+    if (!open) failures.push("(h2) 'Resolve voices' on a row did not open the voice dialog");
+    else {
+      await h.page.click("#voice-save");
+      await waitUntil(() => s3.posts.includes(`/api/tasks/${t0}/speakers`), 3000);
+      await h.page.waitForTimeout(500);
+      if (!s3.posts.includes(`/api/tasks/${t0}/speakers`)) failures.push("(h2) saving the voice dialog sent nothing");
+      if (h.errors.length > errCount) failures.push(`(h2) saving the voice dialog from a row raised: ${h.errors.slice(errCount).join(" | ")}`);
+    }
+    await h.page.close();
+
+    // ---- empty list: a run started elsewhere appears ------------------------
+    const rows4 = [task(99, 59, "completed")];
+    const s4 = await startServer(rows4);
+    servers.push(s4);
+    const e = await browser.newPage({ viewport: { width: 1100, height: 800 } });
+    await e.goto(s4.baseUrl, { waitUntil: "domcontentloaded" });
+    const emptyText = await e.waitForFunction(() => { const el = document.getElementById("task-empty"); return el && !el.hidden ? el.textContent.trim() : ""; }, null, { timeout: 6000 }).then((v) => v.jsonValue(), () => "");
+    if (emptyText !== "Nothing is being processed. Finished recordings are in the Library.") {
+      failures.push(`(empty) the empty Processing list reads ${JSON.stringify(emptyText)}`);
+    }
+    await waitUntil(() => s4.eventConnections() > 0, 3000);
+    const fresh = task(50, 58, "queued", { queue_position: 1 });
+    rows4.push(fresh);
+    s4.push("task_status", { task_id: fresh.id, data: { status: "queued" } });
+    const appeared = await e.waitForFunction((sel) => !!document.querySelector(sel), `#task-list [data-task-id="${fresh.id}"]`, { timeout: 4000 }).then(() => true, () => false);
+    if (!appeared) failures.push("(empty) a run queued from elsewhere did not appear on the empty list");
+    if (await e.$eval("#task-empty", (el) => !el.hidden)) failures.push("(empty) #task-empty still shows next to the new row");
+    await e.close();
+
+    // ---- (i) phone width, (j) dark theme ------------------------------------
+    const s5 = await startServer(dataset());
+    servers.push(s5);
+    const phone = await openList(browser, s5.baseUrl, { viewport: { width: 375, height: 800 } });
+    const sw = await phone.page.evaluate(() => document.documentElement.scrollWidth);
+    if (sw > 375) failures.push(`(i) at 375px the page scrolls sideways (scrollWidth ${sw})`);
+    await phone.page.close();
+    const dark = await openList(browser, s5.baseUrl, { init: () => localStorage.setItem("vts_theme", "dark") });
+    const theme = await dark.page.evaluate(() => document.documentElement.dataset.theme || "");
+    if (theme !== "dark") failures.push(`(j) setup: data-theme is ${JSON.stringify(theme)}, expected "dark"`);
+    for (const n of [0, 2]) {
+      const ratio = await dark.page.evaluate(contrastScript, `${row(n)} .list-row-state`);
+      if (ratio === null) failures.push(`(j) run ${n} has no line-2 text to measure`);
+      else if (ratio < 4.5) failures.push(`(j) dark theme: run ${n}'s line 2 contrast is ${ratio}, expected at least 4.5`);
+    }
+    await dark.page.close();
+  } finally {
+    await browser.close();
+    servers.forEach((s) => s.close());
+  }
+  return failures;
+}

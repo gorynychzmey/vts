@@ -18,6 +18,7 @@ EXPECTED = [
     "task-tabs",
     "task-runtime",
     "task-cards",
+    "list-rows",
     "upload",
     "task-form",
     "tags",

@@ -1,20 +1,15 @@
 import { startStubServer, launch, openPage } from "../harness.mjs";
+import { STATUS_FLAGS } from "../status-flags.mjs";
 
 export const name = "status-predicates";
 
-// Mirrors vts.services.task_status.status_flags() exactly (verified against the
-// real Python source of truth). The frontend must derive every button's
-// enablement from THESE flags, never from its own status literals (vts-c2n).
-const FLAGS = {
-  queued:    { is_active:false, is_pending:true,  is_finished:false, shows_progress:false, can_pause:true,  can_resume:false, can_archive:false, in_processing:true },
-  running:   { is_active:true,  is_pending:false, is_finished:false, shows_progress:true,  can_pause:true,  can_resume:false, can_archive:false, in_processing:true },
-  waiting:   { is_active:true,  is_pending:true,  is_finished:false, shows_progress:true,  can_pause:true,  can_resume:false, can_archive:false, in_processing:true },
-  paused:    { is_active:false, is_pending:false, is_finished:false, shows_progress:false, can_pause:false, can_resume:true,  can_archive:false, in_processing:true },
-  completed: { is_active:false, is_pending:false, is_finished:true,  shows_progress:true,  can_pause:false, can_resume:false, can_archive:true, in_processing:false },
-  failed:    { is_active:false, is_pending:false, is_finished:true,  shows_progress:true,  can_pause:false, can_resume:true,  can_archive:true, in_processing:true },
-  archived:  { is_active:false, is_pending:false, is_finished:true,  shows_progress:false, can_pause:false, can_resume:false, can_archive:false, in_processing:false },
-  canceled:  { is_active:false, is_pending:false, is_finished:true,  shows_progress:false, can_pause:false, can_resume:false, can_archive:false, in_processing:false },
-};
+// Mirrors vts.services.task_status.status_flags() exactly (status-flags.mjs).
+// The frontend must derive every control from THESE flags, never from its own
+// status literals (vts-c2n). On the Processing list (vts-6ybt) a row offers
+// one action: Pause exactly when can_pause; a resuming action (Resume, Retry,
+// or "Resolve voices" for a run waiting on them) exactly when can_resume.
+// Archive moved to the recording page (record-actions.mjs).
+const FLAGS = STATUS_FLAGS;
 
 // One task per status, so each button's enablement is checked against the flag.
 const IDS = {
@@ -24,6 +19,7 @@ const IDS = {
   paused:    "44444444-4444-4444-4444-444444444444",
   completed: "55555555-5555-5555-5555-555555555555",
   failed:    "66666666-6666-6666-6666-666666666666",
+  awaiting_input: "77777777-7777-7777-7777-777777777777",
 };
 
 function task(id, status, extra = {}) {
@@ -38,54 +34,55 @@ function task(id, status, extra = {}) {
   };
 }
 
+const done = (name) => ({ name, status: "completed", started_at: "2026-07-14T10:00:00Z", finished_at: "2026-07-14T10:01:00Z" });
+const EXTRA = {
+  awaiting_input: { awaiting_step: "match_speakers" },
+  // Partly processed: its real progress is above zero, which is what a
+  // "queued 0%" rendering of `waiting` would hide (vts-qzl).
+  waiting: { queue: "gpu", steps: ["download", "extract_audio", "trim_initial_silence", "segment_audio"].map(done) },
+};
+
 export async function run() {
   const failures = [];
   const { server, baseUrl } = await startStubServer({
     "/api/status-config": { status_flags: FLAGS },
-    "/api/tasks": Object.entries(IDS).map(([status, id]) => task(id, status)),
+    "/api/tasks": Object.entries(IDS).map(([status, id]) => task(id, status, EXTRA[status] || {})),
   });
   const browser = await launch();
   try {
     const { page, errors } = await openPage(browser, baseUrl);
     await page.waitForSelector(`[data-task-id="${IDS.running}"]`, { timeout: 5000 });
 
-    const btn = async (id, sel) => page.evaluate(([i, s]) => {
-      const el = document.querySelector(`[data-task-id="${i}"] ${s}`);
-      return el
-        ? { present: true, disabled: el.disabled === true, hidden: el.classList.contains("hidden") }
-        : { present: false };
-    }, [id, sel]);
+    const action = async (id) => page.evaluate((i) => {
+      const el = document.querySelector(`[data-task-id="${i}"] .list-row-action`);
+      if (!el) return { present: false };
+      return { present: true, kind: el.hidden || el.disabled ? "" : el.dataset.kind || "" };
+    }, id);
 
-    // A button is "actionable" when present, enabled and not hidden.
-    const actionable = (b) => b.present && !b.disabled && !b.hidden;
-
-    // Each button must track its flag for EVERY status: enabled iff the flag is
-    // true. This is what catches a status literal drifting from the Python.
-    const checks = [
-      [".pause-btn", "can_pause"],
-      [".resume-btn", "can_resume"],
-      [".archive-btn", "can_archive"],
-    ];
+    // The row's one action must track the flags for EVERY status. This is
+    // what catches a status literal drifting from the Python.
+    const RESUMING = ["resume", "retry", "voices"];
     for (const [status, id] of Object.entries(IDS)) {
-      for (const [sel, flagKey] of checks) {
-        const b = await btn(id, sel);
-        if (!b.present) { failures.push(`${status}: ${sel} missing`); continue; }
-        const want = FLAGS[status][flagKey];
-        if (actionable(b) !== want) {
-          failures.push(
-            `${status}: ${sel} actionable=${actionable(b)} but ${flagKey}=${want}`
-          );
-        }
+      const a = await action(id);
+      if (!a.present) { failures.push(`${status}: .list-row-action missing`); continue; }
+      const flags = FLAGS[status];
+      const pause = a.kind === "pause";
+      const resuming = RESUMING.includes(a.kind);
+      if (pause !== flags.can_pause) {
+        failures.push(`${status}: action is ${JSON.stringify(a.kind)} but can_pause=${flags.can_pause}`);
+      }
+      if (resuming !== flags.can_resume) {
+        failures.push(`${status}: action is ${JSON.stringify(a.kind)} but can_resume=${flags.can_resume}`);
       }
     }
 
     // vts-qzl: a waiting task shows real progress + its lane, never "queued 0%".
     const waitingProgress = await page.evaluate((i) => {
-      const el = document.querySelector(`[data-task-id="${i}"] .local-progress .step-progress-text`);
-      return el ? el.textContent.trim() : null;
+      const el = document.querySelector(`[data-task-id="${i}"] .list-row-progress`);
+      return el && !el.hidden ? el.textContent.trim() : null;
     }, IDS.waiting);
     if (waitingProgress === null) {
-      failures.push("waiting task: local progress text element not found");
+      failures.push("waiting task: the row shows no progress");
     } else if (/^0%$/.test(waitingProgress)) {
       failures.push(`waiting task shows "${waitingProgress}" (queued 0% regression)`);
     }

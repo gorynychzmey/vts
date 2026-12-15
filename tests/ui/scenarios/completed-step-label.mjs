@@ -72,10 +72,12 @@ export async function run() {
     let total = null;
     for (let i = 0; i < 18; i++) {
       await page.waitForTimeout(100);
+      // A Processing row drops a completed run instead of labelling it
+      // (vts-6ybt), so the label is read from the shared helper the rows and
+      // the recording page word their step line with, on the row's runtime.
       const label = await page.evaluate((sel) => {
         const el = document.querySelector(sel);
-        const lbl = el ? el.querySelector(".step-label") : null;
-        return lbl ? lbl.textContent : "";
+        return el && el._runtime ? stepLineText(el._runtime) : "";
       }, taskSel);
       const parsed = parseStepIndex(label);
       if (!parsed) continue;

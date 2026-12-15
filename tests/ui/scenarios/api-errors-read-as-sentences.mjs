@@ -3,44 +3,48 @@
 // api() throws "NNN: <body>" and several places printed it as it was: a tab
 // whose file was gone showed '404: {"detail":"Not Found"}', and a failed
 // URL submission said "Upload failed: 500: …" although nothing was uploaded.
-import { startStubServer, launch, openPage, settled } from "../harness.mjs";
+//
+// The tab half is measured on the recording page (vts-6ybt: the task card's
+// tabs left the Processing list): a finished recording's summary whose file
+// is gone.
+import { startStubServer, launch, openPage } from "../harness.mjs";
+import { RECORDING_ID, startFinishedRecording, openFinished } from "../record-page-stub.mjs";
 
 export const name = "api-errors-read-as-sentences";
-
-const iso = new Date().toISOString();
-const TASKS = [{
-  id: "t0", status: "completed",
-  source_url: "https://y/t0", source_title: "Meeting", display_name: "Meeting",
-  created_at: iso, updated_at: iso, media_path: "/m.mp4",
-  transcript_path: "/x/transcript.txt", summary_path: "/x/summary/final.md",
-  options: { transcript: true, prompts: [] },
-  steps: [{ name: "summarize_final", status: "completed", started_at: iso, finished_at: iso }],
-  capabilities: { can_restart_summary: false, can_restart_final_summary: false },
-}];
 
 const RAW = /^\d{3}:|\{"detail"|<html/i;
 
 export async function run() {
-  const { server, baseUrl } = await startStubServer({ "/api/tasks": TASKS });
+  const { server, baseUrl } = await startStubServer({ "/api/tasks": [] });
+  const { stub, url } = await startFinishedRecording({
+    // The summary's file is gone: the server answers 404 as JSON.
+    onRequest(req, res, { path }) {
+      if (path !== `/api/recordings/${RECORDING_ID}/text/summary`) return false;
+      res.statusCode = 404;
+      res.setHeader("Content-Type", "application/json");
+      res.end('{"detail":"Not Found"}');
+      return true;
+    },
+  });
   const browser = await launch();
   const failures = [];
   try {
+    // --- a tab whose file is gone ---
+    const rec = await openFinished(browser, url);
+    if (!rec.ready) failures.push("the recording page never came up");
+    await rec.page.click('#record-tabs .tab-btn[data-tab="summary"]');
+    const tab = await rec.page.waitForFunction(
+      () => document.getElementById("record-panel-summary")?.textContent.trim() || "",
+      null, { timeout: 5000 },
+    ).then((h) => h.jsonValue(), () => "");
+    if (RAW.test(tab)) failures.push(`missing summary tab shows the raw response: ${JSON.stringify(tab)}`);
+    if (tab !== "Not found: the file is not ready yet or was removed.") failures.push(`missing summary tab reads ${JSON.stringify(tab)}`);
+
     const { page } = await openPage(browser, baseUrl);
-    await page.route("**/api/tasks/t0/transcript*", (r) =>
-      r.fulfill({ status: 404, contentType: "application/json", body: '{"detail":"Not Found"}' }));
     await page.route("**/api/tasks", (r) =>
       r.request().method() === "POST"
         ? r.fulfill({ status: 500, contentType: "text/html", body: "<html><body>Internal Server Error</body></html>" })
         : r.continue());
-
-    // --- a tab whose file is gone ---
-    const card = '.task[data-task-id="t0"]';
-    await page.waitForSelector(`${card} .toggle-btn`, { state: "visible" });
-    await page.click(`${card} .toggle-btn`);
-    await page.waitForFunction((s) => (document.querySelector(`${s} pre.tab-content.transcript`)?.textContent || "").trim().length > 0, card, { timeout: 5000 });
-    const tab = await page.$eval(`${card} pre.tab-content.transcript`, (el) => el.textContent.trim());
-    if (RAW.test(tab)) failures.push(`missing transcript tab shows the raw response: ${JSON.stringify(tab)}`);
-    if (tab !== "Not found: the file is not ready yet or was removed.") failures.push(`missing transcript tab reads ${JSON.stringify(tab)}`);
 
     // --- a URL task the server refuses ---
     await page.fill("#url", "https://example.com/video");
@@ -52,6 +56,7 @@ export async function run() {
   } finally {
     await browser.close();
     server.close();
+    stub.close();
   }
   return failures;
 }

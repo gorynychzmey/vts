@@ -4,63 +4,70 @@
 // The text panels were IBM Plex Mono at the browser's 16px — body had no
 // font-size, so anything without its own size fell back to 16px against a
 // 13.5px interface. On a phone the transcript wrapped to 3-4 words a line.
-// Measured on computed styles of the real card panels, which is what the
-// reader gets; the log keeps the monospace face because its columns line up.
-import { startStubServer, launch, openPage } from "../harness.mjs";
+// Measured on computed styles of the real panels, which is what the reader
+// gets; the log keeps the monospace face because its columns line up.
+//
+// Ported to the recording page (vts-6ybt: the task card's panels left the
+// Processing list): the transcript's sentences, the clean text, the summary
+// and the log there.
+import { launch } from "../harness.mjs";
+import { RECORDING_ID, startFinishedRecording, openFinished } from "../record-page-stub.mjs";
 
 export const name = "transcript-prose-font";
-
-const iso = new Date().toISOString();
-const TASKS = [{
-  id: "t0", status: "completed",
-  source_url: "https://y/t0", source_title: "Meeting", display_name: "Meeting",
-  created_at: iso, updated_at: iso, media_path: "/m.mp4",
-  transcript_path: "/x/transcript.txt", summary_path: "/x/summary/final.md",
-  options: { transcript: true, prompts: [] },
-  steps: [{ name: "summarize_final", status: "completed", started_at: iso, finished_at: iso }],
-  capabilities: { can_restart_summary: false, can_restart_final_summary: false },
-}];
 
 const MONO = /mono/i;
 
 export async function run() {
-  const { server, baseUrl } = await startStubServer({ "/api/tasks": TASKS });
+  const { stub, url } = await startFinishedRecording({
+    recordingOverrides: { has_redacted: true },
+    api: { [`/api/recordings/${RECORDING_ID}/text/redacted`]: "the clean text" },
+  });
   const browser = await launch();
   const failures = [];
   try {
-    const { page, errors } = await openPage(browser, baseUrl);
-    await page.waitForSelector('.task[data-task-id="t0"]', { state: "attached" });
-    const got = await page.evaluate(() => {
-      const card = document.querySelector('.task[data-task-id="t0"]');
-      const style = (sel) => {
-        const el = card.querySelector(sel);
-        if (!el) return null;
+    const { page, errors, ready } = await openFinished(browser, url);
+    if (!ready) {
+      failures.push("the recording page never came up; nothing below proves anything");
+      return failures;
+    }
+    // Each panel renders when its tab opens.
+    const style = async (tab, sel) => {
+      await page.click(`#record-tabs .tab-btn[data-tab="${tab}"]`);
+      const shown = await page.waitForFunction(
+        ([t, s]) => !!document.querySelector(`#record-panel-${t} ${s}`)?.textContent.trim(),
+        [tab, sel], { timeout: 4000 },
+      ).then(() => true, () => false);
+      if (!shown) return null;
+      return page.$eval(`#record-panel-${tab} ${sel}`, (el) => {
         const cs = getComputedStyle(el);
         return { family: cs.fontFamily, size: cs.fontSize };
-      };
-      return {
-        body: getComputedStyle(document.body).fontSize,
-        transcript: style("pre.tab-content.transcript"),
-        summary: style("pre.tab-content.summary"),
-        redacted: style("pre.tab-content.redacted"),
-        log: style("pre.tab-content.log"),
-      };
-    });
+      });
+    };
+    const got = {
+      body: await page.evaluate(() => getComputedStyle(document.body).fontSize),
+      transcript: await style("transcript", ".block-body"),
+      redacted: await style("redacted", ".record-pre"),
+      summary: await style("summary", ".record-prose"),
+      log: await style("log", ".record-log"),
+    };
 
     if (got.body !== "13.5px") failures.push(`body font-size is ${got.body}, expected the 13.5px interface size`);
     for (const panel of ["transcript", "summary", "redacted"]) {
       const s = got[panel];
-      if (!s) { failures.push(`no ${panel} panel in the card`); continue; }
+      if (!s) { failures.push(`no ${panel} text on the recording page`); continue; }
       if (MONO.test(s.family)) failures.push(`${panel} panel is monospace (${s.family}), expected the prose face`);
-      if (s.size !== "13.5px") failures.push(`${panel} panel is ${s.size}, expected 13.5px`);
     }
-    if (!got.log) failures.push("no log panel in the card");
+    for (const panel of ["summary", "redacted"]) {
+      const s = got[panel];
+      if (s && s.size !== "13.5px") failures.push(`${panel} panel is ${s.size}, expected 13.5px`);
+    }
+    if (!got.log) failures.push("no log text on the recording page");
     else if (!MONO.test(got.log.family)) failures.push(`log panel lost its monospace face (${got.log.family})`);
 
     failures.push(...errors);
   } finally {
     await browser.close();
-    server.close();
+    stub.close();
   }
   return failures;
 }

@@ -1,9 +1,11 @@
 // Every way into a recording opens the recording page (vts-0ze3, spec "Entry
 // points" and "Tabs, not history"):
 //
-//  1. The task card's title and its menu entry, the task's About title, a
-//     library card's title and a library search hit all link to /r/{id}, in a
-//     new tab.
+//  1. A library card's title and a library search hit link to /r/{id}, in a
+//     new tab. (The Processing row's title link — the task card's title and
+//     menu entry before it — is asserted in processing-rows.mjs, which also
+//     clicks it and checks the tab keeps window.opener; the task About dialog's
+//     title went with the dialog to the recording page, vts-6ybt.)
 //  2. With or without media: a task still running (no media yet) and a library
 //     recording with neither media nor a transcript link there too. The page
 //     serves finished and still-processing recordings alike (spec, decision 2).
@@ -11,35 +13,15 @@
 //     noreferrer), so "Close tab" on the page can hand focus back to the list.
 //  4. Links from the library say so (from=library), so the page's way back
 //     names the Library; links from the task list say nothing.
-//  5. Clicking the task title really opens a tab whose window.opener is set.
 //
 // A library card has no "Open recording" menu entry by design (styles.css
 // hides .task-player-btn on recording cards); its title is the way in.
-import { startStubServer, launch, openPage, openTaskAbout } from "../harness.mjs";
+import { startStubServer, launch, openPage } from "../harness.mjs";
 
 export const name = "record-entry-links";
 
-const TASK_ID = "1e1e1e1e-0000-4000-8000-000000000001";
-const RUNNING_ID = "1e1e1e1e-0000-4000-8000-000000000002";
 const REC_ID = "1e1e1e1e-0000-4000-8000-0000000000aa";
 const BARE_REC_ID = "1e1e1e1e-0000-4000-8000-0000000000ab";
-
-const TASK = {
-  id: TASK_ID, source_url: "https://example.com/watch?v=abc", source_title: "Weekly sync",
-  status: "completed", awaiting_step: null, queue: null, queue_position: null,
-  media_path: "/artifacts/1/media/video.mkv", transcript_path: "/x/t.txt",
-  options: { transcript: true, prompts: [], prompt_results: [] },
-  steps: [], capabilities: {},
-  created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-01T10:05:00Z",
-  progress: {}, stats: {},
-};
-
-// Still downloading: no media and no transcript yet.
-const RUNNING = {
-  ...TASK, id: RUNNING_ID, source_url: "https://example.com/watch?v=live", source_title: "Live talk",
-  status: "running", media_path: null, transcript_path: null,
-  created_at: "2026-11-30T10:00:00Z", updated_at: "2026-11-30T10:05:00Z",
-};
 
 function recording(id, title, overrides) {
   return {
@@ -102,82 +84,16 @@ async function waitFor(page, fn, arg, ms = 5000) {
   return page.waitForFunction(fn, arg, { timeout: ms }).then(() => true, () => false);
 }
 
-// The link shapes of one card, by its data-task-id.
-async function cardLinks(page, view, id) {
-  return page.evaluate(([view, id, shape]) => {
-    const fn = new Function(`return (${shape})`)();
-    const card = document.querySelector(`${view} .task[data-task-id="${id}"]`);
-    return card && {
-      title: fn(card.querySelector(".task-link")),
-      menu: fn(card.querySelector(".task-player-btn")),
-      menuLabel: card.querySelector(".task-player-btn span")?.textContent.trim(),
-    };
-  }, [view, id, linkShape.toString()]);
-}
-
 export async function run() {
   const failures = [];
   const { server, baseUrl } = await startStubServer({
-    "/api/tasks": [TASK, RUNNING],
-    [`/api/tasks/${TASK_ID}`]: TASK,
-    [`/api/tasks/${RUNNING_ID}`]: RUNNING,
     "/api/recordings": RECORDINGS,
     "/api/search": HITS,
   });
   const browser = await launch();
   try {
     const { page, errors } = await openPage(browser, baseUrl);
-    if (!(await waitFor(page, (n) => document.querySelectorAll("#view-tasks .task").length === n, 2))) {
-      failures.push("the task list never showed its 2 cards");
-      return failures;
-    }
-
-    // ---- 1. Tasks view: title and menu entry, with media and without ----
-    for (const [label, id] of [["finished task", TASK_ID], ["running task without media", RUNNING_ID]]) {
-      const card = await cardLinks(page, "#view-tasks", id);
-      if (!card) {
-        failures.push(`${label}: no card`);
-        continue;
-      }
-      checkLink(failures, `${label}: title`, card.title, `/r/${id}`);
-      checkLink(failures, `${label}: menu entry`, card.menu, `/r/${id}`);
-      if (card.menu?.hidden) failures.push(`${label}: the menu entry is hidden`);
-      if (card.menuLabel !== "Open recording") {
-        failures.push(`${label}: menu entry reads ${JSON.stringify(card.menuLabel)}, expected "Open recording"`);
-      }
-    }
-
-    // ---- 2. The About dialog's title, with media and without ----
-    for (const [label, id] of [["finished task", TASK_ID], ["running task without media", RUNNING_ID]]) {
-      await openTaskAbout(page, `#view-tasks .task[data-task-id="${id}"]`);
-      if (!(await waitFor(page, () => document.getElementById("task-about-dialog")?.open, null))) {
-        failures.push(`${label}: the About dialog did not open`);
-        continue;
-      }
-      const about = await page.evaluate((shape) => {
-        const fn = new Function(`return (${shape})`)();
-        return fn(document.querySelector("#task-about-dialog .about-source-title"));
-      }, linkShape.toString());
-      checkLink(failures, `${label}: About title`, about, `/r/${id}`);
-      await page.keyboard.press("Escape");
-      await waitFor(page, () => !document.getElementById("task-about-dialog")?.open, null);
-    }
-
-    // ---- 3. Clicking the title opens a tab that keeps its opener ----
-    const popupPromise = page.waitForEvent("popup", { timeout: 5000 });
-    await page.click(`#view-tasks .task[data-task-id="${TASK_ID}"] .task-link`, { timeout: 3000 });
-    const popup = await popupPromise.catch(() => null);
-    if (!popup) {
-      failures.push("clicking the task title opened no tab");
-    } else {
-      await popup.waitForLoadState("domcontentloaded").catch(() => {});
-      const opened = await popup.evaluate(() => ({ path: location.pathname, opener: window.opener !== null }));
-      if (opened.path !== `/r/${TASK_ID}`) failures.push(`the tab opened ${JSON.stringify(opened.path)}, expected /r/${TASK_ID}`);
-      if (!opened.opener) failures.push("the recording tab lost window.opener");
-      await popup.close();
-    }
-
-    // ---- 4. Library: card titles (with and without a transcript), a hit ----
+    // ---- Library: card titles (with and without a transcript), a hit ----
     await page.click("#main-tab-library");
     if (!(await waitFor(page, (n) => document.querySelectorAll("#view-library .task").length === n, 2))) {
       failures.push("the library never showed its 2 cards");

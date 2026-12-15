@@ -24,6 +24,8 @@ async function refreshTaskInPlace(taskId) {
   runtime.mediaReady = Boolean(task.media_path);
   runtime.transcriptReady = Boolean(task.transcript_path);
   runtime.summaryReady = Boolean(task.summary_path);
+  // The "(N)" on a row's "Resolve voices" button (vts-6ybt).
+  runtime.unresolvedVoices = Number.isInteger(task.unresolved_voices) ? task.unresolved_voices : null;
   if (task.options && Array.isArray(task.options.prompt_results)) {
     runtime.promptResults = task.options.prompt_results;
   }
@@ -69,7 +71,9 @@ async function reconcileCreatedTask(taskId) {
   if (!runtime.completedStepMs) runtime.completedStepMs = computeCompletedStepMs(task);
   // Same reasoning for the status: if an event moved it while the request was
   // in flight, the response may predate that event and must not undo it.
-  if (runtime.baseStatus === statusBefore && String(task.status || "") !== statusBefore) {
+  // An answer without a status says nothing about one; it must not be read as
+  // a change to "" (which would take a Processing row off the list).
+  if (runtime.baseStatus === statusBefore && task.status && String(task.status) !== statusBefore) {
     patchTaskStatus(
       taskId,
       task.status,
@@ -115,6 +119,20 @@ function patchTaskStatus(taskId, status, errorMessage = "", failureCode = "", qu
   if (runtime.baseStatus !== "queued") {
     runtime.queuePosition = null;
   }
+  if (taskEl.classList.contains("list-row")) {
+    // A run that left Processing (completed, cancelled, archived) leaves the
+    // list, the same way a deleted one does: the cursors follow, and an
+    // emptied list reloads (vts-6ybt).
+    if (!statusPred.inProcessing(runtime.baseStatus)) {
+      void dropTaskRow(taskEl);
+      updateQueueWatcherFromDom();
+      return;
+    }
+    // The event carries no voice count; the task read does.
+    if (statusPred.needsInput(runtime.baseStatus)) {
+      void refreshTaskInPlace(taskId);
+    }
+  }
   // specific status, not a group: running-only timer start (see renderTaskRuntime).
   if (runtime.baseStatus === "running" && !runtime.taskStartedAt) {
     runtime.taskStartedAt = Date.now();
@@ -155,7 +173,11 @@ function patchTaskStatus(taskId, status, errorMessage = "", failureCode = "", qu
   // that means the speakers now exist. Only for an expanded card: a collapsed
   // one loads on expand as before, and firing a request per paused task would
   // undo the laziness this panel was built with.
-  if (runtime.awaitingStep === "match_speakers" && statusPred.needsInput(runtime.baseStatus)) {
+  if (
+    runtime.awaitingStep === "match_speakers"
+    && statusPred.needsInput(runtime.baseStatus)
+    && !taskEl.classList.contains("list-row")
+  ) {
     const body = taskEl.querySelector(".task-body");
     const expanded = body && !body.classList.contains("hidden");
     if (expanded && !(Array.isArray(taskEl._speakerRows) && taskEl._speakerRows.length)) {
@@ -406,14 +428,15 @@ function appendStreamingText(taskId, readyFlag, panelKey, promptKey, text, separ
   if (!taskEl || !taskEl._runtime) {
     return;
   }
+  // A row has no text panels: the text streams into the recording page.
+  const panel = taskEl._elements && taskEl._elements[panelKey];
+  if (!panel) {
+    return;
+  }
   const runtime = taskEl._runtime;
   if (!runtime[readyFlag]) {
     runtime[readyFlag] = true;
     renderTaskRuntime(taskEl);
-  }
-  const panel = taskEl._elements && taskEl._elements[panelKey];
-  if (!panel) {
-    return;
   }
   if (panel.textContent === t(promptKey)) {
     panel.textContent = "";
@@ -427,12 +450,12 @@ function appendStreamingText(taskId, readyFlag, panelKey, promptKey, text, separ
 
 function appendTranscriptSegment(taskId, text) {
   appendStreamingText(taskId, "transcriptReady", "transcriptPanel", "tab.prompt_transcript", text, " ");
-  bumpStreamingChars(taskId, "transcriptChars", text, " ");
+  bumpStreamingChars(taskId, "transcriptPanel", "transcriptChars", text, " ");
 }
 
 function appendRedactedSegment(taskId, text) {
   appendStreamingText(taskId, "redactedReady", "redactedPanel", "tab.prompt_redacted", text, "\n");
-  bumpStreamingChars(taskId, "redactedChars", text, "\n");
+  bumpStreamingChars(taskId, "redactedPanel", "redactedChars", text, "\n");
 }
 
 /** Grow the card's character count as segments stream in.
@@ -448,10 +471,11 @@ function appendRedactedSegment(taskId, text) {
  *  drift is transient and self-healing — which is the right trade for a number
  *  whose job is to show that something is happening.
  */
-function bumpStreamingChars(taskId, field, text, joiner) {
+function bumpStreamingChars(taskId, panelKey, field, text, joiner) {
   const taskEl = findTaskEl(taskId);
   const runtime = taskEl && taskEl._runtime;
-  if (!runtime) return;
+  // Like appendStreamingText: only a view with the text panel counts it.
+  if (!runtime || !(taskEl._elements && taskEl._elements[panelKey])) return;
   const added = String(text || "").length;
   if (!added) return;
   const stats = runtime.stats || (runtime.stats = {});
@@ -577,7 +601,7 @@ function connectEvents() {
     // "A task the list does not show yet" is the list's question; a
     // recording page has no list, so every other task's event is just noise.
     if (!recordPageId() && !findTaskEl(payload.task_id)) {
-      void maybeFlagNewerTask(payload.task_id);
+      void maybeFlagNewerTask(payload.task_id, payload.data.status);
     }
     // The library listens too: a shown recording repaints its state, an
     // unseen one may have just entered the library (vts-lzad).

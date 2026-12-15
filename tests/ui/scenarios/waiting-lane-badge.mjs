@@ -97,17 +97,14 @@ export async function run() {
       }
 
       for (const task of TASKS) {
+        // A Processing row (vts-6ybt) says its status in words on the dot.
         const badge = await page.evaluate((id) => {
-          const el = document.querySelector(`.task[data-task-id="${id}"] .task-status`)
-            || [...document.querySelectorAll(".task")]
-                 .map((t) => t._runtime && t._runtime.task && t._runtime.task.id === id
-                       ? t.querySelector(".task-status") : null)
-                 .find(Boolean);
-          return el ? el.textContent.trim() : null;
+          const el = document.querySelector(`.task[data-task-id="${id}"] .task-dot`);
+          return el ? (el.getAttribute("aria-label") || "").trim() : null;
         }, task.id);
 
         if (badge === null) {
-          failures.push(`[${locale}] no .task-status for task ${task.source_title}`);
+          failures.push(`[${locale}] no status dot for task ${task.source_title}`);
           continue;
         }
         for (const needle of EXPECT[locale][task.id]) {
@@ -125,12 +122,10 @@ export async function run() {
       const gpuClass = await page.evaluate((id) => {
         const rows = [...document.querySelectorAll(".task")];
         for (const t of rows) {
-          const s = t.querySelector(".task-status");
-          if (s && s.textContent.includes("1") &&
-              (s.className.includes("status-waiting") || s.className.includes("status-queued"))) {
-            // find the specific gpu waiter by its title
+          // The status class sits on the row itself.
+          if (t.className.includes("status-waiting") || t.className.includes("status-queued")) {
             const title = t.textContent || "";
-            if (title.includes("GPU waiter")) return s.className;
+            if (title.includes("GPU waiter")) return t.className;
           }
         }
         return null;

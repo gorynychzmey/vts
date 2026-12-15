@@ -33,7 +33,7 @@ export async function run() {
   const browser = await launch();
   try {
     const { page, errors } = await openPage(browser, baseUrl);
-    await page.waitForSelector(`[data-task-id="${RENAMED_ID}"] .task-link`);
+    await page.waitForSelector(`[data-task-id="${RENAMED_ID}"] .list-row-link`);
 
     // White-box shortcut (labeled): the stub server can't stream SSE, so we
     // feed the media_progress payload straight into the app's own handler —
@@ -53,7 +53,7 @@ export async function run() {
     const titleOf = (id) =>
       page.evaluate(
         (sel) => (document.querySelector(sel) || {}).textContent || "",
-        `[data-task-id="${id}"] .task-link`
+        `[data-task-id="${id}"] .list-row-link`
       );
 
     const renamedTitle = await titleOf(RENAMED_ID);

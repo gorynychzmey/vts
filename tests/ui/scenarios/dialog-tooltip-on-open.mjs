@@ -10,38 +10,6 @@ import {
 
 export const name = "dialog-tooltip-on-open";
 
-const DONE_ID = "11111111-1111-1111-1111-111111111111";
-
-const FLAGS = {
-  completed: {
-    is_active: false, is_pending: false, is_finished: true, shows_progress: false,
-    can_pause: false, can_resume: false, can_archive: true, needs_input: false,
-  },
-};
-
-const DONE_TASK = {
-  id: DONE_ID, source_url: "http://x/done", source_title: "Finished meeting",
-  status: "completed", awaiting_step: "",
-  queue: null, queue_position: null,
-  transcript_path: "/t", summary_path: "/s",
-  options: { transcript: true, diarize: true, prompts: [] },
-  steps: [
-    { name: "diarize", status: "completed", started_at: "2026-07-17T10:00:00Z", finished_at: "2026-07-17T10:01:00Z" },
-    { name: "match_speakers", status: "completed", started_at: "2026-07-17T10:01:00Z", finished_at: "2026-07-17T10:02:00Z" },
-  ],
-  capabilities: { can_restart_summary: false, can_restart_final_summary: false, can_resolve_speakers: true },
-  created_at: "2026-07-17T10:00:00Z", updated_at: "2026-07-17T10:02:00Z",
-  progress: {}, stats: { media_seconds: 300 },
-};
-
-const SPEAKER_MATCHES = {
-  SPEAKER_00: {
-    outcome: "auto", speaker_id: "sp-a", distance: 0.1, share: 0.6, noise: false,
-    candidates: [{ speaker_id: "sp-a", name: "Anna", distance: 0.1 }],
-  },
-};
-const ALL_SPEAKERS = [{ id: "sp-a", name: "Anna", sample_count: 2 }];
-
 // opacity of the ::after tooltip bubble on a selector (as painted).
 async function tooltipOpacity(page, sel) {
   return page.evaluate((s) => {
@@ -52,33 +20,15 @@ async function tooltipOpacity(page, sel) {
 }
 
 export async function run() {
-  const { server, baseUrl } = await startStubServer({
-    "/api/status-config": { status_flags: FLAGS },
-    "/api/tasks": [DONE_TASK],
-    [`/api/tasks/${DONE_ID}/speaker-matches`]: SPEAKER_MATCHES,
-    "/api/speakers": ALL_SPEAKERS,
-  });
+  const { server, baseUrl } = await startStubServer({ "/api/tasks": [] });
   const browser = await launch();
   const failures = [];
   try {
     const { page, errors } = await openPage(browser, baseUrl);
-    await page.waitForSelector(`[data-task-id="${DONE_ID}"]`, { timeout: 5000 });
 
     // --- Bug 1: tooltips must have a show-delay, not appear instantly on hover.
     // The CSS transition-delay lives on the :hover rule; assert it is > 0 so a
     // pointer sweeping across buttons doesn't flash tooltips.
-    const delaySel = `[data-task-id="${DONE_ID}"] .resolve-voices-btn`;
-    const showDelay = await page.evaluate((s) => {
-      const el = document.querySelector(s);
-      if (!el) return null;
-      // Force :hover-equivalent state is not possible from JS, but the delay is a
-      // static property of the :hover rule; read it by temporarily matching.
-      el.classList.add("__probe_hover__");
-      // Fallback: read the delay declared on the :hover rule via a style probe.
-      const d = getComputedStyle(el, "::after").transitionDelay;
-      el.classList.remove("__probe_hover__");
-      return d;
-    }, delaySel);
     // Without hover we read the base (0s); the real assertion is the rule exists.
     // Use a CSS-rule scan instead: confirm a [data-tooltip]:hover rule sets a
     // non-zero transition-delay.
@@ -95,7 +45,6 @@ export async function run() {
       }
       return null;
     });
-    void showDelay;
     if (!hoverDelay || parseFloat(hoverDelay) <= 0) {
       failures.push(
         `tooltip show has no delay (hover rule transition-delay=${JSON.stringify(hoverDelay)}); ` +
@@ -103,17 +52,15 @@ export async function run() {
       );
     }
 
-    // Resolve moved into the task kebab (redesign v2): open it first.
-    await clickReal(page, `[data-task-id="${DONE_ID}"] .task-menu-btn`);
-    await page.waitForTimeout(200);
-    await clickReal(page, `[data-task-id="${DONE_ID}"] .resolve-voices-btn`);
-    await page.waitForTimeout(400);
-    if (!(await dialogOpen(page, "voice-resolution-dialog"))) {
-      failures.push("voice dialog did not open");
+    // A dialog opened from the header menu (the task card's kebab, which
+    // opened the voice dialog here, left the list with the cards — vts-6ybt).
+    await openFromHeaderMenu(page, "#prompts-btn");
+    if (!(await dialogOpen(page, "prompts-dialog"))) {
+      failures.push("the prompts dialog did not open from the header menu");
       return failures;
     }
 
-    const closeSel = "#voice-close-btn";
+    const closeSel = "#prompts-close-btn";
     // 1. The close button's tooltip must NOT be showing right after open.
     const op = await tooltipOpacity(page, closeSel);
     if (op !== null && op > 0.01) {
@@ -132,7 +79,7 @@ export async function run() {
       return { bottom: cs.bottom, top: cs.top };
     }, closeSel);
     if (anchor === "missing") {
-      failures.push("voice close button not found");
+      failures.push("prompts dialog close button not found");
     } else {
       // Below-anchoring sets `top: calc(100% + gap)` — a POSITIVE used top (the
       // bubble starts below the button's bottom). Above-anchoring leaves top:auto
@@ -147,7 +94,8 @@ export async function run() {
       }
     }
 
-    // 3. The Save / Save-and-continue buttons carry an explanatory tooltip.
+    // 3. The voice dialog's Save / Save-and-continue buttons carry an
+    // explanatory tooltip (set at boot, whether or not the dialog is open).
     for (const id of ["#voice-save", "#voice-save-continue"]) {
       const hasTip = await page.evaluate((s) => {
         const el = document.querySelector(s);
@@ -166,7 +114,7 @@ export async function run() {
     // stable toolbar button (the prompts button): open its dialog by MOUSE and
     // close it by MOUSE (a keyboard close is :focus-visible and legitimately
     // shows the tooltip — the bug is the pointer path), then assert not stuck.
-    await page.keyboard.press("Escape");
+    await clickReal(page, "#prompts-close-btn");
     await page.waitForTimeout(200);
     // The prompts entry lives in the header burger menu now (vts-nr4), so the
     // pointer path to its dialog goes through that menu. The trigger that keeps

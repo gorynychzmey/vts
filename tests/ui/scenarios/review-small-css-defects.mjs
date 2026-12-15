@@ -9,16 +9,14 @@
 //   3. Checkboxes were browser blue inside the terracotta option pills — no
 //      accent-color anywhere.
 import { startStubServer, launch, openPage, clickReal, dialogOpen, openFromHeaderMenu, settled } from "../harness.mjs";
+import { STATUS_FLAGS } from "../status-flags.mjs";
 
 export const name = "review-small-css-defects";
 
 const TASK_ID = "77777777-7777-7777-7777-777777777777";
-const FLAGS = {
-  awaiting_input: {
-    is_active: false, is_pending: false, is_finished: false, shows_progress: false,
-    can_pause: false, can_resume: true, can_archive: true, needs_input: true,
-  },
-};
+// The server's flags (status-flags.mjs): a partial map reads every
+// missing flag as false, which takes rows off the Processing list.
+const FLAGS = STATUS_FLAGS;
 const AWAITING_TASK = {
   id: TASK_ID, source_url: "http://x/v", source_title: "Meeting recording",
   status: "awaiting_input", awaiting_step: "match_speakers",
@@ -65,9 +63,8 @@ export async function run() {
     for (const [locale, width] of [["ru", 360], ["de", 390], ["de", 360]]) {
       const { page, errors } = await openLocale(browser, baseUrl, locale, { width, height: 800 });
       await page.waitForSelector(`[data-task-id="${TASK_ID}"]`, { timeout: 5000 });
-      await clickReal(page, `[data-task-id="${TASK_ID}"] .task-menu-btn`);
-      await page.waitForSelector(`[data-task-id="${TASK_ID}"] .resolve-voices-btn`, { state: "visible" });
-      await clickReal(page, `[data-task-id="${TASK_ID}"] .resolve-voices-btn`);
+      // The row's one action opens it (vts-6ybt; it was in the card's kebab).
+      await clickReal(page, `[data-task-id="${TASK_ID}"] .list-row-action[data-kind="voices"]`);
       await page.waitForFunction(() => document.getElementById("voice-resolution-dialog")?.open);
       await page.waitForSelector("#voice-list .voice-row", { state: "visible" });
       await settled(page);

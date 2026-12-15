@@ -1,19 +1,20 @@
 // Tags on cards (vts-qwcj): the read-only row and "Edit tags".
 //
-// A task card and a library card show the same recording's tags in a
-// `.task-tags` row under the title (hidden when there are none). "Edit tags"
-// in the card menu swaps the row for the tag field; Enter on an empty input or
-// leaving the field saves, Esc cancels. The save goes to the route that owns
-// the card — PUT /api/tasks/{id}/tags from a task card, PUT
-// /api/recordings/{rid}/tags from a library card — with the FULL list, and the
-// card then shows the SERVER's answer (here sorted differently from what was
-// typed, so a card painting its own guess fails). The same recording's card in
-// the other list, when loaded, is patched too.
+// A Processing row and a library card show the same recording's tags in a
+// `.task-tags` row (hidden when there are none). On the row they are
+// read-only (vts-6ybt): tags are edited on the recording page or the library
+// card. "Edit tags" in the library card's menu swaps the row for the tag
+// field; Enter on an empty input or leaving the field saves, Esc cancels. The
+// save goes to PUT /api/recordings/{rid}/tags with the FULL list, and the card
+// then shows the SERVER's answer (here sorted differently from what was typed,
+// so a card painting its own guess fails). The same recording's Processing
+// row, when loaded, is patched too.
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 
 import { launch, STATIC_DIR } from "../harness.mjs";
+import { STATUS_FLAGS } from "../status-flags.mjs";
 
 export const name = "tags-on-cards";
 
@@ -36,7 +37,7 @@ const KNOWN = [
 function taskRow(id, title, tags) {
   return {
     id, source_url: "https://example.com/v", source_title: title,
-    status: "completed", awaiting_step: null, queue: null, queue_position: null,
+    status: "running", awaiting_step: null, queue: null, queue_position: null,
     transcript_path: "present", summary_path: null, redacted_path: null, media_path: null,
     options: { transcript: true, prompts: [], prompt_results: [] },
     steps: [], capabilities: {},
@@ -106,7 +107,7 @@ async function startServer() {
         "/api/version": { version: "verify" },
         "/api/me": { requested_by: "tester", acting_as: "tester", is_admin: false },
         "/api/push/config": { enabled: false },
-        "/api/status-config": { status_flags: {}, tasks_page_size: 20 },
+        "/api/status-config": { status_flags: STATUS_FLAGS, tasks_page_size: 20 },
         "/api/tasks": [
           taskRow(TASK, "Tagged", initial), taskRow(EMPTY, "Untagged", []),
           taskRow(LONGTAGGED, "Long tag", [{ id: "t-long", name: LONG }]),
@@ -206,34 +207,14 @@ export async function run() {
     await page.click("#main-tab-tasks");
     await page.waitForSelector(TASK_CARD, { state: "visible", timeout: 3000 }).catch(() => {});
 
-    // ---- task card: Enter on an empty input saves via the task route ----
-    if (!(await openEditor(page, TASK_CARD))) {
-      failures.push("\"Edit tags\" on a task card did not open the tag field");
-    } else {
-      const inp = `${TASK_CARD} .task-tags-edit .tag-field-input`;
-      const shown = await page.$$eval(`${TASK_CARD} .task-tags-edit .tag-chip-label`, (els) => els.map((e) => e.textContent));
-      if (JSON.stringify(shown) !== JSON.stringify(["Бизнес-клуб"])) {
-        failures.push(`the editor should start from the card's tags; chips: ${JSON.stringify(shown)}`);
-      }
-      const from = requests.length;
-      await page.type(inp, "Альфа");
-      await page.keyboard.press("Enter"); // adds the chip
-      await page.keyboard.press("Enter"); // empty input: saves
-      const put = await waitRequest(requests, from, (r) => r.method === "PUT" && r.path.endsWith("/tags"));
-      if (!put) failures.push("saving tags on a task card sent no PUT");
-      else {
-        if (put.path !== `/api/tasks/${TASK}/tags`) failures.push(`a task card saved to ${put.path}, expected /api/tasks/${TASK}/tags`);
-        if (JSON.stringify(put.body && put.body.names) !== JSON.stringify(["Бизнес-клуб", "Альфа"])) {
-          failures.push(`the PUT should carry the full list; names = ${JSON.stringify(put.body && put.body.names)}`);
-        }
-      }
-      if (!(await waitRow(page, TASK_CARD, ["Альфа", "Бизнес-клуб"]))) {
-        failures.push(`after save the task card should show the server's list; row: ${JSON.stringify(await rowNames(page, TASK_CARD))}`);
-      }
-      if (await editorOpen(page, TASK_CARD)) failures.push("the editor should close after a save");
-      if (!(await waitRow(page, LIB_CARD, ["Альфа", "Бизнес-клуб"]))) {
-        failures.push(`the same recording's library card should be patched; row: ${JSON.stringify(await rowNames(page, LIB_CARD))}`);
-      }
+    // ---- the row's tags are read-only ----
+    const editable = await page.evaluate((c) => ({
+      editor: !!document.querySelector(`${c} .task-tags-edit`),
+      button: !!document.querySelector(`${c} .task-edit-tags-btn`),
+      clickable: [...document.querySelectorAll(`${c} .task-tags .tag-chip`)].some((ch) => ch.querySelector("button")),
+    }), TASK_CARD);
+    if (editable.editor || editable.button || editable.clickable) {
+      failures.push(`a Processing row's tags must be read-only: ${JSON.stringify(editable)}`);
     }
 
     // ---- library card: leaving the field saves via the recording route ----
@@ -242,10 +223,20 @@ export async function run() {
     if (!(await openEditor(page, LIB_CARD))) {
       failures.push("\"Edit tags\" on a library card did not open the tag field");
     } else {
+      const shown = await page.$$eval(`${LIB_CARD} .task-tags-edit .tag-chip-label`, (els) => els.map((e) => e.textContent));
+      if (JSON.stringify(shown) !== JSON.stringify(["Бизнес-клуб"])) {
+        failures.push(`the editor should start from the card's tags; chips: ${JSON.stringify(shown)}`);
+      }
+      const inp = `${LIB_CARD} .task-tags-edit .tag-field-input`;
+      // Two chips typed, one removed again: the save carries what is left.
+      await page.type(inp, "Альфа");
+      await page.keyboard.press("Enter");
+      await page.type(inp, "Гамма");
+      await page.keyboard.press("Enter");
       const from = requests.length;
       await page.evaluate((c) => {
         const chip = [...document.querySelectorAll(`${c} .task-tags-edit .tag-chip`)]
-          .find((ch) => ch.querySelector(".tag-chip-label")?.textContent === "Альфа");
+          .find((ch) => ch.querySelector(".tag-chip-label")?.textContent === "Гамма");
         chip?.querySelector(".tag-chip-remove")?.setAttribute("data-test-target", "1");
       }, LIB_CARD);
       await page.click(`${LIB_CARD} [data-test-target="1"]`, { timeout: 3000 }).catch(() => {});
@@ -257,15 +248,16 @@ export async function run() {
       if (!put) failures.push("leaving the tag field on a library card sent no PUT");
       else {
         if (put.path !== `/api/recordings/${REC}/tags`) failures.push(`a library card saved to ${put.path}, expected /api/recordings/${REC}/tags`);
-        if (JSON.stringify(put.body && put.body.names) !== JSON.stringify(["Бизнес-клуб"])) {
-          failures.push(`library PUT names = ${JSON.stringify(put.body && put.body.names)}, expected ["Бизнес-клуб"]`);
+        if (JSON.stringify(put.body && put.body.names) !== JSON.stringify(["Бизнес-клуб", "Альфа"])) {
+          failures.push(`library PUT names = ${JSON.stringify(put.body && put.body.names)}, expected ["Бизнес-клуб", "Альфа"]`);
         }
       }
-      if (!(await waitRow(page, LIB_CARD, ["Бизнес-клуб"]))) {
+      if (!(await waitRow(page, LIB_CARD, ["Альфа", "Бизнес-клуб"]))) {
         failures.push(`after save the library card should show the server's list; row: ${JSON.stringify(await rowNames(page, LIB_CARD))}`);
       }
-      if (!(await waitRow(page, TASK_CARD, ["Бизнес-клуб"]))) {
-        failures.push(`the task card should be patched from the library save; row: ${JSON.stringify(await rowNames(page, TASK_CARD))}`);
+      if (await editorOpen(page, LIB_CARD)) failures.push("the editor should close after a save");
+      if (!(await waitRow(page, TASK_CARD, ["Альфа", "Бизнес-клуб"]))) {
+        failures.push(`the Processing row should be patched from the library save; row: ${JSON.stringify(await rowNames(page, TASK_CARD))}`);
       }
     }
 
@@ -298,7 +290,7 @@ export async function run() {
       if (!closed) failures.push("Esc should close the tag editor");
       await page.waitForTimeout(300); // a stray blur-save would land within this
       if (requests.slice(from).some((r) => r.method === "PUT")) failures.push("Esc must cancel, but a PUT was sent");
-      if (!(await waitRow(page, LIB_CARD, ["Бизнес-клуб"]))) {
+      if (!(await waitRow(page, LIB_CARD, ["Альфа", "Бизнес-клуб"]))) {
         failures.push(`after Esc the card should show its tags unchanged; row: ${JSON.stringify(await rowNames(page, LIB_CARD))}`);
       }
     } else {
@@ -325,22 +317,16 @@ export async function run() {
       failures.push("could not reopen the library card's tag editor for the failed-save check");
     }
 
-    // ---- mobile: a 64-character tag on a card, read-only and in the editor ----
+    // ---- mobile: a 64-character tag on a Processing row (read-only) ----
     const mobile = await browser.newPage({ viewport: { width: 375, height: 800 } });
     await mobile.goto(baseUrl, { waitUntil: "domcontentloaded" });
     const LONG_CARD = `#task-list [data-task-id="${LONGTAGGED}"]`;
     await mobile.waitForSelector(`${LONG_CARD} .task-tags .tag-chip`, { timeout: 8000 }).catch(() => {});
     const sideways = () => mobile.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-    let over = await sideways();
-    if (over > 0) failures.push(`at 375px a card with a 64-character tag scrolls the page sideways by ${over}px`);
-    if (await openEditor(mobile, LONG_CARD)) {
-      over = await sideways();
-      if (over > 0) failures.push(`at 375px the card's tag editor scrolls the page sideways by ${over}px`);
-      await mobile.keyboard.press("Escape");
-      await mobile.keyboard.press("Escape");
-    } else {
-      failures.push("could not open the tag editor at 375px");
-    }
+    const over = await sideways();
+    const longShown = await mobile.$$eval(`${LONG_CARD} .task-tags .tag-chip-label`, (els) => els.map((e) => e.textContent));
+    if (JSON.stringify(longShown) !== JSON.stringify([LONG])) failures.push(`at 375px the row's long tag is not shown: ${JSON.stringify(longShown)}`);
+    if (over > 0) failures.push(`at 375px a row with a 64-character tag scrolls the page sideways by ${over}px`);
 
     if (errors.length) failures.push("JS errors: " + JSON.stringify(errors));
   } finally {

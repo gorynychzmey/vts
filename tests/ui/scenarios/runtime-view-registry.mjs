@@ -14,18 +14,16 @@
 // Driven through a real EventSource on a held-open stream (record-stub.mjs).
 import { launch } from "../harness.mjs";
 import { startRecordServer, waitUntil } from "../record-stub.mjs";
+import { STATUS_FLAGS } from "../status-flags.mjs";
 
 export const name = "runtime-view-registry";
 
 const TASK_ID = "5e5e5e5e-0000-4000-8000-000000000005";
 const RECORDING_ID = "0f0f0f0f-1111-4222-8333-444444444444";
 
-const FLAGS = {
-  running: {
-    is_active: true, is_pending: false, is_finished: false, shows_progress: true,
-    can_pause: true, can_resume: false, can_archive: false, needs_input: false,
-  },
-};
+// The server's flags (status-flags.mjs): a partial map reads every
+// missing flag as false, which takes rows off the Processing list.
+const FLAGS = STATUS_FLAGS;
 
 // A task in the middle of transcription: the card's step bar follows
 // transcribe_progress as a percentage of segments.
@@ -66,10 +64,12 @@ async function openStreaming(browser, url) {
   return { page, errors };
 }
 
+// The Processing row (vts-6ybt) shows no per-step bar, so what the row
+// follows is read from its runtime: segments done of segments.
 const cardStepText = (page) =>
   page.evaluate((id) => {
-    const el = document.querySelector(`[data-task-id="${id}"] .local-progress .step-progress-text`);
-    return el ? el.textContent : null;
+    const rt = document.querySelector(`[data-task-id="${id}"]`)?._runtime;
+    return rt ? `${rt.transcribe.current}/${rt.transcribe.total}` : null;
   }, TASK_ID);
 
 const viewState = (page) =>
@@ -138,19 +138,19 @@ export async function run() {
       failures.push(`registered view after 3/12: expected {current:3,total:12,renders:1}, got ${JSON.stringify(afterFirst)}`);
     }
     const cardFirst = await cardStepText(page);
-    if (cardFirst !== "25%") failures.push(`card step text after 3/12: expected "25%", got ${JSON.stringify(cardFirst)}`);
+    if (cardFirst !== "3/12") failures.push(`row runtime after 3/12: expected "3/12", got ${JSON.stringify(cardFirst)}`);
 
     // Unregistered: the card still follows, the view no longer does.
     await page.evaluate(() => window.__unregister());
     stub.push("transcribe_progress", { task_id: TASK_ID, data: { segment_index: 6, total: 12 } });
     await page
       .waitForFunction((id) => {
-        const el = document.querySelector(`[data-task-id="${id}"] .local-progress .step-progress-text`);
-        return el && el.textContent === "50%";
+        const rt = document.querySelector(`[data-task-id="${id}"]`)?._runtime;
+        return rt && rt.transcribe.current === 6;
       }, TASK_ID, { timeout: 3000 })
       .catch(() => {});
     const cardSecond = await cardStepText(page);
-    if (cardSecond !== "50%") failures.push(`card step text after 6/12: expected "50%", got ${JSON.stringify(cardSecond)}`);
+    if (cardSecond !== "6/12") failures.push(`row runtime after 6/12: expected "6/12", got ${JSON.stringify(cardSecond)}`);
     const afterUnregister = await viewState(page);
     if (JSON.stringify(afterUnregister) !== JSON.stringify({ current: 3, total: 12, renders: 1 })) {
       failures.push(`unregistered view changed: expected {current:3,total:12,renders:1}, got ${JSON.stringify(afterUnregister)}`);

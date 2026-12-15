@@ -38,8 +38,9 @@ export async function run() {
     const cards = await page.evaluate(() =>
       [...document.querySelectorAll(".task")].map((t) => {
         const dot = t.querySelector(".task-dot");
-        const link = t.querySelector(".task-link");
-        const main = t.querySelector(".task-main");
+        // A Processing row (vts-6ybt): the title link is the cell that grows.
+        const link = t.querySelector(".list-row-link");
+        const main = link;
         return {
           status: [...t.classList].filter((c) => c.startsWith("status-")),
           border: getComputedStyle(t).borderTopColor,

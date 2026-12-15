@@ -14,7 +14,8 @@
 //   * a detached recording (task deleted, media gone) — content shows, the
 //     title still opens the player, no speaker or restart controls, and not a
 //     single request goes to /api/tasks/{rid}/…;
-//   * a task card in the Tasks view — unchanged, reads /api/tasks/{id}/….
+//   * the run in the Processing view — a two-line row (vts-6ybt) that reads
+//     no content at all; the recording page does.
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -273,19 +274,16 @@ export async function run() {
       failures.push(`the detached card called task routes with its recording id: ${JSON.stringify([...new Set(toDetached)])}`);
     }
 
-    // The task card is unchanged: it reads the task route.
+    // The Processing row reads no content: it has no tabs to fill.
+    const before = requests.length;
     await page.click("#main-tab-tasks");
     const taskSel = `#task-list [data-task-id="${TASK}"]`;
     const taskShown = await page.waitForSelector(taskSel, { timeout: 5000 }).then(() => true).catch(() => false);
     if (!taskShown) {
-      failures.push("the task card did not render");
+      failures.push("the run's Processing row did not render");
     } else {
-      await page.click(`${taskSel} .toggle-btn`);
-      await expectPanel(taskSel, "transcript", TASK_TRANSCRIPT, "task card");
-      const recordingCalls = requests.filter((p) => p.startsWith(`/api/recordings/${TASK}`));
-      if (recordingCalls.length) {
-        failures.push(`the task card read recording routes: ${JSON.stringify(recordingCalls)}`);
-      }
+      const content = requests.slice(before).filter((p) => TASK_CONTENT.test(p) || p.startsWith(`/api/recordings/${TASK}`));
+      if (content.length) failures.push(`the Processing row read content: ${JSON.stringify(content)}`);
     }
 
     if (errors.length) failures.push("JS errors: " + JSON.stringify(errors));

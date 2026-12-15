@@ -10,6 +10,10 @@
 // which browsers set for keyboard focus and for taps on controls without a
 // hover state — the touch case keeps working while the mouse case does not
 // stick. That distinction is what this scenario guards.
+//
+// Driven on the Processing row's action button (vts-6ybt), the one button a
+// row carries. Its click (Pause) is held on the wire, so the list does not
+// reload under the pointer and the clicked button keeps focus.
 import { startStubServer, launch, openPage } from "../harness.mjs";
 
 export const name = "tooltip-not-sticky";
@@ -17,7 +21,7 @@ export const name = "tooltip-not-sticky";
 const TASK_ID = "44444444-4444-4444-4444-444444444444";
 const TASK = {
   id: TASK_ID, source_url: "file://a.webm", source_title: "A task",
-  status: "completed", awaiting_step: null, queue: null, queue_position: null,
+  status: "running", awaiting_step: null, queue: null, queue_position: null,
   transcript_path: "/t.txt", summary_path: "/s.md", media_path: null,
   options: { transcript: true, prompts: [], prompt_results: [] },
   steps: [], capabilities: {},
@@ -33,10 +37,11 @@ export async function run() {
     const { page, errors } = await openPage(browser, baseUrl);
     const SEL = `[data-task-id="${TASK_ID}"]`;
     await page.waitForSelector(SEL, { timeout: 8000 });
-    await page.click(`${SEL} .task-right-top`);
-    await page.waitForSelector(`${SEL} .tab-content.transcript.active`, { timeout: 8000 });
+    // Never answered: Pause would otherwise reload the list and replace the
+    // button, which drops focus and tests nothing.
+    await page.route("**/api/tasks/pause", () => {});
 
-    const btn = `${SEL} .task-menu-btn`;
+    const btn = `${SEL} .list-row-action`;
     const tooltipState = () => page.evaluate((s) => {
       const el = document.querySelector(s);
       if (!el) return null;

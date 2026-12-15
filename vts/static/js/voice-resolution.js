@@ -235,7 +235,7 @@ async function bindSpeakerRow(taskEl, taskId, row, speakerId, opts = {}) {
     window.alert(t("voices.dialog.save_failed", { error: err?.message || String(err) }));
     return;
   }
-  await loadSpeakerPanel(taskEl, taskId);
+  if (!taskEl.classList.contains("list-row")) await loadSpeakerPanel(taskEl, taskId);
   if (continueTask) {
     // Same in-place refresh the dialog uses: loadTasks() would rebuild the list
     // and collapse the card the user is working in (bug #3, vts-552).
@@ -810,7 +810,9 @@ async function submitVoiceResolutions(continueTask) {
   await refreshTaskInPlace(voiceTaskId);
   // Re-render the raw transcript for this task if it's the active tab, so the
   // just-saved speaker names / noise flags take effect without a manual reload.
-  const taskEl = findTaskEl(voiceTaskId);
+  const found = findTaskEl(voiceTaskId);
+  // A Processing row has no tabs and no speakers panel (vts-6ybt).
+  const taskEl = found && !found.classList.contains("list-row") ? found : null;
   if (taskEl && getActiveTabName(taskEl) === "transcript") {
     await loadTabContent(taskEl, voiceTaskId, "transcript");
   }

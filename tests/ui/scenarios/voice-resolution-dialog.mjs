@@ -13,25 +13,21 @@ import {
   clickReal,
   screenshot,
 } from "../harness.mjs";
+import { STATUS_FLAGS } from "../status-flags.mjs";
 
 export const name = "voice-resolution-dialog";
 
 const TASK_ID = "77777777-7777-7777-7777-777777777777";
 
-const FLAGS = {
-  awaiting_input: {
-    is_active: false, is_pending: false, is_finished: false, shows_progress: false,
-    can_pause: false, can_resume: true, can_archive: true, needs_input: true,
-  },
-  running: {
-    is_active: true, is_pending: false, is_finished: false, shows_progress: true,
-    can_pause: true, can_resume: false, can_archive: false, needs_input: false,
-  },
-};
+// The server's flags (status-flags.mjs): a partial map reads every
+// missing flag as false, which takes rows off the Processing list.
+const FLAGS = STATUS_FLAGS;
 
 const AWAITING_TASK = {
   id: TASK_ID, source_url: "http://x/v", source_title: "Meeting recording",
   status: "awaiting_input", awaiting_step: "match_speakers",
+  // Voices still without a name, as the list endpoint reports them.
+  unresolved_voices: 2,
   queue: null, queue_position: null,
   transcript_path: null, summary_path: null,
   options: { transcript: true, diarize: true, prompts: [] },
@@ -115,15 +111,15 @@ export async function run() {
   const { server, baseUrl } = await startStubServer({
     "/api/status-config": { status_flags: FLAGS },
     "/api/tasks": [AWAITING_TASK],
+    // A save re-reads the task; it is still waiting on its voices.
+    [`/api/tasks/${TASK_ID}`]: AWAITING_TASK,
     [`/api/tasks/${TASK_ID}/speaker-matches`]: SPEAKER_MATCHES,
     "/api/speakers": ALL_SPEAKERS,
   });
   const browser = await launch();
   const failures = [];
   try {
-    // Taller than the default: this scenario opens the task kebab, which is
-    // placed below its trigger — at 700px the menu lands off-screen and the
-    // click times out (same reason restart-dialog sets its own viewport).
+    // Taller than the default: the dialog is tall.
     const { page, errors } = await openPage(browser, baseUrl, { width: 1100, height: 1000 });
 
     // ANTI-FLICKER: closed dialog must be display:none right after boot.
@@ -137,22 +133,20 @@ export async function run() {
 
     // --- "Доработать" button renders for a needs_input task ---
     await page.waitForSelector(`[data-task-id="${TASK_ID}"]`, { timeout: 5000 });
-    const resolveBtn = `[data-task-id="${TASK_ID}"] .resolve-voices-btn`;
-    // Resolve lives in the task kebab (redesign v2), and closing the dialog also
-    // closes that menu — so every reopen has to go through it. A helper because
-    // this scenario reopens the dialog five times.
+    // The Processing row's one action (vts-6ybt): "Resolve voices (N)", N
+    // being the voices still without a name. A helper because this scenario
+    // reopens the dialog five times.
+    const resolveBtn = `[data-task-id="${TASK_ID}"] .list-row-action`;
     const openResolve = async () => {
-      await clickReal(page, `[data-task-id="${TASK_ID}"] .task-menu-btn`);
-      await page.waitForTimeout(200);
       await clickReal(page, resolveBtn);
     };
-    // The entry lives in the task kebab now, so "is it offered?" is a question
-    // about the .hidden class rather than about paint: a row in a closed menu is
-    // legitimately not visible.
-    const resolveOffered = await page.$eval(resolveBtn, (el) => !el.classList.contains("hidden"))
-      .catch(() => false);
-    if (!resolveOffered) {
-      failures.push("resolve entry not offered on an awaiting_input/match_speakers task");
+    const offered = await page.$eval(resolveBtn, (el) => ({
+      shown: !el.hidden, kind: el.dataset.kind, text: el.textContent.trim(),
+    }));
+    if (!offered.shown || offered.kind !== "voices") {
+      failures.push(`resolve action not offered on an awaiting_input/match_speakers row: ${JSON.stringify(offered)}`);
+    } else if (!/\(2\)$/.test(offered.text)) {
+      failures.push(`the resolve action does not count the 2 unnamed voices: ${JSON.stringify(offered.text)}`);
     }
 
     // --- opens the dialog ---

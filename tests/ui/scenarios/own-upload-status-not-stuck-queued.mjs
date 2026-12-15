@@ -16,6 +16,7 @@ import http from "http";
 import fs from "fs";
 import path from "path";
 import { STATIC_DIR, DEFAULT_API, launch } from "../harness.mjs";
+import { STATUS_FLAGS } from "../status-flags.mjs";
 
 export const name = "own-upload-status-not-stuck-queued";
 
@@ -28,11 +29,9 @@ const CT = {
   ".webmanifest": "application/manifest+json",
 };
 
-const FLAGS = {
-  queued:    { is_active:false, is_pending:true,  is_finished:false, shows_progress:false, can_pause:true,  can_resume:false, can_archive:false },
-  running:   { is_active:true,  is_pending:false, is_finished:false, shows_progress:true,  can_pause:true,  can_resume:false, can_archive:false },
-  completed: { is_active:false, is_pending:false, is_finished:true,  shows_progress:true,  can_pause:false, can_resume:false, can_archive:true  },
-};
+// The server's flags (status-flags.mjs): a partial map reads every
+// missing flag as false, which takes rows off the Processing list.
+const FLAGS = STATUS_FLAGS;
 
 function task(id, status, createdAt, extra = {}) {
   return {
@@ -163,11 +162,13 @@ export async function run() {
     const readCard = () => page.evaluate((id) => {
       const el = document.querySelector(`[data-task-id="${id}"]`);
       if (!el) return null;
-      const st = el.querySelector(".task-status");
+      // A Processing row (vts-6ybt) carries its status as a class on the row
+      // and in words on the dot's label.
+      const st = el.querySelector(".task-dot");
       const rt = el._runtime || {};
       return {
-        statusClass: st ? st.className : null,
-        statusText: st ? st.textContent : null,
+        statusClass: el.className,
+        statusText: st ? st.getAttribute("aria-label") : null,
         baseStatus: rt.baseStatus,
         transcribeStep: (rt.stepStatusByName || {}).transcribe || null,
         extractStep: (rt.stepStatusByName || {}).extract_audio || null,

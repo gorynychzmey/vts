@@ -12,35 +12,18 @@
 //     File, and no download;
 //   - a browser that CANNOT gets a download, and is told so BEFORE pressing
 //     Share rather than being surprised afterwards.
-import { startStubServer, launch, openPage, isVisible } from "../harness.mjs";
+import { launch, isVisible } from "../harness.mjs";
+import { RECORDING_ID, startFinishedRecording, openFinished } from "../record-page-stub.mjs";
 
 export const name = "share-dialog";
 
-const TASK_ID = "66666666-6666-6666-6666-666666666666";
 const PROMPT_ID = "u1";
-const TRANSCRIPT = "Hello world. Running text.";
-
-const TASK = {
-  id: TASK_ID, source_url: "file://meeting.webm", source_title: "Meeting recording",
-  status: "completed", awaiting_step: null, queue: null, queue_position: null,
-  transcript_path: "/t.txt", summary_path: "/s.md", redacted_path: "/r.txt",
-  media_path: null,
-  options: {
-    transcript: true, diarize: false,
-    prompts: [{ source: "user", id: PROMPT_ID }],
-    prompt_results: [{ source: "user", id: PROMPT_ID, name: "Memo", status: "completed" }],
-  },
-  steps: [], capabilities: {},
-  created_at: "2026-08-29T10:00:00Z", updated_at: "2026-08-29T11:00:00Z",
-  progress: {}, stats: {},
-};
-
-const SEL = `[data-task-id="${TASK_ID}"]`;
 
 // Replace navigator.share/canShare before the app runs, and record the calls.
-// `supported: false` models a desktop browser without file sharing.
-async function installShareSpy(page, supported) {
-  await page.addInitScript((ok) => {
+// Runs as an init script; `ok: false` models a desktop browser without file
+// sharing.
+function shareSpy(ok) {
+  {
     window.__shareCalls = [];
     window.__downloads = [];
     Object.defineProperty(navigator, "canShare", {
@@ -66,14 +49,13 @@ async function installShareSpy(page, supported) {
       }
       return nativeClick.apply(this, arguments);
     };
-  }, supported);
+  }
 }
 
-async function openCardAndDialog(page) {
-  await page.waitForSelector(SEL, { timeout: 5000 });
-  await page.click(`${SEL} .task-right-top`);
-  await page.waitForSelector(`${SEL} .tab-content.transcript.active`, { timeout: 5000 });
-  await page.click(`${SEL} .tab-share-btn`);
+// Share is on the recording page (the task card's Share button left the list
+// with the cards, vts-6ybt).
+async function openShareDialog(page) {
+  await page.click("#record-actions .record-share-btn");
   await page.waitForFunction(
     () => document.getElementById("share-dialog")?.open === true,
     null,
@@ -81,15 +63,17 @@ async function openCardAndDialog(page) {
   );
 }
 
-function stubs() {
+function recordingSetup() {
   return {
-    "/api/tasks": [TASK],
-    "/api/prompts": [{ source: "user", id: PROMPT_ID, name: "Memo", editable: true }],
-    [`/api/tasks/${TASK_ID}/transcript`]: TRANSCRIPT,
-    [`/api/tasks/${TASK_ID}/subtitles`]: "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHi",
-    [`/api/tasks/${TASK_ID}/redacted`]: "redacted text",
-    [`/api/tasks/${TASK_ID}/summary`]: "# Summary",
-    [`/api/tasks/${TASK_ID}/results/user/${PROMPT_ID}`]: "memo body",
+    recordingOverrides: {
+      has_redacted: true,
+      prompt_results: [{ source: "user", id: PROMPT_ID, name: "Memo", status: "completed" }],
+    },
+    api: {
+      "/api/prompts": [{ source: "user", id: PROMPT_ID, name: "Memo", editable: true }],
+      [`/api/recordings/${RECORDING_ID}/text/redacted`]: "redacted text",
+      [`/api/recordings/${RECORDING_ID}/results/user/${PROMPT_ID}`]: "memo body",
+    },
   };
 }
 
@@ -98,13 +82,12 @@ export async function run() {
 
   // ---- Branch 1: the browser CAN share files.
   {
-    const { server, baseUrl } = await startStubServer(stubs());
+    const { stub, url } = await startFinishedRecording(recordingSetup());
     const browser = await launch();
     try {
-      const { page, errors } = await openPage(browser, baseUrl);
-      await installShareSpy(page, true);
-      await page.reload({ waitUntil: "domcontentloaded" });
-      await openCardAndDialog(page);
+      const { page, errors, ready } = await openFinished(browser, url, { init: shareSpy, initArg: true });
+      if (!ready) failures.push("the recording page never came up");
+      await openShareDialog(page);
 
       // The dialog offers the artifacts, and NOT the log (diagnostics, not a
       // result a person is shared).
@@ -157,19 +140,18 @@ export async function run() {
       if (errors.length) failures.push("JS errors (share branch): " + JSON.stringify(errors));
     } finally {
       await browser.close();
-      server.close();
+      stub.close();
     }
   }
 
   // ---- Branch 2: the browser CANNOT share files (typical desktop).
   {
-    const { server, baseUrl } = await startStubServer(stubs());
+    const { stub, url } = await startFinishedRecording(recordingSetup());
     const browser = await launch();
     try {
-      const { page, errors } = await openPage(browser, baseUrl);
-      await installShareSpy(page, false);
-      await page.reload({ waitUntil: "domcontentloaded" });
-      await openCardAndDialog(page);
+      const { page, errors, ready } = await openFinished(browser, url, { init: shareSpy, initArg: false });
+      if (!ready) failures.push("the recording page never came up");
+      await openShareDialog(page);
 
       // Told BEFORE pressing Share, not surprised after.
       if (!(await isVisible(page, "#share-note"))) {
@@ -191,7 +173,7 @@ export async function run() {
       if (errors.length) failures.push("JS errors (fallback branch): " + JSON.stringify(errors));
     } finally {
       await browser.close();
-      server.close();
+      stub.close();
     }
   }
 

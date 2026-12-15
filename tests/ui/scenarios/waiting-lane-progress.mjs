@@ -42,11 +42,13 @@ async function cardTexts(page, taskId) {
   return await page.evaluate((id) => {
     const el = document.querySelector(`[data-task-id="${id}"]`);
     if (!el) return null;
+    // A Processing row (vts-6ybt): the status in words is the dot's label,
+    // the overall bar sits on line 2, and line 2's text says the step.
     const q = (sel) => { const n = el.querySelector(sel); return n ? n.textContent.trim() : null; };
     return {
-      status: q(".task-status"),
-      overall: q(".overall-progress .step-progress-text"),
-      local: q(".local-progress .step-progress-text"),
+      status: el.querySelector(".task-dot")?.getAttribute("aria-label") ?? null,
+      overall: q(".list-row-progress-text"),
+      local: q(".list-row-state"),
     };
   }, taskId);
 }

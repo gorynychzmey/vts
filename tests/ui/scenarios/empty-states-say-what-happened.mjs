@@ -1,7 +1,8 @@
 // Empty lists say what is going on (vts-q4kx):
 //
-//   1. An account with no tasks is told how to start. It used to see only the
-//      paging footer "No more tasks" — under nothing.
+//   1. An empty Processing list says nothing is being processed and where the
+//      finished recordings are (vts-6ybt). It used to see only the paging
+//      footer "No more tasks" — under nothing.
 //   2. The task footer closes a list; it is not shown under an empty one.
 //   3. The library's footer speaks of recordings, not tasks.
 import { startStubServer, launch, openPage, settled } from "../harness.mjs";
@@ -23,7 +24,7 @@ export async function run() {
         empty: document.getElementById("task-empty")?.hidden === false ? document.getElementById("task-empty").textContent.trim() : null,
         endShown: (() => { const e = document.querySelector("#task-sentinel .task-sentinel-end"); return Boolean(e && !e.hidden && e.offsetParent); })(),
       }));
-      if (g.empty !== "No tasks yet. Paste a link or add a file in the form above.") failures.push(`no tasks: empty state reads ${JSON.stringify(g.empty)}`);
+      if (g.empty !== "Nothing is being processed. Finished recordings are in the Library.") failures.push(`no tasks: empty state reads ${JSON.stringify(g.empty)}`);
       if (g.endShown) failures.push('no tasks: the "no more tasks" footer is shown under an empty list');
       failures.push(...errors);
       await page.close();

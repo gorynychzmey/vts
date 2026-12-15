@@ -70,6 +70,8 @@ async function refreshTasksCount(epoch) {
 }
 
 function appendFilterParams(params) {
+  // The task list is the Processing tab: only runs still being processed.
+  params.set("view", "processing");
   const f = currentFilters();
   if (f.q) params.set("q", f.q);
   if (f.source_type) params.set("source_type", f.source_type);
@@ -122,17 +124,17 @@ function syncFilterChrome() {
 }
 
 /** Show "nothing matches" only when a filter is what emptied the list —
- *  a genuinely empty account is not a filtering problem. */
+ *  an empty Processing list is not a filtering problem. */
 function updateEmptyState() {
   const empty = document.getElementById("task-empty");
   if (!empty) return;
   const noCards = !taskList.querySelector(".task");
-  // Two different empties. A filter that matched nothing says so; an account
-  // with no tasks at all gets told how to start — it used to see only the
-  // paging footer, "no more tasks", under nothing.
+  // Two different empties. A filter that matched nothing says so; a list with
+  // nothing being processed says so and points to the Library — it used to
+  // see only the paging footer, "no more tasks", under nothing.
   let key = "";
   if (noCards && hasActiveFilters()) key = "filters.no_matches";
-  else if (noCards && state.taskPaging?.exhausted) key = "tasks.empty";
+  else if (noCards && state.taskPaging?.exhausted) key = "processing.empty";
   empty.hidden = !key;
   if (key) {
     // Through data-i18n, so a locale switch re-renders the right sentence.

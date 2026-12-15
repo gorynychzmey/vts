@@ -6994,3 +6994,177 @@ dialog:not([open]) {
 #tag-create-error {
   margin: 0 0 0.4rem;
 }
+
+/* ---- Processing rows (vts-6ybt) -------------------------------------------
+   Two lines, never expanding (spec: mock-up "B"). Line 1: status dot, title,
+   the one action. Line 2: step and progress, the queue position, the error or
+   what the run waits for. The title link is stretched over the whole row by
+   its ::after (inset, never a transform: a transformed pseudo-element widens
+   the scrollable area — vts-nr4); the action button sits above it. */
+.task.list-row {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+  padding: 0.55rem 0.8rem 0.6rem;
+  border-radius: var(--r-xl, 12px);
+  box-shadow: none;
+}
+
+.task.list-row:hover {
+  border-color: var(--line-strong);
+}
+
+.list-row-line {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.list-row-link {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.list-row-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.list-row-link:hover .list-row-title,
+.list-row-link:focus-visible .list-row-title {
+  text-decoration: underline;
+}
+
+.list-row-action {
+  /* Above the stretched link, so a click on the button acts instead of
+     opening the recording page. */
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem 0.65rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--bg-card);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.list-row-action[hidden] {
+  display: none;
+}
+
+.list-row-action:hover {
+  background: var(--ghost-bg-hover);
+}
+
+/* The outline marks a control as actionable (vts-nr4): a disabled one has
+   none. */
+.list-row-action:disabled {
+  border-color: transparent;
+  background: transparent;
+  cursor: default;
+  opacity: 0.6;
+}
+
+.list-row-action-icon {
+  display: inline-flex;
+}
+
+.list-row-action-icon svg {
+  width: 0.9rem;
+  height: 0.9rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+
+.list-row-action[data-kind="voices"] {
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.list-row-sub {
+  /* Under the title, past the dot. */
+  padding-left: calc(0.56rem + 0.6rem);
+  font-size: 0.8rem;
+  color: var(--ink-soft);
+}
+
+.list-row-state {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.list-row.status-failed .list-row-state {
+  color: var(--danger-ink, var(--danger));
+}
+
+.list-row-progress {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.list-row-progress[hidden] {
+  display: none;
+}
+
+.list-row-progress-track {
+  display: block;
+  width: 5rem;
+  height: 0.25rem;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.list-row-progress-fill {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: inherit;
+  background: var(--ok);
+}
+
+.list-row-sub .task-tags {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0 0 0 auto;
+  overflow: hidden;
+  flex-wrap: nowrap;
+}
+
+.list-row-sub .task-tags.hidden {
+  display: none;
+}
+
+@media (max-width: 480px) {
+  .list-row-progress-track {
+    width: 3rem;
+  }
+}

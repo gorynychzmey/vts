@@ -1,59 +1,31 @@
 // Verifies VOS-73 informative tooltips end-to-end per locale (ru/en/de):
 // the browser locale drives detectLocale(), the locale script loads, and the
-// new title texts land on the real task-card buttons, the restart-summary
-// menu items (titles set via JS next to textContent), the preset save button
-// and the admin controls. Samples one representative string per surface;
+// new title texts land on the Processing row's action button (set by JS next
+// to its label), the preset save button and the admin controls. Samples one representative string per surface;
 // byte-level completeness is covered by tests/test_i18n_tooltip_keys.py.
 import { startStubServer, launch, screenshot } from "../harness.mjs";
 
 export const name = "tooltip-i18n-texts";
 
-const COMPLETED_TASK = {
+// A running task: its Processing row offers Pause, whose tooltip says what
+// Pause does (the label itself is one word).
+const RUNNING_TASK = {
   id: "22222222-2222-2222-2222-222222222222",
   source_url: "http://x/v", source_title: "Tooltip probe",
-  status: "completed", summary_path: "/x/summary/final.md", media_path: "/x/media.mp4",
-  options: {
-    prompts: [{ source: "system", id: "summary" }],
-    prompt_results: [{ source: "system", id: "summary", name: "Summary", path: "/x", status: "completed" }],
-  },
-  steps: [
-    { name: "summarize_final", status: "completed", started_at: "2026-07-10T10:01:00Z", finished_at: "2026-07-10T10:02:00Z" },
-  ],
+  status: "running", options: { prompts: [{ source: "system", id: "summary" }] },
+  steps: [{ name: "download", status: "running", started_at: "2026-07-10T10:01:00Z", finished_at: null }],
   created_at: "2026-07-10T10:00:00Z", updated_at: "2026-07-10T10:02:00Z",
-  progress: { transcribe: { current: 1, total: 1 }, summary: { current: 1, total: 1 } }, stats: {},
+  progress: { transcribe: { current: 0, total: 0 }, summary: { current: 0, total: 0 } }, stats: {},
 };
 
 // selector -> expected title per locale. Values must match vts/static/i18n/*.js.
 const EXPECTED = {
-  ".delete-btn": {
-    ru: "Удалить задачу со всеми файлами — безвозвратно",
-    en: "Delete the task and all its files — cannot be undone",
-    de: "Aufgabe mit allen Dateien löschen – kann nicht rückgängig gemacht werden",
-  },
-  ".archive-btn": {
-    ru: "Архивировать: убрать из списка и удалить медиа; транскрипт и сводка сохранятся",
-    en: "Archive: remove from the list and delete media; transcript and summary are kept",
-    de: "Archivieren: aus der Liste entfernen und Medien löschen; Transkript und Zusammenfassung bleiben erhalten",
-  },
-  ".pause-btn": {
+  // The row's one action (vts-6ybt). The card's other buttons (delete,
+  // archive, download, restart) moved to the recording page's menu.
+  ".list-row-action": {
     ru: "Приостановить обработку после текущего шага",
     en: "Pause processing after the current step",
     de: "Verarbeitung nach dem aktuellen Schritt anhalten",
-  },
-  ".download-media-btn": {
-    ru: "Скачать исходный медиафайл",
-    en: "Download the original media file",
-    de: "Originale Mediendatei herunterladen",
-  },
-  ".restart-summary-full-btn": {
-    ru: "Пересчитать сводку заново по всем частям транскрипта",
-    en: "Recompute the summary from scratch over the whole transcript",
-    de: "Zusammenfassung komplett aus dem gesamten Transkript neu berechnen",
-  },
-  ".restart-summary-final-btn": {
-    ru: "Пересобрать только итоговую сводку из уже готовых частей",
-    en: "Rebuild only the final summary from already processed parts",
-    de: "Nur die finale Zusammenfassung aus bereits verarbeiteten Teilen neu erstellen",
   },
   "#preset-save-btn": {
     ru: "Сохранить текущие настройки задачи как новый шаблон",
@@ -81,7 +53,7 @@ const BROWSER_LOCALE = { ru: "ru-RU", en: "en-US", de: "de-DE" };
 
 export async function run() {
   const { server, baseUrl } = await startStubServer({
-    "/api/tasks": [COMPLETED_TASK],
+    "/api/tasks": [RUNNING_TASK],
   });
   const browser = await launch();
   const failures = [];

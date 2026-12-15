@@ -11,7 +11,8 @@ export const name = "task-filters";
 function task(id, { title, url, created }) {
   return {
     id,
-    status: "completed",
+    // In Processing: the list is the Processing tab (vts-6ybt).
+    status: "running",
     source_url: url,
     source_title: title,
     created_at: created,

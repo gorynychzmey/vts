@@ -3,6 +3,7 @@ import http from "http";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import { STATUS_FLAGS } from "./status-flags.mjs";
 
 // Resolve relative to THIS file (tests/ui/harness.mjs) so the verifier serves
 // the static assets of whatever checkout it runs in — the main repo OR a git
@@ -24,6 +25,9 @@ export const DEFAULT_API = {
   "/api/me": { requested_by: "tester", acting_as: "tester", is_admin: false },
   "/api/push/config": { enabled: false },
   "/api/tasks": [],
+  // The server's status flags: without them every predicate reads false, and
+  // a status event takes a row off the Processing list (vts-6ybt).
+  "/api/status-config": { status_flags: STATUS_FLAGS },
   "/api/prompts": [
     { source: "system", id: "summary", name: "Summary", editable: false },
     { source: "user", id: "u1", name: "Memo", editable: true },

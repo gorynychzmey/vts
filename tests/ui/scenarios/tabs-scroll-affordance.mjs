@@ -1,6 +1,7 @@
 // Diana's feedback (vts-w6o6): the tab strip scrolls, but a cut-off tab just
 // looks cut off — nothing tells you there is more to either side. The strip now
-// fades the edge that has hidden content.
+// fades the edge that has hidden content. Measured on the recording page's
+// strip (vts-6ybt: the task card's tabs left the Processing list).
 //
 // Two things are pinned here:
 //
@@ -14,11 +15,10 @@
 //     scrollWidth, which is exactly the invisible-horizontal-scroll trap from
 //     vts-nr4. A mask paints without participating in layout, so the page must
 //     still not scroll sideways at phone widths.
-import { startStubServer, launch, clickReal, screenshot } from "../harness.mjs";
+import { launch, screenshot } from "../harness.mjs";
+import { RECORDING_ID, startFinishedRecording, openFinished } from "../record-page-stub.mjs";
 
 export const name = "tabs-scroll-affordance";
-
-const TASK_ID = "44444444-4444-4444-4444-444444444444";
 
 // Enough prompts with long names to overflow the strip at any width.
 const NAMES = [
@@ -31,46 +31,19 @@ const NAMES = [
 ];
 const IDS = NAMES.map((_, i) => `u-${i}`);
 
-const TASK = {
-  id: TASK_ID,
-  source_url: "http://x/v",
-  source_title: "Scroll affordance probe",
-  status: "completed",
-  summary_path: "/x/summary/final.md",
-  transcript_path: "/x/transcript.txt",
-  options: {
-    prompts: [{ source: "system", id: "summary" }, ...IDS.map((id) => ({ source: "user", id }))],
-    prompt_results: [
-      { source: "system", id: "summary", name: "Summary", path: "/x/s.md", status: "completed" },
-      ...IDS.map((id, i) => ({
-        source: "user",
-        id,
-        name: NAMES[i],
-        path: `/x/${id}.md`,
-        status: "completed",
-      })),
-    ],
+const SETUP = {
+  recordingOverrides: {
+    prompt_results: IDS.map((id, i) => ({ source: "user", id, name: NAMES[i], status: "completed" })),
   },
-  steps: [
-    { name: "transcribe", status: "completed", started_at: "2026-08-01T10:00:00Z", finished_at: "2026-08-01T10:01:00Z" },
-  ],
-  created_at: "2026-08-01T10:00:00Z",
-  updated_at: "2026-08-01T10:03:00Z",
-  progress: {},
-  stats: {},
-};
-
-const API = {
-  "/api/tasks": [TASK],
-  "/api/prompts": [
-    { source: "system", id: "summary", name: "Summary", editable: false },
-    ...IDS.map((id, i) => ({ source: "user", id, name: NAMES[i], editable: true })),
-  ],
+  api: {
+    "/api/prompts": IDS.map((id, i) => ({ source: "user", id, name: NAMES[i], editable: true })),
+    ...Object.fromEntries(IDS.map((id) => [`/api/recordings/${RECORDING_ID}/results/user/${id}`, "text"])),
+  },
 };
 
 const readHints = (page) =>
   page.evaluate(() => {
-    const bar = document.querySelector(".task .tabs");
+    const bar = document.getElementById("record-tabs");
     if (!bar) return null;
     const cs = getComputedStyle(bar);
     return {
@@ -84,22 +57,18 @@ const readHints = (page) =>
   });
 
 export async function run() {
-  const { server, baseUrl } = await startStubServer(API);
+  const { stub, url } = await startFinishedRecording(SETUP);
   const browser = await launch();
   const failures = [];
   try {
     // --- Narrow: the strip overflows, so the hints must engage. ---
-    const page = await browser.newPage({ viewport: { width: 380, height: 900 }, locale: "ru-RU" });
-    const errors = [];
-    page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
-    await page.goto(baseUrl, { waitUntil: "networkidle" });
-    await page.waitForTimeout(500);
-    await clickReal(page, ".task .toggle-btn");
-    await page.waitForTimeout(500);
+    const narrowCtx = await browser.newContext({ viewport: { width: 380, height: 900 }, locale: "ru-RU" });
+    const { page, errors, ready } = await openFinished(browser, url, { context: narrowCtx });
+    if (!ready) failures.push("the recording page never came up at 380px");
 
     const atStart = await readHints(page);
     if (!atStart) {
-      failures.push("no .tabs strip found — card did not expand?");
+      failures.push("no #record-tabs strip on the recording page");
       return failures.concat(errors);
     }
     if (atStart.maxScroll <= 0) {
@@ -121,7 +90,7 @@ export async function run() {
 
       // Scroll to the far end: content hidden to the LEFT only.
       await page.evaluate(() => {
-        const bar = document.querySelector(".task .tabs");
+        const bar = document.getElementById("record-tabs");
         bar.scrollLeft = bar.scrollWidth;
       });
       await page.waitForTimeout(250);
@@ -135,7 +104,7 @@ export async function run() {
 
       // Mid-scroll: both edges.
       await page.evaluate(() => {
-        const bar = document.querySelector(".task .tabs");
+        const bar = document.getElementById("record-tabs");
         bar.scrollLeft = Math.round((bar.scrollWidth - bar.clientWidth) / 2);
       });
       await page.waitForTimeout(250);
@@ -147,9 +116,8 @@ export async function run() {
       }
 
       await screenshot(page, "tabs-scroll-affordance-380");
-      // Also shoot the strip alone: the page-level shot is dominated by the
-      // form above the card, and the fade is a ~24px detail at its edges.
-      const bar = await page.$(".task .tabs");
+      // Also shoot the strip alone: the fade is a ~24px detail at its edges.
+      const bar = await page.$("#record-tabs");
       if (bar) {
         await bar.screenshot({ path: "/tmp/vts-ui-verify/tabs-strip-mid-scroll.png" });
       }
@@ -172,11 +140,9 @@ export async function run() {
 
     // --- Wide: the strip fits, so neither edge may be faded. A permanently
     // faded edge would look like a rendering artefact on desktop. ---
-    const wide = await browser.newPage({ viewport: { width: 1400, height: 900 }, locale: "ru-RU" });
-    await wide.goto(baseUrl, { waitUntil: "networkidle" });
-    await wide.waitForTimeout(500);
-    await clickReal(wide, ".task .toggle-btn");
-    await wide.waitForTimeout(500);
+    const wideCtx = await browser.newContext({ viewport: { width: 1400, height: 900 }, locale: "ru-RU" });
+    const { page: wide, ready: wideReady } = await openFinished(browser, url, { context: wideCtx });
+    if (!wideReady) failures.push("the recording page never came up at 1400px");
     const w = await readHints(wide);
     if (w && w.maxScroll <= 1) {
       if (w.start !== "0" || w.end !== "0") {
@@ -188,7 +154,7 @@ export async function run() {
     await wide.close();
   } finally {
     await browser.close();
-    server.close();
+    stub.close();
   }
   return failures;
 }

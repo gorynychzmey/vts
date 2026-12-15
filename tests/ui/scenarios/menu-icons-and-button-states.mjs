@@ -6,22 +6,21 @@
 //     on the button would delete the sibling <svg> on every language apply.
 //     The push-notification entry is the sharp edge: its label is also rewritten
 //     at runtime by setPushButtonState().
-//  2. Icon buttons mark actionable vs not by the BORDER, not by opacity alone:
-//     enabled ghost buttons have a visible outline + fill, disabled ones have
-//     neither (transparent border and background).
-//     The disabled sample now comes from a DISABLED-BY-STATE control rendered
-//     for the check, because the task card no longer keeps one: pause/resume
-//     became a single toggle in redesign v2 that hides when neither action
-//     applies, rather than sitting there greyed out. The CSS rule is unchanged
-//     and still worth pinning — only a live example had to be arranged.
+//  2. Buttons mark actionable vs not by the BORDER, not by opacity alone:
+//     enabled ones have a visible outline + fill, disabled ones have neither
+//     (transparent border and background). Sampled on the Processing row's one
+//     action button (vts-6ybt; the card and its kebab are gone from the list).
+//     The row hides its action when there is none rather than greying it out,
+//     so the disabled sample is the same button disabled for the measurement.
 import { startStubServer, launch } from "../harness.mjs";
 
 export const name = "menu-icons-and-button-states";
 
 const TASK = {
   id: "t1",
-  status: "completed",
-  state: "completed",
+  // Running: its Processing row offers Pause, the button sampled below.
+  status: "running",
+  state: "running",
   title: "Make vibe coding ready for the enterprise",
   source_url: "https://event.on24.com/eventRegistration/console/apollox/mainEvent?x=1",
   source_type: "url",
@@ -30,8 +29,6 @@ const TASK = {
   size_bytes: 5444141056,
   duration_sec: 2880,
   options: { transcript: true, audio_only: false, diarize: true },
-  // Completed + restartable => a mix of enabled and disabled toolbar buttons,
-  // which is what makes the two states comparable in one card.
   capabilities: { can_restart_summary: true, can_restart_final_summary: true },
   results: [{ id: "r1", kind: "summary", name: "Zusammenfassung" }],
   steps: [],
@@ -92,26 +89,12 @@ export async function run() {
       // filled paths (the rename pencil, the player triangle), so they read
       // noticeably heavier than the rows around them — the "our icons are worse
       // than the prototype's" note in docs/design-v2/REMAINING.md.
-      // A deliberately filled DETAIL inside an outlined glyph is fine (the play
-      // triangle inside the player's screen), so this looks at the OUTER shape:
-      // the svg's own computed fill, which is what makes a glyph look solid.
-      // The task kebab has to be OPEN for its icons to have a size — a closed
-      // menu measures 0 and would be filtered out, leaving this check silently
-      // covering only the header (which is not where the filled icons were).
-      await page.keyboard.press("Escape");
-      await page.waitForTimeout(200);
-      await page.click(".task .task-menu-btn");
-      await page.waitForTimeout(300);
-      const taskIconsVisible = await page.evaluate(
-        () => [...document.querySelectorAll(".task-menu .menu-item svg")]
-          .filter((svg) => svg.getBoundingClientRect().width > 0).length
-      );
-      if (!taskIconsVisible) {
-        failures.push(`[${locale}] task menu icons are not measurable — the fill check would be vacuous`);
-      }
-
+      // A deliberately filled DETAIL inside an outlined glyph is fine, so this
+      // looks at the OUTER shape: the svg's own computed fill, which is what
+      // makes a glyph look solid. The header menu is open here; the row's
+      // action icon is always laid out.
       const solid = await page.evaluate(() =>
-        [...document.querySelectorAll("#header-menu button svg, .task-menu .menu-item svg")]
+        [...document.querySelectorAll("#header-menu button svg, .list-row-action svg")]
           .filter((svg) => svg.getBoundingClientRect().width > 0)
           .filter((svg) => {
             const f = getComputedStyle(svg).fill;
@@ -144,11 +127,11 @@ export async function run() {
       await page.click("body", { position: { x: 5, y: 5 } });
       await page.waitForTimeout(200);
 
-      // ---- 2. enabled vs disabled icon buttons differ by border ----
+      // ---- 2. enabled vs disabled buttons differ by border ----
       const states = await page.evaluate(() => {
-        const card = document.querySelector("article.task");
+        const row = document.querySelector("article.task.list-row");
         const out = { enabled: [], disabled: [] };
-        for (const b of card.querySelectorAll(".task-actions-inline .icon-btn.ghost")) {
+        for (const b of row.querySelectorAll(".list-row-action:not([hidden])")) {
           if (b.getBoundingClientRect().width === 0) continue;
           const cs = getComputedStyle(b);
           const rec = { cls: [...b.classList].join("."), border: cs.borderTopColor, bg: cs.backgroundColor };
@@ -157,13 +140,13 @@ export async function run() {
         return out;
       });
 
-      if (!states.enabled.length) failures.push(`[${locale}] no enabled ghost icon button found to check`);
+      if (!states.enabled.length) failures.push(`[${locale}] no enabled row action button found to check`);
       if (!states.disabled.length) {
         // No card button is disabled-and-visible any more, so disable one for
         // the measurement. Still a real assertion: it reads the computed style
         // the live CSS produces for .icon-btn.ghost:disabled.
         const sampled = await page.evaluate(() => {
-          const btn = document.querySelector("article.task .task-actions-inline .icon-btn.ghost:not(.hidden)");
+          const btn = document.querySelector("article.task .list-row-action:not([hidden])");
           if (!btn) return null;
           btn.disabled = true;
           const cs = getComputedStyle(btn);
@@ -172,7 +155,7 @@ export async function run() {
           return rec;
         });
         if (sampled) states.disabled.push(sampled);
-        else failures.push(`[${locale}] no ghost icon button on the card to sample the disabled style from`);
+        else failures.push(`[${locale}] no action button on the row to sample the disabled style from`);
       }
 
       for (const b of states.enabled) {

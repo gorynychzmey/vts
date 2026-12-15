@@ -21,6 +21,7 @@
 import { launch } from "../harness.mjs";
 import { startRecordServer, waitUntil, openRecordPage } from "../record-stub.mjs";
 import { silentWav } from "../record-media-fixture.mjs";
+import { STATUS_FLAGS } from "../status-flags.mjs";
 
 export const name = "record-boot-skips-list";
 
@@ -44,12 +45,9 @@ const TASK = {
   capabilities: {}, created_at: "2026-12-12T10:00:00Z", updated_at: "2026-12-12T10:05:00Z",
 };
 
-const FLAGS = {
-  completed: {
-    is_active: false, is_pending: false, is_finished: true, shows_progress: false,
-    can_pause: false, can_resume: false, can_archive: true, needs_input: false,
-  },
-};
+// The server's flags (status-flags.mjs): a partial map reads every
+// missing flag as false, which takes rows off the Processing list.
+const FLAGS = STATUS_FLAGS;
 
 // The by-task lookup finds the recording only for its own task (any other
 // id is an unknown GET: 404); /api/recordings, the library listing, answers
@@ -138,7 +136,7 @@ export async function run() {
     }));
     const expected = {
       title: "Weekly sync", tab: "Weekly sync", status: "completed", duration: "02:01",
-      tags: ["work", "team"], back: "← Tasks", backHref: "/", close: "Close tab",
+      tags: ["work", "team"], back: "← Processing", backHref: "/", close: "Close tab",
     };
     if (JSON.stringify(header) !== JSON.stringify(expected)) {
       failures.push(`header: expected ${JSON.stringify(expected)}, got ${JSON.stringify(header)}`);
@@ -194,7 +192,7 @@ export async function run() {
     }));
     const expectedSwitch = {
       lang: "ru", title: "Weekly sync", tab: "Weekly sync", status: "завершено",
-      back: "← Задачи", close: "Закрыть вкладку",
+      back: "← Обработка", close: "Закрыть вкладку",
     };
     if (JSON.stringify(switched) !== JSON.stringify(expectedSwitch)) {
       failures.push(`after a locale switch: expected ${JSON.stringify(expectedSwitch)}, got ${JSON.stringify(switched)}`);

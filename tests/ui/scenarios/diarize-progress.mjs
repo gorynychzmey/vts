@@ -9,6 +9,7 @@ import http from "http";
 import fs from "fs";
 import path from "path";
 import { STATIC_DIR, launch } from "../harness.mjs";
+import { STATUS_FLAGS } from "../status-flags.mjs";
 
 export const name = "diarize-progress";
 
@@ -20,9 +21,9 @@ const CT = {
   ".webmanifest": "application/manifest+json",
 };
 
-const FLAGS = {
-  running: { is_active:true, is_pending:false, is_finished:false, shows_progress:true, can_pause:true, can_resume:false, can_archive:false },
-};
+// The server's flags (status-flags.mjs): a partial map reads every
+// missing flag as false, which takes rows off the Processing list.
+const FLAGS = STATUS_FLAGS;
 
 // A task stopped in the diarize step: diarize is running, so the bar reflects
 // whatever diarize_progress we push.

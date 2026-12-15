@@ -16,12 +16,15 @@
 //     entirely (Victor — two bars showing the same number is noise), while the
 //     filename and its own progress bar remain.
 //
-// Plus the other half of the ask: the finished card's info line reports the
-// file count, and only when there is more than one file.
+// The other half of the ask — the finished card's info line reporting the file
+// count — went with the card: a finished run is not on the Processing list
+// (vts-6ybt). The file count belongs to the recording (its page and Library
+// row), and is asserted there.
 import http from "http";
 import fs from "fs";
 import path from "path";
 import { STATIC_DIR, DEFAULT_API, launch, screenshot } from "../harness.mjs";
+import { STATUS_FLAGS } from "../status-flags.mjs";
 
 export const name = "upload-toast-progress";
 
@@ -33,12 +36,9 @@ const CT = {
   ".webmanifest": "application/manifest+json",
 };
 
-const FLAGS = {
-  queued: { is_active: false, is_pending: true, is_finished: false, shows_progress: false,
-            can_pause: true, can_resume: false, can_archive: false },
-  completed: { is_active: false, is_pending: false, is_finished: true, shows_progress: false,
-               can_pause: false, can_resume: false, can_archive: true },
-};
+// The server's flags (status-flags.mjs): a partial map reads every
+// missing flag as false, which takes rows off the Processing list.
+const FLAGS = STATUS_FLAGS;
 
 const SOURCE_FILES = [
   { name: "a.mp3", offset_sec: 0, duration_sec: 10 },
@@ -54,13 +54,6 @@ const MULTI_TASK = {
   created_at: "2026-08-05T10:00:00.000000+00:00",
   updated_at: "2026-08-05T10:00:00.000000+00:00",
   progress: {}, stats: { media_seconds: 30, media_bytes: 4000 },
-};
-
-// Same task shape with a single source file: the count must NOT be rendered.
-const SINGLE_TASK = {
-  ...MULTI_TASK,
-  id: "e3333333-3333-3333-3333-333333333333",
-  options: { transcript: true, prompts: [], source_files: [SOURCE_FILES[0]] },
 };
 
 function startServer({ chunkDelayMs = 0, listTasks = [] } = {}) {
@@ -398,54 +391,7 @@ export async function run() {
     return failures;
   });
 
-  // ---------- the info line reports the file count ----------
-  blocks.push(async () => {
-    const failures = [];
-    {
-    const { server, baseUrl } = await startServer({ listTasks: [MULTI_TASK, SINGLE_TASK] });
-    const browser = await launch();
-    try {
-      const page = await browser.newPage({ viewport: { width: 1100, height: 900 }, locale: "ru-RU" });
-      await page.goto(baseUrl, { waitUntil: "load" });
-      await page.waitForTimeout(500);
-
-      const stats = await page.evaluate(() =>
-        [...document.querySelectorAll(".task")].map((card) => ({
-          id: card.dataset.taskId,
-          text: (card.querySelector(".task-stats-text")?.textContent || "").trim(),
-        })),
-      );
-      const multi = stats.find((s) => s.id && s.id.startsWith("e2222222"));
-      const single = stats.find((s) => s.id && s.id.startsWith("e3333333"));
-
-      if (!multi) {
-        failures.push("the multi-file task card was not rendered");
-      } else if (!/3/.test(multi.text)) {
-        failures.push(
-          `the multi-file card's info line does not report 3 files: ${JSON.stringify(multi.text)}`,
-        );
-      }
-      if (!single) {
-        failures.push("the single-file task card was not rendered");
-      } else if (/файл/i.test(single.text)) {
-        // NB: no \b before "файл" — JS word boundaries are ASCII-only, so
-        // /\bфайл/ never matches Cyrillic and the assertion silently passed
-        // against a deliberately broken build.
-        failures.push(
-          `a single-file task should not report a file count, got: ${JSON.stringify(single.text)}`,
-        );
-      }
-      await page.close();
-    } finally {
-      await browser.close();
-      server.close();
-    }
-  }
-
-    return failures;
-  });
-
-  // Run the three blocks concurrently and concatenate their failures in block
+  // Run the blocks concurrently and concatenate their failures in block
   // order, so the output is identical to running them one after another.
   const perBlock = await Promise.all(blocks.map((b) => b()));
   for (const list of perBlock) failures.push(...list);

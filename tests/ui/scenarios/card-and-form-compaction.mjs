@@ -2,10 +2,10 @@
 // list dense enough to scan. Grouped in one scenario because they are one
 // change of intent, and each half is cheap to assert:
 //
-//  1. Task card controls on ONE row (the chevron used to sit above the rest),
-//     with a fixed-width clock column so nothing shifts as a task runs.
-//  2. Artefact sizes as chips at the bottom of the card, appearing as each one
-//     lands — NOT one chip per user prompt, which would grow without bound.
+//  1. The Processing list's rows (vts-6ybt, replacing the card half of this
+//     scenario): two lines at most 72px tall, the one action in one column.
+//     The card's size chips and clock went with the card; a row's state is on
+//     line 2, its results on the recording page.
 //  3. A count beside the "Tasks" heading, from the server rather than from
 //     counting rendered cards (the list is paginated).
 //  4. A "Load more" button. Infinite scroll stays; the button is what makes the
@@ -13,6 +13,7 @@
 //     compact cards make ordinary.
 //  5. New-task row: no "Preset"/"Prompts" captions, a divider after the preset.
 import { startStubServer, launch, openPage } from "../harness.mjs";
+import { STATUS_FLAGS } from "../status-flags.mjs";
 
 export const name = "card-and-form-compaction";
 
@@ -20,12 +21,9 @@ export const name = "card-and-form-compaction";
 // reads. `running` is pausable and `paused`/`failed` resumable, so the fixture
 // below produces cards with DIFFERING button counts, which is what makes the
 // chip-alignment assertion meaningful.
-const FLAGS = {
-  running:   { is_active: true,  is_pending: false, is_finished: false, shows_progress: true,  can_pause: true,  can_resume: false, can_archive: false },
-  paused:    { is_active: false, is_pending: false, is_finished: false, shows_progress: false, can_pause: false, can_resume: true,  can_archive: false },
-  completed: { is_active: false, is_pending: false, is_finished: true,  shows_progress: true,  can_pause: false, can_resume: false, can_archive: true  },
-  failed:    { is_active: false, is_pending: false, is_finished: true,  shows_progress: true,  can_pause: false, can_resume: true,  can_archive: true  },
-};
+// The server's flags (status-flags.mjs): a partial map reads every
+// missing flag as false, which takes rows off the Processing list.
+const FLAGS = STATUS_FLAGS;
 
 const iso = new Date().toISOString();
 const card = (i, extra = {}) => ({
@@ -86,159 +84,37 @@ export async function run() {
     const { page, errors } = await openPage(browser, baseUrl, { width: 1150, height: 900 });
     await page.waitForTimeout(500);
 
-    // ---- 1. One row of controls, fixed clock column ----
-    const rows = await page.evaluate(() => {
-      const cards = [...document.querySelectorAll(".task")];
-      return cards.slice(0, 3).map((c) => {
-        const mid = (el) => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; };
-        const chip = c.querySelector(".task-status");
-        const kebab = c.querySelector(".task-menu-btn");
-        const toggle = c.querySelector(".toggle-btn");
-        const clock = c.querySelector(".task-runtime");
-        const dot = c.querySelector(".task-dot");
-        const hdr = c.querySelector(".task-header-row");
-        const r = (el) => { const b = el.getBoundingClientRect(); return [Math.round(b.left), Math.round(b.right)]; };
+    // ---- 1. Two-line rows, the one action in one column ----
+    // The Processing list (vts-6ybt) shows rows, not cards: two lines, never
+    // expanding, at most 72px tall. The action comes and goes with the status
+    // (Pause on a running row, Resume on a paused one, none on a finished one),
+    // so its column must not move with the button's label.
+    const rows = await page.evaluate(() =>
+      [...document.querySelectorAll("#task-list > .task")].map((c) => {
+        const btn = c.querySelector(".list-row-action");
+        const shown = btn && !btn.hidden;
         return {
-          // Same visual line: centres within a couple of px of each other.
-          sameLine: Math.abs(mid(chip) - mid(toggle)) < 3 && Math.abs(mid(kebab) - mid(toggle)) < 3,
-          clockCol: r(clock).join(".."),
-          kebabLeft: r(kebab)[0],
-          dotOffset: Math.round(mid(dot) - mid(hdr)),
+          id: c.dataset.taskId,
+          row: c.classList.contains("list-row"),
+          body: !!c.querySelector(".task-body"),
+          height: Math.round(c.getBoundingClientRect().height),
+          kind: shown ? btn.dataset.kind : "",
+          right: shown ? Math.round(btn.getBoundingClientRect().right) : null,
         };
-      });
-    });
-    for (const [i, row] of rows.entries()) {
-      if (!row.sameLine) failures.push(`card ${i}: status chip, kebab and chevron are not on one line`);
-      if (Math.abs(row.dotOffset) > 2) failures.push(`card ${i}: status dot is ${row.dotOffset}px off the header's centre`);
-    }
-    // The clock column must not move between a card that has a time and one
-    // that does not — that is the whole point of reserving it.
-    const cols = new Set(rows.map((r) => r.clockCol));
-    if (cols.size !== 1) failures.push(`the clock column shifts between cards: ${[...cols].join(" vs ")}`);
-    const kebabs = new Set(rows.map((r) => r.kebabLeft));
-    if (kebabs.size !== 1) failures.push(`the kebab is not in one column: ${[...kebabs].join(" vs ")}`);
-
-    // ---- 1b. Chips line up regardless of which buttons a card shows --------
-    // Pause/resume is the only control that comes and goes, so a card without
-    // it used to be a button narrower and its chip sat ~41px right of its
-    // neighbours'. The pause button now holds the slot open when hidden, and
-    // THIS is the assertion that would have caught the drift: the earlier
-    // checks all use cards in the same state, so they cannot see it.
-    // Needs real status flags — pause/resume visibility is driven by
-    // /api/status-config, and without them no card renders the button at all.
-    const chipCols = await page.evaluate(() =>
-      [...document.querySelectorAll(".task")].map((c) => ({
-        status: c.querySelector(".task-status")?.textContent.trim() || "",
-        right: Math.round(c.querySelector(".task-status").getBoundingClientRect().right),
-        // Count only buttons the user can actually press. The reserved
-        // pause slot still occupies width (that is the fix), so measuring by
-        // width alone reports the same number for every card and the vacuity
-        // guard below could never fire.
-        buttons: [...c.querySelectorAll(".task-actions-inline button, .toggle-btn")]
-          .filter((b) => {
-            const cs = getComputedStyle(b);
-            return b.getBoundingClientRect().width > 0
-              && cs.visibility !== "hidden"
-              && cs.display !== "none";
-          }).length,
-      }))
+      }),
     );
-    const varied = new Set(chipCols.map((c) => c.buttons));
-    if (varied.size < 2) {
-      failures.push(
-        `this fixture no longer produces cards with DIFFERING button counts ` +
-        `(${[...varied].join(",")}), so the chip-alignment check is vacuous`
-      );
+    if (rows.length !== TASKS.length) failures.push(`expected ${TASKS.length} rows, got ${rows.length}`);
+    for (const r of rows) {
+      if (!r.row) failures.push(`${r.id}: not a .list-row`);
+      if (r.body) failures.push(`${r.id}: carries an expanding .task-body`);
+      if (r.height > 72) failures.push(`${r.id}: ${r.height}px tall, expected at most 72`);
     }
-    const rightEdges = new Set(chipCols.map((c) => c.right));
-    if (rightEdges.size !== 1) {
-      failures.push(
-        `status chips are not in one column across button states: ` +
-        JSON.stringify(chipCols.map((c) => `${c.status}:${c.buttons}btn@${c.right}`))
-      );
+    const kinds = new Set(rows.map((r) => r.kind).filter(Boolean));
+    if (kinds.size < 2) {
+      failures.push(`this fixture no longer produces rows with DIFFERING actions (${[...kinds]}); the column check is vacuous`);
     }
-
-    // ---- 1c. "media deleted" only when it really was ----------------------
-    const expired = await page.evaluate(() =>
-      [...document.querySelectorAll(".task")].map((c) => ({
-        status: c.querySelector(".task-status")?.textContent.trim() || "",
-        // From the card's own runtime: since vts-0ze3 every title links to
-        // the recording page, so an href no longer says the media is there.
-        hasMedia: Boolean(c._runtime && c._runtime.mediaReady),
-        note: !c.querySelector(".task-expired")?.classList.contains("hidden"),
-      }))
-    );
-    for (const row of expired) {
-      // A running task has nothing to say about deleted media — it may simply
-      // not have downloaded it yet.
-      if (row.note && row.status.toLowerCase().includes("running")) {
-        failures.push(`a running task claims its media was deleted (status "${row.status}")`);
-      }
-      // And a task that still HAS its media must never say otherwise.
-      if (row.note && row.hasMedia) {
-        failures.push(`a task with playable media claims the media was deleted`);
-      }
-    }
-    if (!expired.some((r) => r.note)) {
-      failures.push("no task shows the media-deleted note — the fixture no longer covers it");
-    }
-
-    // ---- 1d. Every name is a link to its recording page --------------------
-    // Until vts-0ze3 a name with no media was NOT a link, and this check made
-    // sure it did not look like one (no underline on hover). The recording page
-    // now shows a recording without media too, so both kinds of card link and
-    // must read as links on hover. The task ids mark which card is which.
-    const ids = await page.evaluate(() =>
-      [...document.querySelectorAll("#view-tasks .task")].map((c) => ({
-        id: c.dataset.taskId, media: Boolean(c._runtime && c._runtime.mediaReady),
-      })));
-    const without = ids.find((c) => !c.media);
-    const withMedia = ids.find((c) => c.media);
-    for (const [card, label, shouldLink] of [
-      [without, "a task without media", true],
-      [withMedia, "a task with media", true],
-    ]) {
-      if (!card) {
-        failures.push(`${label}: no card in that state — this check is vacuous`);
-        continue;
-      }
-      const sel = `#view-tasks .task[data-task-id="${card.id}"] .task-link`;
-      await page.hover(sel);
-      await page.waitForTimeout(150);
-      const state = await page.evaluate((s) => {
-        const a = document.querySelector(s);
-        const t = a.querySelector(".task-link-text");
-        return {
-          href: a.hasAttribute("href"),
-          underlined: getComputedStyle(t).textDecorationLine.includes("underline"),
-          cursor: getComputedStyle(a).cursor,
-        };
-      }, sel);
-      await page.mouse.move(0, 0);
-      if (state.href !== shouldLink) {
-        failures.push(`${label}: href presence is ${state.href}, expected ${shouldLink}`);
-      }
-      if (state.underlined !== shouldLink) {
-        failures.push(
-          `${label}: underlined on hover is ${state.underlined}, expected ${shouldLink}` +
-          (shouldLink ? "" : " — it reads as clickable but nothing happens on click")
-        );
-      }
-    }
-
-    // ---- 2. Size chips ----
-    const chips = await page.evaluate(() =>
-      [...document.querySelectorAll(".task")].slice(0, 3).map((c) =>
-        [...c.querySelectorAll(".task-size-chip")].map((x) => x.textContent.replace(/\s+/g, " ").trim())
-      )
-    );
-    if (chips[0].length !== 3) failures.push(`a finished task should show 3 size chips, got ${JSON.stringify(chips[0])}`);
-    if (chips[1].length !== 1) failures.push(`a task with only a raw transcript should show 1 chip, got ${JSON.stringify(chips[1])}`);
-    if (chips[2].length !== 0) failures.push(`a task with nothing produced should show no chips, got ${JSON.stringify(chips[2])}`);
-    // The number has to be in there, not just the label.
-    if (chips[1].length && !/4[,. ]?120/.test(chips[1][0])) {
-      failures.push(`the size chip lost its number: ${JSON.stringify(chips[1])}`);
-    }
+    const rights = new Set(rows.filter((r) => r.right !== null).map((r) => r.right));
+    if (rights.size !== 1) failures.push(`the row action is not in one column: right edges ${[...rights].join(" vs ")}`);
 
     // ---- 3. Task count from the server, not from the DOM ----
     const count = await page.evaluate(() => {

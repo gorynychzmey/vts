@@ -1,4 +1,8 @@
-// Deleting the last card on screen must not strand the rows below it.
+// A row leaving the last spot on screen must not strand the rows below it.
+//
+// Rewritten for the Processing list (vts-6ybt): a row leaves when its run
+// completes (a live task_status event), through the same path a deleted card
+// took (dropTaskRow, shared with removeTask). The invariants are unchanged.
 //
 // Reported 2026-09-10 (vts-lism) as the open edge of 01e2f92: removeTask()
 // stopped calling loadTasks() and now drops the one card, which is what keeps
@@ -29,6 +33,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { launch, clickReal, isVisible } from "../harness.mjs";
+import { STATUS_FLAGS } from "../status-flags.mjs";
 
 const STATIC = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)), "../../../vts/static",
@@ -36,12 +41,9 @@ const STATIC = path.resolve(
 
 export const name = "task-delete-empties-list";
 
-const FLAGS = {
-  queued:    { is_active:false, is_pending:true,  is_finished:false, shows_progress:false, can_pause:true,  can_resume:false, can_archive:false },
-  running:   { is_active:true,  is_pending:false, is_finished:false, shows_progress:true,  can_pause:true,  can_resume:false, can_archive:false },
-  completed: { is_active:false, is_pending:false, is_finished:true,  shows_progress:true,  can_pause:false, can_resume:false, can_archive:true  },
-  archived:  { is_active:false, is_pending:false, is_finished:true,  shows_progress:false, can_pause:false, can_resume:false, can_archive:false },
-};
+// The server's flags (status-flags.mjs): a partial map reads every
+// missing flag as false, which takes rows off the Processing list.
+const FLAGS = STATUS_FLAGS;
 
 // A page of three, not the product's twenty: the situation needs every card on
 // screen deleted, and nothing in the path cares how many that is.
@@ -57,7 +59,7 @@ function task(i) {
   const ts = new Date(Date.UTC(2026, 6, 30, 12, 0, 0) - i * 1000).toISOString()
     .replace("Z", "000+00:00");
   return {
-    id: id(i), source_url: "http://x/" + i, source_title: `Task ${i}`, status: "completed",
+    id: id(i), source_url: "http://x/" + i, source_title: `Task ${i}`, status: "running",
     queue: null, queue_position: null, transcript_path: null, summary_path: null,
     options: { transcript: true, prompts: [{ source: "system", id: "summary" }] },
     steps: [], capabilities: { can_restart_summary: false, can_restart_final_summary: false },
@@ -67,10 +69,10 @@ function task(i) {
   };
 }
 
-async function deleteCard(page, taskId) {
-  page.once("dialog", (d) => d.accept());
-  await clickReal(page, `[data-task-id="${taskId}"] .task-menu-btn`);
-  await clickReal(page, `[data-task-id="${taskId}"] .delete-btn`);
+// The run completes: the server stops listing it and says so on the stream.
+let completeRun = null;
+async function completeRow(page, taskId) {
+  completeRun(taskId);
   return page.waitForFunction(
     (tid) => !document.querySelector(`#task-list [data-task-id="${tid}"]`),
     taskId, { timeout: 8000 },
@@ -86,10 +88,17 @@ const hasCards = (page, timeout) => page.waitForFunction(
 
 export async function run() {
   const failures = [];
-  // Mutable server state: a stub that ignores the DELETE cannot show the bug.
+  // Mutable server state: a stub that keeps listing a finished run cannot show the bug.
   let rows = Array.from({ length: TOTAL }, (_, i) => task(i));
-  const matching = (q) => (q ? rows.filter((t) => t.source_title.includes(q)) : rows);
+  const inProcessing = () => rows.filter((t) => FLAGS[t.status].in_processing);
+  const matching = (q) => (q ? inProcessing().filter((t) => t.source_title.includes(q)) : inProcessing());
   const streams = [];
+  completeRun = (taskId) => {
+    const t = rows.find((r) => r.id === taskId);
+    if (t) t.status = "completed";
+    const frame = `event: task_status\ndata: ${JSON.stringify({ task_id: taskId, data: { status: "completed" } })}\n\n`;
+    streams.forEach((res) => res.write(frame));
+  };
 
   const server = http.createServer((req, res) => {
     const [rawPath, qs] = req.url.split("?");
@@ -196,16 +205,16 @@ export async function run() {
 
     // --- A. EMPTY THE SCREEN WHILE THE SERVER STILL HAS ROWS ---------------
     for (let i = 0; i < PAGE; i += 1) {
-      const gone = await deleteCard(page, id(i));
+      const gone = await completeRow(page, id(i));
       if (!gone) {
-        failures.push(`card ${i} is still on screen after deleting it; the rest proves nothing`);
+        failures.push(`card ${i} is still on screen after its run completed; the rest proves nothing`);
         return failures;
       }
     }
     const left = TOTAL - PAGE;
-    if (rows.length !== left) {
+    if (inProcessing().length !== left) {
       failures.push(
-        `the server holds ${rows.length} rows after ${PAGE} deletions, expected ${left}; the stub is wrong`,
+        `the server holds ${inProcessing().length} rows after ${PAGE} completions, expected ${left}; the stub is wrong`,
       );
       return failures;
     }
@@ -256,8 +265,8 @@ export async function run() {
       );
       return failures;
     }
-    if (!await deleteCard(page, id(7))) {
-      failures.push("the filtered card is still on screen after deleting it");
+    if (!await completeRow(page, id(7))) {
+      failures.push("the filtered card is still on screen after its run completed");
       return failures;
     }
     const emptyShown = await page.waitForFunction(
@@ -269,7 +278,7 @@ export async function run() {
     ).then(() => true).catch(() => false);
     if (!emptyShown) {
       failures.push(
-        "a filtered list emptied by deletion shows no cards and no 'no matches' line —"
+        "a filtered list emptied by a completed run shows no cards and no 'no matches' line —"
         + " the user is left looking at a blank area",
       );
     }

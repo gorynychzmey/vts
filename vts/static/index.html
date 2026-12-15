@@ -279,7 +279,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M4 6h16M4 12h16M4 18h10" />
           </svg>
-          <span data-i18n="main_tabs.tasks">Tasks</span>
+          <span data-i18n="main_tabs.processing">Processing</span>
         </button>
         <button type="button" id="main-tab-library" class="main-tab"
                 role="tab" aria-selected="false" aria-controls="view-library"
@@ -765,7 +765,7 @@
       <section id="view-record" class="record-view" hidden>
         <div class="record-nav">
           <a id="record-back" class="record-back" href="/">
-            <span data-i18n="record.back_tasks">← Tasks</span>
+            <span data-i18n="record.back_processing">← Processing</span>
           </a>
           <button id="record-close" type="button" class="btn-text ghost record-close">
             <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -933,6 +933,32 @@
         </div>
       </section>
     </main>
+
+    <!-- A Processing row (vts-6ybt): two lines, never expands. The title link
+         is stretched over the whole row, so a click anywhere opens the
+         recording page; the one action button sits above the link. -->
+    <template id="task-row-template">
+      <article class="task list-row">
+        <div class="list-row-line list-row-head">
+          <span class="task-dot" role="img"></span>
+          <!-- No data-tooltip here: the bubble is an ::after, and the link's
+               ::after is what stretches it over the row. -->
+          <a class="list-row-link" target="_blank" rel="opener"><span class="list-row-title"></span></a>
+          <button type="button" class="btn-ghost list-row-action" hidden>
+            <span class="list-row-action-icon" aria-hidden="true"></span>
+            <span class="list-row-action-label"></span>
+          </button>
+        </div>
+        <div class="list-row-line list-row-sub">
+          <span class="list-row-state"></span>
+          <span class="list-row-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" hidden>
+            <span class="list-row-progress-track"><span class="list-row-progress-fill"></span></span>
+            <span class="list-row-progress-text mono"></span>
+          </span>
+          <span class="task-tags hidden"></span>
+        </div>
+      </article>
+    </template>
 
     <template id="task-template">
       <article class="task">
@@ -1942,6 +1968,7 @@
     <script src="/static/js/task-tabs.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/task-runtime.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/task-cards.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/list-rows.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/upload.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/task-form.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/tags.js?v=__VTS_VERSION__"></script>
