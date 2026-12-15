@@ -212,6 +212,9 @@ def test_failure_messages_name_no_removed_controls_and_stay_in_language() -> Non
             words = re.findall(r"[A-Za-z]{3,}", re.sub(r"\{\w+\}|YouTube", "", value))
             if name == "ru":
                 assert not words, (name, key, words)
+            else:
+                # German has its own words; none of the dropped English ones.
+                assert not {"Resume", "Log", "Failed", "Technical", "detail"} & set(words), (name, key, words)
     de = LOCALES["de"]
     for key in ("failure.generic", "failure.with_error", "failure.download_live_not_started"):
         assert not re.search(r"koennen|spaeter|verfuegbar|fuer|Aenderung", de[key]), de[key]
@@ -232,6 +235,11 @@ def test_processing_list_heading_uses_the_processing_wording() -> None:
         assert LOCALES[name]["processing.no_more"] == no_more
         assert "tasks.title" not in LOCALES[name]
         assert "tasks.no_more" not in LOCALES[name]
+    new_above = {"en": "New runs ↑", "ru": "Новые запуски ↑", "de": "Neue Läufe ↑"}
+    for name, text in new_above.items():
+        assert LOCALES[name]["processing.new_above"] == text
+        assert "tasks.new_above" not in LOCALES[name]
     html = (STATIC / "index.html").read_text(encoding="utf-8")
+    assert 'data-i18n="processing.new_above"' in html
     assert 'data-i18n="processing.title"' in html
     assert 'data-i18n="processing.no_more"' in html

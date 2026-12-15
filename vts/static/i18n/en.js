@@ -168,7 +168,7 @@ window.__VTS_I18N.en = {
 "processing.no_more": "No more runs",
 "library.no_more": "No more recordings",
 "library.no_matches": "No recordings match these filters.",
-"tasks.new_above": "New tasks ↑",
+"processing.new_above": "New runs ↑",
 "speakers.registry.open": "Manage voices",
 "speakers.panel.looks_like": "Looks like:",
 "speakers.registry.title": "Voice registry",

@@ -168,7 +168,7 @@ window.__VTS_I18N.de = {
 "processing.no_more": "Keine weiteren Läufe",
 "library.no_more": "Keine weiteren Aufnahmen",
 "library.no_matches": "Keine Aufnahme passt zu diesen Filtern.",
-"tasks.new_above": "Neue Aufgaben ↑",
+"processing.new_above": "Neue Läufe ↑",
 "speakers.registry.open": "Stimmen verwalten",
 "speakers.panel.looks_like": "Ähnlich wie:",
 "speakers.registry.title": "Stimmregister",

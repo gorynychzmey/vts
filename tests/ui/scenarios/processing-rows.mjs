@@ -265,7 +265,7 @@ export async function run() {
     const gone = await page.waitForFunction((sel) => !document.querySelector(sel), row(0), { timeout: 4000 }).then(() => true, () => false);
     if (!gone) failures.push("(e) a completed run's row is still on the Processing list");
     await page.waitForTimeout(400);
-    if (await page.$eval("#new-tasks-banner", (b) => !b.hidden)) failures.push("(e) the completed run raised the 'New tasks' banner");
+    if (await page.$eval("#new-tasks-banner", (b) => !b.hidden)) failures.push("(e) the completed run raised the 'New runs' banner");
 
     // (f) page 2 loaded, the first page's last row completes → the rows below stay
     const paged = await page.waitForFunction((sel) => !!document.querySelector(sel), row(6), { timeout: 4000 }).then(() => true, () => false);
@@ -294,7 +294,7 @@ export async function run() {
         failures.push(`(h3) the re-queued run sits at ${at} in ${JSON.stringify(order)}, expected between runs 1 and 2`);
       }
     }
-    if (await page.$eval("#new-tasks-banner", (b) => !b.hidden)) failures.push("(h3) the re-queued older run raised the 'New tasks' banner");
+    if (await page.$eval("#new-tasks-banner", (b) => !b.hidden)) failures.push("(h3) the re-queued older run raised the 'New runs' banner");
 
     // (h) an SSE reconnect keeps the rows and their order. Run 2 (inside the
     // first page) completes while the stream is down: its event is lost, so

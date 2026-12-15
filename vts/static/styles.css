@@ -2454,6 +2454,15 @@ input[type="file"] {
   font-size: var(--fs-ui);
 }
 
+.record-run-summary {
+  /* The chevron is the marker; Safari draws its own as well unless told not to. */
+  list-style: none;
+}
+
+.record-run-summary::-webkit-details-marker {
+  display: none;
+}
+
 .record-run-summary:focus-visible {
   outline: 2px solid var(--accent-ink);
   outline-offset: 2px;
@@ -6439,7 +6448,9 @@ dialog:not([open]) {
      than the row. */
   flex: 1 1 0;
   min-width: 0;
-  margin: 0 0 0 0.5rem;
+  /* No margin of its own: the line's gap separates it, and an empty box
+     leaves no trace. */
+  margin: 0;
   overflow: hidden;
   flex-wrap: nowrap;
   justify-content: flex-end;
@@ -6527,6 +6538,9 @@ dialog:not([open]) {
 .list-row-sub .task-tags .tag-chip {
   flex: 0 0 auto;
   white-space: nowrap;
+  /* Natural width: .tag-chip's max-width:100% clamps a long name to the box,
+     which hides from fitRowTags() that its label overflows. */
+  max-width: none;
 }
 
 

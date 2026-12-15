@@ -81,6 +81,7 @@ export async function run() {
         heading: d.querySelector(".record-run-heading").textContent,
         headingBox: rect(d.querySelector(".record-run-heading")),
         timeBox: time && rect(time), chipBox: rect(d.querySelector("summary .task-status")),
+        listStyle: getComputedStyle(d.querySelector("summary")).listStyleType,
         hscroll: d.querySelector("summary").scrollWidth - d.querySelector("summary").clientWidth,
       };
     }));
@@ -96,6 +97,7 @@ export async function run() {
           if (r.timeTitle !== "Work time") failures.push(`(b) run ${i} work time tooltip is ${JSON.stringify(r.timeTitle)}, expected "Work time"`);
           if (!r.timeBox || r.timeBox.top >= r.headingBox.bottom) failures.push(`(c) run ${i}: the work time sits below the heading at 375 px (${JSON.stringify({ time: r.timeBox, heading: r.headingBox })})`);
           if (r.chipBox.top >= r.headingBox.bottom) failures.push(`(c) run ${i}: the status chip sits below the heading at 375 px`);
+          if (r.listStyle !== "none") failures.push(`(a) run ${i}: the summary keeps list-style ${r.listStyle} (a second marker in browsers that draw one)`);
           if (r.hscroll > 0) failures.push(`(c) run ${i}: the summary scrolls sideways by ${r.hscroll}px`);
         }
         if (before[0].chevron && before[1].chevron && before[0].chevron.transform === before[1].chevron.transform) {

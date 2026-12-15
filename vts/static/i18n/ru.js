@@ -168,7 +168,7 @@ window.__VTS_I18N.ru = {
 "processing.no_more": "Больше запусков нет",
 "library.no_more": "Больше записей нет",
 "library.no_matches": "Под эти фильтры не подходит ни одна запись.",
-"tasks.new_above": "Новые задачи ↑",
+"processing.new_above": "Новые запуски ↑",
 "speakers.registry.open": "Управление голосами",
 "speakers.panel.looks_like": "Похоже на:",
 "speakers.registry.title": "Реестр голосов",
