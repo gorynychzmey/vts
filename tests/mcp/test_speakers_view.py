@@ -72,6 +72,20 @@ def test_fragment_default_and_distance_follow_the_web_dialog():
     assert noise["is_noise"] is True
 
 
+def test_an_untouched_auto_match_adds_no_sample_like_the_web_dialog():
+    """Confirming an auto match stores no voice sample unless asked to; an
+    auto match given to someone else is a bind by hand and keeps the clip."""
+    m = _match("auto", A, [(A, "Anna", 0.1)])
+    kept = resolution_for_choice("SPEAKER_00", m, {"kind": "person", "speaker_id": A}, PEOPLE)
+    assert (kept["action"], kept["add_fragment"]) == ("accept_auto", False)
+    rebound = resolution_for_choice("SPEAKER_00", m, {"kind": "person", "speaker_id": B}, PEOPLE)
+    assert (rebound["action"], rebound["add_fragment"]) == ("bind_existing", True)
+    asked = resolution_for_choice(
+        "SPEAKER_00", m, {"kind": "person", "speaker_id": A, "add_fragment": True}, PEOPLE,
+    )
+    assert asked["add_fragment"] is True
+
+
 @pytest.mark.parametrize("choice", [{"kind": "person"}, {"kind": "telepathy"}])
 def test_malformed_choices_are_refused(choice):
     from fastmcp.exceptions import ToolError

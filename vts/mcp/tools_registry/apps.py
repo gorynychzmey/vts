@@ -193,7 +193,15 @@ def resolution_for_choice(
         "distance": distance,
         "is_noise": bool(choice.get("is_noise")),
     }
-    add_fragment = bool(choice.get("add_fragment", outcome != "miss"))
+    # Unless the choice says, as in the web dialog: confirming an auto match
+    # stores no voice sample (the matcher already knows the voice, and a
+    # sample per confirmation is how samples piled up); a voice bound by hand
+    # (grey, or an auto match given to someone else) keeps the clip.
+    if outcome == "auto":
+        default_fragment = selection != matched
+    else:
+        default_fragment = outcome != "miss"
+    add_fragment = bool(choice.get("add_fragment", default_fragment))
     if kind == "new":
         name = str(choice.get("new_name") or "").strip()
         if name:

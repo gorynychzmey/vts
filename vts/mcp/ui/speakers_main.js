@@ -100,9 +100,20 @@
     button.disabled = false;
   }
 
+  // Whether saving a person also stores the voice's clip, unless the user
+  // says otherwise — as in the web dialog: confirming an auto match adds no
+  // sample; a voice bound by hand (grey, or an auto match given to someone
+  // else) does; an unmatched voice does not.
+  function rememberDefault(row) {
+    var v = row.voice;
+    if (v.outcome === "auto") return row.choice !== String(v.matched_speaker_id || "");
+    return v.outcome === "grey";
+  }
+
   function voiceItem(v, editable) {
     var row = { voice: v, choice: initialChoice(v), name: "", noise: !!v.decided_is_noise,
-      remember: v.outcome !== "miss" };
+      remember: false, rememberTouched: false };
+    row.remember = rememberDefault(row);
     var li = document.createElement("li");
     li.className = "voice";
     li.setAttribute("data-voice", v.label);
@@ -172,9 +183,17 @@
         row.choice = select.value;
         name.hidden = row.choice !== NEW;
         remember.hidden = row.choice === NEW || row.choice === ANON;
+        // The default follows the binding until the user sets the box.
+        if (!row.rememberTouched) {
+          row.remember = rememberDefault(row);
+          rememberBox.checked = row.remember;
+        }
       });
       name.addEventListener("input", function() { row.name = name.value; });
-      rememberBox.addEventListener("change", function() { row.remember = rememberBox.checked; });
+      rememberBox.addEventListener("change", function() {
+        row.remember = rememberBox.checked;
+        row.rememberTouched = true;
+      });
       noiseBox.addEventListener("change", function() { row.noise = noiseBox.checked; });
       controls.appendChild(select);
       controls.appendChild(name);

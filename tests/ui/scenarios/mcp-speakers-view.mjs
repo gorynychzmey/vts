@@ -126,8 +126,16 @@ export async function run() {
         hostContext: { locale: "ru" },
       });
       let st = await voiceState(frame);
-      // auto-matched voice: its match preselected, "remember" on; unmatched: anonymous.
-      if (st[0].choice !== ANNA || !st[0].remember.checked || st[0].remember.hidden) fail(`auto voice initial: ${JSON.stringify(st[0])}`);
+      // auto-matched voice: its match preselected, "remember" shown but OFF
+      // (confirming an auto match adds no voice sample, as on the web page);
+      // unmatched: anonymous.
+      if (st[0].choice !== ANNA || st[0].remember.checked || st[0].remember.hidden) fail(`auto voice initial: ${JSON.stringify(st[0])}`);
+      // Given to someone else by hand, it remembers the voice; back to the
+      // match, it does not.
+      await frame.selectOption('[data-voice="SPEAKER_00"] [data-choice]', BORIS);
+      if (!(await voiceState(frame))[0].remember.checked) fail("an auto voice rebound by hand should remember the voice");
+      await frame.selectOption('[data-voice="SPEAKER_00"] [data-choice]', ANNA);
+      if ((await voiceState(frame))[0].remember.checked) fail("an auto voice back on its match should not remember the voice");
       if (st[1].choice !== "__anonymous__" || !st[1].remember.hidden) fail(`miss voice initial: ${JSON.stringify(st[1])}`);
       if (st[0].now !== "сейчас: не опознан") fail(`current binding line in ru: ${JSON.stringify(st[0].now)}`);
 
@@ -148,7 +156,7 @@ export async function run() {
       const saves = await calls(page, "app_resolve_speakers");
       if (saves.length !== 1) fail(`one save expected, got ${saves.length}`);
       const expected = { recording_id: REC, voices: {
-        SPEAKER_00: { is_noise: false, kind: "person", speaker_id: ANNA, add_fragment: true },
+        SPEAKER_00: { is_noise: false, kind: "person", speaker_id: ANNA, add_fragment: false },
         SPEAKER_01: { is_noise: true, kind: "new", new_name: "Dora" } }, continue_task: false };
       if (JSON.stringify(saves[0]) !== JSON.stringify(expected)) fail(`save payload: ${JSON.stringify(saves[0])}`);
       if ((await calls(page, "show_speakers")).length !== 1) fail("after saving, the view should reload the voices");
