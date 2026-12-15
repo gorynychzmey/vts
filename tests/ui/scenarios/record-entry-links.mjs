@@ -204,7 +204,9 @@ export async function run() {
         const el = document.querySelector("#library-hits-list .library-hit-link");
         return { ...fn(el), title: el.getAttribute("title") };
       }, linkShape.toString());
-      checkLink(failures, "search hit", hit, `/r/${REC_ID}?t=120&from=library`);
+      // The hit's own start (120.4), not the second before it: the page
+      // marks the last sentence starting at or before ?t= (vts-f7cz).
+      checkLink(failures, "search hit", hit, `/r/${REC_ID}?t=120.4&from=library`);
       if (hit.title !== "Open recording") failures.push(`search hit label ${JSON.stringify(hit.title)}, expected "Open recording"`);
     }
 

@@ -311,3 +311,16 @@ async def test_subtitles_name_the_voices_the_recording_named(tmp_path, monkeypat
     assert "SPEAKER_" not in text
     assert "<v Голос 3>much later" in windowed.data.content
     assert "hi back" not in windowed.data.content
+
+
+def test_player_link_names_the_hits_own_start_not_the_second_before():
+    """vts-f7cz: the recording page marks the last sentence starting at or
+    before ?t=. A hit starting at 12.7 s linked as ?t=12 marked the sentence
+    before it. The link carries the start to the millisecond (trailing zeros
+    dropped), so the cited sentence is the hit's own."""
+    from vts.mcp.tools_registry.search import hit_links
+
+    rid = "11111111-1111-1111-1111-111111111111"
+    for start, t in [(12.7, "12.7"), (12.7349, "12.735"), (754.0, "754"), (0.25, "0.25"), (None, "0")]:
+        links = hit_links(recording_id=rid, start_sec=start, base_url="https://vts.example")
+        assert links["player_url"] == f"https://vts.example/r/{rid}?t={t}", start

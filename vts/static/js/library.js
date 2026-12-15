@@ -753,10 +753,12 @@ function renderLibraryHits(query, hits) {
     if (hit.recording_id) {
       const link = document.createElement("a");
       link.className = "icon-btn ghost library-hit-link";
+      // The hit's own start, to the millisecond: the page marks the last
+      // sentence starting at or before ?t=, so a start floored to the second
+      // named the sentence before the hit (vts-f7cz).
+      const at = Math.round((Number(hit.start_sec) || 0) * 1000) / 1000;
       link.href = buildPath(
-        `/r/${encodeURIComponent(hit.recording_id)}?t=${encodeURIComponent(
-          String(Math.floor(hit.start_sec || 0))
-        )}&from=library`
+        `/r/${encodeURIComponent(hit.recording_id)}?t=${encodeURIComponent(String(at))}&from=library`
       );
       // A new tab, like every other recording link in the app: following a
       // citation should not throw away the search you ran to find it. The tab

@@ -65,7 +65,11 @@ def hit_links(
         f"{root}/api/recordings/{recording_id}/transcript"
         f"?around_sec={at}&window_sec=60"
     )
-    player = f"{root}/r/{recording_id}?t={at}"
+    # The page marks the last sentence starting at or before ?t=, so the
+    # link carries the hit's own start (to the millisecond, trailing zeros
+    # dropped): floored to the second it named the sentence before (vts-f7cz).
+    t = f"{float(start_sec or 0):.3f}".rstrip("0").rstrip(".")
+    player = f"{root}/r/{recording_id}?t={t}"
     return {"transcript_url": transcript, "player_url": player}
 
 
