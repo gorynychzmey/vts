@@ -6447,11 +6447,26 @@ dialog:not([open]) {
 }
 
 .list-row-meta {
+  display: flex;
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
+}
+
+/* The date, duration and speakers give way on a narrow screen; the note
+   (processing / incomplete / archived) keeps its whole text. */
+.list-row-meta-lead {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.list-row-meta-note {
+  flex: 0 0 auto;
+  /* Keeps the leading " · " separator the text starts with. */
+  white-space: pre;
 }
 
 /* "Only new" beside the other Library filters. */

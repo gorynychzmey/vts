@@ -246,6 +246,9 @@ function recordingRowNote(recording) {
   return "";
 }
 
+// Line 2 as two parts: the lead (date, duration, speakers) may be cut with an
+// ellipsis on a narrow screen, the note (processing / incomplete / archived)
+// never is — it is what says the recording is not simply there.
 function recordingRowMeta(recording) {
   const parts = [];
   const when = recording.recorded_at || recording.listed_at;
@@ -256,9 +259,24 @@ function recordingRowMeta(recording) {
   }
   const speakers = recordingRowSpeakers(recording.speaker_names);
   if (speakers) parts.push(speakers);
-  const note = recordingRowNote(recording);
-  if (note) parts.push(note);
-  return parts.join(" · ");
+  return { lead: parts.join(" · "), note: recordingRowNote(recording) };
+}
+
+// Fill the meta element: its text is "lead · note" (the separator belongs to
+// the note's span, so a row without a note has none).
+function paintRecordingRowMeta(metaEl, recording) {
+  const { lead, note } = recordingRowMeta(recording);
+  const leadEl = document.createElement("span");
+  leadEl.className = "list-row-meta-lead";
+  leadEl.textContent = lead;
+  const parts = [leadEl];
+  if (note) {
+    const noteEl = document.createElement("span");
+    noteEl.className = "list-row-meta-note";
+    noteEl.textContent = lead ? ` · ${note}` : note;
+    parts.push(noteEl);
+  }
+  metaEl.replaceChildren(...parts);
 }
 
 // Also the live repaint of a shown row and the repaint after a locale switch:
@@ -275,7 +293,7 @@ function paintRecordingRow(root, recording) {
   // again (a finished reprocessing) shows it again.
   if (recording.seen_at) root._seenLocally = false;
   root.querySelector(".list-row-new").hidden = Boolean(recording.seen_at) || Boolean(root._seenLocally);
-  root.querySelector(".list-row-meta").textContent = recordingRowMeta(recording);
+  paintRecordingRowMeta(root.querySelector(".list-row-meta"), recording);
   renderTaskTags(root);
 }
 

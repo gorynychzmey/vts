@@ -174,6 +174,42 @@ export async function run() {
     if (tall.length) failures.push(`(i) at 375px rows are ${JSON.stringify(tall)}px tall, expected at most 72`);
     if (!(await hasChip(phone.page, 1))) failures.push("(i) at 375px the New chip is not visible");
     await phone.page.close();
+
+    // (i2) phone width: long speaker names give way, the note stays whole
+    const longNames = ["Alexandra Konstantinopoulos-Wellington", "Bartholomew Featherstonehaugh", "Christopher Cholmondeley"];
+    const sLong = await startLibraryLiveServer([
+      {
+        ...recording(rid(11), "t-11", "2026-12-14T10:00:00Z", "Long names"), seen_at: "2026-12-14T10:00:00Z",
+        duration_sec: 3725, state: "incomplete", speaker_names: longNames,
+      },
+      {
+        ...recording(rid(12), "t-12", "2026-12-13T10:00:00Z", "Long names archived"), seen_at: "2026-12-13T10:00:00Z",
+        duration_sec: 3725, archived_at: "2026-12-13T10:00:00Z", speaker_names: longNames,
+      },
+    ]);
+    servers.push(sLong);
+    const narrow = await openLibrary(browser, sLong.baseUrl, { width: 375, height: 800 });
+    await narrow.page.waitForSelector(row(11), { timeout: 8000 });
+    for (const [n, note] of [[11, "incomplete"], [12, "archived"]]) {
+      const got = await narrow.page.evaluate((sel) => {
+        const meta = document.querySelector(`${sel} .list-row-meta`);
+        const text = meta.textContent.trim();
+        // Where the note's last character is, against the box that clips.
+        const range = document.createRange();
+        const node = (function last(el) { return el.lastChild.nodeType === 3 ? el.lastChild : last(el.lastChild); })(meta);
+        range.setStart(node, Math.max(0, node.length - 1));
+        range.setEnd(node, node.length);
+        const end = range.getBoundingClientRect();
+        const box = meta.getBoundingClientRect();
+        const sub = meta.closest(".list-row-sub").getBoundingClientRect();
+        return { text, endRight: Math.round(end.right), boxRight: Math.round(box.right), subRight: Math.round(sub.right) };
+      }, row(n));
+      if (!got.text.endsWith(note)) failures.push(`(i2) line 2 of the ${note} row reads ${JSON.stringify(got.text)}, expected it to end with "${note}"`);
+      else if (got.endRight > got.boxRight || got.endRight > got.subRight) {
+        failures.push(`(i2) at 375px the "${note}" note is cut off (ends at ${got.endRight}px, the line clips at ${Math.min(got.boxRight, got.subRight)}px): ${JSON.stringify(got.text)}`);
+      }
+    }
+    await narrow.page.close();
   } finally {
     await browser.close();
     for (const s of servers) s.server.close();
