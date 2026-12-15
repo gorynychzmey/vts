@@ -45,9 +45,16 @@ function dataset() {
       seen_at: at(3), duration_sec: 1250, speaker_names: ["Anna"],
       tags: [{ id: 4, name: "interview" }, { id: 5, name: "hiring" }, { id: 6, name: "panel" }, { id: 7, name: "followup" }],
     },
+    // one tag longer than the line: shown whole or counted, never cut
+    {
+      ...recording(rid(3), "t-3", at(2), "Long tag"),
+      seen_at: at(2), duration_sec: 60, speaker_names: ["Anna"],
+      tags: [{ id: 8, name: "a-tag-name-of-sixty-four-characters-".repeat(2).slice(0, 64) }],
+    },
   ];
 }
 
+const TOTALS = { 1: 3, 2: 4, 3: 1 };
 const row = (n) => `#library-list [data-recording-id="${rid(n)}"]`;
 
 // For one row: the speakers text and whether it is cut, each tag chip with
@@ -60,8 +67,9 @@ const readRow = (page, n) => page.evaluate((sel) => {
   const chips = Array.from(box.querySelectorAll(".tag-chip")).map((chip) => {
     const r = chip.getBoundingClientRect();
     const shown = getComputedStyle(chip).display !== "none" && r.width > 0;
+    const label = chip.querySelector(".tag-chip-label");
     return {
-      text: chip.textContent.trim(), shown, more: chip.classList.contains("tag-more"),
+      text: chip.textContent.trim(), shown, clipped: shown && label.scrollWidth > label.clientWidth + 1, more: chip.classList.contains("tag-more"),
       whole: shown && r.left >= boxRect.left - 0.5 && r.right <= boxRect.right + 0.5,
     };
   });
@@ -72,11 +80,12 @@ const readRow = (page, n) => page.evaluate((sel) => {
   };
 }, row(n));
 
-async function openLibraryAs(browser, baseUrl, { width, uiLocale, browserLocale }) {
+async function openLibraryAs(browser, baseUrl, { width, uiLocale, browserLocale, init }) {
   const ctx = await browser.newContext({
     viewport: { width, height: 900 }, timezoneId: "UTC", ...(browserLocale ? { locale: browserLocale } : {}),
   });
   await ctx.addInitScript((l) => { try { localStorage.setItem("vts_locale", l); } catch {} }, uiLocale);
+  if (init) await ctx.addInitScript(init);
   const page = await ctx.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
@@ -137,13 +146,14 @@ export async function run() {
       const { ctx, page, errors } = await openLibraryAs(browser, lib.baseUrl, { width: 375, uiLocale: "en", browserLocale: "de-DE" });
       const r1 = await readRow(page, 1);
       const r2 = await readRow(page, 2);
-      for (const [label, r] of [["row 1", r1], ["row 2", r2]]) {
-        const cut = r.chips.filter((c) => c.shown && !c.whole);
+      const r3 = await readRow(page, 3);
+      for (const [label, r] of [["row 1", r1], ["row 2", r2], ["row 3", r3]]) {
+        const cut = r.chips.filter((c) => c.shown && (!c.whole || c.clipped));
         if (cut.length) failures.push(`(c) ${label}: chip(s) cut by the tag box at 375 px: ${JSON.stringify(cut)}`);
         if (r.rowOverflow) failures.push(`(c) ${label} overflows sideways at 375 px`);
         const shownTags = r.chips.filter((c) => c.shown && !c.more).length;
         const more = r.chips.find((c) => c.more && c.shown);
-        const total = label === "row 1" ? 3 : 4;
+        const total = TOTALS[label.slice(4)];
         if (more) {
           if (more.text !== `+${total - shownTags}`) failures.push(`(c) ${label}: "${more.text}" with ${shownTags} of ${total} tags shown`);
         } else if (shownTags !== total && !r.boxHidden) {
@@ -155,6 +165,38 @@ export async function run() {
       if (r2.chips.filter((c) => c.shown && !c.more).length < 1) failures.push("(c) row 2: no tag fits next to one speaker at 375 px");
       // (d) the UI is English, the browser German: the date is the English one.
       if (!r1.lead.startsWith("12/14/2026")) failures.push(`(d) the date reads ${JSON.stringify(r1.lead.slice(0, 12))} with the UI in English and the browser in German, expected 12/14/2026`);
+      failures.push(...errors);
+      await ctx.close();
+    }
+    {
+      // (d) the browser's regional variant of the UI language is kept: UI
+      // English in a British browser reads day first.
+      const { ctx, page, errors } = await openLibraryAs(browser, lib.baseUrl, { width: 1100, uiLocale: "en", browserLocale: "en-GB" });
+      const r1 = await readRow(page, 1);
+      if (!r1.lead.startsWith("14/12/2026")) failures.push(`(d) the date reads ${JSON.stringify(r1.lead.slice(0, 12))} with the UI in English and the browser in en-GB, expected 14/12/2026`);
+      failures.push(...errors);
+      await ctx.close();
+    }
+    {
+      // (e) a row whose tags did not change keeps its chips on a re-render
+      // (a progress event repaints the row on every tick), and a row removed
+      // from the page is unobserved.
+      const init = () => {
+        window.__unobserved = 0;
+        const orig = ResizeObserver.prototype.unobserve;
+        ResizeObserver.prototype.unobserve = function (el) { window.__unobserved += 1; return orig.call(this, el); };
+      };
+      const { ctx, page, errors } = await openLibraryAs(browser, lib.baseUrl, { width: 1100, uiLocale: "en", init });
+      await page.evaluate((sel) => {
+        const box = document.querySelector(`${sel} .task-tags`);
+        box.firstElementChild.dataset.mark = "kept";
+        paintRecordingRow(document.querySelector(sel), document.querySelector(sel)._recording);
+      }, row(1));
+      const kept = await page.evaluate((sel) => document.querySelector(`${sel} .task-tags`).firstElementChild.dataset.mark, row(1));
+      if (kept !== "kept") failures.push("(e) repainting a row with unchanged tags rebuilt its chips");
+      await page.evaluate((sel) => document.querySelector(sel).remove(), row(2));
+      const freed = await page.waitForFunction(() => window.__unobserved > 0, null, { timeout: 3000 }).then(() => true, () => false);
+      if (!freed) failures.push("(e) a row removed from the page is still observed (no unobserve)");
       failures.push(...errors);
       await ctx.close();
     }

@@ -226,18 +226,30 @@ async function dropTaskRow(taskEl) {
 // as a different tag. The ones that do not fit are counted in a "+N" chip, and
 // when not even that fits the tags stay out of the way of the text.
 
+// A box that left the page (its row was dropped or the list rebuilt) reports a
+// size change once more; that is where it is let go.
 const rowTagsObserver = typeof ResizeObserver === "function"
-  ? new ResizeObserver((entries) => entries.forEach((entry) => fitRowTags(entry.target)))
+  ? new ResizeObserver((entries) => {
+    for (const { target } of entries) {
+      if (target.isConnected) fitRowTags(target);
+      else {
+        rowTagsObserver.unobserve(target);
+        target._tagsWatched = false;
+      }
+    }
+  })
   : null;
 
-// Fit now, and again whenever the box's width changes (rotation, a longer
-// line 2 after a locale switch, the tab becoming visible).
+// Fit when the tags change and whenever the box's width changes (rotation, a
+// longer line 2 after a locale switch, the tab becoming visible). Observing
+// starts with a notification of its own, so the first fit is that one.
 function watchRowTags(box) {
-  fitRowTags(box);
   if (rowTagsObserver && !box._tagsWatched) {
     box._tagsWatched = true;
     rowTagsObserver.observe(box);
+    return;
   }
+  fitRowTags(box);
 }
 
 function fitRowTags(box) {

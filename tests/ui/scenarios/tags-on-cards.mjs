@@ -203,10 +203,18 @@ export async function run() {
     await mobile.waitForSelector(`${LONG_CARD} .task-tags .tag-chip`, { timeout: 8000 }).catch(() => {});
     const sideways = () => mobile.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     const over = await sideways();
-    const longShown = await mobile.$$eval(`${LONG_CARD} .task-tags .tag-chip:not(.tag-more) .tag-chip-label`, (els) => els.map((e) => e.textContent));
+    // What the reader sees: the tag whole, or the "+1" chip that counts it.
+    // A hidden (display:none) chip proves nothing.
+    const longShown = await mobile.$$eval(`${LONG_CARD} .task-tags .tag-chip`, (chips, long) => chips
+      .filter((chip) => getComputedStyle(chip).display !== "none")
+      .map((chip) => {
+        const label = chip.querySelector(".tag-chip-label");
+        const whole = label.scrollWidth <= label.clientWidth + 1;
+        return chip.classList.contains("tag-more") ? chip.textContent.trim() : (whole ? label.textContent : `CUT:${label.textContent}`);
+      }), LONG);
     // A chip that does not fit is hidden whole and counted in a "+N" chip
     // (fitRowTags), so the tag stays in the row; it is not cut or lost.
-    if (JSON.stringify(longShown) !== JSON.stringify([LONG])) failures.push(`at 375px the row's long tag is not shown: ${JSON.stringify(longShown)}`);
+    if (JSON.stringify(longShown) !== JSON.stringify([LONG]) && JSON.stringify(longShown) !== JSON.stringify(["+1"])) failures.push(`at 375px the row's long tag is not shown: ${JSON.stringify(longShown)}`);
     if (over > 0) failures.push(`at 375px a row with a 64-character tag scrolls the page sideways by ${over}px`);
 
     if (errors.length) failures.push("JS errors: " + JSON.stringify(errors));

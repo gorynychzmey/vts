@@ -504,11 +504,16 @@ function pruneTagFilters() {
 // ---- tags on cards ----
 
 function renderTaskTags(taskEl) {
-  if (!taskEl || taskEl._editingTags) return;
+  if (!taskEl) return;
   const row = taskEl.querySelector(".task-tags");
   if (!row) return;
   // A Library row has no runtime: its tags are the recording's (vts-6ybt).
   const tags = (taskEl._runtime ? taskEl._runtime.tags : taskEl._recording?.tags) || [];
+  // A row repaints on every progress event; the same tag names are left as
+  // they are (no rebuild, no refit).
+  const key = tags.map((tag) => tag.name).join("\u0000");
+  if (row._tagsKey === key) return;
+  row._tagsKey = key;
   row.replaceChildren(...tags.map((tag) => buildTagChip(tag.name)));
   row.classList.toggle("hidden", !tags.length);
   // A list row has one line for them: show the chips that fit whole.

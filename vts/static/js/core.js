@@ -389,12 +389,21 @@ function formatRelativeTime(value) {
 // "14.12.2026" into English text (vts-6ybt).
 function formatLocaleDate(value) {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "" : date.toLocaleDateString(state.locale || "en");
+  return Number.isNaN(date.getTime()) ? "" : date.toLocaleDateString(dateLocale());
 }
 
 function formatLocaleDateTime(value) {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "" : date.toLocaleString(state.locale || "en");
+  return Number.isNaN(date.getTime()) ? "" : date.toLocaleString(dateLocale());
+}
+
+// The UI language, in the browser's regional variant of it when there is one
+// (UI English in an en-GB browser keeps day-first dates); otherwise the bare
+// language.
+function dateLocale() {
+  const lang = state.locale || "en";
+  const variant = (navigator.languages || []).find((l) => String(l).split("-")[0].toLowerCase() === lang);
+  return variant || lang;
 }
 
 function parseIsoMs(value) {
