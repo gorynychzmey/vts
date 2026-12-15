@@ -313,6 +313,37 @@ export async function run() {
     if (noViewNow.length) failures.push(`(h) the reconnect asked for the list without view=processing (${noViewNow.length})`);
     if (errors.length) failures.push(`list page errors: ${errors.join(" | ")}`);
 
+    // ---- (k) failed stays with Retry, canceled leaves, the pill follows ----
+    // A run that fails is still the user's to handle (Retry); one that is
+    // cancelled is gone. Either event arrives over the stream, with no reload.
+    const rowsK = dataset();
+    const sK = await startServer(rowsK);
+    servers.push(sK);
+    const k = await openList(browser, sK.baseUrl);
+    const pillOf = () => k.page.$eval("#tasks-count", (el) => el.textContent.trim());
+    const pillIs = (want) => k.page
+      .waitForFunction((w) => document.getElementById("tasks-count")?.textContent.trim() === w, want, { timeout: 4000 })
+      .then(() => true, () => false);
+    if (!(await pillIs("7"))) failures.push(`(k) setup: the pill reads ${JSON.stringify(await pillOf())} before any event, expected "7"`);
+    await waitUntil(() => sK.eventConnections() > 0, 3000);
+
+    Object.assign(rowsK.find((r) => r.id === id(0)), { status: "failed", error_message: "boom" });
+    sK.push("task_status", { task_id: id(0), data: { status: "failed", error_message: "boom" } });
+    const retry = await k.page
+      .waitForFunction((sel) => document.querySelector(`${sel} .list-row-action`)?.textContent.trim() === "Retry", row(0), { timeout: 4000 })
+      .then(() => true, () => false);
+    if (!retry) failures.push(`(k) a run pushed as failed does not offer Retry (action ${JSON.stringify(await actionText(k.page, 0))})`);
+    if (!(await k.page.$(row(0)))) failures.push("(k) a run pushed as failed lost its row");
+    if (!(await pillIs("7"))) failures.push(`(k) the pill reads ${JSON.stringify(await pillOf())} after a run failed, expected "7" (it is still listed)`);
+
+    rowsK.find((r) => r.id === id(4)).status = "canceled";
+    sK.push("task_status", { task_id: id(4), data: { status: "canceled" } });
+    const left4 = await k.page.waitForFunction((sel) => !document.querySelector(sel), row(4), { timeout: 4000 }).then(() => true, () => false);
+    if (!left4) failures.push("(k) a run pushed as canceled kept its row");
+    if (!(await pillIs("6"))) failures.push(`(k) the pill reads ${JSON.stringify(await pillOf())} after a row left, expected "6"`);
+    if (k.errors.length) failures.push(`(k) page errors: ${k.errors.join(" | ")}`);
+    await k.page.close();
+
     // ---- (g) locale switch: labels follow, the icon stays ------------------
     const s2 = await startServer(dataset());
     servers.push(s2);
