@@ -24,6 +24,10 @@ from vts.services.media_kind import media_content_type, media_kind
         # audio_only extraction from a video source still lands on
         # an audio container — extension is what we trust.
         ("audio.original.mp3", "audio"),
+        # What an audio-only download of an mp3 stream (most podcasts) or an
+        # unknown codec is stored as (downloader._codec_extension): Matroska
+        # audio, so the recording page shows the audio bar (vts-1fta).
+        ("audio.original.mka", "audio"),
     ],
 )
 def test_media_kind_dispatches_by_suffix(name: str, expected: str) -> None:
