@@ -1,9 +1,10 @@
 // record/media.js — the recording page's media element and its transcript.
 // ES module. It uses the classic scripts' globals (api, apiStatus,
-// apiErrorText, buildPath, statusPred) and the shared VtsPlayerCore, which
+// apiErrorText, buildPath) and the shared VtsPlayerCore, which
 // all exist by the time a module runs.
 import { readDeepLink } from "./deeplink.js";
 import { speakerClass, speakersKey } from "./side.js";
+import { taskUnfinished } from "./task-state.js";
 
 // What the server's media_kind() calls audio; anything else (or no extension
 // at all, as a page URL has) plays in a <video>.
@@ -96,12 +97,9 @@ export function mountMedia(ctx, slotEl) {
     observer.observe(slotEl);
   }
 
-  // A task that is queued or running may not have produced its media yet:
-  // no "no longer available" for media that is still to come.
-  function mediaStillComing() {
-    const status = ctx.task && ctx.task.status;
-    return Boolean(status) && (statusPred.isActive(status) || statusPred.isPending(status));
-  }
+  // A task not finished yet may not have produced its media: no "no longer
+  // available" for media that is still to come.
+  const mediaStillComing = () => taskUnfinished(ctx);
 
   function showUnavailable() {
     if (media) {

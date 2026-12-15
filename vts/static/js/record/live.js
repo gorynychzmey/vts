@@ -24,6 +24,7 @@
 //   transcript_updated   re-reads the transcript (and, coalesced, the rest:
 //                        a voice resolution renames speakers)
 // A reconnect re-reads everything through record.js's onEventsResync.
+import { taskUnfinished } from "./task-state.js";
 
 // Events come in bursts (a step completing, the next starting, a status):
 // one re-read for the burst, not one per event.
@@ -72,7 +73,7 @@ export function mountLive(ctx) {
 
   // The strip shows while the task is not finished.
   function following() {
-    return Boolean(ctx.task) && !statusPred.isFinished(ctx.task.status);
+    return taskUnfinished(ctx);
   }
 
   function renderStrip() {

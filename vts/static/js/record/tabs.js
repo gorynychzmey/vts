@@ -1,7 +1,7 @@
 // record/tabs.js — the recording page's tab strip: transcript, clean text,
 // summary, one tab per prompt result, and the log (task only).
 // ES module. It uses the classic scripts' globals (api, apiStatus,
-// apiErrorText, t, statusPred, selectedPromptRefs, isSystemPromptRef,
+// apiErrorText, t, selectedPromptRefs, isSystemPromptRef,
 // promptTabName, promptDisplayName, aboutResolvePromptName, localizeLogText,
 // bindTabsScrollHints, updateTabsScrollHints) and the shared VtsMarkdown,
 // which all exist by the time a module runs.
@@ -18,6 +18,7 @@
 // touches neither the address nor history. The last tab opened is remembered
 // per recording in localStorage, best effort.
 import { readDeepLink } from "./deeplink.js";
+import { taskUnfinished } from "./task-state.js";
 
 const STORAGE_PREFIX = "vts_record_tab:";
 
@@ -28,7 +29,8 @@ const LABEL_KEYS = {
   log: "record.tab.log",
 };
 
-// What a tab says while its result does not exist yet and the task runs.
+// What a tab says while its result does not exist yet and the task is not
+// finished.
 const APPEARS_AFTER_KEYS = {
   redacted: "record.appears_after.redacted",
   summary: "record.appears_after.summary",
@@ -51,15 +53,11 @@ function remember(recordingId, name) {
   }
 }
 
-function taskRunning(ctx) {
-  return Boolean(ctx.task && statusPred.isActive(ctx.task.status));
-}
-
 // The summary tab exists once there is a summary, or while a task runs that
-// will write one (its prompts include the vendor summary).
+// will write one (its prompts include the vendor summary) is not finished.
 function wantsSummary(ctx) {
   if (ctx.recording.has_summary) return true;
-  if (!taskRunning(ctx)) return false;
+  if (!taskUnfinished(ctx)) return false;
   return selectedPromptRefs(ctx.task.options || {}).some((ref) => isSystemPromptRef(ref));
 }
 
@@ -70,7 +68,7 @@ function wantsSummary(ctx) {
 function tabSpecs(ctx) {
   const rec = ctx.recording;
   const specs = [{ name: "transcript", kind: "transcript" }];
-  if (rec.has_redacted || taskRunning(ctx)) specs.push({ name: "redacted", kind: "redacted" });
+  if (rec.has_redacted || taskUnfinished(ctx)) specs.push({ name: "redacted", kind: "redacted" });
   if (wantsSummary(ctx)) specs.push({ name: "summary", kind: "summary" });
   const seen = new Set();
   for (const entry of Array.isArray(rec.prompt_results) ? rec.prompt_results : []) {
@@ -211,7 +209,7 @@ export function mountTabs(ctx, stripEl, panelsEl) {
     }
     // Text that is streaming in says more than "appears once …".
     const streaming = Boolean(transcriptPanel.querySelector(".record-streaming"));
-    transcriptNote.hidden = !(taskRunning(ctx) && !ctx.recording.has_transcript) || streaming;
+    transcriptNote.hidden = !(taskUnfinished(ctx) && !ctx.recording.has_transcript) || streaming;
     bindTabsScrollHints(stripEl);
     updateTabsScrollHints(stripEl);
   }
@@ -250,7 +248,7 @@ export function mountTabs(ctx, stripEl, panelsEl) {
       const body = await api(contentPath(ctx, spec));
       text = typeof body === "string" ? body : String(body ?? "");
     } catch (err) {
-      if (apiStatus(err) === 404 && taskRunning(ctx) && APPEARS_AFTER_KEYS[spec.kind]) {
+      if (apiStatus(err) === 404 && taskUnfinished(ctx) && APPEARS_AFTER_KEYS[spec.kind]) {
         kind = "note";
         text = APPEARS_AFTER_KEYS[spec.kind];
       } else {
