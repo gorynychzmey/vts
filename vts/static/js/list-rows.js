@@ -51,13 +51,20 @@ function rowAction(runtime) {
   return null;
 }
 
-function runRowAction(rowEl) {
+// One action at a time per row: a second click while the first request is in
+// flight would send it twice (a double Resume re-queues the run twice).
+async function runRowAction(rowEl) {
   const runtime = rowEl._runtime;
   const action = runtime ? rowAction(runtime) : null;
-  if (!action) return;
-  if (action.kind === "pause") void pauseTask(runtime.id);
-  else if (action.kind === "resume" || action.kind === "retry") void resumeTask(runtime.id);
-  else if (action.kind === "voices") void openVoiceDialog(runtime.id, true);
+  if (!action || rowEl._actionBusy) return;
+  rowEl._actionBusy = true;
+  try {
+    if (action.kind === "pause") await pauseTask(runtime.id);
+    else if (action.kind === "resume" || action.kind === "retry") await resumeTask(runtime.id);
+    else if (action.kind === "voices") await openVoiceDialog(runtime.id, true);
+  } finally {
+    rowEl._actionBusy = false;
+  }
 }
 
 // The step a run stands at. A paused or waiting run has no step running, so
@@ -176,7 +183,7 @@ function renderTaskRow(task) {
     // The row is a link; the button sits above it and must not open the page.
     event.preventDefault();
     event.stopPropagation();
-    runRowAction(root);
+    void runRowAction(root);
   });
   renderTaskRowRuntime(root);
   return root;

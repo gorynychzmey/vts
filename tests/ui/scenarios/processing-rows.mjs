@@ -344,6 +344,30 @@ export async function run() {
     if (k.errors.length) failures.push(`(k) page errors: ${k.errors.join(" | ")}`);
     await k.page.close();
 
+    // ---- (l) a burst of clicks on the action is one action -----------------
+    // The answer is held back, so the second click lands while the first POST
+    // is in flight; once it settles the button works again.
+    const rowsL = dataset();
+    let resumePosts = 0;
+    const sL = await startServer(rowsL, {}, async (req, res, { path }) => {
+      if (req.method !== "POST" || path !== "/api/tasks/resume") return false;
+      resumePosts += 1;
+      await new Promise((r) => setTimeout(r, 600));
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ results: {} }));
+      return true;
+    });
+    servers.push(sL);
+    const l = await openList(browser, sL.baseUrl);
+    await l.page.dblclick(`${row(1)} .list-row-action`);
+    await l.page.waitForTimeout(1000); // the held answer lands, the row is re-read
+    if (resumePosts !== 1) failures.push(`(l) a double click on Resume sent ${resumePosts} request(s), expected 1`);
+    await l.page.click(`${row(1)} .list-row-action`);
+    const second = await waitUntil(() => resumePosts === 2, 3000);
+    if (!second) failures.push(`(l) after the first action settled, a click sent nothing more (${resumePosts} request(s) in all)`);
+    if (l.errors.length) failures.push(`(l) page errors: ${l.errors.join(" | ")}`);
+    await l.page.close();
+
     // ---- (g) locale switch: labels follow, the icon stays ------------------
     const s2 = await startServer(dataset());
     servers.push(s2);
