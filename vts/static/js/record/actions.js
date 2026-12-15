@@ -70,7 +70,10 @@ export function recordShareSource(ctx) {
 // Which entries the menu shows for ctx = {recording, task}.
 export function menuEntries(ctx) {
   const status = String((ctx.task && ctx.task.status) || "");
-  const archivable = Boolean(ctx.task) && statusPred.isFinished(status) && status !== "archived";
+  // The server's own rule (ARCHIVABLE_STATUSES), as the cards read it: not
+  // "finished" (a canceled task is finished, yet the server refuses it; one
+  // awaiting input is not, yet it archives).
+  const archivable = Boolean(ctx.task) && statusPred.canArchive(status);
   return {
     rename: true,
     tags: true,

@@ -16,6 +16,9 @@
 //     false, task archived) the media element is gone, the transcript is
 //     still there, and the menu offers Rename, Edit tags, Delete. A rename
 //     then still sends exactly one PATCH (the actions are mounted once).
+//  9. Archive follows the status flags (statusPred.canArchive, as the cards
+//     do): a canceled task is not offered Archive (the server refuses it),
+//     a task awaiting input is (vts-06ea).
 //  8. Restart and Apply follow the task's capabilities, as on the cards: a
 //     finished task whose capabilities say no offers neither (but still
 //     Archive). A rename the server refuses keeps the editor open and says
@@ -24,7 +27,7 @@
 //     (/api/recordings/<id>, which takes every run), then the list at "/".
 import { launch } from "../harness.mjs";
 import { startRecordServer, waitUntil } from "../record-stub.mjs";
-import { silentWav, recording, recordApi } from "../record-media-fixture.mjs";
+import { silentWav, recording, recordApi, statusFlags } from "../record-media-fixture.mjs";
 
 export const name = "record-actions";
 
@@ -35,6 +38,10 @@ const DONE_TASK = "0e0e0e0e-3333-4222-8333-0000000000a1";
 const RUN_TASK = "0e0e0e0e-3333-4222-8333-0000000000a2";
 const NOCAP_ID = "0e0e0e0e-3333-4222-8333-000000000004";
 const NOCAP_TASK = "0e0e0e0e-3333-4222-8333-0000000000a4";
+const CANCEL_ID = "0e0e0e0e-3333-4222-8333-000000000005";
+const CANCEL_TASK = "0e0e0e0e-3333-4222-8333-0000000000a5";
+const WAIT_ID = "0e0e0e0e-3333-4222-8333-000000000006";
+const WAIT_TASK = "0e0e0e0e-3333-4222-8333-0000000000a6";
 const NO_RESTART = { can_restart_summary: false, can_restart_final_summary: false };
 
 const ALL = ["rename", "tags", "download", "restart", "apply", "archive", "delete"];
@@ -77,20 +84,22 @@ export async function run() {
     [
       done, recording(RUN_ID, { source_task_id: RUN_TASK, state: "processing" }), recording(DET_ID),
       recording(NOCAP_ID, { source_task_id: NOCAP_TASK }),
+      recording(CANCEL_ID, { source_task_id: CANCEL_TASK }),
+      recording(WAIT_ID, { source_task_id: WAIT_TASK }),
     ],
-    { [DONE_ID]: blocks(), [RUN_ID]: blocks(), [DET_ID]: blocks(), [NOCAP_ID]: blocks() },
-  );
-  api["/api/status-config"] = {
-    status_flags: {
-      completed: { is_finished: true },
-      archived: { is_finished: true },
-      running: { is_active: true },
+    {
+      [DONE_ID]: blocks(), [RUN_ID]: blocks(), [DET_ID]: blocks(), [NOCAP_ID]: blocks(),
+      [CANCEL_ID]: blocks(), [WAIT_ID]: blocks(),
     },
-  };
+  );
+  // The flags the server serves (vts/services/task_status.py).
+  api["/api/status-config"] = { status_flags: statusFlags() };
   api["/api/presets"] = [];
   api[`/api/tasks/${RUN_TASK}`] = { id: RUN_TASK, status: "running", options: {}, capabilities: NO_RESTART };
   // Finished, yet nothing to restart: the capabilities and "finished" disagree.
   api[`/api/tasks/${NOCAP_TASK}`] = { id: NOCAP_TASK, status: "completed", options: {}, capabilities: NO_RESTART };
+  api[`/api/tasks/${CANCEL_TASK}`] = { id: CANCEL_TASK, status: "canceled", options: {}, capabilities: NO_RESTART };
+  api[`/api/tasks/${WAIT_TASK}`] = { id: WAIT_TASK, status: "awaiting_input", options: {}, capabilities: NO_RESTART };
   api[`/api/recordings/${DONE_ID}/text/raw`] = "the raw transcript";
   api[`/api/recordings/${DONE_ID}/text/summary`] = "the summary";
   api[`/api/recordings/${DONE_ID}/subtitles`] = "WEBVTT";
@@ -99,7 +108,7 @@ export async function run() {
   const wav = silentWav(10);
   const stub = await startRecordServer({
     api,
-    media: Object.fromEntries([DONE_ID, RUN_ID, DET_ID].map((id) => [`/api/recordings/${id}/media`, wav])),
+    media: Object.fromEntries([DONE_ID, RUN_ID, DET_ID, CANCEL_ID, WAIT_ID].map((id) => [`/api/recordings/${id}/media`, wav])),
     async onRequest(req, res, { path }) {
       if (path === "/api/recordings" && req.method === "GET") {
         json(res, { items: [], total: 0 });
@@ -335,6 +344,10 @@ export async function run() {
       [RUN_ID, "running", ["rename", "tags", "download", "delete"]],
       [DET_ID, "detached", ["rename", "tags", "download"]],
       [NOCAP_ID, "finished, no restart", ["rename", "tags", "download", "archive", "delete"]],
+      // The server refuses to archive a canceled task and archives one that
+      // awaits input (vts-06ea).
+      [CANCEL_ID, "canceled", ["rename", "tags", "download", "delete"]],
+      [WAIT_ID, "awaiting input", ["rename", "tags", "download", "archive", "delete"]],
     ]) {
       const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
       const { page, errors } = await newPage(context);
