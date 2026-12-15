@@ -342,7 +342,18 @@ async def test_archive_of_another_users_recording_is_404(authed_app, client, tmp
     r = await _archive(client, recording_id)
 
     assert r.status_code == 404
+    # The handler's own answer, not the router's "Not Found" for a missing route.
+    assert r.json() == {"detail": "Recording not found"}
     assert "media/audio.original.m4a" in _tree(tmp_path)
+    # The route exists: the owner's own recording is archived through it.
+    own_dir = tmp_path / "own"
+    _seed_files(own_dir)
+    async with factory() as s:
+        own = Recording(user_id=USER_ID, artifact_dir=str(own_dir))
+        s.add(own)
+        await s.commit()
+        own_id = own.id
+    assert (await _archive(client, own_id)).status_code == 200
 
 
 def test_archive_of_an_empty_directory_path_touches_nothing(tmp_path, monkeypatch):

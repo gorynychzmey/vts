@@ -93,8 +93,13 @@ async def test_seen_of_another_users_recording_is_404(authed_app, client):
         session.add(User(id=other, username="other"))
         await session.commit()
     rid = await _recording(factory, user_id=other)
+    # The route exists: the owner's own recording answers 200.
+    own = await _recording(factory)
+    assert (await client.post(f"/api/recordings/{own}/seen")).status_code == 200
     r = await client.post(f"/api/recordings/{rid}/seen")
     assert r.status_code == 404
+    # The handler's own answer, not the router's "Not Found" for a missing route.
+    assert r.json() == {"detail": "Recording not found"}
     assert (await _seen_at(factory, rid)) is None
 
 

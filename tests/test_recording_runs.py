@@ -68,10 +68,15 @@ async def test_runs_of_a_recording_without_runs_is_empty(authed_app, client):
 async def test_runs_of_another_users_recording_is_404(authed_app, client):
     _app, factory = authed_app
     recording_id, _ids = await _recording_with_runs(factory, user_id=uuid.uuid4())
+    # The route exists: the same call on the owner's own recording answers 200.
+    own_id, _own = await _recording_with_runs(factory)
+    assert (await client.get(f"/api/recordings/{own_id}/runs")).status_code == 200
 
     r = await client.get(f"/api/recordings/{recording_id}/runs")
 
     assert r.status_code == 404
+    # The handler's own answer, not the router's "Not Found" for a missing route.
+    assert r.json() == {"detail": "Recording not found"}
 
 
 @pytest.mark.asyncio
