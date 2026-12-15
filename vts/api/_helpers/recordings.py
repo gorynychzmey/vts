@@ -408,7 +408,7 @@ async def archive_recording(
 
 
 async def _announce_status(
-    bus: Any, moved: list[tuple[str, str]], status: TaskStatus, action: str,
+    bus: Any, moved: list[tuple[str, str]], status: str, action: str,
 ) -> None:
     for owner_id, run_id in moved:
         try:
@@ -416,7 +416,7 @@ async def _announce_status(
                 user_id=owner_id,
                 task_id=run_id,
                 event="task_status",
-                data={"status": status.value},
+                data={"status": status},
             )
         except Exception:  # noqa: BLE001 - the event is a courtesy to other tabs
             logger.warning("%s could not announce task_id=%s", action, run_id, exc_info=True)
@@ -426,11 +426,17 @@ async def announce_archived(bus: Any, moved: list[tuple[str, str]]) -> None:
     """Say that each run moved to `archived`, so a list open in another tab
     drops or repaints it. Call it after the commit. Best-effort: the archive
     is committed, and an unreachable Redis must not turn it into an error."""
-    await _announce_status(bus, moved, TaskStatus.archived, "archive")
+    await _announce_status(bus, moved, TaskStatus.archived.value, "archive")
+
+
+# Not a TaskStatus: no row carries it. It says the run itself is gone. A
+# recording page detaches from the run and keeps the recording's media
+# (`canceled` would mean the media is gone); a list drops the row, since it
+# is outside Processing.
+RUN_DELETED_STATUS = "deleted"
 
 
 async def announce_deleted(bus: Any, deleted: list[tuple[str, str]]) -> None:
-    """Say that each (owner_id, run_id) is gone, as `canceled`: a list open in
-    another tab drops a row whose status leaves Processing. Call it after the
-    commit; best-effort, as `announce_archived`."""
-    await _announce_status(bus, deleted, TaskStatus.canceled, "delete")
+    """Say that each (owner_id, run_id) is gone, as status `deleted`. Call it
+    after the commit; best-effort, as `announce_archived`."""
+    await _announce_status(bus, deleted, RUN_DELETED_STATUS, "delete")

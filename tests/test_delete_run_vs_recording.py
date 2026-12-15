@@ -943,9 +943,11 @@ def _status_events(redis) -> list[tuple[str, str, dict]]:
 
 
 @pytest.mark.asyncio
-async def test_deleting_a_run_announces_it_canceled(authed_app, client, tmp_path):
+async def test_deleting_a_run_announces_it_deleted(authed_app, client, tmp_path):
     """A run deleted from its page must leave the list open in another tab:
-    the list drops a row whose status leaves Processing, and `canceled` does."""
+    the list drops a row whose status leaves Processing, and `deleted` does.
+    Not `canceled`: on an open recording page that means the media is gone,
+    and a recording that outlives its run keeps its media."""
     app, factory = authed_app
     _artifact_dir, task_id, _recording_id = await _unlisted_run_with_segments(
         factory, tmp_path, TaskStatus.failed,
@@ -954,7 +956,7 @@ async def test_deleting_a_run_announces_it_canceled(authed_app, client, tmp_path
     assert await _delete_tasks(client, task_id) == {str(task_id): "deleted"}
 
     assert _status_events(app.state.redis) == [
-        (str(USER_ID), str(task_id), {"status": "canceled"}),
+        (str(USER_ID), str(task_id), {"status": "deleted"}),
     ]
 
 
@@ -969,7 +971,7 @@ async def test_deleting_an_unknown_run_announces_nothing(authed_app, client):
 
 
 @pytest.mark.asyncio
-async def test_delete_recording_announces_each_run_canceled(authed_app, client, tmp_path):
+async def test_delete_recording_announces_each_run_deleted(authed_app, client, tmp_path):
     app, factory = authed_app
     artifact_dir = tmp_path / "rec"
     _seed_files(artifact_dir)
@@ -981,8 +983,8 @@ async def test_delete_recording_announces_each_run_canceled(authed_app, client, 
     assert r.status_code == 200, r.text
 
     assert sorted(_status_events(app.state.redis)) == sorted([
-        (str(USER_ID), str(ids["first"]), {"status": "canceled"}),
-        (str(USER_ID), str(ids["second"]), {"status": "canceled"}),
+        (str(USER_ID), str(ids["first"]), {"status": "deleted"}),
+        (str(USER_ID), str(ids["second"]), {"status": "deleted"}),
     ])
 
 
@@ -1012,7 +1014,7 @@ def _patch_mcp(monkeypatch, factory, redis):
 
 
 @pytest.mark.asyncio
-async def test_mcp_delete_task_announces_each_run_canceled(authed_app, tmp_path, monkeypatch):
+async def test_mcp_delete_task_announces_each_run_deleted(authed_app, tmp_path, monkeypatch):
     from fastmcp import Client
 
     import vts.mcp.server as server_mod
@@ -1031,8 +1033,8 @@ async def test_mcp_delete_task_announces_each_run_canceled(authed_app, tmp_path,
     assert result.is_error is False
 
     assert sorted(_status_events(redis)) == sorted([
-        (str(USER_ID), str(ids["first"]), {"status": "canceled"}),
-        (str(USER_ID), str(ids["second"]), {"status": "canceled"}),
+        (str(USER_ID), str(ids["first"]), {"status": "deleted"}),
+        (str(USER_ID), str(ids["second"]), {"status": "deleted"}),
     ])
 
 
@@ -1060,4 +1062,4 @@ async def test_mcp_delete_of_a_task_without_recording_announces_it(
         result = await mcp_client.call_tool("delete_task", {"task_id": task_id})
     assert result.is_error is False
 
-    assert _status_events(redis) == [(str(USER_ID), task_id, {"status": "canceled"})]
+    assert _status_events(redis) == [(str(USER_ID), task_id, {"status": "deleted"})]
