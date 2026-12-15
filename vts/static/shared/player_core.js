@@ -93,7 +93,15 @@ var VtsPlayerCore = (function() {
       programmaticScroll = true;
       programmaticScrollEnds = Date.now() + PROGRAMMATIC_SCROLL_CAP_MS;
       settleProgrammaticScroll();
-      cue.scrollIntoView({ block: "center", behavior: "smooth" });
+      // Only the list scrolls: scrollIntoView would scroll every scrollable
+      // ancestor too, dragging the whole page (or the host around an
+      // embedded view) to each new sentence while the reader looks at the
+      // video above, and a page scroll does not switch autoscroll off
+      // (vts-s7ah). The sentence's place in the list's content, centred.
+      var listBox = list.getBoundingClientRect();
+      var cueBox = cue.getBoundingClientRect();
+      var top = list.scrollTop + (cueBox.top - listBox.top) - (list.clientHeight - cueBox.height) / 2;
+      list.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
     }
 
     // The reader took over: autoscroll off, whatever our own scroll is doing.
