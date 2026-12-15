@@ -214,18 +214,18 @@ function followLocale(ctx) {
 // speakers, but record/live.js adds its handlers only once the page is drawn:
 // an event in between (the task finishing while the speakers load) would be
 // lost, and the page would show the task as it was read (vts-14qn). This
-// notes which tasks had such events; stop() ends the noting and returns them.
+// notes which tasks had such events; stop() removes its listeners and returns
+// them. Called on every way out of boot(): a page without a task would
+// otherwise note every task's events for its whole life.
 function noteEarlyEvents() {
   const seen = new Set();
-  let noting = true;
-  for (const type of ["task_status", "step", "transcript_updated"]) {
+  const offs = ["task_status", "step", "transcript_updated"].map((type) =>
     onServerEvent(type, (payload) => {
-      if (noting && payload && payload.task_id) seen.add(String(payload.task_id));
-    });
-  }
+      if (payload && payload.task_id) seen.add(String(payload.task_id));
+    }));
   return {
     stop() {
-      noting = false;
+      offs.splice(0).forEach((off) => off());
       return seen;
     },
   };
@@ -245,6 +245,7 @@ async function boot(id) {
   try {
     found = await resolveRecording(id);
   } catch (err) {
+    early.stop();
     showFailure(err);
     return;
   }
@@ -266,7 +267,8 @@ async function boot(id) {
   mountRecordPage(ctx);
   // The task changed while the page was loading: read it again, through the
   // same coalesced re-read the events use.
-  if (ctx.task && early.stop().has(String(ctx.task.id))) ctx.live.resync();
+  const earlyTasks = early.stop();
+  if (ctx.task && earlyTasks.has(String(ctx.task.id))) ctx.live.resync();
   followLocale(ctx);
   // Events missed while the stream was down (a transcript that grew, media
   // that went away) are caught up by reading the recording again.

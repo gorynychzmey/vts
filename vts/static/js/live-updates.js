@@ -453,10 +453,16 @@ function serverEventListener(handler) {
 
 // Call `handler(payload)` with the parsed JSON of every `type` event, on the
 // current stream and on every one after a reconnect.
+// Returns a function that removes the handler again.
 function onServerEvent(type, handler) {
   const entry = { type: String(type), listener: serverEventListener(handler) };
   serverEventHandlers.push(entry);
   if (state.eventSource) state.eventSource.addEventListener(entry.type, entry.listener);
+  return () => {
+    const at = serverEventHandlers.indexOf(entry);
+    if (at !== -1) serverEventHandlers.splice(at, 1);
+    if (state.eventSource) state.eventSource.removeEventListener(entry.type, entry.listener);
+  };
 }
 
 // Call `handler()` after the stream reconnects, to re-read what events may

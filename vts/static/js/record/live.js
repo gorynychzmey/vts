@@ -157,15 +157,33 @@ export function mountLive(ctx) {
   let retryTimer = null;
   let retryMs = 0;
 
+  // A retry due while the tab is hidden waits for it to show: nobody is
+  // looking, and a page left in a background tab would read for hours.
+  let retryWhenVisible = false;
+
   function scheduleRetry() {
     if (recordingGone) return;
+    if (document.hidden) {
+      retryWhenVisible = true;
+      return;
+    }
     retryMs = retryMs ? Math.min(retryMs * 2, RETRY_MAX_MS) : RETRY_FIRST_MS;
     clearTimeout(retryTimer);
     retryTimer = setTimeout(() => {
       retryTimer = null;
+      if (document.hidden) {
+        retryWhenVisible = true;
+        return;
+      }
       scheduleRefresh();
     }, retryMs);
   }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden || !retryWhenVisible) return;
+    retryWhenVisible = false;
+    scheduleRefresh();
+  });
 
   async function runRefresh() {
     timer = null;
@@ -175,7 +193,10 @@ export function mountLive(ctx) {
       await ctx.refresh();
       retryMs = 0;
     } catch (err) {
-      failed = true;
+      // A refused read (the session ended, access was taken away) is refused
+      // again on a retry: only an event or a reconnect reads again.
+      const status = apiStatus(err);
+      failed = status !== 401 && status !== 403;
       console.warn("re-reading the recording failed", err);
     } finally {
       inFlight = false;
