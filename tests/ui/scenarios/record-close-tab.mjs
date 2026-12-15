@@ -82,7 +82,9 @@ export async function run() {
     const title = await popup.evaluate(() => document.getElementById("record-title")?.textContent.trim());
     if (title !== "Board meeting") failures.push(`popup: expected the recording "Board meeting", got ${JSON.stringify(title)}`);
     const closed = popup.waitForEvent("close", { timeout: 3000 }).then(() => true, () => false);
-    await popup.click("#record-close", { timeout: 5000 });
+    // The click closes the page it was made on: with the default wait-after,
+    // Playwright races the closing page and the click rejects.
+    await popup.click("#record-close", { timeout: 5000, noWaitAfter: true });
     if (!(await closed) || !popup.isClosed()) failures.push("popup: Close tab did not close a tab opened by window.open()");
     if (popupErrors.length) failures.push(`popup: ${popupErrors.join("; ")}`);
     await opener.close();
