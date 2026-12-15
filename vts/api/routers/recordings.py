@@ -249,10 +249,10 @@ async def mark_recording_seen(
     user: AuthenticatedUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_session_dep),
 ) -> dict[str, datetime | None]:
-    """The owner opened the recording: it stops being New. Idempotent — the
-    first stamp stays. An admin acting as the owner changes nothing (the owner
-    has not seen it) and gets the current value; a recording still processing
-    is not marked. 404 for another user's recording."""
+    """The owner opened the recording: it stops being New. Idempotent: the
+    first stamp stays. Not marked under as_user (the owner has not seen it),
+    while still processing, or while the newest run is in Processing (failed
+    included); the current value is returned. 404 for another user's."""
     repo = Repo(session)
     recording = await recording_for_user_or_404(repo, uuid.UUID(user.id), recording_id)
     if user.requested_by == user.acting_as:
