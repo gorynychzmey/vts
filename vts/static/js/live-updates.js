@@ -519,6 +519,12 @@ function connectEvents() {
     // "A task the list does not show yet" is the list's question; a
     // recording page has no list, so every other task's event is just noise.
     if (!recordPageId() && !findTaskEl(payload.task_id)) {
+      // A run that left Processing before its row was loaded (page 2 still
+      // coming, or beyond the scroll) has no row to drop, but the count the
+      // pill shows has changed.
+      if (!statusPred.inProcessing(String(payload.data.status || ""))) {
+        void refreshTasksCount(state.taskPaging.epoch);
+      }
       void maybeFlagNewerTask(payload.task_id, payload.data.status);
     }
     // The library listens too: a shown recording repaints its state, an

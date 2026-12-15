@@ -320,6 +320,9 @@ export async function run() {
     const sK = await startServer(rowsK);
     servers.push(sK);
     const k = await openList(browser, sK.baseUrl);
+    // Page 2 holds run 4: the push below must find its row.
+    await k.page.waitForSelector(row(6), { timeout: 8000 });
+    if (!(await k.page.$(row(4)))) failures.push("(k) setup: run 4's row is not on screen before its event");
     const pillOf = () => k.page.$eval("#tasks-count", (el) => el.textContent.trim());
     const pillIs = (want) => k.page
       .waitForFunction((w) => document.getElementById("tasks-count")?.textContent.trim() === w, want, { timeout: 4000 })
@@ -343,6 +346,34 @@ export async function run() {
     if (!(await pillIs("6"))) failures.push(`(k) the pill reads ${JSON.stringify(await pillOf())} after a row left, expected "6"`);
     if (k.errors.length) failures.push(`(k) page errors: ${k.errors.join(" | ")}`);
     await k.page.close();
+
+    // ---- (n) the pill follows a run that left before its row was loaded ----
+    // Page 2 is held back, so run 4 has no row when its `canceled` event
+    // arrives: there is nothing to drop, yet the count still changes.
+    const rowsN = dataset();
+    let releaseN;
+    const gateN = new Promise((resolve) => { releaseN = resolve; });
+    const sN = await startServer(rowsN, {}, async (req, res, { path, query }) => {
+      if (path === "/api/tasks" && new URLSearchParams(query).get("before_ts")) await gateN;
+      return false;
+    });
+    servers.push(sN);
+    try {
+      const n = await openList(browser, sN.baseUrl);
+      const pillN = () => n.page.$eval("#tasks-count", (el) => el.textContent.trim());
+      const pillNIs = (want) => n.page
+        .waitForFunction((w) => document.getElementById("tasks-count")?.textContent.trim() === w, want, { timeout: 4000 })
+        .then(() => true, () => false);
+      if (!(await pillNIs("7"))) failures.push(`(n) setup: the pill reads ${JSON.stringify(await pillN())}, expected "7"`);
+      if (await n.page.$(row(4))) failures.push("(n) setup: run 4's row is already on screen");
+      await waitUntil(() => sN.eventConnections() > 0, 3000);
+      rowsN.find((r) => r.id === id(4)).status = "canceled";
+      sN.push("task_status", { task_id: id(4), data: { status: "canceled" } });
+      if (!(await pillNIs("6"))) failures.push(`(n) the pill reads ${JSON.stringify(await pillN())} after a run with no row left, expected "6"`);
+      await n.page.close();
+    } finally {
+      releaseN();
+    }
 
     // ---- (l) a burst of clicks on the action is one action -----------------
     // The answer is held back, so the second click lands while the first POST
@@ -377,6 +408,8 @@ export async function run() {
     const sM = await startServer(rowsM);
     servers.push(sM);
     const m = await openList(browser, sM.baseUrl);
+    await m.page.waitForSelector(row(6), { timeout: 8000 });
+    if (!(await m.page.$(row(4)))) failures.push("(m) setup: run 4's row is not on screen before its event");
     const pillM = () => m.page.$eval("#tasks-count", (el) => el.textContent.trim());
     const pillMIs = (want) => m.page
       .waitForFunction((w) => document.getElementById("tasks-count")?.textContent.trim() === w, want, { timeout: 4000 })
