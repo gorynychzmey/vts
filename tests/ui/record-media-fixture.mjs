@@ -82,9 +82,11 @@ export function fourSpeakerBlocks() {
 }
 
 // The API every recording page reads, for the recordings given. A recording
-// without an entry in `speakersById` gets twoSpeakers().
+// without an entry in `speakersById` gets twoSpeakers(). The status flags are
+// the server's: with none, no status is finished, and an archived task would
+// read as one whose media is still to come.
 export function recordApi(recordings, entriesById = {}, speakersById = {}) {
-  const api = { "/api/status-config": { status_flags: {} }, "/api/tags": [] };
+  const api = { "/api/status-config": { status_flags: statusFlags() }, "/api/tags": [] };
   for (const rec of recordings) {
     api[`/api/recordings/${rec.id}`] = rec;
     if (entriesById[rec.id]) api[`/api/recordings/${rec.id}/entries`] = { blocks: entriesById[rec.id] };
