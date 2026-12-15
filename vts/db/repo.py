@@ -845,15 +845,7 @@ class Repo:
         survive archiving. `language` follows effective_language's order —
         an explicit choice first, detection second.
         """
-        # A run knows its recording (vts-6ybt); a legacy task is found through
-        # the recording that points at it.
-        recording = None
-        if task.recording_id is not None:
-            recording = await self.session.get(Recording, task.recording_id)
-        if recording is None:
-            recording = await self.session.scalar(
-                select(Recording).where(Recording.source_task_id == task.id)
-            )
+        recording = await self.recording_for_task(task.id)
         options = task.options if isinstance(task.options, dict) else {}
         # Normalised, because the pipeline stores whichever spelling its backend
         # produced — "ru" from the ASR sidecar, "russian" from cpp — and a
@@ -1329,7 +1321,9 @@ class Repo:
 
     async def recording_for_task(self, task_id: uuid.UUID) -> Recording | None:
         """The recording this run belongs to, whether or not its results are
-        the current ones (vts-6ybt)."""
+        the current ones (vts-6ybt). The one rule for "the recording of a run"
+        (`_run_of`): by `tasks.recording_id`, and for a legacy task without the
+        link through the recording whose `source_task_id` names it."""
         return await self.session.scalar(
             select(Recording)
             .join(Task, _run_of(Recording, Task))

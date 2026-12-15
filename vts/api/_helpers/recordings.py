@@ -37,22 +37,6 @@ from vts.services.recording_state import archived_is_complete, state_after_delet
 logger = logging.getLogger("vts.api.recordings")
 
 
-async def recording_of_task(session: AsyncSession, task: Any) -> Recording | None:
-    """The recording this task is a run of.
-
-    By `recording_id` first: a newer run is not the recording's
-    `source_task_id` until it writes results. A legacy task without the link
-    is found through the recording that points at it."""
-    recording_id = getattr(task, "recording_id", None)
-    if recording_id is not None:
-        recording = await session.get(Recording, recording_id)
-        if recording is not None:
-            return recording
-    return await session.scalar(
-        select(Recording).where(Recording.source_task_id == task.id)
-    )
-
-
 async def _directory_claimed_elsewhere(
     session: AsyncSession, artifact_dir: str, *,
     recording_id: Any = None, task_id: Any = None,
@@ -205,7 +189,7 @@ async def delete_task(session: AsyncSession, task: Any) -> Path | None:
     SQL deletes throughout: the recording's cascade may already have taken the
     task, and an ORM delete of a row that is gone would match nothing.
     """
-    recording = await recording_of_task(session, task)
+    recording = await Repo(session).recording_for_task(task.id)
     if recording is None:
         removable = await artifacts_removable_for_task(session, task)
         artifact_dir = task.artifact_dir
@@ -248,14 +232,9 @@ async def cancel_and_delete_run(session: AsyncSession, repo: Repo, task: Task) -
     was_active = not task_status.is_finished(task.status)
     await repo.cancel_run_before_delete(task)
     if was_active:
-        recording = await recording_of_task(session, task)
+        recording = await Repo(session).recording_for_task(task.id)
         if recording is not None:
-            newest_id = await session.scalar(
-                select(Task.id)
-                .where(Task.recording_id == recording.id)
-                .order_by(Task.created_at.desc(), Task.id.desc())
-                .limit(1)
-            )
+            newest = await repo.latest_task_for_recording(recording.user_id, recording.id)
             pointer_id = recording.source_task_id
             pointer = (
                 await session.get(Task, pointer_id)
@@ -274,7 +253,7 @@ async def cancel_and_delete_run(session: AsyncSession, repo: Repo, task: Task) -
             )
             state = state_after_deleting_run(
                 was_active=True,
-                is_newest=newest_id == task.id,
+                is_newest=newest is not None and newest.id == task.id,
                 deleted_is_pointer=pointer_id in (None, task.id),
                 pointer_status=pointer.status if pointer is not None else None,
                 archived_complete=archived_complete,
@@ -297,7 +276,7 @@ async def rename_recording_for_task(session: AsyncSession, task: Any) -> None:
     from vts.services.recording_meta import recording_display_name
 
     # Any run of the recording, not only the current one (vts-6ybt).
-    recording = await recording_of_task(session, task)
+    recording = await Repo(session).recording_for_task(task.id)
     if recording is None:
         return
     # A recording that was named by hand has stopped following its task.
@@ -330,11 +309,8 @@ async def rename_recording(session: AsyncSession, recording: Any, name: Any) -> 
         if recording.source_task_id is not None:
             task = await session.get(Task, recording.source_task_id)
         if task is None:
-            task = await session.scalar(
-                select(Task)
-                .where(Task.recording_id == recording.id)
-                .order_by(Task.created_at.desc(), Task.id.desc())
-                .limit(1)
+            task = await Repo(session).latest_task_for_recording(
+                recording.user_id, recording.id
             )
         source_title = task.source_title if task is not None else None
         recording.title = recording_display_name(source_title, recording.source_url)

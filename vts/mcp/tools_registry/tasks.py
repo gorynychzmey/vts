@@ -18,7 +18,6 @@ from vts.core.config import get_settings
 from vts.api._helpers.recordings import (
     delete_recording_and_files,
     cancel_and_delete_run,
-    recording_of_task,
 )
 from vts.db.repo import Repo
 from vts.db.session import get_db_session_factory
@@ -207,7 +206,7 @@ def register(mcp: FastMCP) -> None:
             redis = make_redis(settings.redis_url)
             try:
                 bus = RedisBus(redis, settings)
-                recording = await recording_of_task(session, task)
+                recording = await repo.recording_for_task(task.id)
                 if recording is not None:
                     # "Delete everything": the recording's delete cancels every
                     # run, writes the audit line, and removes the files only
