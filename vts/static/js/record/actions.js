@@ -1,25 +1,31 @@
 // record/actions.js — the recording page's actions: a visible "Share" and a
-// "⋮" menu (rename, edit tags, download media, restart summary, apply a
-// prompt, archive, delete).
+// "⋮" menu (rename, edit tags, download media, edit voices, restart summary,
+// apply a prompt, cancel processing, archive, delete).
 // ES module. It uses the classic scripts' globals: the by-id actions
 // (renameRecording, saveRecordingTags, downloadMediaFrom,
-// restartSummaryConfirmed, openRestartFinalDialog, archiveTaskConfirmed,
-// deleteTaskConfirmed), the share dialog (openShareDialog), the tag field
+// restartSummaryConfirmed, openRestartFinalDialog, archiveRecordingConfirmed,
+// deleteRecordingConfirmed, cancelRunConfirmed), the voice dialog
+// (openVoiceDialog), the share dialog (openShareDialog), the tag field
 // (createTagField, showCardTagsError, loadTags), closeAllMenus, statusPred,
 // api, apiErrorText, apiErrorDetail and t — all defined by the time a module
 // runs.
 //
 // The markup is fixed in index.html inside #record-actions, a node
 // record/side.js moves between the side column and the title row; it is
-// wired once here. Which menu entries show follows the recording and its
-// task (the same reach as the library and task cards):
+// wired once here. Archive and Delete act on the RECORDING, whatever its
+// runs (vts-6ybt); the rest follow its current run (ctx.task) or its newest
+// (ctx.runs[0]):
 //   Rename, Edit tags        always
-//   Download media           the recording has media
+//   Download media           the page shows the media (mediaAvailable)
+//   Edit voices…             the current run may resolve speakers and is not
+//                            waiting for them (then the page's own "Resolve
+//                            voices" button is the way)
 //   Restart summary          the task's capabilities.can_restart_summary
 //   Apply a prompt…          the task's capabilities.can_restart_final_summary
-//                            (the cards ask the same flags)
-//   Archive                  a task that is finished and not archived
-//   Delete                   a task
+//   Cancel processing        the newest run is in Processing; deletes it
+//   Archive                  not archived and no run in progress (the
+//                            server's rule; it stays the judge: a 409 shows)
+//   Delete                   always, a recording with no run too
 import { closeTab, recordingName, renderHeader } from "./header.js";
 import { mediaAvailable } from "./media.js";
 import { resultTabs } from "./tabs.js";
@@ -68,23 +74,37 @@ export function recordShareSource(ctx) {
   };
 }
 
-// Which entries the menu shows for ctx = {recording, task}.
+// A run that may still touch the recording's files: the server refuses to
+// archive under it (_ARCHIVE_BLOCKING_STATUSES: queued, running, waiting,
+// paused).
+function blocksArchive(run) {
+  const status = String((run && run.status) || "");
+  return statusPred.canPause(status) || status === "paused";
+}
+
+// The run waits for the user to label its voices.
+function waitingForVoices(task) {
+  return Boolean(task) && statusPred.needsInput(task.status) && task.awaiting_step === "match_speakers";
+}
+
+// Which entries the menu shows for ctx = {recording, task, runs}.
 export function menuEntries(ctx) {
-  const status = String((ctx.task && ctx.task.status) || "");
-  // The server's own rule (ARCHIVABLE_STATUSES), as the cards read it: not
-  // "finished" (a canceled task is finished, yet the server refuses it; one
-  // awaiting input is not, yet it archives).
-  const archivable = Boolean(ctx.task) && statusPred.canArchive(status);
+  const runs = Array.isArray(ctx.runs) ? ctx.runs : [];
+  const newest = runs[0];
+  // The current run counts too: a failed read of the runs leaves them empty.
+  const inProgress = [ctx.task, ...runs].some((run) => run && blocksArchive(run));
   return {
     rename: true,
     tags: true,
-    // The page's own rule: a canceled or archived task's media is shown as
-    // not available, so the menu does not offer to download it either.
+    // The page's own rule: canceled or archived media is shown as not
+    // available, so the menu does not offer to download it either.
     download: mediaAvailable(ctx),
+    edit_voices: Boolean(ctx.task?.capabilities?.can_resolve_speakers) && !waitingForVoices(ctx.task),
     restart: Boolean(ctx.task) && statusPred.canRestartSummary(ctx.task),
     apply: Boolean(ctx.task) && statusPred.canRestartFinalSummary(ctx.task),
-    archive: archivable,
-    delete: Boolean(ctx.task),
+    cancel: Boolean(newest) && statusPred.inProcessing(String(newest.status || "")),
+    archive: !ctx.recording.archived_at && !inProgress,
+    delete: true,
   };
 }
 
@@ -225,6 +245,17 @@ export function mountActions(ctx, slotEl) {
     field.focus();
   }
 
+  // Re-read after an action that succeeded: a failed read must not report
+  // the action as failed; the live re-reads try again by themselves.
+  async function reread() {
+    try {
+      await ctx.refresh();
+    } catch (err) {
+      console.warn("re-reading the recording after an action failed", err);
+      ctx.live?.resync();
+    }
+  }
+
   // ---- The actions ----
   const ACTIONS = {
     rename: startRename,
@@ -239,13 +270,23 @@ export function mountActions(ctx, slotEl) {
     async apply() {
       await openRestartFinalDialog(ctx.task, { onDone: () => ctx.refresh() });
     },
+    async edit_voices() {
+      await openVoiceDialog(ctx.task.id, false);
+    },
+    async cancel() {
+      // The run goes; the re-read shows what is left (the recording without
+      // it, or the deleted state when the run took the recording along).
+      if (await cancelRunConfirmed(ctx.runs[0].id)) await reread();
+    },
     async archive() {
-      if (await archiveTaskConfirmed(ctx.task.id)) await ctx.refresh();
+      // Every run of the recording is archived with it: the re-read brings
+      // the runs back archived (About processing) and the media gone.
+      if (await archiveRecordingConfirmed(ctx.recording.id)) await reread();
     },
     async delete() {
       // Deletes the recording and every run of it (vts-6ybt): close the tab
       // (or go back to the list when the tab may not be closed).
-      if (await deleteTaskConfirmed(ctx.task.id, ctx.recording && ctx.recording.id)) closeTab();
+      if (await deleteRecordingConfirmed(ctx.recording.id)) closeTab();
     },
   };
 

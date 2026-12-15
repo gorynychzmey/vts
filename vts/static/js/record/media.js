@@ -13,6 +13,9 @@ const MEDIA_GONE_STATUSES = new Set(["archived", "canceled"]);
 
 export function mediaAvailable(ctx) {
   if (!ctx.recording.has_media) return false;
+  // An archived recording's media is removed (vts-6ybt), whatever a stale
+  // has_media says.
+  if (ctx.recording.archived_at) return false;
   return !(ctx.task && MEDIA_GONE_STATUSES.has(String(ctx.task.status || "")));
 }
 
@@ -113,7 +116,8 @@ export function mountMedia(ctx, slotEl) {
     view?.classList.remove("record-has-mini");
     slotEl.hidden = true;
     toggleRow.hidden = true;
-    note.hidden = mediaStillComing();
+    // An archived recording's note (record/header.js) already says why.
+    note.hidden = mediaStillComing() || Boolean(ctx.recording.archived_at);
   }
 
   function showMedia() {

@@ -85,6 +85,23 @@ export function mountRecordPage(ctx, { reload = true } = {}) {
   } else {
     ctx.live.refresh();
   }
+  markSeenIfDue(ctx);
+}
+
+// The owner looking at a recording that is no longer processing has seen it
+// (vts-6ybt): it stops being New. Checked after every render, so a run that
+// completes while the owner watches marks it then (the live re-read renders
+// again). Not for an admin acting as the owner, nor once the page has
+// marked it; a failed POST is tried again on the next render.
+function markSeenIfDue(ctx) {
+  const recording = ctx.recording;
+  if (ctx.seenMarked || ctx.deleted || state.actingAs) return;
+  if (!recording || recording.seen_at || recording.state === "processing") return;
+  ctx.seenMarked = true;
+  markRecordingSeen(recording.id).catch((err) => {
+    console.warn("marking the recording seen failed", err);
+    ctx.seenMarked = false;
+  });
 }
 
 // The recording is unknown (or not this account's), or loading it failed.
@@ -122,6 +139,9 @@ function makeContext(found) {
     sideTabs: [],
     // A re-read found the recording gone (deleted elsewhere).
     deleted: false,
+    // The page has told the server the owner saw the recording (or is
+    // telling it now).
+    seenMarked: false,
     // Bumped by every render and every re-read: a re-read whose answer comes
     // back after either is older than what the page shows and is dropped
     // (a task deleted while the read was in flight stays deleted).

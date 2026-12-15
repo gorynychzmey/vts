@@ -475,3 +475,61 @@ def test_migration_backfills_archived_at(chain):
     again = _archived_at()
     assert again[ids["pointer"]] == T1
     assert again[ids["newest"]] == T2
+
+
+class _RecordingRedis(_FakeRedis):
+    """Keeps what was published, to read the events a request sent."""
+
+    def __init__(self) -> None:
+        self.published: list[tuple[str, dict]] = []
+
+    async def publish(self, channel, message, **_kwargs) -> None:
+        import json
+
+        self.published.append((channel, json.loads(message)))
+
+
+@pytest.mark.asyncio
+async def test_archive_recording_announces_each_run_it_archived(authed_app, client, tmp_path):
+    """Every run the archive moved is announced as archived, so a list in
+    another tab drops or repaints it; a run that was archived already is not
+    announced again."""
+    app, factory = authed_app
+    redis = _RecordingRedis()
+    app.state.redis = redis
+    _seed_files(tmp_path)
+    async with factory() as s:
+        oldest = await _run(s, tmp_path, TaskStatus.archived)
+        recording = await s.get(Recording, oldest.recording_id)
+        repo = Repo(s)
+        middle = await repo.create_task_for_recording(recording, {})
+        middle.created_at = oldest.created_at + timedelta(minutes=1)
+        middle.status = TaskStatus.completed
+        newest = await repo.create_task_for_recording(recording, {})
+        newest.created_at = oldest.created_at + timedelta(minutes=2)
+        newest.status = TaskStatus.failed
+        await s.commit()
+        moved = {str(middle.id), str(newest.id)}
+        recording_id = recording.id
+
+    assert (await _archive(client, recording_id)).status_code == 200
+
+    events = [msg for _channel, msg in redis.published if msg.get("event") == "task_status"]
+    assert sorted(msg["task_id"] for msg in events) == sorted(moved)
+    assert all(msg["data"] == {"status": "archived"} for msg in events)
+    assert all(msg["user_id"] == str(USER_ID) for msg in events)
+
+
+@pytest.mark.asyncio
+async def test_refused_archive_announces_nothing(authed_app, client, tmp_path):
+    app, factory = authed_app
+    redis = _RecordingRedis()
+    app.state.redis = redis
+    _seed_files(tmp_path)
+    async with factory() as s:
+        task = await _run(s, tmp_path, TaskStatus.running)
+        await s.commit()
+        recording_id = task.recording_id
+
+    assert (await _archive(client, recording_id)).status_code == 409
+    assert redis.published == []

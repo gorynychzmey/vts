@@ -18,7 +18,7 @@
 //     before any re-read lands.
 //  5. task_status "deleted" for a task whose recording lives on (cleanup):
 //     the page stays a recording without a task — no notice, Share and ⋮
-//     stay; events of the task are ignored, but a reconnect still re-reads
+//     stay (Archive and Delete too: they are the recording's); events of the task are ignored, but a reconnect still re-reads
 //     the recording and shows what changed while the stream was down.
 import { launch } from "../harness.mjs";
 import { startRecordServer, openRecordPage, waitUntil } from "../record-stub.mjs";
@@ -363,8 +363,14 @@ export async function run() {
       if (JSON.stringify(detached) !== JSON.stringify({ notice: null, actions: true })) {
         fail(`a surviving recording after its task's delete: ${JSON.stringify(detached)}, expected no notice and the actions`);
       }
-      const detachedEntries = (await menuEntries(page)).filter((a) => ["restart", "apply", "archive", "delete"].includes(a));
+      // Archive and Delete are the recording's (vts-6ybt) and stay; what
+      // acts on a run goes with it.
+      const detachedAll = await menuEntries(page);
+      const detachedEntries = detachedAll.filter((a) => ["restart", "apply", "cancel", "edit_voices"].includes(a));
       if (detachedEntries.length) fail(`a surviving recording: ⋮ still offers task actions ${JSON.stringify(detachedEntries)}`);
+      if (!detachedAll.includes("archive") || !detachedAll.includes("delete")) {
+        fail(`a surviving recording: ⋮ should still offer Archive and Delete, offers ${JSON.stringify(detachedAll)}`);
+      }
       // While the stream is down the transcript changes.
       const before = stub.eventConnections();
       stub.dropEvents();

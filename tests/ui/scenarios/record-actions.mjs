@@ -3,8 +3,9 @@
 //
 //  1. The matrix. A finished recording with a task offers Rename, Edit tags,
 //     Download media, Restart summary, Apply a prompt…, Archive and Delete; a
-//     running one Rename, Edit tags, Download media and Delete; a detached
-//     one Rename, Edit tags and Download media.
+//     running one Rename, Edit tags, Download media, Cancel processing and
+//     Delete; a detached one Rename, Edit tags, Download media, Archive and
+//     Delete (archive and delete are the recording's, vts-6ybt).
 //  2. Share lists the page's result tabs (no log): Verbatim transcript,
 //     Subtitles right after it, Summary; "Copy link" copies /r/<recording id>
 //     without the query the page was opened with.
@@ -12,14 +13,16 @@
 //  4. Edit tags sends PUT {names} and the meta line shows the saved tag.
 //  5. Restart summary sends {mode: "full"}; Apply a prompt… opens the
 //     rebuild dialog.
-//  6. Archive: one archive call for the task; after the re-read (has_media
-//     false, task archived) the media element is gone, the transcript is
-//     still there, and the menu offers Rename, Edit tags, Delete. A rename
-//     then still sends exactly one PATCH (the actions are mounted once).
-//  9. Archive follows the status flags (statusPred.canArchive, as the cards
-//     do): a canceled task is not offered Archive (the server refuses it),
-//     a task awaiting input is (vts-06ea). Download follows the page's own
-//     media rule (mediaAvailable): not for a canceled task.
+//  6. Archive: one archive call for the recording; after the re-read
+//     (has_media false, archived_at set, task archived) the media element is
+//     gone, the transcript is still there, and the menu offers Rename, Edit
+//     tags, Delete. A rename then still sends exactly one PATCH (the actions
+//     are mounted once).
+//  9. Archive follows the server's recording rule: refused only while a run
+//     is queued, running, waiting or paused, so a recording whose run was
+//     canceled or awaits input is offered it (vts-6ybt; a canceled TASK was
+//     not archivable, vts-06ea). Download follows the page's own media rule
+//     (mediaAvailable): not for a canceled task.
 //  8. Restart and Apply follow the task's capabilities, as on the cards: a
 //     finished task whose capabilities say no offers neither (but still
 //     Archive). A rename the server refuses keeps the editor open and says
@@ -80,6 +83,13 @@ export async function run() {
   // archived (which takes its media away).
   const done = recording(DONE_ID, { source_task_id: DONE_TASK, title: "Board meeting", has_summary: true });
   let doneTaskStatus = "completed";
+  const doneTask = () => {
+    const can = doneTaskStatus === "completed";
+    return {
+      id: DONE_TASK, status: doneTaskStatus, options: {},
+      capabilities: { can_restart_summary: can, can_restart_final_summary: can },
+    };
+  };
 
   const api = recordApi(
     [
@@ -101,6 +111,10 @@ export async function run() {
   api[`/api/tasks/${NOCAP_TASK}`] = { id: NOCAP_TASK, status: "completed", options: {}, capabilities: NO_RESTART };
   api[`/api/tasks/${CANCEL_TASK}`] = { id: CANCEL_TASK, status: "canceled", options: {}, capabilities: NO_RESTART };
   api[`/api/tasks/${WAIT_TASK}`] = { id: WAIT_TASK, status: "awaiting_input", options: {}, capabilities: NO_RESTART };
+  // Each recording's runs are its one task (About processing, Cancel, Archive).
+  for (const [rec, task] of [[RUN_ID, RUN_TASK], [NOCAP_ID, NOCAP_TASK], [CANCEL_ID, CANCEL_TASK], [WAIT_ID, WAIT_TASK]]) {
+    api[`/api/recordings/${rec}/runs`] = [api[`/api/tasks/${task}`]];
+  }
   api[`/api/recordings/${DONE_ID}/text/raw`] = "the raw transcript";
   api[`/api/recordings/${DONE_ID}/text/summary`] = "the summary";
   api[`/api/recordings/${DONE_ID}/subtitles`] = "WEBVTT";
@@ -120,11 +134,11 @@ export async function run() {
         return true;
       }
       if (req.method === "GET" && path === `/api/tasks/${DONE_TASK}`) {
-        const can = doneTaskStatus === "completed";
-        json(res, {
-          id: DONE_TASK, status: doneTaskStatus, options: {},
-          capabilities: { can_restart_summary: can, can_restart_final_summary: can },
-        });
+        json(res, doneTask());
+        return true;
+      }
+      if (req.method === "GET" && path === `/api/recordings/${DONE_ID}/runs`) {
+        json(res, [doneTask()]);
         return true;
       }
       if (req.method === "GET") return false;
@@ -145,10 +159,11 @@ export async function run() {
         json(res, done.tags);
         return true;
       }
-      if (req.method === "POST" && path === "/api/tasks/archive") {
+      if (req.method === "POST" && path === `/api/recordings/${DONE_ID}/archive`) {
         doneTaskStatus = "archived";
         done.has_media = false;
-        json(res, { results: { [DONE_TASK]: "archived" } });
+        done.archived_at = "2026-12-14T10:00:00Z";
+        json(res, { status: "archived" });
         return true;
       }
       if (req.method === "DELETE" && path.startsWith("/api/recordings/")) {
@@ -316,13 +331,16 @@ export async function run() {
         // 6. Archive
         if (await choose(page, "archive", "archive")) {
           const gone = await page.waitForFunction(
+            // The archived note says why the media went, in place of "no
+            // longer available".
             () => !document.querySelector("#record-media-slot audio, #record-media-slot video")
-              && !document.getElementById("record-media-unavailable").hidden,
+              && !document.getElementById("record-archived").hidden
+              && document.getElementById("record-media-unavailable").hidden,
             null, { timeout: 4000 }).then(() => true, () => false);
           if (!gone) fail("archive: the media element is still there after the re-read");
-          if (count("POST", "/api/tasks/archive") !== 1) fail(`archive: expected one archive call, got ${count("POST", "/api/tasks/archive")}`);
-          const body = writes.find((w) => w.path === "/api/tasks/archive")?.body;
-          if (JSON.stringify(body) !== JSON.stringify({ task_ids: [DONE_TASK] })) fail(`archive: body ${JSON.stringify(body)}`);
+          const archivePath = `/api/recordings/${DONE_ID}/archive`;
+          if (count("POST", archivePath) !== 1) fail(`archive: expected one archive call, got ${count("POST", archivePath)}`);
+          if (count("POST", "/api/tasks/archive") !== 0) fail("archive: the page archived the task, not the recording");
           const transcript = await page.textContent("#record-panel-transcript");
           if (!transcript.includes("sentence 2")) fail("archive: the transcript is gone");
           await checkMatrix(page, "archived", ["rename", "tags", "delete"]);
@@ -342,14 +360,16 @@ export async function run() {
 
     // ---- 1: running and detached ----
     for (const [id, label, want] of [
-      [RUN_ID, "running", ["rename", "tags", "download", "delete"]],
-      [DET_ID, "detached", ["rename", "tags", "download"]],
+      [RUN_ID, "running", ["rename", "tags", "download", "cancel", "delete"]],
+      [DET_ID, "detached", ["rename", "tags", "download", "archive", "delete"]],
       [NOCAP_ID, "finished, no restart", ["rename", "tags", "download", "archive", "delete"]],
-      // The server refuses to archive a canceled task and archives one that
-      // awaits input (vts-06ea). A canceled task's page says its media is not
-      // available, so the menu does not offer to download it (vts-w76h).
-      [CANCEL_ID, "canceled", ["rename", "tags", "delete"]],
-      [WAIT_ID, "awaiting input", ["rename", "tags", "download", "archive", "delete"]],
+      // The server archives the recording unless a run is in progress, so a
+      // canceled run and one awaiting input do not stop it (vts-6ybt). A
+      // canceled task's page says its media is not available, so the menu
+      // does not offer to download it (vts-w76h). A run awaiting input is
+      // still in Processing: it can be cancelled.
+      [CANCEL_ID, "canceled", ["rename", "tags", "archive", "delete"]],
+      [WAIT_ID, "awaiting input", ["rename", "tags", "download", "cancel", "archive", "delete"]],
     ]) {
       const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
       const { page, errors } = await newPage(context);

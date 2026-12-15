@@ -83,7 +83,8 @@ export function recordingName(recording) {
   return displayNameFor(recording.title, recording.source_url);
 }
 
-// Title, meta line and the tab title, from ctx = {recording, task, speakers}.
+// Title, meta line, the archived note and the tab title, from
+// ctx = {recording, task, speakers, deleted}.
 export function renderHeader(ctx) {
   const { recording } = ctx;
   const name = recordingName(recording);
@@ -113,4 +114,8 @@ export function renderHeader(ctx) {
     .filter((tag) => tag && typeof tag.name === "string")
     .forEach((tag) => parts.push(buildTagChip(tag.name)));
   meta.replaceChildren(...parts);
+  // An archived recording says what archiving left (vts-6ybt); a deleted one
+  // says it was deleted instead.
+  const archived = document.getElementById("record-archived");
+  if (archived) archived.hidden = !recording.archived_at || Boolean(ctx.deleted);
 }

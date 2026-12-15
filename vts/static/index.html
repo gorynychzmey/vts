@@ -807,6 +807,11 @@
           <p id="record-deleted" class="record-deleted" role="status" hidden>
             <span data-i18n="record.deleted">This recording was deleted.</span>
           </p>
+          <!-- An archived recording (record/header.js): its media is gone,
+               its text and results stay. -->
+          <p id="record-archived" class="record-archived" role="status" hidden>
+            <span data-i18n="record.archived_note">Archived: media removed, text and results kept.</span>
+          </p>
           <div id="record-meta" class="record-meta"></div>
           <!-- The tag field while editing tags (record/actions.js). -->
           <div id="record-tags-edit" class="record-tags-edit" hidden></div>
@@ -909,6 +914,10 @@
                       <span data-i18n="menu.download_media">Download media</span>
                     </button>
                     <div class="menu-sep"></div>
+                    <button class="menu-item" type="button" data-action="edit_voices">
+                      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M17 8.5a3 3 0 0 1 0 5M19.5 6a6.5 6.5 0 0 1 0 10"/></svg>
+                      <span data-i18n="record.action.edit_voices">Edit voices…</span>
+                    </button>
                     <button class="menu-item" type="button" data-action="restart">
                       <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 2.64-6.36L3 8"/><path d="M3 3v5h5"/></svg>
                       <span data-i18n="menu.restart_summary">Restart summary</span>
@@ -918,6 +927,10 @@
                       <span data-i18n="record.action.apply_prompt">Apply a prompt…</span>
                     </button>
                     <div class="menu-sep"></div>
+                    <button class="menu-item" type="button" data-action="cancel">
+                      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/></svg>
+                      <span data-i18n="record.action.cancel_processing">Cancel processing</span>
+                    </button>
                     <button class="menu-item" type="button" data-action="archive">
                       <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 8h18"/><path d="M5 8h14v11a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1z"/><path d="M9 12h6"/></svg>
                       <span data-i18n="menu.archive">Archive</span>

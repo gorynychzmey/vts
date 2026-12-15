@@ -11,6 +11,7 @@ recording is not part of this.
 from __future__ import annotations
 
 from datetime import datetime
+import logging
 import uuid
 from pathlib import Path
 
@@ -31,7 +32,12 @@ from vts.api._helpers.recording_content import (
     recording_subtitles,
     serve_recording_text,
 )
-from vts.api._helpers.recordings import archive_recording, delete_recording_and_files, rename_recording
+from vts.api._helpers.recordings import (
+    archive_recording,
+    delete_recording_and_files,
+    recording_runs,
+    rename_recording,
+)
 from vts.api._helpers.serialization import load_recording_tags, serialize_task, tag_outs
 from vts.api._helpers.task_input import tag_filter_or_none, tag_names_or_422
 from vts.api.deps import get_current_user, get_redis, get_session_dep, get_settings_dep
@@ -48,7 +54,7 @@ from vts.api.schemas import (
     TranscriptEntryOut,
 )
 from vts.core.config import Settings
-from vts.db.models import Recording, Tag
+from vts.db.models import Recording, Tag, TaskStatus
 from vts.db.repo import RecordingFilters, Repo
 from vts.services.auth import AuthenticatedUser, resolve_user_from_request
 from vts.services.redis_bus import RedisBus
@@ -417,6 +423,8 @@ async def archive_recording_endpoint(
     recording_id: uuid.UUID,
     user: AuthenticatedUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_session_dep),
+    redis: Redis = Depends(get_redis),
+    settings: Settings = Depends(get_settings_dep),
 ) -> dict[str, str]:
     """Archive a recording: delete its media and keep its text and results.
     It stays in the library and can no longer be reprocessed. 409 while a run
@@ -426,12 +434,35 @@ async def archive_recording_endpoint(
     # characters for ChatGPT Actions.
     repo = Repo(session)
     recording = await recording_for_user_or_404(repo, uuid.UUID(user.id), recording_id)
+    before = {run.id: run.status for run in await recording_runs(session, recording)}
     result = await archive_recording(session, repo, recording)
     if result == "in_progress":
         raise HTTPException(
             status_code=409, detail="A run of this recording is still in progress."
         )
+    moved = [
+        (str(run.user_id), str(run.id))
+        for run in await recording_runs(session, recording)
+        if run.status is TaskStatus.archived and before.get(run.id) is not TaskStatus.archived
+    ]
     await session.commit()
+    # Every run the archive moved leaves Processing: say so, so a list open in
+    # another tab follows (the page that archived re-reads by itself).
+    # Best-effort: the archive is committed, and an unreachable Redis must
+    # not turn it into an error.
+    bus = RedisBus(redis, settings)
+    for owner_id, run_id in moved:
+        try:
+            await bus.publish_event(
+                user_id=owner_id,
+                task_id=run_id,
+                event="task_status",
+                data={"status": TaskStatus.archived.value},
+            )
+        except Exception:  # noqa: BLE001 - the event is a courtesy to other tabs
+            logging.getLogger("vts.api.recordings").warning(
+                "recording.archive could not announce task_id=%s", run_id, exc_info=True
+            )
     return {"status": "archived"}
 
 

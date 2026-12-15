@@ -2385,12 +2385,15 @@ input[type="file"] {
 .record-name-error[hidden],
 .record-tags-edit[hidden],
 .record-deleted[hidden],
+.record-archived[hidden],
 .record-actions[hidden] {
   display: none;
 }
 
-/* A recording deleted while its page is open: one line under the title. */
-.record-deleted {
+/* A recording deleted while its page is open, or an archived one: one line
+   under the title. */
+.record-deleted,
+.record-archived {
   margin: 0 0 0.4rem;
   color: var(--ink-soft);
   font-size: var(--fs-meta);
