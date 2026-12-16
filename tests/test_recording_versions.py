@@ -1,0 +1,408 @@
+"""Versions of a recording's results, taken before a reprocess replaces them.
+
+A version is a folder of the recording (`versions/<id>/`) holding copies of
+the files it owns, its speaker bindings and, before re-transcription, its ASR
+segments (vts-6ybt). Restoring one puts every piece back, so a failed or
+cancelled run leaves the previous results whole, search included.
+"""
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from tests._db import ensure_pgvector, make_test_engine
+from vts.db.base import Base
+from vts.db.models import (
+    AsrSegment,
+    MatchDecision,
+    Recording,
+    RecordingState,
+    Speaker,
+    TranscriptChunk,
+    User,
+)
+from vts.db.repo import Repo
+from vts.services.recording_versions import restore_version, snapshot_version, version_manifest
+
+_USER = uuid.UUID("00000000-0000-0000-0000-0000000000b7")
+
+_SNAPSHOT_OPTIONS = {
+    "language": "ru",
+    "transcript": True,
+    "diarize": True,
+    "prompts": ["system:summary", "user:memo"],
+    "delivery": [],
+}
+_LISTED = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+_SEEN = datetime(2026, 12, 2, 11, 0, tzinfo=UTC)
+
+# Three rows, one of them decomposed: its raw_json is empty and the word data
+# lives in `payload` only, as for every row migration 0026 converted.
+_ASR_ROWS = [
+    (0, 0.0, 10.0, "первый", {"segments": [{"start": 0.0, "end": 10.0, "text": "первый"}]},
+     {"tokens": [["первый", 0.0, 10.0]], "sentences": [], "meta": {}}),
+    (1, 10.0, 20.0, "второй", {},
+     {"tokens": [["второй", 10.0, 20.0]], "sentences": [[0, 1]], "meta": {"lang": "ru"}}),
+    (2, 20.0, 30.0, "третий", {"segments": [{"start": 0.0, "end": 10.0, "text": "третий"}]},
+     {"tokens": [["третий", 20.0, 30.0]], "sentences": [], "meta": {}}),
+]
+
+
+class _StubEmbedder:
+    def __init__(self, **kwargs) -> None:
+        pass
+
+    async def embed(self, texts: list[str]) -> list[list[float]]:
+        return [[0.25] * 1024 for _ in texts]
+
+
+_SETTINGS = SimpleNamespace(
+    embedding_enabled=True,
+    embedding_model="bge-m3",
+    llm_url="http://embeddings.invalid/v1",
+    llm_api_key=None,
+    embedding_timeout_seconds=5,
+    embedding_batch_size=8,
+)
+
+
+@pytest.fixture
+async def factory():
+    engine = make_test_engine()
+    await ensure_pgvector(engine)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+        await conn.run_sync(Base.metadata.create_all)
+    f = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
+    async with f() as s:
+        s.add(User(id=_USER, username="versions"))
+        await s.commit()
+    yield f
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+    await engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def _stub_embeddings(monkeypatch):
+    monkeypatch.setattr("vts.services.embeddings.EmbeddingClient", _StubEmbedder)
+
+
+def _transcript_json(word: str) -> str:
+    entries = [
+        {"start": 0.0, "end": 12.0, "speaker": "SPEAKER_00",
+         "text": f"{word} passage about the quarterly plans of the team."},
+        {"start": 12.0, "end": 24.0, "speaker": "SPEAKER_01",
+         "text": f"{word} reply about the budget and the next steps."},
+    ]
+    return json.dumps({"entries": entries}, ensure_ascii=False)
+
+
+def _write(root: Path, rel: str, content: str) -> Path:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+async def _seed(session, root: Path):
+    """A finished recording with files, ASR rows, two decisions and a corpus."""
+    repo = Repo(session)
+    task = await repo.create_task(
+        user_id=_USER, source_url="https://example.com/v",
+        options=dict(_SNAPSHOT_OPTIONS), artifact_dir=str(root),
+    )
+    recording = await session.get(Recording, task.recording_id)
+
+    transcript_txt = _write(root, "outputs/transcript.txt", "original transcript text")
+    _write(root, "outputs/transcript.json", _transcript_json("original"))
+    summary = _write(root, "outputs/summary.md", "# original summary")
+    redacted = _write(root, "outputs/redacted_transcript.txt", "original redacted")
+    memo = _write(root, "summary/results/user__memo.md", "original memo")
+    # Not owned by the recording: must neither be versioned nor removed.
+    _write(root, "logs/task.log", "log line")
+
+    recording.transcript_path = str(transcript_txt)
+    recording.summary_path = str(summary)
+    recording.redacted_path = str(redacted)
+    recording.prompt_results = [
+        {"source": "user", "id": "memo", "name": "Memo", "path": str(memo), "status": "completed"},
+    ]
+    recording.state = RecordingState.complete
+    recording.language = "ru"
+    recording.duration_sec = 30.0
+    recording.options = dict(_SNAPSHOT_OPTIONS)
+    recording.listed_at = _LISTED
+    recording.seen_at = _SEEN
+
+    for index, start, end, text, raw, payload in _ASR_ROWS:
+        session.add(AsrSegment(
+            recording_id=recording.id, task_id=task.id, segment_index=index,
+            start_sec=start, end_sec=end, text=text, raw_json=raw, payload=payload,
+        ))
+
+    kept = Speaker(user_id=_USER, name="Анна")
+    gone = Speaker(user_id=_USER, name="Борис")
+    session.add_all([kept, gone])
+    await session.flush()
+    decisions = [
+        MatchDecision(
+            user_id=_USER, source_task_id=task.id, recording_id=recording.id,
+            speaker_label="SPEAKER_00", speaker_id=kept.id, distance=0.12,
+            embedding_model="ecapa", outcome="auto", is_noise=False,
+        ),
+        MatchDecision(
+            user_id=_USER, source_task_id=task.id, recording_id=recording.id,
+            speaker_label="SPEAKER_01", speaker_id=gone.id, distance=None,
+            embedding_model="ecapa", outcome="manual", is_noise=True,
+        ),
+    ]
+    session.add_all(decisions)
+    await session.flush()
+    await session.commit()
+    return task, recording, kept, gone
+
+
+def _asr_tuples(rows):
+    return sorted(
+        (r.segment_index, r.start_sec, r.end_sec, r.text, r.raw_json, r.payload, r.task_id)
+        for r in rows
+    )
+
+
+def _decision_dicts(rows):
+    columns = [c.name for c in MatchDecision.__table__.columns]
+    return sorted(({c: getattr(r, c) for c in columns} for r in rows), key=lambda d: str(d["id"]))
+
+
+_OWNED = (
+    "outputs/transcript.txt",
+    "outputs/transcript.json",
+    "outputs/summary.md",
+    "outputs/redacted_transcript.txt",
+    "summary/results/user__memo.md",
+)
+
+
+@pytest.mark.asyncio
+async def test_snapshot_then_restore_round_trips(factory, tmp_path):
+    root = tmp_path / "art"
+    async with factory() as session:
+        task, recording, _kept, gone = await _seed(session, root)
+        original_files = {rel: (root / rel).read_bytes() for rel in _OWNED}
+        original_asr = _asr_tuples(await Repo(session).get_recording_segments(recording.id))
+        original_decisions = _decision_dicts(
+            (await session.scalars(
+                select(MatchDecision).where(MatchDecision.recording_id == recording.id)
+            )).all()
+        )
+        original_pointers = {
+            "source_task_id": task.id,
+            "transcript_path": recording.transcript_path,
+            "summary_path": recording.summary_path,
+            "redacted_path": recording.redacted_path,
+            "prompt_results": recording.prompt_results,
+            "state": RecordingState.complete,
+            "options": dict(_SNAPSHOT_OPTIONS),
+            "language": "ru",
+            "duration_sec": 30.0,
+        }
+
+        version_id = await snapshot_version(
+            session, recording, reason="reprocess", include_asr=True
+        )
+        await session.commit()
+
+    # Everything changes, as a run that went on to fail would change it. The
+    # source task's own options now differ too, so a re-index that resynced
+    # the recording from its task would overwrite the restored order.
+    async with factory() as session:
+        recording = await session.get(Recording, recording.id)
+        task_row = await session.get(type(task), task.id)
+        task_row.options = {"language": "de", "diarize": False, "prompts": []}
+        for rel in _OWNED:
+            (root / rel).unlink()
+        _write(root, "outputs/transcript.json", _transcript_json("mutated"))
+        _write(root, "summary/results/user__new.md", "a result of the failed run")
+        await Repo(session).clear_asr_for_recording(recording.id)
+        await session.execute(delete(MatchDecision).where(MatchDecision.recording_id == recording.id))
+        # A speaker deleted since the snapshot: its binding comes back unbound.
+        await session.execute(delete(Speaker).where(Speaker.id == gone.id))
+        session.add(TranscriptChunk(
+            recording_id=recording.id, user_id=_USER, chunk_index=0,
+            text="mutated stale chunk", start_sec=0.0, end_sec=1.0, speakers=[],
+        ))
+        recording.source_task_id = None
+        recording.transcript_path = None
+        recording.summary_path = None
+        recording.redacted_path = None
+        recording.prompt_results = []
+        recording.state = RecordingState.processing
+        recording.options = {"language": "en"}
+        recording.language = "en"
+        recording.duration_sec = 1.0
+        new_seen = datetime(2026, 12, 9, 9, 0, tzinfo=UTC)
+        recording.seen_at = new_seen
+        await session.commit()
+
+    async with factory() as session:
+        recording = await session.get(Recording, recording.id)
+        await restore_version(session, recording, version_id, settings=_SETTINGS)
+        await session.commit()
+
+    async with factory() as session:
+        recording = await session.get(Recording, recording.id)
+        for rel, data in original_files.items():
+            assert (root / rel).read_bytes() == data, rel
+        assert not (root / "summary/results/user__new.md").exists()
+        assert (root / "logs/task.log").read_text(encoding="utf-8") == "log line"
+
+        assert recording.source_task_id == original_pointers["source_task_id"]
+        assert recording.transcript_path == original_pointers["transcript_path"]
+        assert recording.summary_path == original_pointers["summary_path"]
+        assert recording.redacted_path == original_pointers["redacted_path"]
+        assert recording.prompt_results == original_pointers["prompt_results"]
+        assert recording.state == RecordingState.complete
+        assert recording.options == _SNAPSHOT_OPTIONS
+        assert recording.language == "ru"
+        assert recording.duration_sec == 30.0
+        # Restore does not touch "New" or the library position.
+        assert recording.seen_at == new_seen
+        assert recording.listed_at == _LISTED
+
+        assert _asr_tuples(await Repo(session).get_recording_segments(recording.id)) == original_asr
+
+        restored = _decision_dicts(
+            (await session.scalars(
+                select(MatchDecision).where(MatchDecision.recording_id == recording.id)
+            )).all()
+        )
+        expected = [dict(d) for d in original_decisions]
+        for d in expected:
+            if d["speaker_id"] == gone.id:
+                d["speaker_id"] = None
+        assert restored == expected
+
+        chunks = (await session.scalars(
+            select(TranscriptChunk).where(TranscriptChunk.recording_id == recording.id)
+        )).all()
+        assert chunks, "the restored transcript was not re-indexed"
+        assert all("original" in c.text for c in chunks), [c.text for c in chunks]
+        assert not any("mutated" in c.text for c in chunks)
+
+    manifest = version_manifest(recording, version_id)
+    assert manifest["reason"] == "reprocess"
+    assert manifest["has_asr"] is True
+    assert manifest["source_task_id"] == str(task.id)
+    assert manifest["state"] == "complete"
+    assert manifest["seen_at"] == _SEEN.isoformat()
+    assert sorted(manifest["files"]) == sorted(_OWNED)
+
+
+@pytest.mark.asyncio
+async def test_restore_unlinks_a_source_task_that_no_longer_exists(factory, tmp_path):
+    root = tmp_path / "art"
+    async with factory() as session:
+        task, recording, _kept, _gone = await _seed(session, root)
+        version_id = await snapshot_version(
+            session, recording, reason="reprocess", include_asr=True
+        )
+        await session.commit()
+
+    async with factory() as session:
+        await session.execute(delete(type(task)).where(type(task).id == task.id))
+        await session.commit()
+
+    async with factory() as session:
+        recording = await session.get(Recording, recording.id)
+        await restore_version(session, recording, version_id, settings=_SETTINGS)
+        await session.commit()
+
+    async with factory() as session:
+        recording = await session.get(Recording, recording.id)
+        assert recording.source_task_id is None
+        rows = await Repo(session).get_recording_segments(recording.id)
+        assert [r.task_id for r in rows] == [None, None, None]
+        decisions = (await session.scalars(
+            select(MatchDecision).where(MatchDecision.recording_id == recording.id)
+        )).all()
+        assert [d.source_task_id for d in decisions] == [None, None]
+        chunks = (await session.scalars(
+            select(TranscriptChunk).where(TranscriptChunk.recording_id == recording.id)
+        )).all()
+        assert chunks and all("original" in c.text for c in chunks)
+
+
+@pytest.mark.asyncio
+async def test_snapshot_without_asr_leaves_asr_rows_alone_on_restore(factory, tmp_path):
+    root = tmp_path / "art"
+    async with factory() as session:
+        task, recording, _kept, _gone = await _seed(session, root)
+        version_id = await snapshot_version(
+            session, recording, reason="prompts", include_asr=False
+        )
+        await session.commit()
+
+    version_dir = root / "versions" / version_id
+    assert not (version_dir / "asr.json").exists()
+
+    async with factory() as session:
+        repo = Repo(session)
+        await repo.clear_asr_for_recording(recording.id)
+        session.add(AsrSegment(
+            recording_id=recording.id, task_id=task.id, segment_index=0,
+            start_sec=0.0, end_sec=5.0, text="newer", raw_json={"segments": []},
+            payload={"tokens": [], "sentences": [], "meta": {}},
+        ))
+        await session.commit()
+
+    async with factory() as session:
+        recording = await session.get(Recording, recording.id)
+        await restore_version(session, recording, version_id, settings=_SETTINGS)
+        await session.commit()
+
+    async with factory() as session:
+        rows = await Repo(session).get_recording_segments(recording.id)
+        assert _asr_tuples(rows) == [
+            (0, 0.0, 5.0, "newer", {"segments": []},
+             {"tokens": [], "sentences": [], "meta": {}}, task.id),
+        ]
+    assert version_manifest(recording, version_id)["has_asr"] is False
+
+
+@pytest.mark.asyncio
+async def test_version_ids_increase(factory, tmp_path):
+    root = tmp_path / "art"
+    async with factory() as session:
+        _task, recording, _kept, _gone = await _seed(session, root)
+        first = await snapshot_version(session, recording, reason="a", include_asr=False)
+        second = await snapshot_version(session, recording, reason="b", include_asr=False)
+
+    pattern = re.compile(r"^\d{3}-\d{8}T\d{6}$")
+    assert pattern.match(first), first
+    assert pattern.match(second), second
+    assert first.startswith("001-")
+    assert second.startswith("002-")
+    assert sorted(p.name for p in (root / "versions").iterdir()) == [first, second]
+
+
+@pytest.mark.asyncio
+async def test_asr_json_is_arrays_under_a_field_header(factory, tmp_path):
+    root = tmp_path / "art"
+    async with factory() as session:
+        task, recording, _kept, _gone = await _seed(session, root)
+        version_id = await snapshot_version(session, recording, reason="r", include_asr=True)
+
+    stored = json.loads((root / "versions" / version_id / "asr.json").read_text(encoding="utf-8"))
+    assert stored["fields"] == [
+        "segment_index", "start_sec", "end_sec", "text", "raw_json", "payload", "task_id",
+    ]
+    assert stored["rows"][1] == [1, 10.0, 20.0, "второй", {}, _ASR_ROWS[1][5], str(task.id)]

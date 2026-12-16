@@ -131,20 +131,36 @@ async def reindex_task(session: AsyncSession, task: Any, settings: Any) -> int:
     speaker rename that appears not to save. The failure is logged and the next
     run picks it up.
     """
-    if not getattr(settings, "embedding_enabled", True):
+    if not _embedding_model(settings):
         return 0
-    model_name = str(getattr(settings, "embedding_model", "") or "")
+
+    from vts.db.repo import Repo
+
+    try:
+        recording = await Repo(session).upsert_recording_for_task(task)
+    except Exception:
+        # Nothing has been written to the index yet, so nothing to roll back.
+        logger.exception("failed to index task %s", getattr(task, "id", "?"))
+        return 0
+    return await reindex_recording(session, recording, settings)
+
+
+async def reindex_recording(session: AsyncSession, recording: Any, settings: Any) -> int:
+    """(Re)index a recording from the transcript in its own directory.
+
+    Keyed by the recording alone, without resyncing it from a task: restoring a
+    version (vts-6ybt) puts back the recording's own columns, and a task's
+    current options must not overwrite them. Never raises, like `reindex_task`.
+    """
+    model_name = _embedding_model(settings)
     if not model_name:
         return 0
 
     from vts.api._helpers.artifact_store import _load_transcript_entries
-    from vts.db.repo import Repo
     from vts.services.embeddings import EmbeddingClient
 
     try:
-        repo = Repo(session)
-        recording = await repo.upsert_recording_for_task(task)
-        entries = _load_transcript_entries(task.artifact_dir)
+        entries = _load_transcript_entries(recording.artifact_dir)
         client = EmbeddingClient(
             url=str(settings.llm_url),
             api_key=settings.llm_api_key,
@@ -161,5 +177,12 @@ async def reindex_task(session: AsyncSession, task: Any, settings: Any) -> int:
     except Exception:
         # Anything before the savepoint — loading the transcript, building the
         # client — cannot have written, so there is nothing to roll back.
-        logger.exception("failed to index task %s", getattr(task, "id", "?"))
+        logger.exception("failed to index recording %s", getattr(recording, "id", "?"))
         return 0
+
+
+def _embedding_model(settings: Any) -> str:
+    """The configured embedding model, or "" when indexing is off."""
+    if not getattr(settings, "embedding_enabled", True):
+        return ""
+    return str(getattr(settings, "embedding_model", "") or "")
