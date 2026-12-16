@@ -21,7 +21,12 @@ from vts.services.task_progress import selected_prompt_refs
 
 
 class Stage(StrEnum):
-    """Declared in pipeline order; comparisons go by that order."""
+    """Declared in pipeline order.
+
+    `<`, `<=`, `>`, `>=` and `sorted()` follow that order. A plain StrEnum
+    would compare its values alphabetically ("delivery" < "prompts"), so the
+    comparisons are overridden; equality and hashing stay those of the string.
+    """
 
     download = "download"
     transcription = "transcription"
@@ -30,6 +35,27 @@ class Stage(StrEnum):
     clean_text = "clean_text"
     prompts = "prompts"
     delivery = "delivery"
+
+    def _rank(self, other: object) -> tuple[int, int]:
+        if not isinstance(other, Stage):
+            raise TypeError(f"cannot order Stage against {type(other).__name__}")
+        return _ORDER[self], _ORDER[other]
+
+    def __lt__(self, other: object) -> bool:
+        mine, theirs = self._rank(other)
+        return mine < theirs
+
+    def __le__(self, other: object) -> bool:
+        mine, theirs = self._rank(other)
+        return mine <= theirs
+
+    def __gt__(self, other: object) -> bool:
+        mine, theirs = self._rank(other)
+        return mine > theirs
+
+    def __ge__(self, other: object) -> bool:
+        mine, theirs = self._rank(other)
+        return mine >= theirs
 
 
 _ORDER: dict[Stage, int] = {stage: index for index, stage in enumerate(Stage)}

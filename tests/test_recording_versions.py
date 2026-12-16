@@ -127,6 +127,14 @@ async def _seed(session, root: Path):
     summary = _write(root, "outputs/summary.md", "# original summary")
     redacted = _write(root, "outputs/redacted_transcript.txt", "original redacted")
     memo = _write(root, "summary/results/user__memo.md", "original memo")
+    # Clean-text intermediates: a restored summary must not sit next to a
+    # failed run's packed notes.
+    _write(root, "summary/chunks.json", '{"chunks": ["original"]}')
+    _write(root, "summary/windows.json", '{"windows": ["original"]}')
+    _write(root, "summary/packed_notes.json", '{"notes": "original"}')
+    _write(root, "outputs/summary_chunks.json", '{"chunks": ["original mirror"]}')
+    _write(root, "outputs/window_summaries.json", '{"windows": ["original mirror"]}')
+    _write(root, "summary/window_01.txt", "original window one")
     # Not owned by the recording: must neither be versioned nor removed.
     _write(root, "logs/task.log", "log line")
 
@@ -189,6 +197,12 @@ _OWNED = (
     "outputs/summary.md",
     "outputs/redacted_transcript.txt",
     "summary/results/user__memo.md",
+    "summary/chunks.json",
+    "summary/windows.json",
+    "summary/packed_notes.json",
+    "outputs/summary_chunks.json",
+    "outputs/window_summaries.json",
+    "summary/window_01.txt",
 )
 
 
@@ -232,6 +246,8 @@ async def test_snapshot_then_restore_round_trips(factory, tmp_path):
             (root / rel).unlink()
         _write(root, "outputs/transcript.json", _transcript_json("mutated"))
         _write(root, "summary/results/user__new.md", "a result of the failed run")
+        _write(root, "summary/packed_notes.json", '{"notes": "failed run"}')
+        _write(root, "summary/window_02.txt", "failed run window two")
         await Repo(session).clear_asr_for_recording(recording.id)
         await session.execute(delete(MatchDecision).where(MatchDecision.recording_id == recording.id))
         # A speaker deleted since the snapshot: its binding comes back unbound.
@@ -263,6 +279,7 @@ async def test_snapshot_then_restore_round_trips(factory, tmp_path):
         for rel, data in original_files.items():
             assert (root / rel).read_bytes() == data, rel
         assert not (root / "summary/results/user__new.md").exists()
+        assert not (root / "summary/window_02.txt").exists()
         assert (root / "logs/task.log").read_text(encoding="utf-8") == "log line"
 
         assert recording.source_task_id == original_pointers["source_task_id"]
@@ -406,3 +423,94 @@ async def test_asr_json_is_arrays_under_a_field_header(factory, tmp_path):
         "segment_index", "start_sec", "end_sec", "text", "raw_json", "payload", "task_id",
     ]
     assert stored["rows"][1] == [1, 10.0, 20.0, "второй", {}, _ASR_ROWS[1][5], str(task.id)]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_snapshot_leaves_no_version(factory, tmp_path, monkeypatch):
+    root = tmp_path / "art"
+    async with factory() as session:
+        _task, recording, _kept, _gone = await _seed(session, root)
+
+        async def _boom(self, recording_id):
+            raise RuntimeError("database went away")
+
+        with monkeypatch.context() as m:
+            m.setattr(Repo, "get_recording_segments", _boom)
+            with pytest.raises(RuntimeError):
+                await snapshot_version(session, recording, reason="r", include_asr=True)
+
+        versions = root / "versions"
+        numbered = [p.name for p in versions.iterdir() if re.match(r"^\d{3}-", p.name)]
+        assert numbered == []
+
+        # Leftovers of an interrupted snapshot do not count as versions.
+        (versions / ".tmp-007-20261201T000000").mkdir()
+        (versions / "008-20261201T000000").mkdir()  # no manifest.json
+        version_id = await snapshot_version(session, recording, reason="r", include_asr=False)
+        assert version_id.startswith("001-"), version_id
+        assert (versions / version_id / "manifest.json").is_file()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_reindex_after_restore_empties_the_corpus(
+    factory, tmp_path, monkeypatch, caplog
+):
+    root = tmp_path / "art"
+    async with factory() as session:
+        _task, recording, _kept, _gone = await _seed(session, root)
+        version_id = await snapshot_version(session, recording, reason="r", include_asr=False)
+        # The failed run's passages are in the corpus.
+        session.add(TranscriptChunk(
+            recording_id=recording.id, user_id=_USER, chunk_index=0,
+            text="mutated stale chunk", start_sec=0.0, end_sec=1.0, speakers=[],
+        ))
+        await session.commit()
+
+    class _Down:
+        def __init__(self, **kwargs) -> None:
+            pass
+
+        async def embed(self, texts):
+            from vts.services.embeddings import EmbeddingError
+
+            raise EmbeddingError("gateway down")
+
+    monkeypatch.setattr("vts.services.embeddings.EmbeddingClient", _Down)
+    async with factory() as session:
+        recording = await session.get(Recording, recording.id)
+        with caplog.at_level("WARNING", logger="vts.services.recording_versions"):
+            await restore_version(session, recording, version_id, settings=_SETTINGS)
+        await session.commit()
+
+    async with factory() as session:
+        chunks = (await session.scalars(
+            select(TranscriptChunk).where(TranscriptChunk.recording_id == recording.id)
+        )).all()
+        assert chunks == []
+    warnings = [r for r in caplog.records
+                if r.name == "vts.services.recording_versions" and r.levelname == "WARNING"]
+    assert len(warnings) == 1, [r.getMessage() for r in caplog.records]
+    assert str(recording.id) in warnings[0].getMessage()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_database_restore_leaves_the_files_alone(factory, tmp_path, monkeypatch):
+    root = tmp_path / "art"
+    async with factory() as session:
+        _task, recording, _kept, _gone = await _seed(session, root)
+        version_id = await snapshot_version(session, recording, reason="r", include_asr=True)
+        await session.commit()
+
+    _write(root, "outputs/summary.md", "# the current run's summary")
+
+    async def _boom(self, recording_id):
+        raise RuntimeError("database went away")
+
+    monkeypatch.setattr(Repo, "clear_asr_for_recording", _boom)
+    async with factory() as session:
+        recording = await session.get(Recording, recording.id)
+        with pytest.raises(RuntimeError):
+            await restore_version(session, recording, version_id, settings=_SETTINGS)
+        await session.rollback()
+
+    assert (root / "outputs/summary.md").read_text(encoding="utf-8") == "# the current run's summary"

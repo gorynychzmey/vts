@@ -9,17 +9,24 @@ A version holds:
 
 - the files the recording owns (`RECORDING_OWNED_RELPATHS`, the prompt results
   directory, and wherever the recording's path columns point inside its
-  directory), at their relative paths;
+  directory), plus the clean-text intermediates the summary was built from,
+  at their relative paths;
 - `decisions.json`: the recording's speaker bindings, every column, ids kept,
   because voice samples and the player name speakers through them;
 - `asr.json`, only when asked: the ASR segments as a field header plus one
   array per row. `payload` is stored next to `raw_json`: a decomposed row's
   `raw_json` is empty and its word data lives only in `payload`;
 - `manifest.json`: the recording's columns that point at those results.
+
+A version is built under `.tmp-<id>` and renamed into place once its manifest
+is written, so a numbered directory with a manifest is always complete.
+Directories without one are leftovers of an interrupted snapshot and are not
+versions.
 """
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import uuid
@@ -31,6 +38,8 @@ from sqlalchemy import DateTime, delete, select
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vts.api._helpers.artifact_store import _load_transcript_entries
+
 from vts.api._helpers.artifact_store import RECORDING_OWNED_DIR, RECORDING_OWNED_RELPATHS
 from vts.api._helpers.base import _is_path_within
 from vts.db.models import (
@@ -39,15 +48,30 @@ from vts.db.models import (
     RecordingState,
     Speaker,
     Task,
+    TranscriptChunk,
     VoiceSample,
 )
 from vts.db.repo import Repo
 
+logger = logging.getLogger(__name__)
+
 VERSIONS_DIR = "versions"
+_TMP_PREFIX = ".tmp-"
 _MANIFEST = "manifest.json"
 _DECISIONS = "decisions.json"
 _ASR = "asr.json"
 _ID_PATTERN = re.compile(r"^(\d{3,})-")
+
+# What the clean-text stage builds the summary from. Not kept by archiving, but
+# versioned: a restored summary must not sit next to a failed run's notes.
+CLEAN_TEXT_RELPATHS: tuple[str, ...] = (
+    "summary/chunks.json",
+    "summary/windows.json",
+    "summary/packed_notes.json",
+    "outputs/summary_chunks.json",
+    "outputs/window_summaries.json",
+)
+_WINDOW_TEXT_GLOB = "summary/window_*.txt"
 
 ASR_FIELDS: tuple[str, ...] = (
     "segment_index", "start_sec", "end_sec", "text", "raw_json", "payload", "task_id",
@@ -84,8 +108,10 @@ def _owned_files(recording: Any) -> list[str]:
         if rel.split("/", 1)[0] != VERSIONS_DIR:
             found.add(rel)
 
-    for rel in RECORDING_OWNED_RELPATHS:
+    for rel in RECORDING_OWNED_RELPATHS + CLEAN_TEXT_RELPATHS:
         keep(root / rel)
+    for path in root.glob(_WINDOW_TEXT_GLOB):
+        keep(path)
     results = root / RECORDING_OWNED_DIR
     if results.is_dir():
         for path in results.rglob("*"):
@@ -106,14 +132,15 @@ def _next_version_id(recording: Any) -> str:
     """`NNN-<UTC timestamp>`, NNN one above the highest existing number.
 
     Numbered rather than timestamp-only: two snapshots within one second still
-    get distinct, ordered ids.
+    get distinct, ordered ids. Only complete versions count; a temporary or
+    manifest-less directory is an interrupted snapshot.
     """
     highest = 0
     root = _versions_root(recording)
     if root.is_dir():
         for child in root.iterdir():
             match = _ID_PATTERN.match(child.name)
-            if match and child.is_dir():
+            if match and (child / _MANIFEST).is_file():
                 highest = max(highest, int(match.group(1)))
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
     return f"{highest + 1:03d}-{stamp}"
@@ -160,11 +187,26 @@ async def snapshot_version(
     """Copy the recording's current results into a new version. Returns its id.
 
     Only reads the database; the caller decides what the run then replaces.
+    Built under a temporary name and renamed once complete: a failure on the
+    way leaves no version, and the temporary directory is removed.
     """
     version_id = _next_version_id(recording)
-    root = Path(recording.artifact_dir)
-    target = _versions_root(recording) / version_id
+    final = _versions_root(recording) / version_id
+    target = _versions_root(recording) / f"{_TMP_PREFIX}{version_id}"
     target.mkdir(parents=True, exist_ok=False)
+    try:
+        await _fill_version(session, recording, target, reason=reason, include_asr=include_asr)
+        target.rename(final)
+    except BaseException:
+        shutil.rmtree(target, ignore_errors=True)
+        raise
+    return version_id
+
+
+async def _fill_version(
+    session: AsyncSession, recording: Any, target: Path, *, reason: str, include_asr: bool
+) -> None:
+    root = Path(recording.artifact_dir)
 
     files = _owned_files(recording)
     for rel in files:
@@ -216,7 +258,6 @@ async def snapshot_version(
     (target / _MANIFEST).write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    return version_id
 
 
 def version_manifest(recording: Any, version_id: str) -> dict:
@@ -234,19 +275,27 @@ async def restore_version(
     come back; the ASR segments too when the version holds them. `seen_at` and
     `listed_at` are left alone: restoring does not make a recording New or move
     it in the library. The corpus is re-indexed from the restored transcript,
-    so search answers from the same text the page shows. The caller commits.
+    so search answers from the same text the page shows; if re-indexing
+    fails, the recording's corpus is emptied rather than left holding the
+    replaced run's passages. The caller commits.
+
+    **Precondition:** this overwrites the recording's current results, files
+    and rows alike, without versioning them. A caller that may need them later
+    (a failed run whose partial results a retry continues from) must call
+    `snapshot_version` first.
+
+    Order: every database write is flushed before any file is touched, so a
+    rejected write leaves the files as they were. A failure while swapping the
+    files raises before the caller commits, so the rows roll back; the files
+    the swap already wrote are the version's, which is still on disk and can
+    be restored again.
     """
     source = _versions_root(recording) / version_id
     manifest = version_manifest(recording, version_id)
     root = Path(recording.artifact_dir)
-
-    # Files: the current owned set goes, the version's comes back.
-    for rel in _owned_files(recording):
-        (root / rel).unlink(missing_ok=True)
-    for rel in manifest.get("files", []):
-        dest = root / rel
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source / rel, dest)
+    # Taken before the path columns change: what to remove is what the
+    # recording owns now, not what the version owned.
+    current_files = _owned_files(recording)
 
     # Columns.
     raw_task = manifest.get("source_task_id")
@@ -308,10 +357,44 @@ async def restore_version(
             ))
         await session.flush()
 
-    from vts.services.indexing import reindex_recording
+    # Files: the current owned set goes, the version's comes back.
+    for rel in current_files:
+        (root / rel).unlink(missing_ok=True)
+    for rel in manifest.get("files", []):
+        dest = root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source / rel, dest)
+
+    await _reindex_restored(session, recording, settings)
+
+
+async def _reindex_restored(session: AsyncSession, recording: Any, settings: Any) -> None:
+    """Re-index the restored transcript, or empty the corpus if that fails.
+
+    `reindex_recording` never raises: a failure rolls back its savepoint and
+    leaves the previous chunks, which here are the replaced run's. Search must
+    then show nothing rather than text the page no longer shows.
+    """
+    from vts.services.indexing import _embedding_model, reindex_recording
 
     if settings is None:
         from vts.core.config import get_settings
 
         settings = get_settings()
-    await reindex_recording(session, recording, settings)
+    if not _embedding_model(settings):
+        # Indexing is off: nothing indexes this recording, now or later.
+        return
+    count = await reindex_recording(session, recording, settings)
+    if count or not _load_transcript_entries(recording.artifact_dir):
+        # Indexed, or nothing to index (an empty transcript indexes to zero
+        # chunks, and index_recording already removed the old ones).
+        return
+    await session.execute(
+        delete(TranscriptChunk).where(TranscriptChunk.recording_id == recording.id)
+    )
+    await session.flush()
+    logger.warning(
+        "re-indexing recording %s after restoring a version failed; "
+        "its corpus is empty until the next index",
+        recording.id,
+    )

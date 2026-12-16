@@ -144,3 +144,18 @@ def test_selectable_stages():
         Stage.download, Stage.transcription, Stage.diarization,
     ]
     assert selectable_stages(Stage.delivery) == list(Stage)
+
+
+def test_stages_compare_in_pipeline_order_not_alphabetically():
+    # Alphabetically "delivery" < "prompts" and "transcription" > "speaker_matching".
+    assert Stage.prompts < Stage.delivery
+    assert Stage.delivery > Stage.prompts
+    assert Stage.download <= Stage.transcription
+    assert Stage.speaker_matching < Stage.clean_text
+    assert Stage.transcription >= Stage.transcription
+    shuffled = [Stage.delivery, Stage.clean_text, Stage.download, Stage.prompts,
+                Stage.speaker_matching, Stage.transcription, Stage.diarization]
+    assert [s.value for s in sorted(shuffled)] == [
+        "download", "transcription", "diarization", "speaker_matching",
+        "clean_text", "prompts", "delivery",
+    ]
