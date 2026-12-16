@@ -1877,3 +1877,63 @@ async def test_the_delete_mark_survives_a_detected_language_write(authed_app, tm
     stored = await _run(factory, run.id)
     assert stored.options["detected_language"] == "german"
     assert stored.options["delete_requested"] is True
+
+
+# --- fix round 4 ---------------------------------------------------------------
+
+
+async def _wait_until_blocked(factory, timeout: float = 5.0) -> None:
+    """Return once some backend waits on a lock that is not granted."""
+    import asyncio
+
+    from sqlalchemy import text
+
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        async with factory() as probe:
+            waiting = await probe.scalar(text("select count(*) from pg_locks where not granted"))
+        if waiting:
+            return
+        if asyncio.get_running_loop().time() > deadline:
+            raise AssertionError("nothing ever waited on a lock")
+        await asyncio.sleep(0.05)
+
+
+@pytest.mark.asyncio
+async def test_a_start_behind_a_run_being_finished_is_409_not_a_deadlock(authed_app, tmp_path):
+    """A worker has written its run's status and is about to write the
+    recording (the status sync). A start arriving meanwhile waits on the
+    one-unfinished-run index; it must not hold the recording while it does,
+    or the two deadlock. The index decides first: the start is refused."""
+    import asyncio
+
+    from sqlalchemy import text
+
+    from vts.services.reprocess import RunInProgress
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first, rec_id = await _seed(factory, root)
+    async with factory() as session:
+        (await session.get(Task, first)).status = TaskStatus.running
+        await session.commit()
+
+    worker = factory()
+    await worker.execute(
+        text("update tasks set status = 'failed' where id = :id"), {"id": first},
+    )
+    start = asyncio.ensure_future(
+        _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    )
+    try:
+        await _wait_until_blocked(factory)
+        await asyncio.wait_for(worker.execute(
+            text("select id from recordings where id = :id for update"), {"id": rec_id},
+        ), timeout=10)
+        await worker.commit()
+    finally:
+        await worker.close()
+
+    with pytest.raises(RunInProgress):
+        await asyncio.wait_for(start, timeout=10)
+    assert (await _run(factory, first)).status == TaskStatus.failed

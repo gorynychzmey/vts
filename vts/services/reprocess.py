@@ -335,14 +335,20 @@ async def start_reprocess(
     to_clear, removed_prompts = _prompts_to_compute(recording, options, start_stage, first)
     run_options = _run_options(recording, options, base_options, start_stage, resend)
 
-    # The recording's row is held from here to the commit: the start-up
-    # recovery (`recover_interrupted_starts`) skips a recording whose start
-    # is in flight, rather than mistake its moved files for a crash's.
+    # The run goes in before the recording's row is locked: the insert may
+    # wait on the one-unfinished-run index behind a worker that has written
+    # its run's status and is about to write the recording. Holding the
+    # recording while waiting would deadlock with it; this way the index
+    # decides first (409 when the other run stays unfinished).
+    async with unfinished_run_guard(session):
+        run = await repo.create_task_for_recording(recording, run_options, user_id=user_id)
+    # The recording's row is held from here to the commit, from before the
+    # version directory exists: the start-up recovery
+    # (`recover_interrupted_starts`) skips a recording whose start is in
+    # flight, rather than mistake its moved files for a crash's.
     await session.execute(
         select(Recording.id).where(Recording.id == recording.id).with_for_update()
     )
-    async with unfinished_run_guard(session):
-        run = await repo.create_task_for_recording(recording, run_options, user_id=user_id)
 
     root = Path(recording.artifact_dir)
     # The files the run clears are moved into its base version rather than
