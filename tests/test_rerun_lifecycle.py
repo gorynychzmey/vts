@@ -1569,8 +1569,6 @@ async def test_a_mixed_delete_batch_defers_a_run_that_started_meanwhile(
     from vts.services import reprocess
 
     app, factory = authed_app
-    redis = _RecordingRedis()
-    app.state.redis = redis
     root_a, root_b = tmp_path / "a", tmp_path / "b"
     _first_a, rec_a = await _seed(factory, root_a)
     run_a = await _rerun_the_worker_holds(factory, root_a, rec_a)
@@ -1578,6 +1576,21 @@ async def test_a_mixed_delete_batch_defers_a_run_that_started_meanwhile(
     run_b = (await _start(
         factory, rec_b, options=BASE_OPTIONS, start_stage=_stage("prompts"),
     )).id
+    # What a worker sees when a cancel request reaches it: the mark must be
+    # committed by then, or the worker lets go of the run unmarked.
+    mark_seen_at_cancel: dict = {}
+
+    class _CheckingRedis(_RecordingRedis):
+        async def set(self, key, value, ex=None) -> None:
+            await super().set(key, value, ex)
+            for run_id in (run_a, run_b):
+                if str(run_id) in str(key) and str(key).endswith(":cancel"):
+                    async with factory() as worker:
+                        stored = await worker.get(Task, run_id)
+                        mark_seen_at_cancel[run_id] = stored.options.get("delete_requested")
+
+    redis = _CheckingRedis()
+    app.state.redis = redis
     files_b = _files(root_b)
     real_lock = reprocess.lock_run_for_delete
     calls: dict = {}
@@ -1603,7 +1616,7 @@ async def test_a_mixed_delete_batch_defers_a_run_that_started_meanwhile(
     assert stored.status == TaskStatus.running
     assert stored.options["delete_requested"] is True
     assert _files(root_b) == files_b
-    assert any(str(run_b) in key and key.endswith(":cancel") for key in redis.written)
+    assert mark_seen_at_cancel == {run_a: True, run_b: True}
 
 
 @pytest.mark.asyncio
