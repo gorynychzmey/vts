@@ -538,6 +538,20 @@ async def _snapshot_for_run(
     )
 
 
+def _settle_base_version(run: Any, options: Any) -> None:
+    """Settle the run's base version, should settling it after the start
+    have failed. Once the run completes or is deleted, a pending flag would
+    let a later recovery sweep (which no longer finds the run) move the
+    version's files out. Best-effort: a failure is logged."""
+    version_id = options.get("base_version") if isinstance(options, dict) else None
+    if not version_id or not getattr(run, "artifact_dir", None):
+        return
+    try:
+        settle_version(run, version_id)
+    except (OSError, ValueError):
+        logger.warning("could not settle version %s of run %s", version_id, run.id, exc_info=True)
+
+
 async def on_rerun_completed(session: AsyncSession, run: Task) -> None:
     """A rerun completed: its results are new, so the recording is New again.
 
@@ -548,9 +562,10 @@ async def on_rerun_completed(session: AsyncSession, run: Task) -> None:
     """
     if not is_rerun(run):
         return
-    await merge_run_options(
+    merged = await merge_run_options(
         session, run.id, drop=("partial_version", "base_restored"), rerun_completed=True,
     )
+    _settle_base_version(run, merged.options if merged is not None else run.options)
     recording = await Repo(session).recording_for_task(run.id)
     if recording is not None:
         Repo.mark_recording_new(recording)
@@ -699,8 +714,11 @@ async def on_rerun_deleted(session: AsyncSession, run: Task, *, settings: Any = 
     base is already back).
 
     Returns whether the recording's state was settled here; the caller then
-    skips the generic state rule for deleted runs.
+    skips the generic state rule for deleted runs. Whatever the run's state,
+    its base version is settled: with the run gone, a pending flag would let
+    the recovery sweep take the version's files out.
     """
+    _settle_base_version(run, run.options)
     if not is_rerun(run) or is_parked(run):
         return False
     status = TaskStatus(run.status)

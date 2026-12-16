@@ -2028,3 +2028,63 @@ def test_undo_start_keeps_a_version_it_could_not_empty(tmp_path):
     assert (root / "outputs/transcript.txt").read_text(encoding="utf-8") == "someone else's words"
     assert (version / "outputs/transcript.txt").read_text(encoding="utf-8") == "old words"
     assert not (version / "summary/final.md").exists()
+
+
+async def _start_unsettled(factory, rec_id, monkeypatch, start_stage: str = "prompts"):
+    """A start whose version could not be settled after its commit."""
+    from vts.services import reprocess
+
+    def _broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reprocess, "settle_version", _broken)
+        return await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage(start_stage))
+
+
+@pytest.mark.asyncio
+async def test_a_completed_rerun_settles_its_base_version(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    """Settling failed after the start; the run completes and is deleted
+    later. A later sweep must not take the base version's files out."""
+    from vts.services.reprocess import on_rerun_completed, recover_interrupted_starts
+
+    app, factory = authed_app
+    app.state.redis = _RecordingRedis()
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start_unsettled(factory, rec_id, monkeypatch)
+    version_id = run.options["base_version"]
+    async with factory() as session:
+        stored = await session.get(Task, run.id)
+        stored.status = TaskStatus.completed
+        await on_rerun_completed(session, stored)
+        await session.commit()
+    assert _manifest(root, version_id)["pending_move"] is False
+    resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run.id)]})
+    assert resp.json()["results"] == {str(run.id): "deleted"}
+    live = _files(root)
+    kept = _files(root / "versions" / version_id)
+
+    async with factory() as session:
+        assert await recover_interrupted_starts(session) == 0
+
+    assert _files(root) == live
+    assert _files(root / "versions" / version_id) == kept
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_rerun_settles_its_base_version(authed_app, client, tmp_path, monkeypatch):
+    app, factory = authed_app
+    app.state.redis = _RecordingRedis()
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start_unsettled(factory, rec_id, monkeypatch)
+    version_id = run.options["base_version"]
+    assert _manifest(root, version_id)["pending_move"] is True
+
+    resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run.id)]})
+
+    assert resp.json()["results"] == {str(run.id): "deleted"}
+    assert _manifest(root, version_id)["pending_move"] is False
