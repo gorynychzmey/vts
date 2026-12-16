@@ -61,8 +61,8 @@ class _FakeRepo:
     async def set_task_content(self, task: SimpleNamespace, **fields: object) -> None:
         _FakeRepo.content_writes.append(fields)
 
-    async def speaker_names_for_task(
-        self, user_id: uuid.UUID, task_id: uuid.UUID
+    async def speaker_names_for_recording(
+        self, user_id: uuid.UUID, recording_id: uuid.UUID
     ) -> dict[str, str]:
         # No registry matches in this fixture — the step must render "Голос N".
         return {}
@@ -240,10 +240,10 @@ def test_merge_transcript_step_renders_registry_names(
     segments = _segments_with_one_silent_chunk()
     ctx = _ctx(monkeypatch, segments)
 
-    # Re-patch Repo so speaker_names_for_task reports a match for SPEAKER_00.
+    # Re-patch Repo so speaker_names_for_recording reports a match for SPEAKER_00.
     class _NamingRepo(_FakeRepo):
-        async def speaker_names_for_task(
-            self, user_id: uuid.UUID, task_id: uuid.UUID
+        async def speaker_names_for_recording(
+            self, user_id: uuid.UUID, recording_id: uuid.UUID
         ) -> dict[str, str]:
             return {"SPEAKER_00": "Вася"}
 

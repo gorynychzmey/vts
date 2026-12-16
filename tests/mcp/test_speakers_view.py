@@ -209,7 +209,7 @@ async def test_saving_a_new_person_goes_through_the_shared_service(mcp_for, tmp_
     from vts.db.repo import Repo
 
     async with factory() as s:
-        decisions = await Repo(s).decisions_for_task(_OWNER, task_id)
+        decisions = await Repo(s).decisions_for_recording(_OWNER, rec)
     assert decisions["SPEAKER_00"]["name"] == "Вася"
 
 

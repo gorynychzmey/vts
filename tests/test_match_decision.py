@@ -58,11 +58,12 @@ async def test_task_resave_as_anonymous_or_noise_drops_the_name(factory, is_nois
         petya = await repo.create_speaker(_USER, "Петя")
         for label, speaker in (("S0", vasya.id), ("S1", petya.id), ("S0", None)):
             await repo.record_decision(
-                user_id=_USER, source_task_id=task.id, speaker_label=label,
+                user_id=_USER, source_task_id=task.id, recording_id=task.recording_id,
+                speaker_label=label,
                 speaker_id=speaker, voice_sample_id=None, distance=None,
                 embedding_model="m1", outcome="manual_match",
                 is_noise=is_noise and speaker is None,
             )
         await s.commit()
-        assert await repo.speaker_names_for_task(_USER, task.id) == {"S1": "Петя"}
+        assert await repo.speaker_names_for_recording(_USER, task.recording_id) == {"S1": "Петя"}
         assert await repo.speaker_names_for_tasks(_USER, [task.id]) == {task.id: ["Петя"]}

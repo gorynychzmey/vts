@@ -170,12 +170,16 @@ class MatchSpeakersStep(Step):
         user_id = uuid.UUID(str(st.user_id))
         async with ctx.session_factory() as session:
             repo = Repo(session)
-            # A rerun of this step must not bury what the user saved since.
-            if await repo.has_decisions_for_task(user_id, task_id):
-                return
             # The bindings belong to the task's recording and outlive the task
             # (vts-0ze3); a legacy task without one passes None.
             recording_id = await repo.recording_id_for_task(task_id)
+            # Matching again must not bury what the user saved since, in this
+            # run or an earlier one of the recording. A rerun from Diarization
+            # starts without decisions, so known people re-bind (vts-6ybt).
+            if recording_id is not None and await repo.has_decisions_for_recording(
+                user_id, recording_id
+            ):
+                return
             for label, match in matches.items():
                 matched = match["outcome"] == MatchOutcome.auto and match.get("speaker_id")
                 await repo.record_decision(

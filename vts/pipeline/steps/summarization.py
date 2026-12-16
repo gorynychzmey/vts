@@ -403,10 +403,15 @@ async def _participants_for_task(
     entries = payload.get("entries") if isinstance(payload, dict) else None
     if not isinstance(entries, list) or not entries:
         return [], []
-    async with ctx.session_factory() as session:
-        names = await Repo(session).speaker_names_for_task(
-            uuid.UUID(st.user_id), st.task_id
-        )
+    if st.recording_id is None:
+        names: dict[str, str] = {}
+    else:
+        # The recording's names, whichever run made them: a run from Prompts
+        # has none of its own (vts-6ybt).
+        async with ctx.session_factory() as session:
+            names = await Repo(session).speaker_names_for_recording(
+                uuid.UUID(st.user_id), st.recording_id
+            )
     return split_participants(entries, names, speaker_label_word(language))
 
 

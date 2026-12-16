@@ -1079,8 +1079,9 @@ async def test_resolve_persists_is_noise_and_rerenders(client, authed_app, tmp_p
 
     async with factory() as session:
         repo = Repo(session)
-        labels = await repo.noise_labels_from_decisions(uuid.UUID(_TEST_USER_ID), task_id)
-        assert "SPEAKER_00" in labels
+        recording_id = await repo.recording_id_for_task(task_id)
+        decisions = await repo.decisions_for_recording(uuid.UUID(_TEST_USER_ID), recording_id)
+        assert decisions["SPEAKER_00"]["is_noise"] is True
 
     rendered = (outputs / "transcript.txt").read_text(encoding="utf-8")
     assert "NOISE_TEXT_SHOULD_BE_DROPPED" not in rendered
@@ -1188,6 +1189,7 @@ async def test_speaker_matches_enriched_with_decisions_and_display_labels(
         person = await repo.create_speaker(uuid.UUID(_TEST_USER_ID), "Виктор")
         await repo.record_decision(
             user_id=uuid.UUID(_TEST_USER_ID), source_task_id=task_id,
+            recording_id=task.recording_id,
             speaker_label="SPEAKER_00", speaker_id=person.id, voice_sample_id=None,
             distance=None, embedding_model="ecapa", outcome="manual_match",
             is_noise=False,

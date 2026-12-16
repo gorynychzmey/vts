@@ -76,7 +76,7 @@ async def test_rerender_transcript_excludes_noise_and_is_idempotent(
         # resolve_noise_labels must prefer them over speaker_matches.json.
         await repo.record_decision(
             user_id=uuid.UUID(_TEST_USER_ID),
-            source_task_id=task.id,
+            source_task_id=task.id, recording_id=task.recording_id,
             speaker_label="SPEAKER_01",
             speaker_id=None,
             voice_sample_id=None,
@@ -152,7 +152,7 @@ async def test_rerender_respects_explicit_all_clear_over_auto_suggestion(
         for label in ("SPEAKER_00", "SPEAKER_01"):
             await repo.record_decision(
                 user_id=uuid.UUID(_TEST_USER_ID),
-                source_task_id=task.id,
+                source_task_id=task.id, recording_id=task.recording_id,
                 speaker_label=label,
                 speaker_id=None,
                 voice_sample_id=None,
@@ -201,7 +201,7 @@ async def test_rerender_transcript_empty_guard_renders_all_and_warns(
         for label in ("SPEAKER_00", "SPEAKER_01"):
             await repo.record_decision(
                 user_id=uuid.UUID(_TEST_USER_ID),
-                source_task_id=task.id,
+                source_task_id=task.id, recording_id=task.recording_id,
                 speaker_label=label,
                 speaker_id=None,
                 voice_sample_id=None,
@@ -265,7 +265,7 @@ async def test_unmarking_noise_brings_the_speaker_back(authed_app, tmp_path):
         )
         await repo.set_task_status(task, TaskStatus.awaiting_input)
         await repo.record_decision(
-            user_id=uuid.UUID(_TEST_USER_ID), source_task_id=task.id,
+            user_id=uuid.UUID(_TEST_USER_ID), source_task_id=task.id, recording_id=task.recording_id,
             speaker_label="SPEAKER_01", speaker_id=None, voice_sample_id=None,
             distance=None, embedding_model="ecapa", outcome="noise", is_noise=True,
         )
@@ -282,7 +282,7 @@ async def test_unmarking_noise_brings_the_speaker_back(authed_app, tmp_path):
     async with factory() as session:
         repo = Repo(session)
         await repo.record_decision(
-            user_id=uuid.UUID(_TEST_USER_ID), source_task_id=task.id,
+            user_id=uuid.UUID(_TEST_USER_ID), source_task_id=task.id, recording_id=task.recording_id,
             speaker_label="SPEAKER_01", speaker_id=None, voice_sample_id=None,
             distance=None, embedding_model="ecapa", outcome="unmatched", is_noise=False,
         )

@@ -87,7 +87,7 @@ class _FakeRepo:
     decisions: list[dict]
     has_decisions = False
 
-    async def has_decisions_for_task(self, user_id, task_id):
+    async def has_decisions_for_recording(self, user_id, recording_id):
         return self.has_decisions
 
     async def record_decision(self, **kwargs):

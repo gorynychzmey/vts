@@ -5,7 +5,7 @@ from sqlalchemy import select
 from vts.db.models import Speaker, VoiceSample
 from tests._db import make_test_engine, ensure_pgvector
 from vts.db.base import Base
-from vts.db.models import Task, TaskStatus, User
+from vts.db.models import TaskStatus, User
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 _USER = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
@@ -129,102 +129,70 @@ async def test_record_decision_persists_is_noise(factory):
         assert row.is_noise is True
 
 
-@pytest.mark.asyncio
-async def test_noise_labels_from_decisions(factory):
+async def _task_with_recording(session) -> tuple[uuid.UUID, uuid.UUID]:
+    """A finished task and its recording: (task id, recording id)."""
     from vts.db.repo import Repo
-    task_id = uuid.uuid4()
-    async with factory() as s:
-        s.add(
-            Task(
-                id=task_id, user_id=_USER, source_url="x", artifact_dir="/tmp/x",
-                options={}, status=TaskStatus.completed,
-            )
-        )
-        await s.flush()
-        repo = Repo(s)
-        await repo.record_decision(
-            user_id=_USER, source_task_id=task_id, speaker_label="SPEAKER_00",
-            speaker_id=None, voice_sample_id=None, distance=None,
-            embedding_model="m", outcome="left_anonymous", is_noise=False,
-        )
-        await repo.record_decision(
-            user_id=_USER, source_task_id=task_id, speaker_label="SPEAKER_01",
-            speaker_id=None, voice_sample_id=None, distance=None,
-            embedding_model="m", outcome="left_anonymous", is_noise=True,
-        )
-        await s.commit()
-        labels = await repo.noise_labels_from_decisions(_USER, task_id)
-        assert labels == {"SPEAKER_01"}
+    task = await Repo(session).create_task(
+        user_id=_USER, source_url="x", options={}, artifact_dir="/tmp/x",
+    )
+    task.status = TaskStatus.completed
+    await session.flush()
+    return task.id, task.recording_id
 
 
 @pytest.mark.asyncio
-async def test_noise_labels_empty_when_no_decisions(factory):
-    from vts.db.repo import Repo
-    async with factory() as s:
-        repo = Repo(s)
-        labels = await repo.noise_labels_from_decisions(_USER, uuid.uuid4())
-        assert labels == set()
-
-
-@pytest.mark.asyncio
-async def test_has_decisions_for_task_distinguishes_all_clear_from_none(factory):
+async def test_has_decisions_for_recording_distinguishes_all_clear_from_none(factory):
     # vts-552: has_decisions must tell "no decisions" (False) from "decisions
-    # exist, none noise" (True) — noise_labels_from_decisions returns an empty
-    # set for BOTH, so it cannot make that distinction alone.
+    # exist, none noise" (True) — an empty noise set is the answer for BOTH.
     from vts.db.repo import Repo
-    task_id = uuid.uuid4()
     async with factory() as s:
         repo = Repo(s)
+        task_id, rec_id = await _task_with_recording(s)
         # No decisions yet.
-        assert await repo.has_decisions_for_task(_USER, task_id) is False
+        assert await repo.has_decisions_for_recording(_USER, rec_id) is False
 
-        s.add(
-            Task(
-                id=task_id, user_id=_USER, source_url="x", artifact_dir="/tmp/x",
-                options={}, status=TaskStatus.completed,
-            )
-        )
-        await s.flush()
         # An explicit all-clear: a decision exists, but it is NOT noise.
         await repo.record_decision(
-            user_id=_USER, source_task_id=task_id, speaker_label="SPEAKER_00",
+            user_id=_USER, source_task_id=task_id, recording_id=rec_id,
+            speaker_label="SPEAKER_00",
             speaker_id=None, voice_sample_id=None, distance=None,
             embedding_model="m", outcome="left_anonymous", is_noise=False,
         )
         await s.commit()
-        assert await repo.has_decisions_for_task(_USER, task_id) is True
+        assert await repo.has_decisions_for_recording(_USER, rec_id) is True
         # ...while the noise set is still empty.
-        assert await repo.noise_labels_from_decisions(_USER, task_id) == set()
+        decs = await repo.decisions_for_recording(_USER, rec_id)
+        assert {label for label, d in decs.items() if d["is_noise"]} == set()
+        # Another user's view of the same recording has nothing.
+        other = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
+        assert await repo.has_decisions_for_recording(other, rec_id) is False
 
 
 @pytest.mark.asyncio
-async def test_decisions_for_task_returns_latest_binding_and_noise(factory):
+async def test_decisions_for_recording_returns_latest_binding_and_noise(factory):
     # Bug #1 (vts-552): the dialog seeds from the LATEST decision per label.
     from vts.db.models import Speaker
     from vts.db.repo import Repo
-    task_id = uuid.uuid4()
     async with factory() as s:
-        s.add(Task(id=task_id, user_id=_USER, source_url="x", artifact_dir="/tmp/x",
-                   options={}, status=TaskStatus.completed))
-        await s.flush()
+        task_id, rec_id = await _task_with_recording(s)
         repo = Repo(s)
         person = Speaker(user_id=_USER, name="Вася")
         s.add(person)
         await s.flush()
-        # First bind SPEAKER_00 -> Вася; then a LATER decision marks it noise,
-        # anonymous. Latest wins.
         await repo.record_decision(
-            user_id=_USER, source_task_id=task_id, speaker_label="SPEAKER_00",
+            user_id=_USER, source_task_id=task_id, recording_id=rec_id,
+            speaker_label="SPEAKER_00",
             speaker_id=person.id, voice_sample_id=None, distance=None,
             embedding_model="m", outcome="manual_match", is_noise=False,
         )
         await repo.record_decision(
-            user_id=_USER, source_task_id=task_id, speaker_label="SPEAKER_01",
+            user_id=_USER, source_task_id=task_id, recording_id=rec_id,
+            speaker_label="SPEAKER_01",
             speaker_id=None, voice_sample_id=None, distance=None,
             embedding_model="m", outcome="left_anonymous", is_noise=True,
         )
         await s.commit()
-        decs = await repo.decisions_for_task(_USER, task_id)
+        decs = await repo.decisions_for_recording(_USER, rec_id)
         assert decs["SPEAKER_00"]["speaker_id"] == str(person.id)
         assert decs["SPEAKER_00"]["name"] == "Вася"
         assert decs["SPEAKER_00"]["is_noise"] is False
@@ -235,24 +203,22 @@ async def test_decisions_for_task_returns_latest_binding_and_noise(factory):
 
 
 @pytest.mark.asyncio
-async def test_decisions_for_task_deleted_person_reads_as_unbound(factory):
+async def test_decisions_for_recording_deleted_person_reads_as_unbound(factory):
     # A person deleted after binding (speaker_id SET NULL / row gone) must read
     # as unbound, not crash or show a stale name (vts-552).
     from vts.db.models import Speaker
     from vts.db.repo import Repo
     from sqlalchemy import delete as sa_delete
-    task_id = uuid.uuid4()
     async with factory() as s:
-        s.add(Task(id=task_id, user_id=_USER, source_url="x", artifact_dir="/tmp/x",
-                   options={}, status=TaskStatus.completed))
-        await s.flush()
+        task_id, rec_id = await _task_with_recording(s)
         repo = Repo(s)
         person = Speaker(user_id=_USER, name="Гость")
         s.add(person)
         await s.flush()
         pid = person.id
         await repo.record_decision(
-            user_id=_USER, source_task_id=task_id, speaker_label="SPEAKER_00",
+            user_id=_USER, source_task_id=task_id, recording_id=rec_id,
+            speaker_label="SPEAKER_00",
             speaker_id=pid, voice_sample_id=None, distance=None,
             embedding_model="m", outcome="manual_match", is_noise=False,
         )
@@ -260,7 +226,7 @@ async def test_decisions_for_task_deleted_person_reads_as_unbound(factory):
         # Delete the person (FK ON DELETE SET NULL on match_decisions.speaker_id).
         await s.execute(sa_delete(Speaker).where(Speaker.id == pid))
         await s.commit()
-        decs = await repo.decisions_for_task(_USER, task_id)
+        decs = await repo.decisions_for_recording(_USER, rec_id)
         assert decs["SPEAKER_00"]["speaker_id"] is None
         assert decs["SPEAKER_00"]["name"] is None
 

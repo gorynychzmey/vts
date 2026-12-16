@@ -366,12 +366,12 @@ def test_windows_non_overflow_error_propagates_unchanged(tmp_path, monkeypatch):
 
 
 class _FakeNameRepo:
-    """Stand-in for Repo exposing only speaker_names_for_task."""
+    """Stand-in for Repo exposing only speaker_names_for_recording."""
 
     def __init__(self, session: object, names: dict[str, str]) -> None:
         self._names = names
 
-    async def speaker_names_for_task(self, user_id, task_id) -> dict[str, str]:
+    async def speaker_names_for_recording(self, user_id, recording_id) -> dict[str, str]:
         return self._names
 
 
@@ -430,6 +430,7 @@ def test_participant_wiring_puts_names_in_the_window_prompt(
         dirs=dirs,
         logger=logging.getLogger("test_participants"),
         task_options={"language": "ru"},
+        recording_id=uuid.uuid4(),
     )
     assert asyncio.run(PrepareSummaryChunksStep().run(ctx, st)) is True
     assert asyncio.run(SummarizeWindowsStep().run(ctx, st)) is True
@@ -463,6 +464,7 @@ def test_participant_wiring_empty_for_undiarized_task(
         dirs=dirs,
         logger=logging.getLogger("test_participants"),
         task_options={"language": "ru"},
+        recording_id=uuid.uuid4(),
     )
     assert asyncio.run(PrepareSummaryChunksStep().run(ctx, st)) is True
     assert asyncio.run(SummarizeWindowsStep().run(ctx, st)) is True

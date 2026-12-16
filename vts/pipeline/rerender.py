@@ -69,14 +69,21 @@ async def rerender_transcript(task, session, *, language: str | None) -> None:
     if not isinstance(entries, list):
         return
 
+    # The speakers are the recording's, whichever of its runs named them: a
+    # run from Prompts has no decisions of its own (vts-6ybt).
     repo = Repo(session)
-    names = await repo.speaker_names_for_task(task.user_id, task.id)
-    decision_noise = await repo.noise_labels_from_decisions(task.user_id, task.id)
+    recording_id = await repo.recording_id_for_task(task.id)
+    decisions = (
+        await repo.decisions_for_recording(task.user_id, recording_id)
+        if recording_id is not None else {}
+    )
+    names = {label: d["name"] for label, d in decisions.items() if d["name"] is not None}
+    decision_noise = {label for label, d in decisions.items() if d["is_noise"]}
     # "Any decision saved" is NOT the same as "any noise decision": an operator
     # who resolved the task and marked nobody as noise (or unchecked an auto
     # suggestion) leaves decision_noise empty but has_decisions True. That
     # explicit all-clear must win over the stale auto-suggestion (vts-552).
-    has_decisions = await repo.has_decisions_for_task(task.user_id, task.id)
+    has_decisions = bool(decisions)
 
     matches = load_speaker_matches(outputs)
     noise = resolve_noise_labels(matches, decision_noise, has_decisions=has_decisions)

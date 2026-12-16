@@ -2002,20 +2002,6 @@ class Repo:
         labels, and a reader wants the cast, not the label count."""
         return {k: list(dict.fromkeys(labels.values())) for k, labels in by_label.items()}
 
-    async def speaker_names_for_task(
-        self, user_id: uuid.UUID, task_id: uuid.UUID,
-    ) -> dict[str, str]:
-        """Map speaker_label -> current Speaker.name for this task's named voices.
-
-        A label whose latest decision is anonymous or noise, or whose person was
-        deleted, is absent — the caller renders "Голос N" for it. Reduction
-        rule: `_latest_names_by_label`.
-        """
-        by_task = await self._latest_names_by_label(
-            user_id, MatchDecision.source_task_id, [task_id]
-        )
-        return by_task.get(task_id, {})
-
     async def speakers_by_name(
         self, user_id: uuid.UUID, name: str,
     ) -> list[Speaker]:
@@ -2056,7 +2042,7 @@ class Repo:
     ) -> dict[uuid.UUID, list[str]]:
         """Named people per task, for a whole page of tasks in ONE query.
 
-        The list-shaped sibling of `speaker_names_for_task`: listing N tasks
+        Listing N tasks
         must not cost N queries. Only the people the LATEST decision of some
         label binds appear, de-duplicated; an empty (absent) entry means
         "nothing named here", which is also the honest answer for a task that
@@ -2115,25 +2101,14 @@ class Repo:
             }
         return latest
 
-    async def decisions_for_task(
-        self, user_id: uuid.UUID, task_id: uuid.UUID,
-    ) -> dict[str, dict[str, Any]]:
-        """Per-label LATEST decision for this task (`_latest_decisions`).
-
-        Used to seed the reopened voice-resolution dialog with what the operator
-        actually saved, not the stale auto-match in speaker_matches.json (bug #1,
-        vts-552).
-        """
-        return await self._latest_decisions(user_id, MatchDecision.source_task_id, task_id)
-
     async def speaker_names_for_recording(
         self, user_id: uuid.UUID, recording_id: uuid.UUID,
     ) -> dict[str, str]:
         """Map speaker_label -> current Speaker.name for this recording.
 
-        The recording-keyed form of `speaker_names_for_task` (vts-0ze3): the
-        bindings belong to the recording, so a recording whose task was
-        deleted keeps its names. Same rule: `_latest_names_by_label`.
+        The bindings belong to the recording (vts-0ze3), so a recording whose
+        task was deleted keeps its names, and a later run reads the names an
+        earlier one saved (vts-6ybt). Reduction rule: `_latest_names_by_label`.
         """
         by_recording = await self._latest_names_by_label(
             user_id, MatchDecision.recording_id, [recording_id]
@@ -2171,51 +2146,29 @@ class Repo:
     async def decisions_for_recording(
         self, user_id: uuid.UUID, recording_id: uuid.UUID,
     ) -> dict[str, dict[str, Any]]:
-        """Per-label LATEST decision for this recording: the recording-keyed
-        form of `decisions_for_task`, same shape and rules."""
+        """Per-label LATEST decision for this recording (`_latest_decisions`),
+        whichever of its runs saved it.
+
+        Seeds the reopened voice-resolution dialog with what the operator
+        actually saved, not the stale auto-match in speaker_matches.json (bug
+        #1, vts-552), and is what a re-render names and drops voices by.
+        """
         return await self._latest_decisions(user_id, MatchDecision.recording_id, recording_id)
 
-    async def noise_labels_from_decisions(
-        self, user_id: uuid.UUID, task_id: uuid.UUID,
-    ) -> set[str]:
-        """Labels whose LATEST decision for this task is is_noise=True.
-
-        An empty result does NOT mean "no decisions" — it can equally mean
-        "decisions exist and the operator marked nobody as noise". Callers that
-        must distinguish those cases (to decide whether to honour an explicit
-        all-clear over the auto-suggestion) use `has_decisions_for_task`
-        separately (vts-552). Latest wins per label: ordered so the last decision
-        in a re-save overrides earlier ones, mirroring speaker_names_for_task.
-        """
-        stmt = (
-            select(MatchDecision.speaker_label, MatchDecision.is_noise)
-            .where(
-                MatchDecision.user_id == user_id,
-                MatchDecision.source_task_id == task_id,
-            )
-            .order_by(MatchDecision.created_at.asc(), MatchDecision.id.asc())
-        )
-        rows = await self.session.execute(stmt)
-        latest: dict[str, bool] = {}
-        for label, is_noise in rows.all():
-            latest[str(label)] = bool(is_noise)
-        return {label for label, is_noise in latest.items() if is_noise}
-
-    async def has_decisions_for_task(
-        self, user_id: uuid.UUID, task_id: uuid.UUID,
+    async def has_decisions_for_recording(
+        self, user_id: uuid.UUID, recording_id: uuid.UUID,
     ) -> bool:
-        """Whether the operator has saved ANY resolution for this task.
+        """Whether ANY binding of this recording's voices is saved, by any of
+        its runs (vts-6ybt).
 
-        The noise resolver needs this to tell "no decisions yet" (auto mode ->
-        trust speaker_matches.json) from "decisions exist, none are noise" (the
-        operator's explicit all-clear -> honour it, ignore the auto-suggestion).
-        `noise_labels_from_decisions` alone cannot distinguish them (vts-552).
+        Matching records its automatic decisions only when nothing is saved
+        yet, so that running it again does not bury what the user decided.
         """
         stmt = (
             select(MatchDecision.id)
             .where(
                 MatchDecision.user_id == user_id,
-                MatchDecision.source_task_id == task_id,
+                MatchDecision.recording_id == recording_id,
             )
             .limit(1)
         )

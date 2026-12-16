@@ -73,6 +73,7 @@ def _write_two_voice_transcript(root: Path) -> None:
     entries = [
         {"start": 0.0, "end": 5.0, "speaker": "SPEAKER_00", "text": "original words"},
         {"start": 5.0, "end": 6.0, "speaker": "SPEAKER_01", "text": "a cough"},
+        {"start": 6.0, "end": 9.0, "speaker": "SPEAKER_02", "text": "a guest"},
     ]
     (root / "outputs/transcript.json").write_text(json.dumps({
         "text": "", "entries": entries, "all_entries": entries,
@@ -190,6 +191,116 @@ async def test_reindex_of_an_older_run_takes_an_empty_pointer(authed_app, tmp_pa
         await session.commit()
     async with factory() as session:
         assert (await session.get(Recording, rec_id)).source_task_id == first_id
+
+
+# --- speakers are the recording's -----------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_deleted", [False, True])
+async def test_rerun_from_diarization_rebinds_known_speakers(authed_app, tmp_path, first_deleted):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first_id, rec_id = await _seed(factory, root)
+    alice = await _bind_alice(factory, first_id, rec_id)
+    if first_deleted:
+        await _delete_task(factory, first_id)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("diarization"))
+    assert await _decisions(factory, rec_id) == []
+
+    _write_diarization(root)
+    # True: the run goes on; awaiting input would raise TaskAwaitingInput.
+    assert await MatchSpeakersStep().run(_match_ctx(factory), _match_state(run, root, rec_id)) is True
+
+    rows = await _decisions(factory, rec_id)
+    assert [(label, speaker, task) for _id, label, speaker, task, _noise in rows] == [
+        ("SPEAKER_00", alice, run.id),
+    ]
+    [version] = _versions(root)
+    kept = json.loads((version / "decisions.json").read_text(encoding="utf-8"))
+    assert sorted((d["speaker_label"], d["speaker_id"], d["is_noise"]) for d in kept) == [
+        ("SPEAKER_00", str(alice), False),
+        ("SPEAKER_01", None, True),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start", ["speaker_matching", "prompts"])
+async def test_matching_again_does_not_duplicate_the_recordings_decisions(
+    authed_app, tmp_path, start,
+):
+    """From Speaker matching the step really runs again; from Prompts it is
+    kept, and would be run again only if its output went missing. Either way
+    the recording's decisions are what the user saved, and stay as they are."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first_id, rec_id = await _seed(factory, root)
+    await _bind_alice(factory, first_id, rec_id)
+    before = await _decisions(factory, rec_id)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage(start))
+
+    _write_diarization(root)
+    assert await MatchSpeakersStep().run(_match_ctx(factory), _match_state(run, root, rec_id)) is True
+
+    assert await _decisions(factory, rec_id) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_deleted", [False, True])
+async def test_rerun_from_prompts_keeps_speaker_names_in_rerender(
+    authed_app, tmp_path, first_deleted,
+):
+    from vts.pipeline.rerender import rerender_transcript
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first_id, rec_id = await _seed(factory, root)
+    await _bind_alice(factory, first_id, rec_id)
+    _write_two_voice_transcript(root)
+    if first_deleted:
+        await _delete_task(factory, first_id)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+
+    async with factory() as session:
+        await rerender_transcript(await session.get(Task, run.id), session, language="ru")
+    # Alice by name, the cough the user marked as noise left out.
+    assert (root / "outputs/transcript.txt").read_text(encoding="utf-8") == (
+        "Alice: original words\n\nГолос 2: a guest"
+    )
+
+
+@pytest.mark.asyncio
+async def test_rerun_from_prompts_names_the_participants(authed_app, tmp_path):
+    from vts.pipeline.steps.summarization import _participants_for_task
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first_id, rec_id = await _seed(factory, root)
+    await _bind_alice(factory, first_id, rec_id)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+
+    st = _match_state(run, root, rec_id)
+    named, _anonymous = await _participants_for_task(_match_ctx(factory), st, "ru")
+    assert named == ["Alice"]
+
+
+@pytest.mark.asyncio
+async def test_rerun_from_prompts_shows_the_saved_names_in_the_voice_dialog(authed_app, tmp_path):
+    from vts.services.speaker_resolution import speaker_matches_view
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first_id, rec_id = await _seed(factory, root)
+    alice = await _bind_alice(factory, first_id, rec_id)
+    (root / "outputs/speaker_matches.json").write_text(json.dumps({
+        "SPEAKER_00": {"outcome": "grey", "speaker_id": None, "candidates": []},
+    }), encoding="utf-8")
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+
+    async with factory() as session:
+        view = await speaker_matches_view(Repo(session), USER_ID, await session.get(Task, run.id))
+    assert view["SPEAKER_00"]["decided_speaker_id"] == str(alice)
+    assert view["SPEAKER_00"]["decided_name"] == "Alice"
 
 
 # --- donor clone ------------------------------------------------------------------

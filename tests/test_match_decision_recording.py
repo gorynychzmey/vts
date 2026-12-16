@@ -141,13 +141,6 @@ async def test_recording_readers_latest_decision_wins(factory, tmp_path):
             "SPEAKER_01": {"speaker_id": str(petya.id), "name": "Петя", "is_noise": False},
             "SPEAKER_02": {"speaker_id": None, "name": None, "is_noise": True},
         }
-        # The task-keyed reader follows the same rule over the same rows
-        # (vts-40lh: one implementation, two key columns).
-        assert await repo.decisions_for_task(_USER, task.id) == {
-            "SPEAKER_00": {"speaker_id": str(petya.id), "name": "Петя", "is_noise": False},
-            "SPEAKER_01": {"speaker_id": str(petya.id), "name": "Петя", "is_noise": False},
-            "SPEAKER_02": {"speaker_id": None, "name": None, "is_noise": True},
-        }
         assert await repo.speaker_names_for_recordings(
             _USER, [recording.id, recording_b.id]
         # Вася was replaced by Петя on SPEAKER_00: only the current cast.

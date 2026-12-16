@@ -245,7 +245,7 @@ def apply_diarization(
     fails before reaching here.
 
     `names` maps a technical tag to a registry person's name (resolved by the
-    caller via speaker_names_for_task — this function stays free of DB access).
+    caller via speaker_names_for_recording — this function stays free of DB access).
     Matched voices render as the bare name, unmatched ones keep "<label> N".
     Substitution is render-time only: entries[i]["speaker"] keeps its technical
     tag, so a later rename or merge re-renders correctly from the same data.
@@ -666,10 +666,11 @@ class MergeTranscriptStep(Step):
             merged_text = " ".join(merged_tokens).strip()
             cleaned_text, cleanup_meta = trim_repetitive_edges(merged_text)
 
-            # Registry names for the voices this task already matched. Empty for
-            # an undiarized or unmatched task, which renders "Голос N" as before.
-            speaker_names = await repo.speaker_names_for_task(
-                uuid.UUID(st.user_id), st.task_id
+            # Registry names for the voices the recording already matched. Empty
+            # for an undiarized or unmatched one, which renders "Голос N".
+            speaker_names = (
+                await repo.speaker_names_for_recording(uuid.UUID(st.user_id), st.recording_id)
+                if st.recording_id is not None else {}
             )
 
             entries, diarized_text, diarized_cleanup_meta = apply_diarization(
