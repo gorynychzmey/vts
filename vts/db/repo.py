@@ -888,10 +888,20 @@ class Repo:
                 .values(recording_id=recording.id)
             )
 
-        # This run's results are the recording's current ones, and a legacy
-        # task is linked to the recording it now has.
-        recording.source_task_id = task.id
+        # The recording follows its newest run: an older run re-indexed later
+        # (a voice saved on it, a retry) must not take the recording back, nor
+        # write its title, language or options over the newest run's
+        # (vts-6ybt). With no current run (it was deleted) any run takes it.
+        newest = await self.latest_task_for_recording(recording.user_id, recording.id)
+        current = (
+            recording.source_task_id is None
+            or newest is None
+            or newest.id == task.id
+        )
+        # A legacy task is linked to the recording it now has.
         task.recording_id = recording.id
+        if current:
+            recording.source_task_id = task.id
         # A legacy task's own segments come along: left with recording_id
         # NULL, they would be unreadable, and once the task went, unreachable.
         await self.session.execute(
@@ -899,6 +909,10 @@ class Repo:
             .where(AsrSegment.task_id == task.id, AsrSegment.recording_id.is_(None))
             .values(recording_id=recording.id)
         )
+
+        if not current:
+            await self.session.flush()
+            return recording
 
         # The recording's segments, whichever run wrote them: a run that
         # reused them still knows the length (vts-6ybt).

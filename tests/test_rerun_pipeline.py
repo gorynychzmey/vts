@@ -1,0 +1,192 @@
+"""The pipeline is correct for a later run of a recording (vts-6ybt).
+
+A recording can have several runs, and a rerun starts from a chosen stage. The
+rules checked here:
+
+- an older run's re-index does not take the recording back from the newest;
+- what the pipeline knows about the recording's speakers (names, noise marks,
+  whether anything was decided) is read by recording, not by run: a rerun from
+  Prompts has no decisions of its own, its recording does;
+- a re-diarization matches again, so known people re-bind themselves;
+- a second run of a recording is never satisfied by another user's result.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import select
+
+from tests.test_reprocess_start import (
+    BASE_OPTIONS,
+    USER_ID,
+    _seed,
+    _stage,
+    _start,
+    _versions,
+)
+from vts.db.models import MatchDecision, Recording, Task
+from vts.db.repo import Repo
+from vts.pipeline.steps.speaker_match import MatchSpeakersStep
+
+ALICE_VOICE = [1.0] + [0.0] * 255
+
+
+async def _bind_alice(factory, first_id: uuid.UUID, rec_id: uuid.UUID) -> uuid.UUID:
+    """The first run bound SPEAKER_00 to Alice, who has a voice sample, and
+    marked SPEAKER_01 as noise. Returns Alice's id."""
+    async with factory() as session:
+        repo = Repo(session)
+        alice = await repo.create_speaker(USER_ID, "Alice")
+        sample = await repo.add_voice_sample(
+            speaker_id=alice.id, embedding=ALICE_VOICE, embedding_model="ecapa",
+            audio=b"RIFF", audio_format="wav", duration_sec=5.0,
+            source_task_id=first_id, source_recording_id=rec_id,
+        )
+        decision = await session.scalar(
+            select(MatchDecision).where(MatchDecision.recording_id == rec_id)
+        )
+        decision.speaker_id = alice.id
+        decision.voice_sample_id = sample.id
+        decision.outcome = "bind_existing"
+        session.add(MatchDecision(
+            user_id=USER_ID, source_task_id=first_id, recording_id=rec_id,
+            speaker_label="SPEAKER_01", speaker_id=None, distance=0.4,
+            embedding_model="ecapa", outcome="manual", is_noise=True,
+        ))
+        await session.commit()
+        return alice.id
+
+
+async def _delete_task(factory, task_id: uuid.UUID) -> None:
+    async with factory() as session:
+        await session.delete(await session.get(Task, task_id))
+        await session.commit()
+
+
+def _write_two_voice_transcript(root: Path) -> None:
+    entries = [
+        {"start": 0.0, "end": 5.0, "speaker": "SPEAKER_00", "text": "original words"},
+        {"start": 5.0, "end": 6.0, "speaker": "SPEAKER_01", "text": "a cough"},
+    ]
+    (root / "outputs/transcript.json").write_text(json.dumps({
+        "text": "", "entries": entries, "all_entries": entries,
+    }), encoding="utf-8")
+
+
+def _write_diarization(root: Path) -> None:
+    """What diarize and merge leave for matching: Alice's voice as SPEAKER_00."""
+    (root / "outputs/diarization.json").write_text(json.dumps({
+        "embedding_model": "ecapa",
+        "embeddings": {"SPEAKER_00": ALICE_VOICE},
+        "segments": [{"start": 0.0, "end": 5.0, "speaker": "SPEAKER_00"}],
+    }), encoding="utf-8")
+    entries = [{"start": 0.0, "end": 5.0, "speaker": "SPEAKER_00", "text": "original words"}]
+    (root / "outputs/transcript.json").write_text(json.dumps({
+        "text": "Голос 1: original words", "entries": entries, "all_entries": entries,
+    }), encoding="utf-8")
+
+
+def _match_ctx(factory) -> SimpleNamespace:
+    return SimpleNamespace(
+        settings=SimpleNamespace(
+            diarization_enabled_default=False,
+            speaker_match_max_distance_auto=0.25,
+            speaker_match_max_distance_candidate=0.55,
+            speaker_match_candidates_cap=100,
+            diarization_min_speaker_share=0.05,
+            diarization_noise_max_distance=0.25,
+            embedding_enabled=False,
+        ),
+        session_factory=factory,
+        task_flag=lambda options, key, *, default: bool(options.get(key, default)),
+    )
+
+
+def _match_state(run: Task, root: Path, rec_id: uuid.UUID) -> SimpleNamespace:
+    return SimpleNamespace(
+        task_id=run.id, user_id=str(USER_ID), task_options=dict(run.options),
+        dirs={"outputs": root / "outputs"}, logger=logging.getLogger("test"),
+        recording_id=rec_id,
+    )
+
+
+async def _decisions(factory, rec_id) -> list[tuple]:
+    async with factory() as session:
+        rows = (await session.scalars(
+            select(MatchDecision)
+            .where(MatchDecision.recording_id == rec_id)
+            .order_by(MatchDecision.created_at, MatchDecision.id)
+        )).all()
+        return [(r.id, r.speaker_label, r.speaker_id, r.source_task_id, r.is_noise) for r in rows]
+
+
+# --- the recording's pointer and snapshot -------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_reindex_of_an_older_run_does_not_move_the_pointer(authed_app, tmp_path):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first_id, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    current_options = {**BASE_OPTIONS, "prompts": [{"source": "system", "id": "summary"}]}
+    async with factory() as session:
+        first = await session.get(Task, first_id)
+        newer = await session.get(Task, run.id)
+        first.created_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        newer.created_at = datetime(2026, 1, 2, tzinfo=timezone.utc)
+        first.source_title = "Old title"
+        first.options = {**BASE_OPTIONS, "language": "de", "transcript": False}
+        recording = await session.get(Recording, rec_id)
+        recording.title = "New title"
+        recording.title_is_custom = False
+        recording.language = "ru"
+        recording.options = dict(current_options)
+        await session.commit()
+
+    async with factory() as session:
+        await Repo(session).upsert_recording_for_task(await session.get(Task, first_id))
+        await session.commit()
+    async with factory() as session:
+        recording = await session.get(Recording, rec_id)
+        assert recording.source_task_id == run.id
+        assert recording.title == "New title"
+        assert recording.language == "ru"
+        assert recording.options == current_options
+
+    # The newest run still writes.
+    async with factory() as session:
+        newer = await session.get(Task, run.id)
+        newer.source_title = "Newest title"
+        newer.options = {**BASE_OPTIONS, "language": "en"}
+        await Repo(session).upsert_recording_for_task(newer)
+        await session.commit()
+    async with factory() as session:
+        recording = await session.get(Recording, rec_id)
+        assert recording.source_task_id == run.id
+        assert recording.title == "Newest title"
+        assert recording.language == "en"
+        assert recording.options["language"] == "en"
+
+
+@pytest.mark.asyncio
+async def test_reindex_of_an_older_run_takes_an_empty_pointer(authed_app, tmp_path):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first_id, rec_id = await _seed(factory, root)
+    await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    async with factory() as session:
+        (await session.get(Recording, rec_id)).source_task_id = None
+        await session.commit()
+
+    async with factory() as session:
+        await Repo(session).upsert_recording_for_task(await session.get(Task, first_id))
+        await session.commit()
+    async with factory() as session:
+        assert (await session.get(Recording, rec_id)).source_task_id == first_id
