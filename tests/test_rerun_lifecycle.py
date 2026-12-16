@@ -63,6 +63,14 @@ def _no_embeddings(monkeypatch):
 class _RecordingRedis(_FakeRedis):
     def __init__(self) -> None:
         self.published: list[tuple[str, dict]] = []
+        self.deleted: list[str] = []
+        self.written: list[str] = []
+
+    async def delete(self, *keys) -> None:
+        self.deleted.extend(str(k) for k in keys)
+
+    async def set(self, key, value, ex=None) -> None:
+        self.written.append(str(key))
 
     async def publish(self, channel, message, *args, **kwargs) -> None:
         try:
@@ -1311,17 +1319,21 @@ async def test_the_delete_mark_survives_a_concurrent_completion(
     _first, rec_id = await _seed(factory, root)
     run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
     monkeypatch.setattr("vts.pipeline.processor.build_dag_steps", lambda opts: [])
-    real_upsert = repo_module.Repo.upsert_recording_for_task
+    real_lock = repo_module.Repo.lock_task
+    marked: list = []
 
-    async def _upsert_then_delete(self, task):
-        result = await real_upsert(self, task)
-        async with factory() as other:
-            stored = await other.get(Task, task.id)
-            stored.options = {**stored.options, "delete_requested": True}
-            await other.commit()
-        return result
+    async def _mark_then_lock(self, task_id):
+        # The API marks the run after the worker's last read of it, before
+        # the completion takes the run's lock.
+        if not marked:
+            marked.append(task_id)
+            async with factory() as other:
+                stored = await other.get(Task, task_id)
+                stored.options = {**stored.options, "delete_requested": True}
+                await other.commit()
+        return await real_lock(self, task_id)
 
-    monkeypatch.setattr(repo_module.Repo, "upsert_recording_for_task", _upsert_then_delete)
+    monkeypatch.setattr(repo_module.Repo, "lock_task", _mark_then_lock)
 
     await _processor(factory, tmp_path, monkeypatch).process_task(run.id)
 
@@ -1394,12 +1406,17 @@ async def test_resume_of_a_run_being_deleted_is_refused(authed_app, client, tmp_
         authed_app, tmp_path, monkeypatch,
     )
     await _marked(factory, run_id, TaskStatus.failed)
+    app, _factory = authed_app
+    redis = _RecordingRedis()
+    app.state.redis = redis
 
     resp = await client.post("/api/tasks/resume", json={"task_ids": [str(run_id)]})
 
-    assert resp.status_code == 409, resp.text
-    assert resp.json()["detail"] == "being_deleted"
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["results"] == {str(run_id): "cannot_resume:being_deleted"}
     assert (await _run(factory, run_id)).status == TaskStatus.failed
+    # Refused before any pending request on the run was withdrawn.
+    assert [key for key in redis.deleted if str(run_id) in key] == []
 
 
 @pytest.mark.asyncio
@@ -1536,3 +1553,327 @@ async def test_a_retry_version_holds_only_the_recordings_own_files(
     ):
         assert rel not in kept["files"], rel
     assert "outputs/transcript.json" in kept["files"]
+
+
+# --- fix round 3 ---------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_mixed_delete_batch_defers_a_run_that_started_meanwhile(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    """One rerun is running, one queued. Between deciding and deleting, a
+    worker starts the queued one: it must be deferred too, not restored
+    under the worker."""
+    from vts.api.routers import tasks as tasks_router
+    from vts.services import reprocess
+
+    app, factory = authed_app
+    redis = _RecordingRedis()
+    app.state.redis = redis
+    root_a, root_b = tmp_path / "a", tmp_path / "b"
+    _first_a, rec_a = await _seed(factory, root_a)
+    run_a = await _rerun_the_worker_holds(factory, root_a, rec_a)
+    _first_b, rec_b = await _seed(factory, root_b)
+    run_b = (await _start(
+        factory, rec_b, options=BASE_OPTIONS, start_stage=_stage("prompts"),
+    )).id
+    files_b = _files(root_b)
+    real_lock = reprocess.lock_run_for_delete
+    calls: dict = {}
+
+    async def _lock(session, run):
+        calls[run.id] = calls.get(run.id, 0) + 1
+        if run.id == run_b and calls[run.id] == 2:
+            async with factory() as worker:
+                stored = await worker.get(Task, run_b)
+                stored.status = TaskStatus.running
+                await worker.commit()
+        return await real_lock(session, run)
+
+    monkeypatch.setattr(reprocess, "lock_run_for_delete", _lock)
+    monkeypatch.setattr(tasks_router, "lock_run_for_delete", _lock)
+
+    resp = await client.request(
+        "DELETE", "/api/tasks", json={"task_ids": [str(run_a), str(run_b)]},
+    )
+
+    assert resp.json()["results"] == {str(run_a): "deleting", str(run_b): "deleting"}
+    stored = await _run(factory, run_b)
+    assert stored.status == TaskStatus.running
+    assert stored.options["delete_requested"] is True
+    assert _files(root_b) == files_b
+    assert any(str(run_b) in key and key.endswith(":cancel") for key in redis.written)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("crash", ["after_move", "after_rename"])
+async def test_a_start_that_crashed_after_moving_files_is_recovered(
+    authed_app, tmp_path, monkeypatch, crash,
+):
+    from vts.services import reprocess
+    from vts.services.reprocess import recover_interrupted_starts
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    before = _files(root)
+
+    class _Crash(BaseException):
+        pass
+
+    real_publish = reprocess._publish_version
+
+    def _publish(*args, **kwargs):
+        if crash == "after_rename":
+            real_publish(*args, **kwargs)
+        raise _Crash()
+
+    monkeypatch.setattr(reprocess, "_publish_version", _publish)
+    # The process dies: nothing puts the files back.
+    monkeypatch.setattr(reprocess, "_undo_start", lambda *args, **kwargs: None)
+    with pytest.raises(_Crash):
+        await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    assert not (root / "summary/final.md").exists()
+
+    async with factory() as session:
+        assert await recover_interrupted_starts(session) == 1
+    async with factory() as session:
+        assert await recover_interrupted_starts(session) == 0
+
+    assert _files(root) == before
+    assert not (root / "versions").exists() or list((root / "versions").iterdir()) == []
+    monkeypatch.undo()
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    assert (await _run(factory, run.id)).status == TaskStatus.queued
+
+
+@pytest.mark.asyncio
+async def test_the_recovery_sweep_leaves_a_committed_start_alone(authed_app, tmp_path):
+    from vts.services.reprocess import recover_interrupted_starts
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    files = _files(root)
+
+    async with factory() as session:
+        assert await recover_interrupted_starts(session) == 0
+
+    assert _files(root) == files
+    assert [p.name for p in _versions(root)] == [run.options["base_version"]]
+
+
+@pytest.mark.asyncio
+async def test_completion_locks_the_run_before_the_recording(authed_app, tmp_path, monkeypatch):
+    """While another session holds the run, the completing worker waits
+    without having taken the recording's row first."""
+    import asyncio
+
+    from sqlalchemy import text
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    async with factory() as session:
+        # A title for the completion to write, so it does update the recording.
+        stored = await session.get(Task, run.id)
+        stored.source_title = "A new title"
+        await session.commit()
+    holder = factory()
+    holding = asyncio.Event()
+
+    class _TakesTheRun:
+        lane = None
+
+        async def already_done(self, ctx, st):
+            return False
+
+        async def run(self, ctx, st):
+            # Another request locks the run just as the last step ends.
+            await Repo(holder).lock_task(st.task_id)
+            holding.set()
+            return True
+
+    monkeypatch.setattr("vts.pipeline.processor.build_dag_steps", lambda opts: ["summarize_final"])
+    monkeypatch.setattr("vts.pipeline.processor.resolve_step", lambda name: _TakesTheRun())
+    proc = _processor(factory, tmp_path, monkeypatch)
+
+    worker = asyncio.ensure_future(proc.process_task(run.id))
+    await asyncio.wait_for(holding.wait(), timeout=10)
+    await asyncio.sleep(0.5)
+    async with factory() as probe:
+        try:
+            await probe.execute(
+                text("select id from recordings where id = :id for update nowait"),
+                {"id": rec_id},
+            )
+            recording_free = True
+        except Exception:  # noqa: BLE001 - lock_not_available
+            recording_free = False
+        await probe.rollback()
+    await holder.commit()
+    await holder.close()
+    await asyncio.wait_for(worker, timeout=10)
+
+    assert recording_free is True
+    assert (await _run(factory, run.id)).status == TaskStatus.completed
+    assert (await _recording_state(factory, rec_id))["title"] == "A new title"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_delete_on_admission_leaves_the_run_failed(authed_app, tmp_path, monkeypatch):
+    from vts.api._helpers import recordings as recordings_helpers
+    from vts.worker.main import WorkerPool
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    await _marked(factory, run.id, TaskStatus.queued)
+
+    async def _broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(recordings_helpers, "finish_requested_delete", _broken)
+    monkeypatch.setattr("vts.worker.main.finish_requested_delete", _broken)
+
+    class _PoolBus:
+        async def is_cancel_requested(self, task_id) -> bool:
+            return False
+
+        async def is_pause_requested(self, task_id) -> bool:
+            return False
+
+        async def clear_cancel_request(self, task_id) -> None:
+            return None
+
+        async def publish_event(self, **kwargs) -> None:
+            return None
+
+    class _Processor:
+        def __init__(self) -> None:
+            self.started: list = []
+
+        async def process_task(self, task_id) -> None:
+            self.started.append(task_id)
+
+    processor = _Processor()
+    pool = WorkerPool(session_factory=factory, bus=_PoolBus(), processor=processor, max_active=1)
+
+    await pool.admit()
+
+    assert processor.started == []
+    stored = await _run(factory, run.id)
+    assert stored.status == TaskStatus.failed
+    assert stored.options["delete_requested"] is True
+
+
+@pytest.mark.asyncio
+async def test_requeue_after_a_restart_skips_a_run_being_deleted(authed_app, tmp_path):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    await _marked(factory, run.id, TaskStatus.running)
+
+    async with factory() as session:
+        assert await Repo(session).requeue_running_tasks() == []
+        await session.commit()
+    assert (await _run(factory, run.id)).status == TaskStatus.running
+
+
+@pytest.mark.asyncio
+async def test_continuing_a_run_being_deleted_after_naming_voices_is_409(
+    authed_app, client, tmp_path,
+):
+    from tests.test_speaker_api import _FakeDiarizationBackend, _override_diarization_backend
+
+    app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    await _marked(factory, run.id, TaskStatus.awaiting_input)
+    _override_diarization_backend(app, _FakeDiarizationBackend())
+
+    resp = await client.post(f"/api/tasks/{run.id}/speakers", json={
+        "resolutions": [{
+            "speaker_label": "SPEAKER_00", "action": "leave_anonymous",
+            "add_fragment": False, "outcome": "left_anonymous",
+        }],
+        "continue_task": True,
+    })
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == "being_deleted"
+    assert (await _run(factory, run.id)).status == TaskStatus.awaiting_input
+
+
+@pytest.mark.asyncio
+async def test_a_deferred_restart_of_a_run_being_deleted_is_dropped(authed_app, tmp_path):
+    from vts.worker.main import WorkerPool
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    await _marked(factory, run.id, TaskStatus.failed)
+
+    class _PoolBus:
+        def __init__(self) -> None:
+            self.cleared: list = []
+            self.queued = 0
+
+        async def is_restart_requested(self, task_id) -> bool:
+            return True
+
+        async def clear_restart_request(self, task_id) -> None:
+            self.cleared.append(task_id)
+
+        async def notify_queued(self) -> None:
+            self.queued += 1
+
+    bus = _PoolBus()
+    pool = WorkerPool(session_factory=factory, bus=bus, processor=None, max_active=1)
+
+    await pool._restart_if_requested(run.id)
+
+    assert bus.cleared == [run.id]
+    assert bus.queued == 0
+    assert (await _run(factory, run.id)).status == TaskStatus.failed
+
+
+@pytest.mark.asyncio
+async def test_the_delete_mark_survives_a_detected_language_write(authed_app, tmp_path):
+    from vts.pipeline.context import PipelineContext
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("transcription"))
+    ctx = PipelineContext.__new__(PipelineContext)
+    ctx.session_factory = factory
+
+    real_get = Repo.get_task_by_id
+
+    async def _get_then_mark(self, task_id):
+        task = await real_get(self, task_id)
+        async with factory() as other:
+            stored = await other.get(Task, task_id)
+            stored.options = {**stored.options, "delete_requested": True}
+            await other.commit()
+        return task
+
+    import pytest as _pytest  # noqa: F401
+    mp = _pytest.MonkeyPatch()
+    mp.setattr(Repo, "get_task_by_id", _get_then_mark)
+    try:
+        await ctx.persist_detected_language(run.id, "german", 0.9)
+    finally:
+        mp.undo()
+
+    stored = await _run(factory, run.id)
+    assert stored.options["detected_language"] == "german"
+    assert stored.options["delete_requested"] is True

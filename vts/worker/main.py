@@ -21,7 +21,12 @@ from sqlalchemy.orm import selectinload
 
 from vts.db.models import Task, TaskStatus
 from vts.api._helpers.recordings import announce_deleted, finish_requested_delete, finish_requested_deletes
-from vts.services.reprocess import RunBeingDeleted, RunInProgress, recover_failed_reruns
+from vts.services.reprocess import (
+    RunBeingDeleted,
+    RunInProgress,
+    recover_failed_reruns,
+    recover_interrupted_starts,
+)
 from vts.services.summary_restart import reset_task_for_summary_restart
 from vts.db.repo import Repo
 from vts.db.session import SessionLocal
@@ -69,6 +74,15 @@ async def recover_pending_tasks(log: logging.Logger) -> list[uuid.UUID]:
         await session.commit()
     if recovered_running:
         log.info("recovered running tasks: %s", len(recovered_running))
+    # Reprocess starts that died after moving the recording's files into
+    # their version are undone.
+    try:
+        async with SessionLocal() as session:
+            undone = await recover_interrupted_starts(session)
+        if undone:
+            log.info("undid interrupted reprocess starts: %s", undone)
+    except Exception:  # noqa: BLE001 - recovery must never break startup
+        log.warning("undoing interrupted reprocess starts failed", exc_info=True)
     # Reruns that failed while the worker died before restoring the
     # recording's previous version get the restore now.
     try:
@@ -393,7 +407,20 @@ class WorkerPool:
                 self._log.info("deleted rerun %s after its cancel", task_id)
         except Exception:
             self._log.exception("deleting rerun %s after its cancel failed", task_id)
+            await self._fail_undeleted(task_id)
         return True
+
+    async def _fail_undeleted(self, task_id: uuid.UUID) -> None:
+        """A requested delete failed: the run must not hang as `running` (or
+        start, on admission). It is set `failed` with its mark kept, so it is
+        in Processing for the user to delete again, and the start-up sweep
+        retries the delete."""
+        try:
+            async with self._session_factory() as session:
+                await Repo(session).set_task_status_by_id(task_id, TaskStatus.failed)
+                await session.commit()
+        except Exception:
+            self._log.exception("could not mark undeleted rerun %s failed", task_id)
 
     async def _restart_if_requested(self, task_id: uuid.UUID) -> None:
         """Reset a task's summary stages if a restart was asked for.

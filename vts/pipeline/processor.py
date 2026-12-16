@@ -242,6 +242,10 @@ class TaskProcessor:
                 # A failure here must not fail a task that has already produced
                 # its transcript: the recording is derived, and the next run (or
                 # the backfill) can create it.
+                # The run's row first, then the recording's: the order every
+                # rerun hook and delete takes, so they wait for each other
+                # rather than deadlock (vts-6ybt).
+                await repo.lock_task(task.id)
                 try:
                     await repo.upsert_recording_for_task(task)
                 except Exception:

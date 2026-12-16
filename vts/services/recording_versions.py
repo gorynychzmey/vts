@@ -191,6 +191,7 @@ def _stage_files(recording: Any, stage_spec: dict | None) -> list[str]:
 async def snapshot_version(
     session: AsyncSession, recording: Any, *, reason: str, include_asr: bool,
     stage_spec: dict | None = None, moved_in: frozenset[str] = frozenset(),
+    run_id: Any = None, publish: bool = True,
 ) -> str:
     """Copy the recording's current results into a new version. Returns its id.
 
@@ -199,9 +200,15 @@ async def snapshot_version(
     run replaces or rewrites, derived ones included, and restoring it removes
     the current ones first.
 
-    `moved_in` are relpaths the caller moves into the version itself right
-    after (the files a run clears, `clear_from_stage(hold=...)`): listed, not
-    copied, so a run's start does not hold two copies of its media.
+    `moved_in` are relpaths the caller moves into the version itself (the
+    files a run clears): listed, not copied, so a run's start does not hold
+    two copies of its media. The caller moves them into the temporary
+    directory (`pending_version_dir`) with `publish=False`, then publishes
+    the version (`publish_version`): a version's manifest never lists a file
+    the version does not hold. The manifest records `run_id` and `moved_in`
+    with `pending_move`, so a start that died after moving the files can be
+    found and undone (`reprocess.recover_interrupted_starts`);
+    `settle_version` clears it once the run is committed.
 
     Only reads the database; the caller decides what the run then replaces.
     Built under a temporary name and renamed once complete: a failure on the
@@ -209,23 +216,59 @@ async def snapshot_version(
     """
     version_id = _next_version_id(recording)
     final = _versions_root(recording) / version_id
-    target = _versions_root(recording) / f"{_TMP_PREFIX}{version_id}"
+    target = pending_version_dir(recording, version_id)
     target.mkdir(parents=True, exist_ok=False)
     try:
         await _fill_version(
             session, recording, target, reason=reason, include_asr=include_asr,
-            stage_spec=stage_spec, moved_in=moved_in,
+            stage_spec=stage_spec, moved_in=moved_in, run_id=run_id,
         )
-        target.rename(final)
+        if publish:
+            target.rename(final)
     except BaseException:
         shutil.rmtree(target, ignore_errors=True)
         raise
     return version_id
 
 
+def pending_version_dir(recording: Any, version_id: str) -> Path:
+    """Where a version is built until it is published."""
+    return _versions_root(recording) / f"{_TMP_PREFIX}{version_id}"
+
+
+def publish_version(recording: Any, version_id: str) -> Path:
+    """Rename a version built with `publish=False` into place."""
+    final = _versions_root(recording) / version_id
+    pending_version_dir(recording, version_id).rename(final)
+    return final
+
+
+def _write_manifest(directory: Path, manifest: dict) -> None:
+    """Write a manifest whole or not at all: a partly written one would read
+    as a broken version."""
+    tmp = directory / f"{_MANIFEST}.tmp"
+    tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(directory / _MANIFEST)
+
+
+def settle_version(recording: Any, version_id: str) -> None:
+    """The run a version was made for is committed: its moved files are the
+    version's for good, and the recovery sweep must leave it alone."""
+    directory = _versions_root(recording) / version_id
+    manifest = version_manifest(recording, version_id)
+    if manifest.get("pending_move"):
+        _write_manifest(directory, {**manifest, "pending_move": False})
+
+
+def settle_version_dir(directory: Path) -> None:
+    manifest = json.loads((directory / _MANIFEST).read_text(encoding="utf-8"))
+    if manifest.get("pending_move"):
+        _write_manifest(directory, {**manifest, "pending_move": False})
+
+
 async def _fill_version(
     session: AsyncSession, recording: Any, target: Path, *, reason: str, include_asr: bool,
-    stage_spec: dict | None, moved_in: frozenset[str] = frozenset(),
+    stage_spec: dict | None, moved_in: frozenset[str] = frozenset(), run_id: Any = None,
 ) -> None:
     root = Path(recording.artifact_dir)
 
@@ -278,10 +321,11 @@ async def _fill_version(
         "has_asr": bool(include_asr),
         "files": files,
         "stage": stage_spec,
+        "run_id": _to_json(run_id),
+        "moved_in": sorted(moved_in),
+        "pending_move": bool(moved_in),
     }
-    (target / _MANIFEST).write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    _write_manifest(target, manifest)
 
 
 def version_manifest(recording: Any, version_id: str) -> dict:

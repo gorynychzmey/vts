@@ -195,40 +195,30 @@ def stage_version_files(
 
 def clear_from_stage(
     recording_dir: Path, stage: Stage, *, prompts_to_compute: set[str],
-    hold: Path | None = None,
+    hold: Path | None = None, planned: list[str] | None = None,
 ) -> list[str]:
     """Remove the files a run starting at `stage` replaces; return their relpaths.
 
-    See `stage_output_files` for which. With `hold`, each file is moved there
-    at its relative path instead of deleted, so a caller that has not
-    committed yet can put everything back (`restore_held`), the files no
-    version holds included. The caller versions the results first.
+    See `stage_output_files` for which; `planned` passes a list the caller
+    already computed, so the files removed are exactly the ones it versioned.
+    With `hold`, each file is moved there at its relative path instead of
+    deleted (a reprocess start moves them into its base version).
     """
     root = Path(recording_dir)
-    removed = stage_output_files(root, stage, prompts_to_compute=prompts_to_compute)
+    removed = (
+        list(planned) if planned is not None
+        else stage_output_files(root, stage, prompts_to_compute=prompts_to_compute)
+    )
     for rel in removed:
         if hold is None:
             (root / rel).unlink(missing_ok=True)
+            continue
+        if not (root / rel).is_file():
             continue
         target = hold / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         (root / rel).rename(target)
     return removed
-
-
-def restore_held(recording_dir: Path, hold: Path) -> None:
-    """Move every file `clear_from_stage` held back into place, then drop
-    the holding directory."""
-    root = Path(recording_dir)
-    if hold.is_dir():
-        for path in sorted(hold.rglob("*")):
-            if not path.is_file():
-                continue
-            target = root / path.relative_to(hold)
-            if not target.exists():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                path.rename(target)
-    shutil.rmtree(hold, ignore_errors=True)
 
 
 def _archive_task_artifacts(task: Task, recording: Any | None) -> None:

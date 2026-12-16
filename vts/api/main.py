@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 import json
 import signal
@@ -316,6 +317,19 @@ def create_app() -> FastAPI:
         from vts.services.system_prompt import log_prompt_overrides
 
         log_prompt_overrides(settings.prompts_dir)
+        # A reprocess start that died after moving the recording's files
+        # into its version is undone here as at the worker's start
+        # (vts-6ybt). Best-effort: a failure must not keep the API down.
+        try:
+            from vts.db.session import SessionLocal
+            from vts.services.reprocess import recover_interrupted_starts
+
+            async with SessionLocal() as session:
+                await recover_interrupted_starts(session)
+        except Exception:  # noqa: BLE001 - recovery must never break startup
+            logging.getLogger("vts.api").warning(
+                "undoing interrupted reprocess starts failed", exc_info=True
+            )
         # Watched by long-lived streams (/api/events) so they can end
         # themselves. Without it uvicorn's graceful shutdown waits on SSE
         # clients that never disconnect, so the container only died once

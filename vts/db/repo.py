@@ -1544,10 +1544,12 @@ class Repo:
     async def set_detected_language(self, task: Task, language: str, confidence: float) -> None:
         """The detection is the pipeline's runtime input (task options) and
         the recording's language (normalised code)."""
-        new_options = dict(task.options or {})
-        new_options["detected_language"] = language
-        new_options["detected_language_confidence"] = float(confidence)
-        task.options = new_options  # reassigned, never mutated in place
+        # Merged into the row read afresh under a lock: the caller's copy of
+        # the options may predate a rerun's lifecycle marks (vts-6ybt).
+        await self.merge_task_options(task.id, {
+            "detected_language": language,
+            "detected_language_confidence": float(confidence),
+        })
         task.updated_at = utcnow()
         code = language_code(language)
         if code:

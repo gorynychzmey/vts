@@ -732,19 +732,21 @@ async def resume_tasks(
     task_map = {task.id: task for task in tasks}
     results: dict[str, str] = {}
     bus = RedisBus(redis, settings)
-    # A run whose delete was requested is not queued again (vts-6ybt).
-    # Checked on each run read afresh under a lock, before anything changes.
-    for task in tasks:
-        try:
-            await refuse_if_being_deleted(session, task)
-        except ReprocessRefused as exc:
-            await session.rollback()
-            raise HTTPException(status_code=exc.status_code, detail=exc.reason) from exc
-    for task_id in request.task_ids:
+    # Runs are locked one at a time, in id order, so two concurrent resumes
+    # of overlapping sets cannot deadlock.
+    for task_id in sorted(request.task_ids, key=str):
         tid = str(task_id)
         task = task_map.get(task_id)
         if task is None:
             results[tid] = "not_found"
+            continue
+        # Read afresh under a lock: a run whose delete was requested is not
+        # queued again, and its pending requests stay (vts-6ybt).
+        if await repo.lock_task(task.id) is None:
+            results[tid] = "not_found"
+            continue
+        if (task.options or {}).get("delete_requested"):
+            results[tid] = "cannot_resume:being_deleted"
             continue
         if not can_resume_task(task.status):
             results[tid] = f"cannot_resume:{task.status.value}"
@@ -766,8 +768,9 @@ async def resume_tasks(
         try:
             await on_rerun_retry(session, task, settings=settings)
         except ReprocessRefused as exc:
-            await session.rollback()
-            raise HTTPException(status_code=exc.status_code, detail=exc.reason) from exc
+            # Refused before it changed anything.
+            results[tid] = f"cannot_resume:{exc.reason}"
+            continue
         # Every resumable status is already unfinished, so the run was the
         # recording's one unfinished run before and stays it; guarded so a
         # violation could only ever read as 409, never as a 500.
@@ -779,6 +782,10 @@ async def resume_tasks(
     if any(v == "queued" for v in results.values()):
         await bus.notify_queued()
     return BatchResultOut(results=results)
+
+
+def _is_rerun_task(task: Any) -> bool:
+    return isinstance(task.options, dict) and bool(task.options.get("base_version"))
 
 
 @router.delete("/api/tasks", response_model=BatchResultOut)
@@ -798,6 +805,7 @@ async def delete_tasks(
     bus = RedisBus(redis, settings)
     artifacts_to_remove: list[Path] = []
     tasks_to_delete: list = []
+    deferred: list = []
     for task_id in request.task_ids:
         tid = str(task_id)
         task = task_map.get(task_id)
@@ -823,26 +831,30 @@ async def delete_tasks(
         )
         # A rerun a worker is processing is restored to the recording's
         # previous version when it goes, and the worker may still be writing
-        # the files the restore puts back. Its delete is only requested here,
-        # committed before the cancel so the worker cannot let go of it
-        # unmarked, and finished by the worker (vts-6ybt).
-        # Decided on the run as it is now, locked: a failure hook may have
-        # just parked it.
-        deferred = []
+        # the files the restore puts back. Its delete is only requested here
+        # and finished by the worker (vts-6ybt). The decision is taken on the
+        # run locked and read afresh, and taken again right before a
+        # synchronous delete: the worker may start a queued run between the
+        # two. A rerun's cancel is requested only after the commit, so the
+        # worker can never let go of it before its mark is visible.
         for task in tasks_to_delete:
             locked = await lock_run_for_delete(session, task)
             if locked is not None and defers_delete(locked):
+                await request_delete(session, task)
                 deferred.append(task)
-        for task in deferred:
-            await request_delete(session, task)
-            results[str(task.id)] = "deleting"
         if deferred:
             await session.commit()
         await asyncio.gather(
-            *[bus.request_cancel(t.id) for t in tasks_to_delete],
+            *[bus.request_cancel(t.id) for t in tasks_to_delete if not _is_rerun_task(t)],
         )
-        tasks_to_delete = [t for t in tasks_to_delete if t not in deferred]
         for task in tasks_to_delete:
+            if task in deferred:
+                continue
+            locked = await lock_run_for_delete(session, task)
+            if locked is not None and defers_delete(locked):
+                await request_delete(session, task)
+                deferred.append(task)
+                continue
             # One run goes; its recording stays with its files and segments,
             # unless the run left nothing behind (vts-6ybt). Deleting
             # everything is DELETE /api/recordings/{id}. The directory comes
@@ -850,9 +862,16 @@ async def delete_tasks(
             artifact = await cancel_and_delete_run(session, repo, task, settings=settings)
             if artifact is not None:
                 artifacts_to_remove.append(artifact)
+        for task in deferred:
+            results[str(task.id)] = "deleting"
+        tasks_to_delete = [t for t in tasks_to_delete if t not in deferred]
     # Read before the commit expires the deleted rows' attributes.
     deleted = [(str(t.user_id), str(t.id)) for t in tasks_to_delete]
+    rerun_ids = [t.id for t in [*tasks_to_delete, *deferred] if _is_rerun_task(t)]
     await session.commit()
+    # Committed: a rerun's mark (or its deletion) is visible before the
+    # worker is asked to let go of it.
+    await asyncio.gather(*[bus.request_cancel(run_id) for run_id in rerun_ids])
     # The list in another tab (or the page that sent this) drops each row.
     await announce_deleted(bus, deleted)
     await asyncio.gather(

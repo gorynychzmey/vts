@@ -9,6 +9,7 @@ the new run.
 """
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 import uuid
@@ -30,6 +31,7 @@ from vts.api._helpers.artifact_store import (
 from vts.api._helpers.base import _find_media_file, _is_path_within
 from vts.api.schemas import ReprocessPreview, ReprocessStageOut, stage_dependency_error
 from vts.db.models import (
+    Recording,
     AsrSegment,
     MatchDecision,
     RecordingState,
@@ -49,7 +51,11 @@ from vts.services.recording_state import is_parked_rerun_options, is_rerun_optio
 from vts.services import task_status
 from vts.services.recording_versions import (
     VERSIONS_DIR,
+    pending_version_dir,
+    publish_version,
     restore_version,
+    settle_version,
+    settle_version_dir,
     snapshot_version,
     version_manifest,
 )
@@ -218,14 +224,37 @@ def _keeps_result(
     return True
 
 
-def _move_back(root: Path, version_dir: Path, relpaths: list[str]) -> None:
-    """Move the files a failed start already moved into its version back."""
+def _move_back(root: Path, version_dir: Path, relpaths: list[str]) -> bool:
+    """Move the files a failed start already moved into its version back.
+
+    Idempotent. Returns whether every one of them is back in place."""
     for rel in relpaths:
         source = version_dir / rel
         target = root / rel
         if source.is_file() and not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
             source.rename(target)
+    return all(not (version_dir / rel).exists() for rel in relpaths)
+
+
+def _publish_version(recording: Any, version_id: str) -> Path:
+    return publish_version(recording, version_id)
+
+
+def _undo_start(root: Path, version_dirs: list[Path], planned: list[str]) -> None:
+    """A start failed before its commit: move the cleared files back from its
+    version (built or published) and remove the version, only when every
+    file is back; otherwise keep it, so nothing is lost, and say so."""
+    for directory in version_dirs:
+        if not directory.is_dir():
+            continue
+        if _move_back(root, directory, planned):
+            shutil.rmtree(directory, ignore_errors=True)
+        else:
+            logger.error(
+                "a failed reprocess start could not move every file back from %s; "
+                "the version is kept", directory,
+            )
 
 
 def _relpath(root: Path, raw: str | None) -> str | None:
@@ -306,26 +335,36 @@ async def start_reprocess(
     to_clear, removed_prompts = _prompts_to_compute(recording, options, start_stage, first)
     run_options = _run_options(recording, options, base_options, start_stage, resend)
 
+    # The recording's row is held from here to the commit: the start-up
+    # recovery (`recover_interrupted_starts`) skips a recording whose start
+    # is in flight, rather than mistake its moved files for a crash's.
+    await session.execute(
+        select(Recording.id).where(Recording.id == recording.id).with_for_update()
+    )
     async with unfinished_run_guard(session):
         run = await repo.create_task_for_recording(recording, run_options, user_id=user_id)
 
     root = Path(recording.artifact_dir)
     # The files the run clears are moved into its base version rather than
-    # copied: no second copy of the media, and until the commit they can be
-    # moved back. A failure moves them back while this transaction still
-    # holds the run's row, so no second start can see the directory
-    # half-cleared, and the version goes.
+    # copied: no second copy of the media. They are moved into the version
+    # while it is still being built, and the version is published after:
+    # a published version always holds every file its manifest lists. A
+    # failure before the commit moves them back while this transaction still
+    # holds the run's and the recording's rows, so no second start can see
+    # the directory half-cleared. A crash leaves the manifest's `run_id` and
+    # `moved_in` for the start-up recovery.
     planned = stage_output_files(root, start_stage, prompts_to_compute=to_clear)
     cleared = set(planned)
-    version_dir: Path | None = None
+    version_dirs: list[Path] = []
     try:
         version_id = await snapshot_version(
             session, recording, reason="reprocess",
             include_asr=start_stage <= Stage.transcription,
             stage_spec={"start_stage": start_stage.value, "prompts": sorted(to_clear)},
-            moved_in=frozenset(planned),
+            moved_in=frozenset(planned), run_id=run.id, publish=False,
         )
-        version_dir = root / VERSIONS_DIR / version_id
+        pending = pending_version_dir(recording, version_id)
+        version_dirs = [pending, root / VERSIONS_DIR / version_id]
         run.options = {**run_options, "base_version": version_id}
 
         for column in _PATH_COLUMNS:
@@ -359,15 +398,20 @@ async def start_reprocess(
         recording.state = RecordingState.processing
         await session.flush()
 
-        clear_from_stage(root, start_stage, prompts_to_compute=to_clear, hold=version_dir)
+        clear_from_stage(
+            root, start_stage, prompts_to_compute=to_clear, hold=pending, planned=planned,
+        )
+        _publish_version(recording, version_id)
         await session.commit()
     except BaseException:
-        if version_dir is not None:
-            _move_back(root, version_dir, planned)
+        _undo_start(root, version_dirs, planned)
         await session.rollback()
-        if version_dir is not None:
-            shutil.rmtree(version_dir, ignore_errors=True)
         raise
+    # Committed: the moved files are the version's for good.
+    try:
+        settle_version(recording, version_id)
+    except OSError:
+        logger.warning("could not settle version %s of %s", version_id, recording.id, exc_info=True)
 
     await bus.notify_queued()
     await bus.publish_event(
@@ -692,3 +736,73 @@ async def request_delete(session: AsyncSession, run: Task) -> None:
     caller commits, then asks the worker to cancel it. Nothing is touched
     until the worker lets go."""
     await merge_run_options(session, run.id, delete_requested=True)
+
+
+async def recover_interrupted_starts(session: AsyncSession) -> int:
+    """Undo reprocess starts that died after moving the cleared files.
+
+    A start moves the files its run replaces into the run's base version
+    before committing the run. If the process died in between, the files sit
+    in a version (or one still being built) whose run was never committed,
+    and the recording points at files that are gone. For each such version
+    (`reason == "reprocess"`, `pending_move`, no run row with its `run_id`):
+    the recording's row is locked with SKIP LOCKED, so a start in flight is
+    left alone; the files are moved back; the version goes once every one of
+    them is back. A version whose run exists is only settled. For the worker's
+    and the API's start. Returns how many starts it undid.
+    """
+    rows = (await session.execute(
+        select(Recording.id, Recording.artifact_dir).where(Recording.artifact_dir.isnot(None))
+    )).all()
+    await session.commit()
+    undone = 0
+    for recording_id, artifact_dir in rows:
+        if not artifact_dir:
+            continue
+        root = Path(artifact_dir)
+        versions = root / VERSIONS_DIR
+        if not versions.is_dir():
+            continue
+        for directory in sorted(versions.iterdir()):
+            manifest_path = directory / "manifest.json"
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if (
+                not isinstance(manifest, dict)
+                or manifest.get("reason") != "reprocess"
+                or not manifest.get("pending_move")
+            ):
+                continue
+            try:
+                held = await session.scalar(
+                    select(Recording.id).where(Recording.id == recording_id)
+                    .with_for_update(skip_locked=True)
+                )
+                if held is None:
+                    continue
+                raw_run = manifest.get("run_id")
+                run_exists = raw_run is not None and await session.scalar(
+                    select(Task.id).where(Task.id == uuid.UUID(raw_run))
+                ) is not None
+                if run_exists:
+                    if not directory.name.startswith("."):
+                        settle_version_dir(directory)
+                    continue
+                moved = [rel for rel in manifest.get("moved_in") or [] if isinstance(rel, str)]
+                if _move_back(root, directory, moved):
+                    shutil.rmtree(directory, ignore_errors=True)
+                    undone += 1
+                    logger.warning(
+                        "undid an interrupted reprocess start of recording %s (%s)",
+                        recording_id, directory.name,
+                    )
+                else:
+                    logger.error(
+                        "an interrupted reprocess start of recording %s left files in %s "
+                        "that could not be moved back", recording_id, directory,
+                    )
+            finally:
+                await session.commit()
+    return undone
