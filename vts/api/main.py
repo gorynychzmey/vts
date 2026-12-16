@@ -85,6 +85,29 @@ from vts.db.models import Task
 
 _PRIVACY_TEMPLATE_HTML: str | None = None
 
+# How long the API's start-up recovery sweep may take before it gives up.
+_RECOVERY_SWEEP_TIMEOUT_S = 600.0
+
+
+async def _recover_interrupted_starts_in_background() -> None:
+    """The API's start-up sweep for interrupted reprocess starts (vts-6ybt).
+
+    Best-effort and bounded: a failure or a timeout is logged, and the
+    worker's own start-up runs the same sweep."""
+    log = logging.getLogger("vts.api")
+    try:
+        from vts.db.session import SessionLocal
+        from vts.services.reprocess import recover_interrupted_starts
+
+        async with SessionLocal() as session:
+            await asyncio.wait_for(
+                recover_interrupted_starts(session), timeout=_RECOVERY_SWEEP_TIMEOUT_S,
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - recovery must never break the API
+        log.warning("undoing interrupted reprocess starts failed", exc_info=True)
+
 
 
 
@@ -319,17 +342,9 @@ def create_app() -> FastAPI:
         log_prompt_overrides(settings.prompts_dir)
         # A reprocess start that died after moving the recording's files
         # into its version is undone here as at the worker's start
-        # (vts-6ybt). Best-effort: a failure must not keep the API down.
-        try:
-            from vts.db.session import SessionLocal
-            from vts.services.reprocess import recover_interrupted_starts
-
-            async with SessionLocal() as session:
-                await recover_interrupted_starts(session)
-        except Exception:  # noqa: BLE001 - recovery must never break startup
-            logging.getLogger("vts.api").warning(
-                "undoing interrupted reprocess starts failed", exc_info=True
-            )
+        # (vts-6ybt). In the background, so a database that does not answer
+        # never keeps the API from serving.
+        recovery = asyncio.create_task(_recover_interrupted_starts_in_background())
         # Watched by long-lived streams (/api/events) so they can end
         # themselves. Without it uvicorn's graceful shutdown waits on SSE
         # clients that never disconnect, so the container only died once
@@ -380,6 +395,9 @@ def create_app() -> FastAPI:
                 yield
         finally:
             app.state.shutting_down.set()
+            recovery.cancel()
+            with suppress(asyncio.CancelledError):
+                await recovery
             for sig in installed:
                 # Hand the signal back, so uvicorn's own restore in
                 # capture_signals() puts back what was there before us.

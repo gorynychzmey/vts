@@ -2088,3 +2088,73 @@ async def test_deleting_a_rerun_settles_its_base_version(authed_app, client, tmp
 
     assert resp.json()["results"] == {str(run.id): "deleted"}
     assert _manifest(root, version_id)["pending_move"] is False
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_goes_on_past_a_recording_it_cannot_handle(
+    authed_app, tmp_path, monkeypatch,
+):
+    from vts.services import reprocess
+    from vts.services.reprocess import recover_interrupted_starts
+
+    _app, factory = authed_app
+
+    class _Crash(BaseException):
+        pass
+
+    def _publish(*args, **kwargs):
+        raise _Crash()
+
+    roots = {}
+    for name in ("broken", "fine"):
+        root = tmp_path / name
+        rec_id = (await _seed(factory, root))[1]
+        with monkeypatch.context() as patch:
+            patch.setattr(reprocess, "_publish_version", _publish)
+            patch.setattr(reprocess, "_undo_start", lambda *args, **kwargs: None)
+            with pytest.raises(_Crash):
+                await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+        roots[name] = root
+    (pending,) = (roots["broken"] / "versions").iterdir()
+    manifest = json.loads((pending / "manifest.json").read_text(encoding="utf-8"))
+    (pending / "manifest.json").write_text(
+        json.dumps({**manifest, "run_id": "not-a-run-id"}), encoding="utf-8",
+    )
+
+    async with factory() as session:
+        assert await recover_interrupted_starts(session) == 1
+
+    assert (roots["fine"] / "summary/final.md").exists()
+    assert not (roots["broken"] / "summary/final.md").exists()
+    assert (pending / "summary/final.md").exists()
+
+
+@pytest.mark.asyncio
+async def test_the_api_starts_without_waiting_for_the_sweep(monkeypatch):
+    """The API's start-up sweep runs in the background: a database that does
+    not answer must not keep the API from serving. It stops with the app."""
+    import asyncio
+
+    from vts.api.main import create_app
+
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def _hangs(session) -> int:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return 0
+
+    monkeypatch.setattr("vts.services.reprocess.recover_interrupted_starts", _hangs)
+    app = create_app()
+    lifespan = app.router.lifespan_context(app)
+
+    await asyncio.wait_for(lifespan.__aenter__(), timeout=5)
+    await asyncio.wait_for(started.wait(), timeout=5)
+    await asyncio.wait_for(lifespan.__aexit__(None, None, None), timeout=5)
+
+    assert cancelled.is_set()

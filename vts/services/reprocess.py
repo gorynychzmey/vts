@@ -785,48 +785,66 @@ async def recover_interrupted_starts(session: AsyncSession) -> int:
             continue
         root = Path(artifact_dir)
         versions = root / VERSIONS_DIR
-        if not versions.is_dir():
+        try:
+            directories = sorted(versions.iterdir()) if versions.is_dir() else []
+        except OSError:
+            logger.warning("could not list the versions of recording %s", recording_id, exc_info=True)
             continue
-        for directory in sorted(versions.iterdir()):
-            manifest_path = directory / "manifest.json"
+        for directory in directories:
+            # One version that cannot be handled (unreadable, a broken
+            # manifest, a database error) must not stop the others.
             try:
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if (
-                not isinstance(manifest, dict)
-                or manifest.get("reason") != "reprocess"
-                or not manifest.get("pending_move")
-            ):
-                continue
-            try:
-                held = await session.scalar(
-                    select(Recording.id).where(Recording.id == recording_id)
-                    .with_for_update(skip_locked=True)
+                undone += await _recover_interrupted_start(session, recording_id, root, directory)
+            except Exception:  # noqa: BLE001 - logged, the sweep goes on
+                await session.rollback()
+                logger.exception(
+                    "could not check %s of recording %s for an interrupted start",
+                    directory.name, recording_id,
                 )
-                if held is None:
-                    continue
-                raw_run = manifest.get("run_id")
-                run_exists = raw_run is not None and await session.scalar(
-                    select(Task.id).where(Task.id == uuid.UUID(raw_run))
-                ) is not None
-                if run_exists:
-                    if not directory.name.startswith("."):
-                        settle_version_dir(directory)
-                    continue
-                moved = [rel for rel in manifest.get("moved_in") or [] if isinstance(rel, str)]
-                if _move_back(root, directory, moved):
-                    shutil.rmtree(directory, ignore_errors=True)
-                    undone += 1
-                    logger.warning(
-                        "undid an interrupted reprocess start of recording %s (%s)",
-                        recording_id, directory.name,
-                    )
-                else:
-                    logger.error(
-                        "an interrupted reprocess start of recording %s left files in %s "
-                        "that could not be moved back", recording_id, directory,
-                    )
-            finally:
+            else:
                 await session.commit()
     return undone
+
+
+async def _recover_interrupted_start(
+    session: AsyncSession, recording_id: uuid.UUID, root: Path, directory: Path,
+) -> int:
+    """`recover_interrupted_starts` for one version directory. Returns 1 when
+    it undid a start. The caller commits or rolls back."""
+    try:
+        manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("reason") != "reprocess"
+        or not manifest.get("pending_move")
+    ):
+        return 0
+    held = await session.scalar(
+        select(Recording.id).where(Recording.id == recording_id)
+        .with_for_update(skip_locked=True)
+    )
+    if held is None:
+        return 0
+    raw_run = manifest.get("run_id")
+    run_exists = raw_run is not None and await session.scalar(
+        select(Task.id).where(Task.id == uuid.UUID(raw_run))
+    ) is not None
+    if run_exists:
+        if not directory.name.startswith("."):
+            settle_version_dir(directory)
+        return 0
+    moved = [rel for rel in manifest.get("moved_in") or [] if isinstance(rel, str)]
+    if _move_back(root, directory, moved):
+        shutil.rmtree(directory, ignore_errors=True)
+        logger.warning(
+            "undid an interrupted reprocess start of recording %s (%s)",
+            recording_id, directory.name,
+        )
+        return 1
+    logger.error(
+        "an interrupted reprocess start of recording %s left files in %s "
+        "that could not be moved back", recording_id, directory,
+    )
+    return 0
