@@ -329,6 +329,23 @@ class Repo:
         )
         return await self.session.scalar(stmt)
 
+    async def unfinished_run_for_recording(
+        self, user_id: uuid.UUID, recording_id: uuid.UUID
+    ) -> Task | None:
+        """The recording's unfinished run (queued, running, waiting, paused,
+        awaiting input or failed), or None. At most one exists
+        (`uq_tasks_one_unfinished_run`)."""
+        stmt = (
+            select(Task)
+            .where(
+                Task.user_id == user_id,
+                Task.recording_id == recording_id,
+                Task.status.in_(task_status.PROCESSING_STATUSES),
+            )
+            .limit(1)
+        )
+        return await self.session.scalar(stmt)
+
     async def has_other_run(self, task: Task) -> bool:
         """Whether the task's recording has a run besides this one (vts-6ybt)."""
         if task.recording_id is None:

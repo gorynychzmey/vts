@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from vts.api.schemas import DeliveryRef
+
 
 TaskStatusLiteral = Literal[
     "queued", "running", "waiting", "paused", "completed", "archived", "failed", "canceled"
@@ -302,3 +304,22 @@ class WaitResult(BaseModel):
     reached: bool
     stage: str | None
     updated_at: datetime
+
+
+class ReprocessOptionsIn(BaseModel):
+    """The settings `reprocess_recording` may change. Every field is optional:
+    what is not given stays as the recording has it. The names are those of
+    the web API's `TaskOptionsIn`; `prompts` are "source:id" refs here."""
+
+    language: str | None = Field(
+        default=None, description='ISO code such as "en"; null leaves the language to detection.',
+    )
+    audio_only: bool | None = None
+    transcript: bool | None = None
+    diarize: bool | None = None
+    speaker_no_manual_stop: bool | None = None
+    prompts: list[str] | None = Field(
+        default=None,
+        description='Prompt refs: "system:summary" or "user:<prompt-uuid>" (see list_prompts).',
+    )
+    delivery: list[DeliveryRef] | None = None

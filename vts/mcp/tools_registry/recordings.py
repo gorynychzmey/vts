@@ -11,6 +11,7 @@ about a run in progress.
 """
 from __future__ import annotations
 
+import copy
 import logging
 import uuid
 from datetime import datetime
@@ -18,12 +19,14 @@ from typing import Literal
 
 from fastapi import HTTPException
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
+from fastmcp.tools.base import ToolResult
 
 from vts.db.models import Recording
 from vts.db.repo import RecordingFilters, Repo
 from vts.db.session import get_db_session_factory
 from vts.mcp.auth import mcp_authenticate
-from vts.mcp.annotations import DESTRUCTIVE, READ_ONLY, UPDATE
+from vts.mcp.annotations import DESTRUCTIVE, READ_ONLY, REPROCESS, UPDATE
 from vts.mcp.schemas import (
     PeopleList,
     PromptResult,
@@ -31,11 +34,13 @@ from vts.mcp.schemas import (
     RecordingInfo,
     RecordingList,
     RecordingTranscript,
+    ReprocessOptionsIn,
     TagInfo,
     TranscriptEntry,
 )
 from vts.services.diarization.merge import label_map, speaker_label_word
 from vts.services.prompt_registry import ref_key
+from vts.services.reprocess_stages import Stage
 from vts.services.subtitles import render_webvtt
 from vts.api._helpers.artifact_store import recording_label_language
 from vts.api._helpers.recordings import rename_recording
@@ -115,6 +120,68 @@ def recording_prompt_result(recording: Recording, ref: str) -> PromptResult:
             + (f"; available: {', '.join(available)}" if available else "")
         ),
     )
+
+
+_NOTHING_CHANGED = "nothing_changed: pass start_stage to recompute unchanged settings"
+_REFUSALS = {
+    "archived": "archived: the recording is archived and cannot be reprocessed.",
+    "no_media": "no_media: the recording's media is gone, so there is nothing to process again.",
+    "stage_after_change": (
+        "stage_after_change: start_stage comes after the first changed setting; "
+        "start there or earlier (dry_run=true lists the stages)."
+    ),
+    "language_unknown": (
+        "language_unknown: the recording's language is not known, so a run that keeps "
+        "its transcription cannot start; give options.language or start earlier."
+    ),
+}
+
+
+def _refusal_text(reason: str) -> str:
+    return _REFUSALS.get(reason, reason)
+
+
+def _run_in_progress_text(run_id: uuid.UUID) -> str:
+    return (
+        f"run_in_progress: run {run_id} of this recording is still unfinished; "
+        f"call wait_for_task with task_id={run_id} and retry once it has finished."
+    )
+
+
+async def _effective_options(repo: Repo, user_id: uuid.UUID, recording: Recording,
+                             given: ReprocessOptionsIn | None) -> dict:
+    """The recording's own order overlaid with the settings given, in the shape
+    the web API's reprocess takes."""
+    from vts.api.schemas import TaskOptionsIn
+    from vts.services.delivery_submit import DeliveryValidationError, validate_delivery_refs
+    from vts.services.prompt_registry import parse_ref
+    from vts.services.recording_meta import ORDER_OPTION_KEYS
+
+    stored = recording.options if isinstance(recording.options, dict) else {}
+    merged = {k: copy.deepcopy(stored[k]) for k in ORDER_OPTION_KEYS if k in stored}
+    changes = given.model_dump(exclude_unset=True) if given is not None else {}
+    for key, value in changes.items():
+        # An explicit null clears the language (detection); elsewhere it is "not given".
+        if value is None and key != "language":
+            continue
+        merged[key] = value
+    if changes.get("prompts") is not None:
+        refs: list[dict[str, str]] = []
+        for raw in changes["prompts"]:
+            try:
+                source, ident = parse_ref(raw)
+            except ValueError as exc:
+                raise ToolError(str(exc)) from None
+            ref = {"source": source, "id": ident}
+            if ref not in refs:
+                refs.append(ref)
+        merged["prompts"] = refs
+    if changes.get("delivery") is not None:
+        try:
+            merged["delivery"] = await validate_delivery_refs(repo, user_id, changes["delivery"])
+        except DeliveryValidationError as exc:
+            raise ToolError(str(exc)) from None
+    return TaskOptionsIn.model_validate(merged).model_dump()
 
 
 def register(mcp: FastMCP) -> None:
@@ -334,6 +401,118 @@ def register(mcp: FastMCP) -> None:
             if recording is None:
                 raise HTTPException(status_code=404, detail="Recording not found")
             return recording_prompt_result(recording, ref)
+
+    @mcp.tool(name="reprocess_recording", annotations=REPROCESS)
+    async def _reprocess_recording(
+        recording_id: uuid.UUID,
+        start_stage: Stage | None = None,
+        options: ReprocessOptionsIn | None = None,
+        resend: bool = True,
+        dry_run: bool = False,
+    ) -> ToolResult:
+        """Process a finished recording again, as a new run from a chosen stage.
+
+        `options` are the settings to change (language, audio_only, transcript,
+        diarize, speaker_no_manual_stop, prompts as "source:id" refs, delivery);
+        what is not given stays as the recording has it. `start_stage` is one
+        of download, transcription, diarization, speaker_matching, clean_text,
+        prompts, delivery. It defaults to the first stage a changed setting
+        reaches, and may not come after it; when nothing changed it is
+        required, and that stage is recomputed.
+
+        The recording's current results are kept as a version first and come
+        back if the run fails, so nothing is lost. A run takes minutes: follow
+        the returned `task_id` with `wait_for_task`. `resend` delivers to every
+        target again (false: only to targets not delivered to before). A
+        recording has one unfinished run at a time: `run_in_progress` names it.
+
+        `dry_run=true` checks everything a start checks and creates nothing: it
+        returns `first_changed`, `stages` (which can be started from), `error`
+        and `would_start`, the stage a real call would start at (null when it
+        would be refused, with the reason in `error`).
+        """
+        from vts.services.redis_bus import RedisBus
+        from vts.services.redis_client import make_redis
+        from vts.services.reprocess import (
+            ReprocessRefused,
+            RunInProgress,
+            base_run_options,
+            check_start,
+            preview_reprocess,
+            start_reprocess,
+        )
+
+        factory = get_db_session_factory()
+        async with factory() as session:
+            user, settings = await mcp_authenticate(session)
+            user_id = uuid.UUID(user.id)
+            repo = Repo(session)
+            recording = await repo.get_recording_for_user(user_id, recording_id)
+            if recording is None:
+                raise HTTPException(status_code=404, detail="Recording not found")
+            effective = await _effective_options(repo, user_id, recording, options)
+            preview = preview_reprocess(recording, effective, await base_run_options(repo, recording))
+            start = start_stage or preview.first_changed
+
+            refusal: str | None = None
+            if start is None:
+                refusal = _NOTHING_CHANGED
+            else:
+                try:
+                    await check_start(repo, recording, user_id, effective, start)
+                except ReprocessRefused as exc:
+                    refusal = _refusal_text(exc.reason)
+                else:
+                    unfinished = await repo.unfinished_run_for_recording(user_id, recording.id)
+                    if unfinished is not None:
+                        refusal = _run_in_progress_text(unfinished.id)
+
+            if dry_run:
+                return ToolResult(
+                    content=(
+                        f"Would start at {start.value}." if refusal is None
+                        else f"Would be refused: {refusal}"
+                    ),
+                    structured_content={
+                        "first_changed": preview.first_changed.value if preview.first_changed else None,
+                        "stages": [
+                            {"stage": s.stage.value, "selectable": s.selectable} for s in preview.stages
+                        ],
+                        "error": refusal or preview.error,
+                        "would_start": None if refusal else start.value,
+                    },
+                )
+            if refusal is not None:
+                raise ToolError(refusal)
+
+            redis = make_redis(settings.redis_url)
+            try:
+                run = await start_reprocess(
+                    session, RedisBus(redis, settings), user_id=user_id,
+                    recording_id=recording_id, options=effective, start_stage=start,
+                    resend=resend,
+                )
+            except RunInProgress:
+                # Lost the race to another start: name the run that won.
+                winner = await repo.unfinished_run_for_recording(user_id, recording_id)
+                raise ToolError(
+                    _run_in_progress_text(winner.id) if winner is not None else "run_in_progress"
+                ) from None
+            except ReprocessRefused as exc:
+                if exc.status_code == 404:
+                    raise HTTPException(status_code=404, detail=exc.reason) from None
+                raise ToolError(_refusal_text(exc.reason)) from None
+            finally:
+                await redis.aclose()
+        return ToolResult(
+            content=(
+                f"Started run {run.id} of «{recording.title or 'Untitled recording'}» from "
+                f"{start.value}. Follow it with wait_for_task."
+            ),
+            structured_content={
+                "task_id": str(run.id), "start_stage": start.value, "status": "queued",
+            },
+        )
 
     @mcp.tool(name="rename_recording", annotations=UPDATE)
     async def _rename_recording(recording_id: uuid.UUID, title: str) -> RecordingInfo:

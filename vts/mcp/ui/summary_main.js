@@ -174,8 +174,8 @@
     $("data-regen-run").disabled = true;
     var started;
     try {
-      started = (await bridge.callTool("regenerate_summary", {
-        recording_id: data.recording_id, prompts: refs,
+      started = (await bridge.callTool("reprocess_recording", {
+        recording_id: data.recording_id, start_stage: "prompts", options: { prompts: refs },
       })).structuredContent || {};
     } catch (e) {
       // Refused before anything was cleared: the summary on screen is still

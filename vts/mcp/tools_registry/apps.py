@@ -14,10 +14,10 @@ no existing tool changed its result for this.
   listen to a voice, bind it to a person, create one, leave it anonymous or
   mark it noise. Saved by `app_resolve_speakers` through the same service as
   the web UI's speaker dialog; clips play through `app_speaker_preview_url`.
-* `regenerate_summary` — re-run a recording's prompts with a chosen set, all
-  at once, as the web UI's "restart the final summary" does. The previous
-  results are cleared first, so it is marked destructive and the view asks
-  before calling it.
+* The summary view's "Regenerate…" panel calls `reprocess_recording`
+  (recordings.py) from the prompts stage with the chosen set; the previous
+  results go to a version first, so the tool is not destructive, but the
+  panel still asks before running.
 * `show_recording` — model-visible entry tool: "the user wants to look at this
   recording". Its result carries the first page of player blocks.
 * `app_player_blocks` — app-only (`visibility: ["app"]`): further pages, for
@@ -46,11 +46,11 @@ from vts.api._helpers.artifact_store import (
 from vts.core.config import get_settings
 from vts.db.repo import Repo
 from vts.db.session import get_db_session_factory
-from vts.mcp.annotations import READ_ONLY, RERUN_PROMPTS, UPDATE
+from vts.mcp.annotations import READ_ONLY, UPDATE
 from vts.mcp.auth import mcp_authenticate
 from vts.mcp.ui import player_view_html, search_view_html, speakers_view_html, summary_view_html
 from vts.services.prompt_registry import ref_key
-from vts.services.reprocess import RunBeingDeleted, RunInProgress
+from vts.services.reprocess import RunInProgress
 
 PLAYER_URI = "ui://vts/player"
 SEARCH_URI = "ui://vts/search"
@@ -219,23 +219,30 @@ def resolution_for_choice(
 REGENERATE_POLL_SEC = 5
 
 
-def regenerate_state(task: Any) -> dict[str, Any]:
+def regenerate_state(recording: Any, *, unfinished: bool) -> dict[str, Any]:
     """Whether the view may offer to re-run the prompts, and with which set
-    preselected. A recording whose task was deleted cannot re-run; a task
-    still being processed cannot yet."""
-    from vts.api._helpers.serialization import can_restart_final_summary_task
+    preselected. Computed from the recording: it needs media, must not be
+    archived and must have no unfinished run (the one run `reprocess_recording`
+    would refuse)."""
+    from vts.api._helpers.base import _find_media_file
 
-    if task is None:
-        return {"available": False, "reason": "task_deleted", "current": [], "poll_sec": REGENERATE_POLL_SEC}
+    options = recording.options if isinstance(recording.options, dict) else {}
     current = [
         ref_key(p.get("source", ""), p.get("id", ""))
-        for p in (task.options or {}).get("prompts") or []
+        for p in options.get("prompts") or []
         if isinstance(p, dict)
     ]
-    available = can_restart_final_summary_task(task)
+    if recording.archived_at is not None:
+        reason: str | None = "archived"
+    elif _find_media_file(recording.artifact_dir) is None:
+        reason = "no_media"
+    elif unfinished:
+        reason = "run_in_progress"
+    else:
+        reason = None
     return {
-        "available": available,
-        "reason": None if available else f"task_{task.status.value}",
+        "available": reason is None,
+        "reason": reason,
         "current": current,
         "poll_sec": REGENERATE_POLL_SEC,
     }
@@ -438,10 +445,8 @@ def register(mcp: FastMCP) -> None:
             recording = await repo.get_recording_for_user(uuid.UUID(user.id), recording_id)
             if recording is None:
                 raise HTTPException(status_code=404, detail="Recording not found")
-            task = None
-            if recording.source_task_id is not None:
-                task = await repo.get_task_for_user(uuid.UUID(user.id), recording.source_task_id)
-        regenerate = regenerate_state(task)
+            unfinished = await repo.unfinished_run_for_recording(uuid.UUID(user.id), recording.id)
+        regenerate = regenerate_state(recording, unfinished=unfinished is not None)
         index = prompt_results_index(recording)
         try:
             result = recording_prompt_result(recording, ref)
@@ -476,99 +481,6 @@ def register(mcp: FastMCP) -> None:
                 "markdown": markdown,
                 "results": index,
                 "regenerate": regenerate,
-            },
-        )
-
-    @mcp.tool(name="regenerate_summary", annotations=RERUN_PROMPTS)
-    async def _regenerate_summary(recording_id: uuid.UUID, prompts: list[str]) -> ToolResult:
-        """Re-run a recording's prompts (summary, memos, custom prompts) with
-        the set given, all at once — the same as "restart the final summary"
-        in the VTS web UI.
-
-        `prompts` are refs: "system:summary", "user:<prompt-uuid>" (see
-        `list_prompts`). ALL current prompt results of the recording are
-        cleared before the new ones are produced, so ask the user first. The
-        work is queued and takes minutes; follow it with `get_status` on the
-        returned `task_id`, then read the results with
-        `get_recording_prompt_result` or `show_summary`.
-
-        Needs the task that produced the recording; a recording whose task was
-        deleted keeps its results but cannot re-run them.
-        """
-        from vts.services.prompt_registry import parse_ref, unknown_prompt_error
-        from vts.services.redis_bus import RedisBus
-        from vts.services.redis_client import make_redis
-        from vts.services.summary_restart import (
-            SummaryRestartRefused,
-            restart_final_with_prompts,
-        )
-
-        refs: list[dict[str, str]] = []
-        for raw in prompts or []:
-            try:
-                source, ident = parse_ref(raw)
-            except ValueError as exc:
-                raise ToolError(str(exc)) from None
-            ref = {"source": source, "id": ident}
-            if ref not in refs:
-                refs.append(ref)
-        if not refs:
-            raise ToolError("prompts must name at least one prompt")
-
-        factory = get_db_session_factory()
-        async with factory() as session:
-            user, settings = await mcp_authenticate(session)
-            user_id = uuid.UUID(user.id)
-            repo = Repo(session)
-            recording = await repo.get_recording_for_user(user_id, recording_id)
-            if recording is None:
-                raise HTTPException(status_code=404, detail="Recording not found")
-            if recording.source_task_id is None:
-                raise ToolError(
-                    "The task that produced this recording was deleted; its "
-                    "prompt results remain, but they cannot be re-run."
-                )
-            unknown = await unknown_prompt_error(repo, user_id, refs)
-            if unknown is not None:
-                raise ToolError(unknown)
-            # Locked: two regenerate clicks must run one after the other, not
-            # interleave their clear-and-rebuild of the same task.
-            task = await repo.get_task_for_user(user_id, recording.source_task_id, lock=True)
-            if task is None:
-                raise ToolError(
-                    "The task that produced this recording was deleted; its "
-                    "prompt results remain, but they cannot be re-run."
-                )
-            redis = make_redis(settings.redis_url)
-            try:
-                status = await restart_final_with_prompts(
-                    repo, task, refs, RedisBus(redis, settings)
-                )
-            except SummaryRestartRefused:
-                raise ToolError(
-                    f"The task is {task.status.value}; its prompts can be re-run "
-                    "once it has finished."
-                ) from None
-            except RunBeingDeleted:
-                raise ToolError("This run is being deleted; its prompts cannot be re-run.") from None
-            except RunInProgress:
-                raise ToolError(
-                    "A newer run of this recording is still in progress; its "
-                    "prompts can be re-run once that run has finished."
-                ) from None
-            finally:
-                await redis.aclose()
-        names = ", ".join(ref_key(r["source"], r["id"]) for r in refs)
-        return ToolResult(
-            content=(
-                f"Re-running {len(refs)} prompt(s) ({names}) for «{recording.title or 'Untitled recording'}». "
-                f"The previous results were cleared; new ones appear when task "
-                f"{task.id} finishes — follow it with get_status."
-            ),
-            structured_content={
-                "task_id": str(task.id),
-                "status": status,
-                "prompts": [ref_key(r["source"], r["id"]) for r in refs],
             },
         )
 

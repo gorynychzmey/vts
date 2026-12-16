@@ -36,8 +36,6 @@ DESTRUCTIVE = {
     "delete_task",
     "delete_prompt", "delete_preset",
     "delete_delivery_credential", "delete_delivery_target",
-    # Re-runs a recording's prompts, clearing the previous results first.
-    "regenerate_summary",
 }
 
 # Writes that create or update. Not destructive: nothing the user had is lost.
@@ -50,6 +48,8 @@ MUTATING = {
     "create_delivery_credential", "update_delivery_credential",
     "create_delivery_target", "update_delivery_target",
     "retry_delivery",
+    # A new run of a recording: the previous results go to a version first.
+    "reprocess_recording",
     # Saves who a recording's voices are (MCP speakers view).
     "app_resolve_speakers",
     "rename_recording",

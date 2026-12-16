@@ -1,0 +1,340 @@
+"""reprocess_recording: a new run of a finished recording over MCP (vts-6ybt).
+
+Against the real database and the real start: the tool's work is the state
+change (a run, a version, cleared files), so a fake would test the fake. The
+seeded recording is the one tests/test_reprocess_start.py uses.
+"""
+from __future__ import annotations
+
+import shutil
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+import pytest
+from fastmcp import Client
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from tests._db import ensure_pgvector, make_test_engine
+from tests.test_reprocess_start import MEMO, NOTE, USER_ID, _seed
+from vts.core.config import Settings
+from vts.db.base import Base
+from vts.db.models import Recording, Step, Task, TaskStatus
+
+
+@dataclass
+class _User:
+    id: str = str(USER_ID)
+    username: str = "owner"
+
+
+class _FakeRedis:
+    async def publish(self, *_a, **_k):
+        return 0
+
+    async def aclose(self):
+        pass
+
+
+@pytest.fixture
+async def factory():
+    engine = make_test_engine()
+    await ensure_pgvector(engine)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+        await conn.run_sync(Base.metadata.create_all)
+    yield async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+    await engine.dispose()
+
+
+@pytest.fixture
+def client(factory, monkeypatch):
+    import vts.mcp.tools_registry.apps as apps_mod
+    import vts.mcp.tools_registry.recordings as rec_mod
+    import vts.services.redis_client as redis_client
+    from vts.mcp.server import build_mcp_server
+
+    async def _auth(_session):
+        return _User(), Settings()
+
+    for mod in (apps_mod, rec_mod):
+        monkeypatch.setattr(mod, "mcp_authenticate", _auth)
+        monkeypatch.setattr(mod, "get_db_session_factory", lambda: factory)
+    monkeypatch.setattr(redis_client, "make_redis", lambda _url: _FakeRedis())
+    return Client(build_mcp_server())
+
+
+async def _runs(factory, recording_id) -> list[Task]:
+    async with factory() as s:
+        return list((await s.scalars(
+            select(Task).where(Task.recording_id == recording_id).order_by(Task.created_at)
+        )).all())
+
+
+async def _call(client, args, *, raise_on_error=True):
+    async with client:
+        return await client.call_tool("reprocess_recording", args, raise_on_error=raise_on_error)
+
+
+# --- the tool list -----------------------------------------------------------
+
+
+async def test_regenerate_summary_is_gone():
+    from vts.mcp.server import build_mcp_server
+
+    async with Client(build_mcp_server()) as client:
+        names = {t.name for t in await client.list_tools()}
+    assert "regenerate_summary" not in names
+    assert "reprocess_recording" in names
+
+
+async def test_reprocess_recording_is_annotated_as_a_non_destructive_open_world_write():
+    from vts.mcp.server import build_mcp_server
+
+    async with Client(build_mcp_server()) as client:
+        tool = {t.name: t for t in await client.list_tools()}["reprocess_recording"]
+    ann = tool.annotations
+    assert (ann.readOnlyHint, ann.destructiveHint, ann.idempotentHint, ann.openWorldHint) == (
+        False, False, False, True,
+    )
+
+
+# --- starting ----------------------------------------------------------------
+
+
+async def test_reprocess_tool_defaults_start_to_first_change(factory, client, tmp_path):
+    _first, rec_id = await _seed(factory, tmp_path / "art")
+
+    result = await _call(client, {"recording_id": str(rec_id), "options": {"diarize": False}})
+
+    data = result.structured_content
+    assert set(data) == {"task_id", "start_stage", "status"}
+    assert data["start_stage"] == "diarization"
+    assert data["status"] == "queued"
+    runs = await _runs(factory, rec_id)
+    assert len(runs) == 2
+    new = runs[-1]
+    assert str(new.id) == data["task_id"]
+    assert new.options["start_stage"] == "diarization"
+    assert new.options["diarize"] is False
+    # Everything else is the recording's own order.
+    assert new.options["prompts"] == [
+        {"source": "system", "id": "summary"}, {"source": "user", "id": MEMO},
+    ]
+    assert new.options["resend"] is True
+    async with factory() as s:
+        assert (await s.get(Recording, rec_id)).source_task_id == new.id
+
+
+async def test_reprocess_tool_nothing_changed_needs_start_stage(factory, client, tmp_path):
+    _first, rec_id = await _seed(factory, tmp_path / "art")
+
+    result = await _call(client, {"recording_id": str(rec_id)}, raise_on_error=False)
+
+    assert result.is_error
+    assert result.content[0].text.endswith(
+        "nothing_changed: pass start_stage to recompute unchanged settings"
+    )
+    assert len(await _runs(factory, rec_id)) == 1
+
+    # With a start_stage the unchanged settings are recomputed from there.
+    result = await _call(client, {"recording_id": str(rec_id), "start_stage": "prompts"})
+    assert result.structured_content["start_stage"] == "prompts"
+
+
+async def test_reprocess_tool_takes_prompt_refs_as_strings(factory, client, tmp_path):
+    """The summary view's call: start at prompts, with the chosen set."""
+    _first, rec_id = await _seed(factory, tmp_path / "art")
+
+    result = await _call(client, {
+        "recording_id": str(rec_id), "start_stage": "prompts",
+        "options": {"prompts": ["system:summary", f"user:{NOTE}"]},
+    })
+
+    new = (await _runs(factory, rec_id))[-1]
+    assert str(new.id) == result.structured_content["task_id"]
+    assert new.options["prompts"] == [
+        {"source": "system", "id": "summary"}, {"source": "user", "id": NOTE},
+    ]
+    assert new.options["start_stage"] == "prompts"
+
+
+async def test_reprocess_tool_dry_run_creates_nothing(factory, client, tmp_path):
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    async with factory() as s:
+        steps_before = await s.scalar(select(func.count()).select_from(Step))
+    transcript = (root / "outputs/transcript.json").read_bytes()
+
+    result = await _call(client, {
+        "recording_id": str(rec_id), "options": {"diarize": False}, "dry_run": True,
+    })
+
+    assert result.structured_content == {
+        "first_changed": "diarization",
+        "stages": [
+            {"stage": "download", "selectable": True},
+            {"stage": "transcription", "selectable": True},
+            {"stage": "diarization", "selectable": True},
+            {"stage": "speaker_matching", "selectable": False},
+            {"stage": "clean_text", "selectable": False},
+            {"stage": "prompts", "selectable": False},
+            {"stage": "delivery", "selectable": False},
+        ],
+        "error": None,
+        "would_start": "diarization",
+    }
+    assert len(await _runs(factory, rec_id)) == 1
+    async with factory() as s:
+        assert await s.scalar(select(func.count()).select_from(Step)) == steps_before
+        assert (await s.get(Recording, rec_id)).source_task_id == _first
+    assert not (root / "versions").exists()
+    assert (root / "outputs/transcript.json").read_bytes() == transcript
+
+
+async def test_reprocess_tool_dry_run_refuses_what_a_start_refuses(factory, client, tmp_path):
+    _first, rec_id = await _seed(factory, tmp_path / "art")
+    changed = {"recording_id": str(rec_id), "options": {"diarize": False}, "start_stage": "prompts"}
+
+    dry = (await _call(client, {**changed, "dry_run": True})).structured_content
+    assert dry["would_start"] is None
+    assert dry["error"].startswith("stage_after_change")
+    assert dry["first_changed"] == "diarization"
+
+    real = await _call(client, changed, raise_on_error=False)
+    assert real.is_error and "stage_after_change" in real.content[0].text
+
+    unknown = await _call(client, {
+        "recording_id": str(rec_id), "start_stage": "prompts", "dry_run": True,
+        "options": {"prompts": ["user:6f1d2c3b-0000-4000-8000-0000000000ff"]},
+    })
+    assert unknown.structured_content["would_start"] is None
+    assert unknown.structured_content["error"]
+    assert len(await _runs(factory, rec_id)) == 1
+
+
+async def test_reprocess_tool_works_without_a_source_task(factory, client, tmp_path):
+    first, rec_id = await _seed(factory, tmp_path / "art")
+    async with factory() as s:
+        recording = await s.get(Recording, rec_id)
+        recording.source_task_id = None
+        await s.flush()
+        await s.delete(await s.get(Task, first))
+        await s.commit()
+    assert await _runs(factory, rec_id) == []
+
+    result = await _call(client, {
+        "recording_id": str(rec_id), "options": {"prompts": ["system:summary"]},
+    })
+
+    assert result.structured_content["start_stage"] == "prompts"
+    assert len(await _runs(factory, rec_id)) == 1
+
+
+# --- refusals ----------------------------------------------------------------
+
+
+async def test_reprocess_tool_refuses_run_in_progress_naming_the_run(factory, client, tmp_path):
+    _first, rec_id = await _seed(factory, tmp_path / "art")
+    started = await _call(client, {"recording_id": str(rec_id), "start_stage": "prompts"})
+    run_id = started.structured_content["task_id"]
+
+    again = await _call(
+        client, {"recording_id": str(rec_id), "start_stage": "prompts"}, raise_on_error=False,
+    )
+
+    assert again.is_error
+    text = again.content[0].text
+    assert "run_in_progress" in text and run_id in text and "wait_for_task" in text
+    assert len(await _runs(factory, rec_id)) == 2
+
+
+@pytest.mark.parametrize("what", ["archived", "no_media"])
+async def test_reprocess_tool_refuses_archived_and_mediumless(factory, client, tmp_path, what):
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    if what == "archived":
+        async with factory() as s:
+            (await s.get(Recording, rec_id)).archived_at = datetime.now(timezone.utc)
+            await s.commit()
+    else:
+        shutil.rmtree(root / "media")
+
+    for dry_run in (False, True):
+        result = await _call(client, {
+            "recording_id": str(rec_id), "start_stage": "prompts", "dry_run": dry_run,
+        }, raise_on_error=False)
+        if dry_run:
+            assert not result.is_error
+            assert result.structured_content["would_start"] is None
+            assert result.structured_content["error"].startswith(what)
+        else:
+            assert result.is_error and what in result.content[0].text
+    assert len(await _runs(factory, rec_id)) == 1
+
+
+async def test_reprocess_tool_refuses_a_foreign_recording(factory, client):
+    result = await _call(client, {"recording_id": str(uuid.uuid4()), "start_stage": "prompts"},
+                         raise_on_error=False)
+    assert result.is_error
+
+
+# --- the summary view's regenerate block ------------------------------------
+
+
+async def _regenerate(client, rec_id) -> dict:
+    async with client:
+        result = await client.call_tool("show_summary", {"recording_id": str(rec_id)})
+    return result.structured_content["regenerate"]
+
+
+async def test_summary_view_regenerate_state_from_recording(factory, client, tmp_path):
+    root = tmp_path / "art"
+    first, rec_id = await _seed(factory, root)
+
+    # Finished, with media: offered, the recording's own prompts preselected.
+    state = await _regenerate(client, rec_id)
+    assert state == {
+        "available": True, "reason": None,
+        "current": ["system:summary", f"user:{MEMO}"], "poll_sec": 5,
+    }
+
+    # Its first run gone: still offered, the view never needed that run.
+    async with factory() as s:
+        recording = await s.get(Recording, rec_id)
+        recording.source_task_id = None
+        await s.flush()
+        await s.delete(await s.get(Task, first))
+        await s.commit()
+    assert (await _regenerate(client, rec_id))["available"] is True
+
+    # An unfinished run.
+    await _call(client, {"recording_id": str(rec_id), "start_stage": "prompts"})
+    state = await _regenerate(client, rec_id)
+    assert (state["available"], state["reason"]) == (False, "run_in_progress")
+
+    # The run finished, then the media went away.
+    async with factory() as s:
+        for run in await _runs(factory, rec_id):
+            (await s.get(Task, run.id)).status = TaskStatus.completed
+        await s.commit()
+    shutil.rmtree(root / "media")
+    state = await _regenerate(client, rec_id)
+    assert (state["available"], state["reason"]) == (False, "no_media")
+
+    # Archived wins over the rest.
+    async with factory() as s:
+        (await s.get(Recording, rec_id)).archived_at = datetime.now(timezone.utc)
+        await s.commit()
+    state = await _regenerate(client, rec_id)
+    assert (state["available"], state["reason"]) == (False, "archived")
+
+
+def test_options_mirror_the_web_api_settings():
+    from vts.api.schemas import TaskOptionsIn
+    from vts.mcp.schemas import ReprocessOptionsIn
+
+    assert set(ReprocessOptionsIn.model_fields) == set(TaskOptionsIn.model_fields)

@@ -287,6 +287,35 @@ def _run_options(
     return run_options
 
 
+async def check_start(
+    repo: Repo, recording: Any, user_id: uuid.UUID, options: dict, start_stage: Stage
+) -> tuple[Stage | None, dict]:
+    """Every refusal a start can meet before it writes anything, in the order
+    `start_reprocess` applies them. Returns `(first_changed, base_options)`.
+
+    A dry run calls this too, so it refuses exactly what a start would. The
+    unfinished-run refusal is not here: the database index decides that one.
+    """
+    if recording.archived_at is not None:
+        raise ReprocessRefused(409, "archived")
+    if _find_media_file(recording.artifact_dir) is None:
+        raise ReprocessRefused(409, "no_media")
+    error = _dependency_error(options)
+    if error is not None:
+        raise ReprocessRefused(422, error)
+    first = first_changed_stage(recording.options, options)
+    if first is not None and start_stage > first:
+        raise ReprocessRefused(422, "stage_after_change")
+    unknown = await unknown_prompt_error(repo, user_id, selected_prompt_refs(options))
+    if unknown is not None:
+        raise ReprocessRefused(422, unknown)
+    base_options = await base_run_options(repo, recording)
+    limit = _language_limit(recording, options, base_options)
+    if limit is not None and start_stage > limit:
+        raise ReprocessRefused(422, "language_unknown")
+    return first, base_options
+
+
 async def start_reprocess(
     session: AsyncSession,
     bus: Any,
@@ -315,23 +344,7 @@ async def start_reprocess(
     recording = await repo.get_recording_for_user(user_id, recording_id)
     if recording is None:
         raise ReprocessRefused(404, "Recording not found")
-    if recording.archived_at is not None:
-        raise ReprocessRefused(409, "archived")
-    if _find_media_file(recording.artifact_dir) is None:
-        raise ReprocessRefused(409, "no_media")
-    error = _dependency_error(options)
-    if error is not None:
-        raise ReprocessRefused(422, error)
-    first = first_changed_stage(recording.options, options)
-    if first is not None and start_stage > first:
-        raise ReprocessRefused(422, "stage_after_change")
-    unknown = await unknown_prompt_error(repo, user_id, selected_prompt_refs(options))
-    if unknown is not None:
-        raise ReprocessRefused(422, unknown)
-    base_options = await base_run_options(repo, recording)
-    limit = _language_limit(recording, options, base_options)
-    if limit is not None and start_stage > limit:
-        raise ReprocessRefused(422, "language_unknown")
+    first, base_options = await check_start(repo, recording, user_id, options, start_stage)
     to_clear, removed_prompts = _prompts_to_compute(recording, options, start_stage, first)
     run_options = _run_options(recording, options, base_options, start_stage, resend)
 

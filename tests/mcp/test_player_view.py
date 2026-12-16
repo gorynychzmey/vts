@@ -38,6 +38,8 @@ class _Recording:
     meta: dict = field(default_factory=dict)
     summary_path: str | None = None
     prompt_results: list = field(default_factory=list)
+    options: dict = field(default_factory=dict)
+    archived_at: object = None
 
 
 class _Repo:
@@ -53,6 +55,9 @@ class _Repo:
 
     async def get_task_for_user(self, user_id, task_id):
         return None  # the producing task is gone unless a test says otherwise
+
+    async def unfinished_run_for_recording(self, user_id, recording_id):
+        return None  # no run in progress unless a test says otherwise
 
 
 def _blocks(n):
@@ -352,23 +357,33 @@ async def test_show_summary_returns_the_result_and_the_switcher(client_for, tmp_
     text = result.content[0].text
     assert "Summary, Memo" in text and "get_recording_prompt_result" in text
     assert "пункт" not in text
-    # Its task is gone here, so the view must not offer to re-run.
+    # The recording has no media here, so the view must not offer to re-run.
     assert data["regenerate"]["available"] is False
-    assert data["regenerate"]["reason"] == "task_deleted"
+    assert data["regenerate"]["reason"] == "no_media"
 
 
-def test_regenerate_is_offered_only_for_a_finished_task():
+def test_regenerate_is_offered_only_for_a_recording_that_can_be_reprocessed(tmp_path):
     from types import SimpleNamespace
 
-    from vts.db.models import TaskStatus
     from vts.mcp.tools_registry.apps import regenerate_state
 
+    (tmp_path / "media").mkdir()
+    (tmp_path / "media" / "video.mkv").write_bytes(b"v")
     prompts = {"prompts": [{"source": "system", "id": "summary"}, {"source": "user", "id": "m1"}]}
-    running = SimpleNamespace(status=TaskStatus.running, options=prompts, steps=[])
-    state = regenerate_state(running)
-    assert state["available"] is False and state["reason"] == "task_running"
+    rec = SimpleNamespace(options=prompts, archived_at=None, artifact_dir=str(tmp_path))
+
+    ok = regenerate_state(rec, unfinished=False)
+    assert (ok["available"], ok["reason"]) == (True, None)
     # The current set is what the view preselects, as the web dialog does.
-    assert state["current"] == ["system:summary", "user:m1"]
+    assert ok["current"] == ["system:summary", "user:m1"]
+
+    busy = regenerate_state(rec, unfinished=True)
+    assert (busy["available"], busy["reason"]) == (False, "run_in_progress")
+    rec.archived_at = object()
+    assert regenerate_state(rec, unfinished=True)["reason"] == "archived"
+    rec.archived_at = None
+    rec.artifact_dir = str(tmp_path / "gone")
+    assert regenerate_state(rec, unfinished=True)["reason"] == "no_media"
 
 
 async def test_show_summary_can_open_on_another_result(client_for, tmp_path):
@@ -420,27 +435,24 @@ async def test_show_summary_during_a_full_restart_shows_the_regenerate_state(cli
     from types import SimpleNamespace
 
     import vts.mcp.tools_registry.apps as apps_mod
-    from vts.db.models import TaskStatus
 
-    task_id = uuid.uuid4()
+    (tmp_path / "media").mkdir()
+    (tmp_path / "media" / "video.mkv").write_bytes(b"v")
     rec = _Recording(
-        id=uuid.uuid4(), artifact_dir=str(tmp_path), summary_path=None, source_task_id=task_id,
+        id=uuid.uuid4(), artifact_dir=str(tmp_path), summary_path=None,
+        options={"prompts": [{"source": "system", "id": "summary"}, {"source": "user", "id": "m1"}]},
         prompt_results=[
             {"source": "system", "id": "summary", "name": "Summary", "status": "pending"},
             {"source": "user", "id": "m1", "name": "Memo", "status": "pending"},
         ],
     )
-    task = SimpleNamespace(
-        id=task_id, status=TaskStatus.running, steps=[],
-        options={"prompts": [{"source": "system", "id": "summary"}, {"source": "user", "id": "m1"}]},
-    )
 
-    class _RepoWithTask(_Repo):
-        async def get_task_for_user(self, user_id, wanted):
-            return task if wanted == task_id else None
+    class _RepoWithRun(_Repo):
+        async def unfinished_run_for_recording(self, user_id, recording_id):
+            return SimpleNamespace(id=uuid.uuid4())
 
     async with client_for([rec], []) as client:
-        monkeypatch.setattr(apps_mod, "Repo", lambda _s: _RepoWithTask([rec]))
+        monkeypatch.setattr(apps_mod, "Repo", lambda _s: _RepoWithRun([rec]))
         for ref in ("system:summary", "user:m1"):
             result = await client.call_tool(
                 "show_summary", {"recording_id": str(rec.id), "ref": ref}, raise_on_error=False
@@ -450,7 +462,7 @@ async def test_show_summary_during_a_full_restart_shows_the_regenerate_state(cli
             assert data["ref"] == ref
             assert data["markdown"] == ""
             assert data["results"] == []
-            assert data["regenerate"]["reason"] == "task_running"
+            assert data["regenerate"]["reason"] == "run_in_progress"
             assert data["regenerate"]["current"] == ["system:summary", "user:m1"]
 
 

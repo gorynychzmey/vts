@@ -77,14 +77,12 @@ DELIVER = ToolAnnotations(
     openWorldHint=True,
 )
 
-# Re-runs a recording's prompts with a new set (vts-vtma.8). Destructive: the
-# previous results are cleared before the new ones exist, exactly as in the
-# web UI's "restart the final summary" — so a client should confirm, as for
-# a delete. Not open-world: the prompts run on this deployment's own LLM.
-RERUN_PROMPTS = ToolAnnotations(
+# A new run of a finished recording (vts-6ybt). Not destructive: the previous
+# results go into a version first and come back if the run fails. Open-world:
+# the run can deliver the result again to external targets.
+REPROCESS = ToolAnnotations(
     readOnlyHint=False,
-    destructiveHint=True,
+    destructiveHint=False,
     idempotentHint=False,
-    openWorldHint=False,
+    openWorldHint=True,
 )
-
