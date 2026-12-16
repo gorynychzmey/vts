@@ -1937,3 +1937,94 @@ async def test_a_start_behind_a_run_being_finished_is_409_not_a_deadlock(authed_
     with pytest.raises(RunInProgress):
         await asyncio.wait_for(start, timeout=10)
     assert (await _run(factory, first)).status == TaskStatus.failed
+
+
+def _manifest(root: Path, version_id: str) -> dict:
+    return json.loads((root / "versions" / version_id / "manifest.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_only_settles_a_pending_version_whose_run_exists(
+    authed_app, tmp_path, monkeypatch,
+):
+    """The start committed, but settling its version failed: the run exists,
+    so the moved files are the version's. The sweep moves nothing back and
+    clears the flag."""
+    from vts.services import reprocess
+    from vts.services.reprocess import recover_interrupted_starts
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+
+    def _broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(reprocess, "settle_version", _broken)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    monkeypatch.undo()
+    version_id = run.options["base_version"]
+    assert _manifest(root, version_id)["pending_move"] is True
+    live = _files(root)
+    kept = _files(root / "versions" / version_id)
+    assert "summary/final.md" in kept and "summary/final.md" not in live
+
+    async with factory() as session:
+        assert await recover_interrupted_starts(session) == 0
+
+    assert _files(root) == live
+    assert _files(root / "versions" / version_id) == {
+        **kept, "manifest.json": (root / "versions" / version_id / "manifest.json").read_bytes(),
+    }
+    assert _manifest(root, version_id)["pending_move"] is False
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_skips_a_start_in_flight(authed_app, tmp_path, monkeypatch):
+    """A sweep that runs while a start is between its version and its commit
+    leaves that start alone: the start holds the recording's row."""
+    import asyncio
+
+    from vts.services import reprocess
+    from vts.services.reprocess import recover_interrupted_starts
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    real_snapshot = reprocess.snapshot_version
+    swept: list[int] = []
+
+    async def _snapshot_then_sweep(*args, **kwargs):
+        version_id = await real_snapshot(*args, **kwargs)
+        async with factory() as other:
+            swept.append(await asyncio.wait_for(recover_interrupted_starts(other), timeout=5))
+        return version_id
+
+    monkeypatch.setattr(reprocess, "snapshot_version", _snapshot_then_sweep)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+
+    assert swept == [0]
+    assert (await _run(factory, run.id)).status == TaskStatus.queued
+    version_id = run.options["base_version"]
+    assert [p.name for p in _versions(root)] == [version_id]
+    assert "summary/final.md" in _files(root / "versions" / version_id)
+    assert _manifest(root, version_id)["pending_move"] is False
+
+
+def test_undo_start_keeps_a_version_it_could_not_empty(tmp_path):
+    """A failed start moves its files back; one whose place is taken stays in
+    the version, and so does the version."""
+    from vts.services.reprocess import _undo_start
+
+    root = tmp_path / "art"
+    version = root / "versions" / ".tmp-v1"
+    _write(version, "summary/final.md", "old summary")
+    _write(version, "outputs/transcript.txt", "old words")
+    _write(root, "outputs/transcript.txt", "someone else's words")
+
+    _undo_start(root, [version], ["summary/final.md", "outputs/transcript.txt"])
+
+    assert (root / "summary/final.md").read_text(encoding="utf-8") == "old summary"
+    assert (root / "outputs/transcript.txt").read_text(encoding="utf-8") == "someone else's words"
+    assert (version / "outputs/transcript.txt").read_text(encoding="utf-8") == "old words"
+    assert not (version / "summary/final.md").exists()
