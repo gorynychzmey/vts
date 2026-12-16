@@ -2158,3 +2158,50 @@ async def test_the_api_starts_without_waiting_for_the_sweep(monkeypatch):
     await asyncio.wait_for(lifespan.__aexit__(None, None, None), timeout=5)
 
     assert cancelled.is_set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "expected"), [
+    (TaskStatus.completed, TaskStatus.completed),
+    (TaskStatus.canceled, TaskStatus.failed),
+])
+async def test_a_failed_delete_on_reap_fails_only_a_run_the_worker_let_go(
+    authed_app, tmp_path, monkeypatch, status, expected,
+):
+    """The run completed before the cancel landed and kept its delete mark;
+    the delete then fails. The completed run stays completed and its
+    recording complete. A run the cancel stopped is failed, so it is listed
+    for the user to delete again."""
+    from vts.api._helpers import recordings as recordings_helpers
+    from vts.services.reprocess import on_rerun_completed
+    from vts.worker.main import WorkerPool
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    async with factory() as session:
+        stored = await session.get(Task, run.id)
+        if status is TaskStatus.completed:
+            await on_rerun_completed(session, stored)
+            recording = await session.get(Recording, rec_id)
+            recording.state = RecordingState.complete
+        stored = await session.get(Task, run.id)
+        stored.status = status
+        await session.commit()
+    await _marked(factory, run.id, status)
+    state_before = (await _recording_state(factory, rec_id))["state"]
+
+    async def _broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(recordings_helpers, "finish_requested_delete", _broken)
+    monkeypatch.setattr("vts.worker.main.finish_requested_delete", _broken)
+    pool = WorkerPool(session_factory=factory, bus=_ProcBus(), processor=None, max_active=1)
+
+    assert await pool._delete_if_requested(run.id) is True
+
+    stored = await _run(factory, run.id)
+    assert stored.status == expected
+    assert stored.options["delete_requested"] is True
+    assert (await _recording_state(factory, rec_id))["state"] == state_before

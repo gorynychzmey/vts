@@ -27,7 +27,7 @@ from vts.services.reprocess import (
     recover_failed_reruns,
     recover_interrupted_starts,
 )
-from vts.services.summary_restart import reset_task_for_summary_restart
+from vts.services.summary_restart import WORKER_HELD_STATUSES, reset_task_for_summary_restart
 from vts.db.repo import Repo
 from vts.db.session import SessionLocal
 from vts.delivery.consumer import delivery_loop
@@ -54,6 +54,10 @@ from vts.worker.lanes import LaneManager
 # Cancel is deliberately NOT graced: a canceled task is discarded, so there is
 # no cooperative shutdown worth waiting for.
 _PAUSE_GRACE_S = 3.0
+
+# A rerun whose requested delete failed is set failed from these statuses
+# only: held by a worker, or stopped by the delete's own cancel (vts-6ybt).
+_FAILABLE_UNDELETED = frozenset((*WORKER_HELD_STATUSES, TaskStatus.canceled))
 
 
 async def recover_pending_tasks(log: logging.Logger) -> list[uuid.UUID]:
@@ -414,10 +418,18 @@ class WorkerPool:
         """A requested delete failed: the run must not hang as `running` (or
         start, on admission). It is set `failed` with its mark kept, so it is
         in Processing for the user to delete again, and the start-up sweep
-        retries the delete."""
+        retries the delete.
+
+        Only a run the worker held or stopped is failed: one that completed
+        before the cancel landed keeps its status (failing it would turn its
+        recording incomplete). The row is locked, so the check and the write
+        see the same status."""
         try:
             async with self._session_factory() as session:
-                await Repo(session).set_task_status_by_id(task_id, TaskStatus.failed)
+                repo = Repo(session)
+                locked = await repo.lock_task(task_id)
+                if locked is not None and TaskStatus(locked.status) in _FAILABLE_UNDELETED:
+                    await repo.set_task_status_by_id(task_id, TaskStatus.failed)
                 await session.commit()
         except Exception:
             self._log.exception("could not mark undeleted rerun %s failed", task_id)
