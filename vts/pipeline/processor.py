@@ -28,7 +28,7 @@ from vts.worker.lanes import LaneManager
 from vts.services.indexing import reindex_task
 from vts.services.task_progress import selected_prompt_refs
 from vts.services.redis_bus import RedisBus
-from vts.services.storage import cow_copy_dir, ensure_task_dirs
+from vts.services.storage import cow_copy_dir, ensure_task_dirs, task_log_path
 from vts.services.summarizer import LLMClient
 from vts.services.transcription import WhisperBackend, create_whisper_backend
 from vts.services.diarization import DiarizationBackend, create_diarization_backend
@@ -194,7 +194,10 @@ class TaskProcessor:
 
             task_root = Path(task.artifact_dir)
             dirs = ensure_task_dirs(task_root)
-            logger = self._task_logger(task_id=task.id, log_path=dirs["logs"] / "task.log")
+            logger = self._task_logger(
+                task_id=task.id,
+                log_path=task_log_path(dirs["logs"], task.id, task_options),
+            )
 
             run_id = str(uuid.uuid4())
             jsonl_path = (
@@ -504,7 +507,10 @@ class TaskProcessor:
             return None
         clone_logger = logging.getLogger(f"vts.clone.{task.id}")
         donor = None
-        if self.settings.features_donor_clone:
+        # A reprocess run continues its own recording from a stage; another
+        # user's result is not a version of it.
+        reprocess = isinstance(task.options, dict) and bool(task.options.get("base_version"))
+        if self.settings.features_donor_clone and not reprocess:
             try:
                 donor = await repo.find_completed_donor(
                     source_url=task.source_url,

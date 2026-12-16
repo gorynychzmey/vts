@@ -38,9 +38,13 @@ from sqlalchemy import DateTime, delete, select
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vts.api._helpers.artifact_store import _load_transcript_entries
-
-from vts.api._helpers.artifact_store import RECORDING_OWNED_DIR, RECORDING_OWNED_RELPATHS
+from vts.api._helpers.artifact_store import (
+    CLEAN_TEXT_RELPATHS,
+    RECORDING_OWNED_DIR,
+    RECORDING_OWNED_RELPATHS,
+    WINDOW_TEXT_GLOB,
+    _load_transcript_entries,
+)
 from vts.api._helpers.base import _is_path_within
 from vts.db.models import (
     AsrSegment,
@@ -61,17 +65,6 @@ _MANIFEST = "manifest.json"
 _DECISIONS = "decisions.json"
 _ASR = "asr.json"
 _ID_PATTERN = re.compile(r"^(\d{3,})-")
-
-# What the clean-text stage builds the summary from. Not kept by archiving, but
-# versioned: a restored summary must not sit next to a failed run's notes.
-CLEAN_TEXT_RELPATHS: tuple[str, ...] = (
-    "summary/chunks.json",
-    "summary/windows.json",
-    "summary/packed_notes.json",
-    "outputs/summary_chunks.json",
-    "outputs/window_summaries.json",
-)
-_WINDOW_TEXT_GLOB = "summary/window_*.txt"
 
 ASR_FIELDS: tuple[str, ...] = (
     "segment_index", "start_sec", "end_sec", "text", "raw_json", "payload", "task_id",
@@ -110,7 +103,7 @@ def _owned_files(recording: Any) -> list[str]:
 
     for rel in RECORDING_OWNED_RELPATHS + CLEAN_TEXT_RELPATHS:
         keep(root / rel)
-    for path in root.glob(_WINDOW_TEXT_GLOB):
+    for path in root.glob(WINDOW_TEXT_GLOB):
         keep(path)
     results = root / RECORDING_OWNED_DIR
     if results.is_dir():

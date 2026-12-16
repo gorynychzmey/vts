@@ -39,6 +39,7 @@ from vts.api.deps import get_current_user, get_session_dep
 from vts.db.repo import Repo
 from vts.services.auth import AuthenticatedUser
 from vts.services.media_kind import media_content_type
+from vts.services.storage import task_log_path
 
 logger = logging.getLogger(__name__)
 
@@ -216,7 +217,7 @@ async def get_log(
     task = await repo.get_task_for_user(uuid.UUID(user.id), task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
-    path = Path(task.artifact_dir) / "logs" / "task.log"
+    path = task_log_path(Path(task.artifact_dir) / "logs", task.id, task.options)
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     return _serve_text(
         text,

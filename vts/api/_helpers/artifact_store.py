@@ -17,6 +17,7 @@ from vts.api._helpers.base import SUMMARY_STEP_NAMES, _is_path_within
 from vts.db.models import StepStatus, Task
 from vts.db.repo import Repo
 from vts.pipeline.steps.transcription import effective_language
+from vts.services.reprocess_stages import Stage
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,137 @@ RECORDING_OWNED_RELPATHS: tuple[str, ...] = (
 )
 # Every file under this directory is a prompt result and is kept as well.
 RECORDING_OWNED_DIR = "summary/results"
+
+# What the clean-text stage builds the prompts from. Not kept by archiving, but
+# versioned: a restored summary must not sit next to a failed run's notes.
+CLEAN_TEXT_RELPATHS: tuple[str, ...] = (
+    "summary/chunks.json",
+    "summary/windows.json",
+    # A re-summarize regenerates the window summaries, so the packed notes
+    # derived from them are stale. Leaving this file makes
+    # PackWindowNotesStep.already_done() short-circuit on it and the final
+    # step feed the OLD packed text to the LLM (vts-6b4).
+    "summary/packed_notes.json",
+    "outputs/summary_chunks.json",
+    "outputs/window_summaries.json",
+)
+WINDOW_TEXT_GLOB = "summary/window_*.txt"
+
+# The built-in summary's result files; every other prompt's are its own pair
+# under RECORDING_OWNED_DIR (see `prompt_output_relpaths`).
+SYSTEM_SUMMARY_RELPATHS: tuple[str, ...] = (
+    "summary/final.md",
+    "summary/final.json",
+    "outputs/summary.md",
+    "outputs/summary.json",
+)
+
+# The files each stage writes, as globs relative to the artifact directory
+# (vts-6ybt). One table for "what a stage produces": a reprocess clears the
+# start stage's and every later stage's, and `_reset_summary_artifacts` is
+# the same clearing from Clean text. Prompts are listed per prompt by
+# `prompt_output_relpaths`; Delivery writes nothing.
+#
+# Download lists only what is derived from the source: the uploaded or
+# downloaded media under media/ can never be fetched again, so it is never
+# cleared. The trim marker (outputs/audio_preprocess.json) is not cleared
+# either: it maps every stored time onto the source timeline, and the trim
+# step rewrites it whenever it runs.
+STAGE_OUTPUT_GLOBS: dict[Stage, tuple[str, ...]] = {
+    Stage.download: (
+        "media/audio_16k.wav",
+        "media/audio_16k_trimmed.wav",
+        "segments/*",
+        "outputs/segments_manifest.json",
+    ),
+    Stage.transcription: (
+        "asr/segments_raw.json",
+        # Merge deletes the segment WAVs once the transcript is assembled, so
+        # after a finished run the manifest outlives the files it lists.
+        # Transcribing again needs them cut again: without the manifest,
+        # segment_audio is no longer done and re-cuts them from the trimmed
+        # audio.
+        "outputs/segments_manifest.json",
+        "segments/*",
+    ),
+    # The voice preview clips and their index are not listed: they are not
+    # versioned, so a failed run could not put them back, and diarize
+    # rewrites them whenever it runs.
+    Stage.diarization: (
+        "outputs/diarization.json",
+        "outputs/transcript.json",
+        "outputs/transcript.txt",
+    ),
+    Stage.speaker_matching: ("outputs/speaker_matches.json",),
+    Stage.clean_text: (
+        "outputs/llama_model_ready.json",
+        *CLEAN_TEXT_RELPATHS,
+        WINDOW_TEXT_GLOB,
+        "outputs/redacted_transcript.txt",
+    ),
+    Stage.prompts: (),
+    Stage.delivery: (),
+}
+
+
+def prompt_output_relpaths(ref: str) -> tuple[str, ...]:
+    """The result files of one prompt, by its "source:id" ref.
+
+    Empty for a ref that could name a path outside the results directory: a
+    user prompt id is a UUID, and nothing here may follow a crafted one.
+    """
+    source, _, prompt_id = ref.partition(":")
+    if (source, prompt_id) == ("system", "summary"):
+        return SYSTEM_SUMMARY_RELPATHS
+    if not prompt_id or not source or any(c in ref for c in "/\\") or ".." in ref:
+        return ()
+    stem = f"{RECORDING_OWNED_DIR}/{source}__{prompt_id}"
+    return (f"{stem}.md", f"{stem}.json")
+
+
+def stage_output_files(
+    recording_dir: Path, stage: Stage, *, prompts_to_compute: set[str]
+) -> list[str]:
+    """The existing files a run starting at `stage` replaces, as relpaths.
+
+    The files of `stage` and of every later one. From Prompts only the
+    results of `prompts_to_compute` (the caller adds the removed prompts to
+    it); from an earlier stage every prompt result.
+    """
+    root = Path(recording_dir)
+    if not root.is_dir():
+        return []
+    root_resolved = root.resolve()
+    patterns: list[str] = []
+    for later in Stage:
+        if later >= stage:
+            patterns.extend(STAGE_OUTPUT_GLOBS[later])
+    if stage < Stage.prompts:
+        patterns.extend(SYSTEM_SUMMARY_RELPATHS)
+        patterns.append(f"{RECORDING_OWNED_DIR}/*")
+    elif stage == Stage.prompts:
+        for ref in sorted(prompts_to_compute):
+            patterns.extend(prompt_output_relpaths(ref))
+    found: set[str] = set()
+    for pattern in patterns:
+        for path in root.glob(pattern):
+            if path.is_file() and _is_path_within(root_resolved, path):
+                found.add(path.resolve().relative_to(root_resolved).as_posix())
+    return sorted(found)
+
+
+def clear_from_stage(
+    recording_dir: Path, stage: Stage, *, prompts_to_compute: set[str]
+) -> list[str]:
+    """Delete the files a run starting at `stage` replaces; return their relpaths.
+
+    See `stage_output_files` for which. The caller versions them first.
+    """
+    root = Path(recording_dir)
+    removed = stage_output_files(root, stage, prompts_to_compute=prompts_to_compute)
+    for rel in removed:
+        (root / rel).unlink(missing_ok=True)
+    return removed
 
 def _archive_task_artifacts(task: Task, recording: Any | None) -> None:
     """Strip a task's directory down to what its recording owns."""
@@ -124,45 +256,12 @@ def archive_artifact_dir(artifact_dir: str, recording: Any | None) -> None:
             continue
 
 def _reset_summary_artifacts(task: Task) -> None:
-    artifact_root = Path(task.artifact_dir)
-    if not artifact_root.exists():
+    """Delete everything a full summary restart regenerates: the clean text
+    and every prompt result. Without the results, FinalizePromptStep would
+    short-circuit on the existing files and never regenerate (vts-5eg)."""
+    if not task.artifact_dir:
         return
-
-    summary_dir = artifact_root / "summary"
-    outputs_dir = artifact_root / "outputs"
-
-    for path in summary_dir.glob("window_*.txt"):
-        path.unlink(missing_ok=True)
-
-    for path in (
-        summary_dir / "chunks.json",
-        summary_dir / "windows.json",
-        # A full re-summarize regenerates the window summaries, so the packed
-        # notes derived from them are stale. Leaving this file makes
-        # PackWindowNotesStep.already_done() short-circuit on it and the final
-        # step feed the OLD packed text to the LLM — e.g. a speaker renamed
-        # after the first run reappears under the old name in the final summary
-        # even though the transcript, window summaries and persons list are all
-        # fresh (vts-6b4). final_only keeps it on purpose (see
-        # _reset_final_summary_artifacts): the window summaries did not change.
-        summary_dir / "packed_notes.json",
-        summary_dir / "final.json",
-        summary_dir / "final.md",
-        outputs_dir / "llama_model_ready.json",
-        outputs_dir / "summary_chunks.json",
-        outputs_dir / "window_summaries.json",
-        outputs_dir / "summary.json",
-        outputs_dir / "summary.md",
-        outputs_dir / "redacted_transcript.txt",
-    ):
-        path.unlink(missing_ok=True)
-
-    # User-prompt results: without deleting these, FinalizePromptStep
-    # short-circuits on the existing files and never regenerates (vts-5eg).
-    results_dir = summary_dir / "results"
-    if results_dir.exists():
-        for path in results_dir.glob("*"):
-            path.unlink(missing_ok=True)
+    clear_from_stage(Path(task.artifact_dir), Stage.clean_text, prompts_to_compute=set())
 
 def _reset_summary_steps(task: Task) -> None:
     # finalize:* (user-prompt) steps are part of the summary pipeline too:

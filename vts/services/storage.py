@@ -18,6 +18,19 @@ def task_dir(root: Path, username: str, task_id: uuid.UUID) -> Path:
     return root / user_hash(username) / str(task_id)
 
 
+def task_log_path(logs_dir: Path, task_id: uuid.UUID | str, options: dict | None) -> Path:
+    """The log file of one run, inside the recording's `logs/` directory.
+
+    Every run of a recording works in the same directory (vts-6ybt). The first
+    run writes `task.log`, as every task always has; a reprocess run, marked
+    by the `base_version` it was started from, writes `<task id>.log`, so each
+    run in the recording's history keeps a log of its own.
+    """
+    if isinstance(options, dict) and options.get("base_version"):
+        return logs_dir / f"{task_id}.log"
+    return logs_dir / "task.log"
+
+
 def ensure_task_dirs(base: Path) -> dict[str, Path]:
     paths = {
         "root": base,

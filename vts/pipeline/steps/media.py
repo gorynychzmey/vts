@@ -22,7 +22,7 @@ from vts.services.media import (
     trim_initial_silence,
 )
 from vts.services.source_timeline import source_offset
-from vts.services.storage import write_json
+from vts.services.storage import task_log_path, write_json
 from vts.pipeline.steps.base import Step, StepState
 
 if TYPE_CHECKING:
@@ -244,7 +244,7 @@ class ExtractAudioStep(Step):
         if output.exists():
             return True
 
-        log_path = st.dirs["logs"] / "task.log"
+        log_path = task_log_path(st.dirs["logs"], st.task_id, st.task_options)
         source_files = (st.task_options or {}).get("source_files") or []
 
         if source_files:
@@ -406,7 +406,7 @@ class TrimInitialSilenceStep(Step):
             trim_initial_silence,
             source,
             output,
-            st.dirs["logs"] / "task.log",
+            task_log_path(st.dirs["logs"], st.task_id, st.task_options),
             threshold_db=ctx.settings.trim_silence_threshold_db,
             min_duration_sec=ctx.settings.trim_silence_min_duration_sec,
             max_trim_seconds=ctx.settings.trim_silence_max_seconds,
@@ -456,7 +456,7 @@ class SegmentAudioStep(Step):
         silence_points = await asyncio.to_thread(
             detect_silence_points,
             audio_wav,
-            st.dirs["logs"] / "task.log",
+            task_log_path(st.dirs["logs"], st.task_id, st.task_options),
             ctx.settings.segment_search_window_seconds,
         )
         segments = build_segments(
@@ -492,7 +492,7 @@ class SegmentAudioStep(Step):
             audio_wav,
             segments,
             st.dirs["segments"],
-            st.dirs["logs"] / "task.log",
+            task_log_path(st.dirs["logs"], st.task_id, st.task_options),
             sync_segment_progress,
         )
         st.logger.info("segmentation finished with %s segments", len(specs))
