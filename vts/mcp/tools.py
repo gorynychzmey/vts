@@ -289,8 +289,8 @@ class _RepoListLike(Protocol):
         created_from: Any = None,
         created_to: Any = None,
         source_type: str | None = None,
-        task_ids: list[uuid.UUID] | None = None,
-        exclude_task_ids: list[uuid.UUID] | None = None,
+        recording_ids: list[uuid.UUID] | None = None,
+        exclude_recording_ids: list[uuid.UUID] | None = None,
         tags: list[str] | None = None,
         tag_match: Literal["all", "any"] = "all",
     ) -> list[Any]: ...
@@ -303,8 +303,8 @@ class _RepoListLike(Protocol):
         created_from: Any = None,
         created_to: Any = None,
         source_type: str | None = None,
-        task_ids: list[uuid.UUID] | None = None,
-        exclude_task_ids: list[uuid.UUID] | None = None,
+        recording_ids: list[uuid.UUID] | None = None,
+        exclude_recording_ids: list[uuid.UUID] | None = None,
         tags: list[str] | None = None,
         tag_match: Literal["all", "any"] = "all",
     ) -> int: ...
@@ -314,16 +314,16 @@ class _RepoListLike(Protocol):
     async def tags_for_recordings(
         self, recording_ids: list[uuid.UUID]
     ) -> dict[uuid.UUID, list[Any]]: ...
-    async def speaker_names_for_tasks(
-        self, user_id: uuid.UUID, task_ids: list[uuid.UUID]
+    async def speaker_names_for_recordings(
+        self, user_id: uuid.UUID, recording_ids: list[uuid.UUID]
     ) -> dict[uuid.UUID, list[str]]: ...
-    async def tasks_featuring_speaker(
+    async def recordings_featuring_speaker(
         self, user_id: uuid.UUID, speaker_id: uuid.UUID
     ) -> list[uuid.UUID]: ...
     async def speakers_by_name(
         self, user_id: uuid.UUID, name: str
     ) -> list[Any]: ...
-    async def diarized_task_ids(self, user_id: uuid.UUID) -> list[uuid.UUID]: ...
+    async def diarized_recording_ids(self, user_id: uuid.UUID) -> list[uuid.UUID]: ...
 
 
 async def list_tasks(
@@ -381,27 +381,28 @@ async def list_tasks(
     # and the next call returns nothing. One extra row settles it for real, in
     # the same round trip.
     user_uuid = uuid.UUID(user.id)
-    # Voice filters resolve to a task-id set first: identification lives in
-    # match_decisions, which the task query does not join.
-    only_tasks: list[uuid.UUID] | None = None
-    exclude_tasks: list[uuid.UUID] | None = None
+    # Voice filters resolve to a recording-id set first: identification lives
+    # in match_decisions, which the task query does not join. It belongs to
+    # the recording, so every run of it matches, a rerun included (vts-6ybt).
+    only_recordings: list[uuid.UUID] | None = None
+    exclude_recordings: list[uuid.UUID] | None = None
     if person:
         matched: list[uuid.UUID] = []
         for sp in await repo.speakers_by_name(user_uuid, person):
-            matched.extend(await repo.tasks_featuring_speaker(user_uuid, sp.id))
+            matched.extend(await repo.recordings_featuring_speaker(user_uuid, sp.id))
         # No such person, or nobody by that name was ever identified: the
         # honest answer is an empty page, not the unfiltered list.
-        only_tasks = list(dict.fromkeys(matched))
-        if not only_tasks:
+        only_recordings = list(dict.fromkeys(matched))
+        if not only_recordings:
             return TaskPage(tasks=[], next_cursor=None, has_more=False, total=0)
     elif diarized is not None:
-        diarised_ids = await repo.diarized_task_ids(user_uuid)
+        diarised_ids = await repo.diarized_recording_ids(user_uuid)
         if diarized:
-            only_tasks = diarised_ids
-            if not only_tasks:
+            only_recordings = diarised_ids
+            if not only_recordings:
                 return TaskPage(tasks=[], next_cursor=None, has_more=False, total=0)
         else:
-            exclude_tasks = diarised_ids
+            exclude_recordings = diarised_ids
 
     rows = await repo.list_tasks_page(
         user_uuid,
@@ -413,15 +414,18 @@ async def list_tasks(
         created_from=created_from,
         created_to=created_to,
         source_type=source_type,
-        task_ids=only_tasks,
-        exclude_task_ids=exclude_tasks,
+        recording_ids=only_recordings,
+        exclude_recording_ids=exclude_recordings,
         tags=tag_filter_or_none(tags),
         tag_match=tag_match,
     )
     has_more = len(rows) > limit
     tasks = rows[:limit]
-    # One query for the whole page, not one per task.
-    people = await repo.speaker_names_for_tasks(user_uuid, [t.id for t in tasks])
+    # One query for the whole page, not one per task. The names are the
+    # recording's, so every run of it lists them.
+    people = await repo.speaker_names_for_recordings(
+        user_uuid, list({t.recording_id for t in tasks if t.recording_id is not None})
+    )
     # Tags hang off the recording the task produced; two queries for the page.
     recordings = await repo.recordings_for_tasks([t.id for t in tasks])
     tags_by_recording = await repo.tags_for_recordings([r.id for r in recordings.values()])
@@ -438,7 +442,7 @@ async def list_tasks(
             url=t.source_url,
             created_at=t.created_at,
             updated_at=t.updated_at,
-            people=people.get(t.id, []),
+            people=people.get(t.recording_id, []),
             tags=_tag_names(t.id),
         )
         for t in tasks
@@ -460,8 +464,8 @@ async def list_tasks(
         created_from=created_from,
         created_to=created_to,
         source_type=source_type,
-        task_ids=only_tasks,
-        exclude_task_ids=exclude_tasks,
+        recording_ids=only_recordings,
+        exclude_recording_ids=exclude_recordings,
         tags=tag_filter_or_none(tags),
         tag_match=tag_match,
     )

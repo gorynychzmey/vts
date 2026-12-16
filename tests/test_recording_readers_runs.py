@@ -169,10 +169,10 @@ async def test_recording_task_filters_match_any_run(factory, tmp_path, shape):
             only = RecordingFilters(task_ids=ids)
             assert [r.id for r in await repo.list_recordings(_USER, filters=only)] == [recording.id]
             assert await repo.count_recordings(_USER, filters=only) == 1
-            without = RecordingFilters(exclude_task_ids=ids)
-            assert await repo.list_recordings(_USER, filters=without) == []
-            assert await repo.count_recordings(_USER, filters=without) == 0
-        unrelated = RecordingFilters(exclude_task_ids=[uuid.uuid4()])
+        without = RecordingFilters(exclude_recording_ids=[recording.id])
+        assert await repo.list_recordings(_USER, filters=without) == []
+        assert await repo.count_recordings(_USER, filters=without) == 0
+        unrelated = RecordingFilters(exclude_recording_ids=[uuid.uuid4()])
         assert [r.id for r in await repo.list_recordings(_USER, filters=unrelated)] == [recording.id]
 
 
@@ -181,7 +181,7 @@ def _vec(near: float) -> list[float]:
 
 
 @pytest.mark.parametrize("shape", _SHAPES)
-async def test_corpus_search_task_filter_matches_any_run(factory, tmp_path, shape):
+async def test_corpus_search_recording_filter(factory, tmp_path, shape):
     async with factory() as s:
         recording, old, new = await _two_runs(s, tmp_path, shape)
         s.add(TranscriptChunk(
@@ -192,10 +192,11 @@ async def test_corpus_search_task_filter_matches_any_run(factory, tmp_path, shap
         await s.commit()
     query = [1.0, 0.0] + [0.0] * (_DIMS - 2)
     async with factory() as s:
-        for ids in ([old.id], [new.id]):
-            hits = await search_chunks(s, _USER, query, threshold=0.5, task_ids=ids)
-            assert [(h.recording_id, h.text) for h in hits] == [(recording.id, "passage")]
-        assert await search_chunks(s, _USER, query, threshold=0.5, task_ids=[uuid.uuid4()]) == []
+        hits = await search_chunks(s, _USER, query, threshold=0.5, recording_ids=[recording.id])
+        assert [(h.recording_id, h.text) for h in hits] == [(recording.id, "passage")]
+        assert await search_chunks(
+            s, _USER, query, threshold=0.5, recording_ids=[uuid.uuid4()]
+        ) == []
 
 
 # --- recording state: the newest run drives it ---------------------------

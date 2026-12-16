@@ -36,6 +36,7 @@ def _seed_with_people() -> tuple[FakeRepo, FakeUser, list[uuid.UUID]]:
             source_title=f"title-{i}", status="completed",
             created_at=base + timedelta(minutes=i),
             updated_at=base + timedelta(minutes=i),
+            recording_id=uuid.uuid4(),
         )
         repo.tasks[t.id] = t
         ids.append(t.id)
@@ -43,7 +44,8 @@ def _seed_with_people() -> tuple[FakeRepo, FakeUser, list[uuid.UUID]]:
     diana = _Person(uuid.uuid4(), user_id, "Диана")
     yana = _Person(uuid.uuid4(), user_id, "Яна")
     repo.speakers = {diana.id: diana, yana.id: yana}
-    repo.task_people = {ids[0]: ["Диана", "Яна"], ids[1]: ["Яна"]}
+    rec = {tid: repo.tasks[tid].recording_id for tid in ids}
+    repo.recording_people = {rec[ids[0]]: ["Диана", "Яна"], rec[ids[1]]: ["Яна"]}
     return repo, user, ids
 
 
@@ -100,13 +102,13 @@ async def test_people_lookup_is_one_query_for_the_whole_page():
     """A page of N tasks must not cost N queries."""
     repo, user, _ids = _seed_with_people()
     calls: list[int] = []
-    original = repo.speaker_names_for_tasks
+    original = repo.speaker_names_for_recordings
 
-    async def counting(user_id, task_ids):
-        calls.append(len(task_ids))
-        return await original(user_id, task_ids)
+    async def counting(user_id, recording_ids):
+        calls.append(len(recording_ids))
+        return await original(user_id, recording_ids)
 
-    repo.speaker_names_for_tasks = counting
+    repo.speaker_names_for_recordings = counting
     await list_tasks(user=user, repo=repo, limit=10)
     assert calls == [3], f"expected one batched call for 3 tasks, got {calls}"
 

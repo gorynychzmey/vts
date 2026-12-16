@@ -150,7 +150,9 @@ class RecordingFilters:
     created_from: datetime | None = None
     created_to: datetime | None = None
     task_ids: list[uuid.UUID] | None = None
-    exclude_task_ids: list[uuid.UUID] | None = None
+    # The voice filters: recordings in which someone is identified.
+    recording_ids: list[uuid.UUID] | None = None
+    exclude_recording_ids: list[uuid.UUID] | None = None
     tags: list[str] | None = None
     tag_match: Literal["all", "any"] = "all"
     # Only recordings the owner has not opened yet (`seen_at IS NULL`).
@@ -414,8 +416,8 @@ class Repo:
         source_type: str | None = None,
         tags: list[str] | None = None,
         tag_match: Literal["all", "any"] = "all",
-        task_ids: list[uuid.UUID] | None = None,
-        exclude_task_ids: list[uuid.UUID] | None = None,
+        recording_ids: list[uuid.UUID] | None = None,
+        exclude_recording_ids: list[uuid.UUID] | None = None,
         processing: bool = False,
     ) -> list[Task]:
         """Cursor page of a user's tasks within the open interval
@@ -439,12 +441,10 @@ class Repo:
         if status is not None:
             stmt = stmt.where(Task.status == status)
         # Membership filters, used by the voice filters: those resolve to a set
-        # of task ids in a separate query because identification lives in
-        # match_decisions, which this statement does not join.
-        if task_ids is not None:
-            stmt = stmt.where(Task.id.in_(task_ids))
-        if exclude_task_ids:
-            stmt = stmt.where(Task.id.notin_(exclude_task_ids))
+        # of recording ids in a separate query because identification lives in
+        # match_decisions, which this statement does not join. Every run of a
+        # matching recording matches (vts-6ybt).
+        stmt = self._apply_recording_membership(stmt, recording_ids, exclude_recording_ids)
         if processing:
             stmt = self._apply_processing(stmt)
         stmt = self._apply_task_filters(
@@ -463,6 +463,26 @@ class Repo:
         stmt = stmt.limit(limit)
         result = await self.session.scalars(stmt)
         return list(result.all())
+
+    @staticmethod
+    def _apply_recording_membership(
+        stmt,
+        recording_ids: list[uuid.UUID] | None,
+        exclude_recording_ids: list[uuid.UUID] | None,
+    ):
+        """Keep the runs of `recording_ids`, drop those of `exclude_recording_ids`.
+
+        `recording_ids=[]` keeps nothing. A run without a recording is never
+        in an excluded recording, so it stays.
+        """
+        if recording_ids is not None:
+            stmt = stmt.where(Task.recording_id.in_(recording_ids))
+        if exclude_recording_ids:
+            stmt = stmt.where(or_(
+                Task.recording_id.is_(None),
+                Task.recording_id.notin_(exclude_recording_ids),
+            ))
+        return stmt
 
     @staticmethod
     def _apply_processing(stmt):
@@ -488,8 +508,8 @@ class Repo:
         source_type: str | None = None,
         tags: list[str] | None = None,
         tag_match: Literal["all", "any"] = "all",
-        task_ids: list[uuid.UUID] | None = None,
-        exclude_task_ids: list[uuid.UUID] | None = None,
+        recording_ids: list[uuid.UUID] | None = None,
+        exclude_recording_ids: list[uuid.UUID] | None = None,
         processing: bool = False,
     ) -> int:
         """How many of the user's tasks match these filters, ignoring paging.
@@ -505,10 +525,7 @@ class Repo:
         # "showing 20 of 17" bug this method's own docstring warns about.
         if status is not None:
             stmt = stmt.where(Task.status == status)
-        if task_ids is not None:
-            stmt = stmt.where(Task.id.in_(task_ids))
-        if exclude_task_ids:
-            stmt = stmt.where(Task.id.notin_(exclude_task_ids))
+        stmt = self._apply_recording_membership(stmt, recording_ids, exclude_recording_ids)
         if processing:
             stmt = self._apply_processing(stmt)
         stmt = self._apply_task_filters(
@@ -992,10 +1009,10 @@ class Repo:
         # is named, not only the one whose results are current (vts-6ybt).
         if filters.task_ids is not None:
             stmt = stmt.where(Recording.id.in_(_recordings_of_runs(filters.task_ids)))
-        if filters.exclude_task_ids:
-            stmt = stmt.where(
-                Recording.id.notin_(_recordings_of_runs(filters.exclude_task_ids))
-            )
+        if filters.recording_ids is not None:
+            stmt = stmt.where(Recording.id.in_(filters.recording_ids))
+        if filters.exclude_recording_ids:
+            stmt = stmt.where(Recording.id.notin_(filters.exclude_recording_ids))
         if filters.tags:
             stmt = stmt.where(
                 _tag_clause(filters.tags, filters.tag_match, lambda rec: rec.id == Recording.id)
@@ -2021,53 +2038,55 @@ class Repo:
         ).order_by(Speaker.name.asc())
         return list((await self.session.execute(stmt)).scalars().all())
 
-    async def diarized_task_ids(self, user_id: uuid.UUID) -> list[uuid.UUID]:
-        """Tasks with at least one label bound to a named person.
+    async def diarized_recording_ids(self, user_id: uuid.UUID) -> list[uuid.UUID]:
+        """Recordings with at least one label bound to a named person.
 
         "Diarised" here means IDENTIFIED, not merely split into speakers: a
-        task whose labels were all left anonymous has no names to show and no
-        person to filter by, so counting it would make `diarized=True` return
-        rows indistinguishable from the ones it excludes.
+        recording whose labels were all left anonymous has no names to show
+        and no person to filter by, so counting it would make `diarized=True`
+        return rows indistinguishable from the ones it excludes. By recording,
+        so a rerun and a recording whose runs were deleted count (vts-6ybt).
         """
         stmt = (
-            select(MatchDecision.source_task_id)
+            select(MatchDecision.recording_id)
             .where(
                 MatchDecision.user_id == user_id,
                 MatchDecision.speaker_id.isnot(None),
-                MatchDecision.source_task_id.isnot(None),
+                MatchDecision.recording_id.isnot(None),
             )
             .distinct()
         )
-        return [r[0] for r in (await self.session.execute(stmt)).all() if r[0]]
+        return [r[0] for r in (await self.session.execute(stmt)).all()]
 
-    async def speaker_names_for_tasks(
-        self, user_id: uuid.UUID, task_ids: list[uuid.UUID],
-    ) -> dict[uuid.UUID, list[str]]:
-        """Named people per task, for a whole page of tasks in ONE query.
-
-        Listing N tasks
-        must not cost N queries. Only the people the LATEST decision of some
-        label binds appear, de-duplicated; an empty (absent) entry means
-        "nothing named here", which is also the honest answer for a task that
-        was never diarised.
-        """
-        return self._cast_lists(await self._latest_names_by_label(
-            user_id, MatchDecision.source_task_id, task_ids
-        ))
-
-    async def tasks_featuring_speaker(
+    async def recordings_featuring_speaker(
         self, user_id: uuid.UUID, speaker_id: uuid.UUID,
     ) -> list[uuid.UUID]:
-        """Tasks where this person was identified — the filter's backing set."""
+        """Recordings where this person was identified — the filter's backing
+        set, by recording like `diarized_recording_ids`."""
         stmt = (
-            select(MatchDecision.source_task_id)
+            select(MatchDecision.recording_id)
             .where(
                 MatchDecision.user_id == user_id,
                 MatchDecision.speaker_id == speaker_id,
+                MatchDecision.recording_id.isnot(None),
             )
             .distinct()
         )
-        return [r[0] for r in (await self.session.execute(stmt)).all() if r[0]]
+        return [r[0] for r in (await self.session.execute(stmt)).all()]
+
+    async def run_counts_by_speaker(self, user_id: uuid.UUID) -> dict[uuid.UUID, int]:
+        """Per person, how many runs the recordings they are identified in have."""
+        stmt = (
+            select(MatchDecision.speaker_id, func.count(func.distinct(Task.id)))
+            .join(Task, Task.recording_id == MatchDecision.recording_id)
+            .where(
+                MatchDecision.user_id == user_id,
+                MatchDecision.speaker_id.isnot(None),
+                Task.user_id == user_id,
+            )
+            .group_by(MatchDecision.speaker_id)
+        )
+        return {sid: int(n) for sid, n in (await self.session.execute(stmt)).all()}
 
     async def _latest_decisions(
         self, user_id: uuid.UUID, key: Any, value: uuid.UUID,
@@ -2123,8 +2142,7 @@ class Repo:
     ) -> dict[uuid.UUID, list[str]]:
         """Named people per recording, for a whole page in ONE query.
 
-        The recording-keyed form of `speaker_names_for_tasks`: a de-duplicated
-        cast list per recording, absent when nobody in it is named.
+        A de-duplicated cast list per recording, absent when nobody in it is named.
         """
         return self._cast_lists(await self.speaker_labels_for_recordings(
             user_id, recording_ids

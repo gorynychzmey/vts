@@ -124,9 +124,9 @@ async def test_open_ended_ranges_are_allowed_in_either_direction():
 
     cut = datetime(2026, 7, 1, tzinfo=timezone.utc)
     only_from, p1 = _scope_clauses(
-        recording_id=None, task_ids=None, created_from=cut, created_to=None)
+        recording_id=None, recording_ids=None, created_from=cut, created_to=None)
     only_to, p2 = _scope_clauses(
-        recording_id=None, task_ids=None, created_from=None, created_to=cut)
+        recording_id=None, recording_ids=None, created_from=None, created_to=cut)
     assert "created_from" in p1 and "created_to" not in p1
     assert "created_to" in p2 and "created_from" not in p2
     assert ">=" in only_from and "<=" in only_to
@@ -144,7 +144,7 @@ def test_dates_filter_on_the_recording_not_the_chunk():
     from vts.services.corpus_search import _scope_clauses
 
     sql, _ = _scope_clauses(
-        recording_id=None, task_ids=None,
+        recording_id=None, recording_ids=None,
         created_from=datetime(2026, 1, 1, tzinfo=timezone.utc), created_to=None)
     assert "r.created_at" in sql, "must filter on the recording's date"
     assert "c.created_at" not in sql, "must NOT filter on the chunk's date"
@@ -154,5 +154,5 @@ def test_no_filters_produce_no_clauses():
     from vts.services.corpus_search import _scope_clauses
 
     sql, params = _scope_clauses(
-        recording_id=None, task_ids=None, created_from=None, created_to=None)
+        recording_id=None, recording_ids=None, created_from=None, created_to=None)
     assert sql == "" and params == {}

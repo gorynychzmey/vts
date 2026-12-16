@@ -155,10 +155,10 @@ class RecordingTranscript(BaseModel):
 class PersonInfo(BaseModel):
     """Someone in the voice registry.
 
-    `task_count` counts the tasks where this person was identified. It can be
-    0 for a real person: the identification survives its task's deletion with
-    a null task reference, so a person known only from deleted tasks is still
-    listed — findable by name, but not reachable by filtering.
+    `task_count` counts the tasks (runs) of the recordings this person is
+    identified in. It can be 0 for a real person whose recordings have no task
+    left: the identification belongs to the recording, so they are still
+    found by `list_recordings(person=...)`.
     """
 
     id: uuid.UUID

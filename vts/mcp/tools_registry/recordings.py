@@ -18,9 +18,8 @@ from typing import Literal
 
 from fastapi import HTTPException
 from fastmcp import FastMCP
-from sqlalchemy import func, select
 
-from vts.db.models import MatchDecision, Recording, Speaker
+from vts.db.models import Recording
 from vts.db.repo import RecordingFilters, Repo
 from vts.db.session import get_db_session_factory
 from vts.mcp.auth import mcp_authenticate
@@ -181,46 +180,34 @@ def register(mcp: FastMCP) -> None:
             user_id = uuid.UUID(user.id)
             repo = Repo(session)
 
-            # Both voice filters resolve to a set of task ids the repo then
-            # constrains on. A recording matches when ANY of its runs is in
-            # the set, not only the run whose results are current. The
-            # bindings also carry their recording (vts-0ze3) and `people` reads
-            # them by it, but these filters still go through the task: a
-            # detached recording is not matched.
-            requested_task_ids = task_ids
-            task_ids = exclude_ids = None
+            # Both voice filters resolve to a set of recording ids: the
+            # bindings belong to the recording (vts-0ze3), whichever run made
+            # them and whether or not it still exists. An explicit `task_ids`
+            # applies as well; the recordings must satisfy both.
+            recording_ids = exclude_ids = None
             if person or diarized is not None:
                 if person:
                     matched: list[uuid.UUID] = []
                     for sp in await repo.speakers_by_name(user_id, person):
                         matched.extend(
-                            await repo.tasks_featuring_speaker(user_id, sp.id)
+                            await repo.recordings_featuring_speaker(user_id, sp.id)
                         )
                     ids = list(dict.fromkeys(matched))
                 else:
-                    ids = await repo.diarized_task_ids(user_id)
+                    ids = await repo.diarized_recording_ids(user_id)
                 if person or diarized:
                     # Nobody matched: an empty page is the honest answer, not
                     # the unfiltered list.
                     if not ids:
                         return RecordingList(items=[], total=0)
-                    task_ids = ids
+                    recording_ids = ids
                 else:
                     exclude_ids = ids
-            if requested_task_ids is not None:
-                # Both an explicit set and a voice filter: the recordings must
-                # satisfy both, so intersect rather than let one win.
-                wanted = set(requested_task_ids)
-                task_ids = (
-                    list(requested_task_ids) if task_ids is None
-                    else [t for t in task_ids if t in wanted]
-                )
-                if not task_ids:
-                    return RecordingList(items=[], total=0)
 
             filters = RecordingFilters(
                 q=q, created_from=created_from, created_to=created_to,
-                task_ids=task_ids, exclude_task_ids=exclude_ids,
+                task_ids=task_ids,
+                recording_ids=recording_ids, exclude_recording_ids=exclude_ids,
                 tags=tag_filter_or_none(tags), tag_match=tag_match,
             )
             items = await repo.list_recordings(
@@ -299,28 +286,17 @@ def register(mcp: FastMCP) -> None:
         Use a name with `list_recordings(person=...)` or `list_tasks(person=...)`
         to find where someone appears.
 
-        `task_count` is 0 for a person known only from deleted tasks: the
-        identification outlives the job, but no longer points at one. Such a
-        person is real and named, just not reachable by filtering.
+        `task_count` is how many tasks (runs) the recordings this person is
+        identified in have. It is 0 for a person whose recordings have no
+        task left; they are still found by `list_recordings(person=...)`.
         """
         session_factory = get_db_session_factory()
         async with session_factory() as session:
             user, _settings = await mcp_authenticate(session)
             user_id = uuid.UUID(user.id)
-            counts = dict((
-                await session.execute(
-                    select(
-                        MatchDecision.speaker_id,
-                        func.count(func.distinct(MatchDecision.source_task_id)),
-                    )
-                    .where(
-                        MatchDecision.user_id == user_id,
-                        MatchDecision.speaker_id.isnot(None),
-                        MatchDecision.source_task_id.isnot(None),
-                    )
-                    .group_by(MatchDecision.speaker_id)
-                )
-            ).all())
+            # By recording: a rerun counts, and so do runs of a recording
+            # whose first run was deleted (vts-6ybt).
+            counts = await Repo(session).run_counts_by_speaker(user_id)
             people = await Repo(session).list_speakers(user_id)
             return PeopleList(
                 items=[

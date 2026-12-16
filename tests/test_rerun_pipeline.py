@@ -440,3 +440,129 @@ async def test_rerun_from_speaker_matching_does_not_ask_about_decided_voices(
     assert await _decisions(factory, rec_id) == before
     async with factory() as session:
         assert (await session.get(Task, run.id)).status == TaskStatus.queued
+
+
+# --- fix round 1: people listings work by recording -----------------------------
+
+
+async def _alice_after_a_rerun(factory, tmp_path, first_deleted: bool):
+    """A recording whose first run named Alice, rerun from Prompts, and a
+    second recording nobody in which is named. Returns (runs of the Alice
+    recording, its id, the other recording's run, its id)."""
+    from vts.db.models import utcnow
+
+    root = tmp_path / "art"
+    first_id, rec_id = await _seed(factory, root)
+    await _bind_alice(factory, first_id, rec_id)
+    other_task, other_rec = await _seed(factory, tmp_path / "other")
+    if first_deleted:
+        await _delete_task(factory, first_id)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    async with factory() as session:
+        for rid in (rec_id, other_rec):
+            (await session.get(Recording, rid)).listed_at = utcnow()
+        await session.commit()
+    runs = {run.id} if first_deleted else {run.id, first_id}
+    return runs, rec_id, other_task, other_rec
+
+
+def _user():
+    from tests.mcp.conftest import FakeUser
+
+    return FakeUser(id=str(USER_ID))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_deleted", [False, True])
+async def test_task_listing_finds_people_by_recording(authed_app, tmp_path, first_deleted):
+    from vts.mcp.tools import list_tasks
+
+    _app, factory = authed_app
+    runs, _rec, other_task, _other = await _alice_after_a_rerun(factory, tmp_path, first_deleted)
+    async with factory() as session:
+        repo = Repo(session)
+        page = await list_tasks(user=_user(), repo=repo, limit=10)
+        people = {t.task_id: t.people for t in page.tasks}
+        assert people == {**{r: ["Alice"] for r in runs}, other_task: []}
+
+        by_person = await list_tasks(user=_user(), repo=repo, limit=10, person="alic")
+        assert {t.task_id for t in by_person.tasks} == runs
+        assert by_person.total == len(runs)
+
+        yes = await list_tasks(user=_user(), repo=repo, limit=10, diarized=True)
+        assert {t.task_id for t in yes.tasks} == runs
+        assert yes.total == len(runs)
+        no = await list_tasks(user=_user(), repo=repo, limit=10, diarized=False)
+        assert [t.task_id for t in no.tasks] == [other_task]
+        assert no.total == 1
+
+
+async def _call_recordings_tool(factory, monkeypatch, tool: str, args: dict):
+    from fastmcp import Client
+
+    import vts.mcp.server as server_mod
+    import vts.mcp.tools_registry.recordings as recordings_mod
+    from vts.core.config import Settings
+
+    async def _authenticate(_session):
+        return _user(), Settings()
+
+    monkeypatch.setattr(recordings_mod, "mcp_authenticate", _authenticate)
+    monkeypatch.setattr(recordings_mod, "get_db_session_factory", lambda: factory)
+    async with Client(server_mod.build_mcp_server()) as client:
+        return (await client.call_tool(tool, args)).data
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_deleted", [False, True])
+async def test_recording_listing_filters_people_by_recording(
+    authed_app, tmp_path, monkeypatch, first_deleted,
+):
+    _app, factory = authed_app
+    _runs, rec_id, _t, other_rec = await _alice_after_a_rerun(factory, tmp_path, first_deleted)
+
+    async def ids(**args):
+        data = await _call_recordings_tool(factory, monkeypatch, "list_recordings", args)
+        return [i.id for i in data.items], data.total
+
+    assert await ids(person="Alice") == ([str(rec_id)], 1)
+    assert await ids(diarized=True) == ([str(rec_id)], 1)
+    assert await ids(diarized=False) == ([str(other_rec)], 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_deleted", [False, True])
+async def test_people_count_the_runs_of_their_recordings(
+    authed_app, tmp_path, monkeypatch, first_deleted,
+):
+    _app, factory = authed_app
+    runs, _rec, _t, _o = await _alice_after_a_rerun(factory, tmp_path, first_deleted)
+    data = await _call_recordings_tool(factory, monkeypatch, "list_people", {})
+    assert {p.name: p.task_count for p in data.items} == {"Alice": len(runs)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_deleted", [False, True])
+async def test_search_filters_people_by_recording(
+    authed_app, tmp_path, monkeypatch, first_deleted,
+):
+    from vts.services import embeddings
+    from vts.services.corpus_search import search_corpus
+
+    _app, factory = authed_app
+    _runs, rec_id, _t, _o = await _alice_after_a_rerun(factory, tmp_path, first_deleted)
+
+    async def _embed(self, texts):
+        return [[0.1] * 1024 for _ in texts]
+
+    monkeypatch.setattr(embeddings.EmbeddingClient, "embed", _embed)
+    settings = SimpleNamespace(
+        search_threshold=0.5, llm_url="http://llm.invalid", llm_api_key=None,
+        embedding_model="bge-m3",
+    )
+    async with factory() as session:
+        hits, _threshold, total = await search_corpus(
+            session, USER_ID, "original", settings, person="Alice",
+        )
+    assert [h.recording_id for h in hits] == [rec_id]
+    assert total == 1

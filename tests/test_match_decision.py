@@ -66,4 +66,6 @@ async def test_task_resave_as_anonymous_or_noise_drops_the_name(factory, is_nois
             )
         await s.commit()
         assert await repo.speaker_names_for_recording(_USER, task.recording_id) == {"S1": "Петя"}
-        assert await repo.speaker_names_for_tasks(_USER, [task.id]) == {task.id: ["Петя"]}
+        assert await repo.speaker_names_for_recordings(_USER, [task.recording_id]) == {
+            task.recording_id: ["Петя"],
+        }

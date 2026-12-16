@@ -119,8 +119,8 @@ def register(mcp: FastMCP) -> None:
 
         * `person` — only recordings where that person was identified by voice
           (any part of the name, case-insensitive). Use `list_people` to see
-          who is known. A recording whose task was deleted cannot match: what
-          recorded who spoke is gone with it.
+          who is known. The identification belongs to the recording, so a
+          recording whose task was deleted still matches.
         * `created_from` / `created_to` — the recording's date. EITHER bound
           may be used alone; an open-ended range is fine ("anything since
           March"). These are the recording's dates, not indexing dates.

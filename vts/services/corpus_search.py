@@ -104,7 +104,7 @@ def _check_offset_reachable(*, offset: int, limit: int) -> None:
 def _scope_clauses(
     *,
     recording_id: uuid.UUID | None,
-    task_ids: list[uuid.UUID] | None,
+    recording_ids: list[uuid.UUID] | None,
     created_from: datetime | None,
     created_to: datetime | None,
 ) -> tuple[str, dict[str, Any]]:
@@ -116,7 +116,7 @@ def _scope_clauses(
 
     Either date bound may be omitted: an open-ended range is a real request
     ("anything since March"), and requiring both would force callers to invent
-    a far-future date. `task_ids=[]` means a filter matched nobody, which is
+    a far-future date. `recording_ids=[]` means a filter matched nobody, which is
     NOT the same as no filter — the caller must short-circuit before calling.
     """
     clauses: list[str] = []
@@ -124,17 +124,10 @@ def _scope_clauses(
     if recording_id is not None:
         clauses.append("AND c.recording_id = :recording_id")
         params["recording_id"] = str(recording_id)
-    if task_ids is not None:
-        # Chunks reach a task only through their recording, and a task id
-        # names a RUN: any run of the recording matches, not only the one
-        # whose results are current (vts-6ybt). A legacy task without the
-        # link is matched through the recording that points at it.
-        clauses.append(
-            "AND (EXISTS (SELECT 1 FROM tasks t WHERE t.recording_id = r.id "
-            "AND t.id = ANY(CAST(:task_ids AS uuid[]))) "
-            "OR r.source_task_id = ANY(CAST(:task_ids AS uuid[])))"
-        )
-        params["task_ids"] = [str(t) for t in task_ids]
+    if recording_ids is not None:
+        # The person filter: the recordings someone is identified in.
+        clauses.append("AND c.recording_id = ANY(CAST(:recording_ids AS uuid[]))")
+        params["recording_ids"] = [str(r) for r in recording_ids]
     # Dates come from the RECORDING, never from the chunk. A chunk is created
     # when the corpus is indexed, which has nothing to do with when the
     # conversation happened: on prod 6624 of 6694 chunks carry a different day
@@ -186,7 +179,7 @@ async def count_matching_chunks(
     *,
     threshold: float = DEFAULT_THRESHOLD,
     recording_id: uuid.UUID | None = None,
-    task_ids: list[uuid.UUID] | None = None,
+    recording_ids: list[uuid.UUID] | None = None,
     created_from: datetime | None = None,
     created_to: datetime | None = None,
 ) -> int:
@@ -206,7 +199,7 @@ async def count_matching_chunks(
         "threshold": float(threshold),
     }
     scope, extra = _scope_clauses(
-        recording_id=recording_id, task_ids=task_ids,
+        recording_id=recording_id, recording_ids=recording_ids,
         created_from=created_from, created_to=created_to,
     )
     params.update(extra)
@@ -229,7 +222,7 @@ async def search_chunks(
     limit: int = 10,
     offset: int = 0,
     recording_id: uuid.UUID | None = None,
-    task_ids: list[uuid.UUID] | None = None,
+    recording_ids: list[uuid.UUID] | None = None,
     created_from: datetime | None = None,
     created_to: datetime | None = None,
 ) -> list[SearchHit]:
@@ -258,7 +251,7 @@ async def search_chunks(
         "fetch": fetch,
     }
     scope, extra = _scope_clauses(
-        recording_id=recording_id, task_ids=task_ids,
+        recording_id=recording_id, recording_ids=recording_ids,
         created_from=created_from, created_to=created_to,
     )
     params.update(extra)
@@ -374,33 +367,33 @@ async def search_corpus(
     if not vectors:
         return [], effective, 0
 
-    # A person resolves to the tasks they were identified in. The bindings
-    # also carry their recording now (vts-0ze3), but this filter still goes
-    # through the task, so a recording whose task was deleted cannot match.
-    task_ids: list[uuid.UUID] | None = None
+    # A person resolves to the recordings they were identified in: the
+    # bindings belong to the recording (vts-0ze3), whichever run made them
+    # and whether or not it still exists.
+    recording_ids: list[uuid.UUID] | None = None
     if person and person.strip():
         from vts.db.repo import Repo
 
         repo = Repo(session)
         found: list[uuid.UUID] = []
         for sp in await repo.speakers_by_name(user_id, person):
-            found.extend(await repo.tasks_featuring_speaker(user_id, sp.id))
-        task_ids = list(dict.fromkeys(found))
+            found.extend(await repo.recordings_featuring_speaker(user_id, sp.id))
+        recording_ids = list(dict.fromkeys(found))
         # Nobody by that name, or they appear nowhere: an empty result is the
         # honest answer. Passing an empty list on would filter to nothing
         # anyway, but returning here also skips a pointless vector scan.
-        if not task_ids:
+        if not recording_ids:
             return [], effective, 0
 
     hits = await search_chunks(
         session, user_id, vectors[0],
         threshold=effective, limit=limit, offset=offset,
-        recording_id=recording_id, task_ids=task_ids,
+        recording_id=recording_id, recording_ids=recording_ids,
         created_from=created_from, created_to=created_to,
     )
     total = await count_matching_chunks(
         session, user_id, vectors[0],
-        threshold=effective, recording_id=recording_id, task_ids=task_ids,
+        threshold=effective, recording_id=recording_id, recording_ids=recording_ids,
         created_from=created_from, created_to=created_to,
     )
     return hits, effective, total
