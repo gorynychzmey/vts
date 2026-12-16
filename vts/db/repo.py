@@ -322,6 +322,17 @@ class Repo:
         )
         return await self.session.scalar(stmt)
 
+    async def has_other_run(self, task: Task) -> bool:
+        """Whether the task's recording has a run besides this one (vts-6ybt)."""
+        if task.recording_id is None:
+            return False
+        stmt = (
+            select(Task.id)
+            .where(Task.recording_id == task.recording_id, Task.id != task.id)
+            .limit(1)
+        )
+        return (await self.session.execute(stmt)).first() is not None
+
     async def list_tasks_for_user(
         self,
         user_id: uuid.UUID,

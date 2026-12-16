@@ -507,10 +507,15 @@ class TaskProcessor:
             return None
         clone_logger = logging.getLogger(f"vts.clone.{task.id}")
         donor = None
-        # A reprocess run continues its own recording from a stage; another
-        # user's result is not a version of it.
+        # A later run of a recording continues it from a stage; another user's
+        # result is not a version of it. A reprocess run is one even when the
+        # recording's earlier runs were deleted.
         reprocess = isinstance(task.options, dict) and bool(task.options.get("base_version"))
-        if self.settings.features_donor_clone and not reprocess:
+        if (
+            self.settings.features_donor_clone
+            and not reprocess
+            and not await repo.has_other_run(task)
+        ):
             try:
                 donor = await repo.find_completed_donor(
                     source_url=task.source_url,

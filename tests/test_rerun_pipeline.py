@@ -190,3 +190,52 @@ async def test_reindex_of_an_older_run_takes_an_empty_pointer(authed_app, tmp_pa
         await session.commit()
     async with factory() as session:
         assert (await session.get(Recording, rec_id)).source_task_id == first_id
+
+
+# --- donor clone ------------------------------------------------------------------
+
+
+def _donor_processor():
+    from vts.pipeline.processor import TaskProcessor
+
+    proc = TaskProcessor.__new__(TaskProcessor)
+    proc.settings = SimpleNamespace(features_donor_clone=True)
+    proc.bus = None
+    return proc
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["only_run", "second_run", "rerun_with_first_deleted"])
+async def test_donor_clone_skipped_for_a_second_run(authed_app, tmp_path, monkeypatch, case):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first_id, rec_id = await _seed(factory, root)
+    task_id = first_id
+    if case == "second_run":
+        # Not a reprocess (no base version), yet not the recording's first run.
+        async with factory() as session:
+            recording = await session.get(Recording, rec_id)
+            second = await Repo(session).create_task_for_recording(
+                recording, dict(BASE_OPTIONS), user_id=USER_ID,
+            )
+            await session.commit()
+            task_id = second.id
+    elif case == "rerun_with_first_deleted":
+        await _delete_task(factory, first_id)
+        run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+        task_id = run.id
+
+    lookups: list[dict] = []
+
+    async def _find_donor(self, **kwargs):
+        lookups.append(kwargs)
+        return None
+
+    monkeypatch.setattr(Repo, "find_completed_donor", _find_donor)
+
+    async with factory() as session:
+        repo = Repo(session)
+        task = await repo.get_task_by_id(task_id)
+        assert await _donor_processor()._try_donor_clone(session, repo, task, task_id) is task
+
+    assert len(lookups) == (1 if case == "only_run" else 0)
