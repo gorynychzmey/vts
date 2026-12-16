@@ -285,7 +285,9 @@ class Repo:
             user_id=recording.user_id,
             recording_id=recording.id,
             source_url=source_url,
-            source_title=latest.source_title if latest is not None else None,
+            # With no run left, the recording's own title: a run titled None
+            # would rename a recording whose title is derived, not chosen.
+            source_title=latest.source_title if latest is not None else recording.title,
             options=options,
             artifact_dir=recording.artifact_dir,
             status=TaskStatus.queued,

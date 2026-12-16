@@ -298,10 +298,13 @@ async def preview_reprocess_endpoint(
     changed. `error` names a broken setting dependency. 404 for another
     user's recording.
     """
-    from vts.services.reprocess import preview_reprocess
+    from vts.services.reprocess import base_run_options, preview_reprocess
 
-    recording = await recording_for_user_or_404(Repo(session), uuid.UUID(user.id), recording_id)
-    return preview_reprocess(recording, payload.options.model_dump())
+    repo = Repo(session)
+    recording = await recording_for_user_or_404(repo, uuid.UUID(user.id), recording_id)
+    return preview_reprocess(
+        recording, payload.options.model_dump(), await base_run_options(repo, recording),
+    )
 
 
 @router.post("/api/recordings/{recording_id}/seen")

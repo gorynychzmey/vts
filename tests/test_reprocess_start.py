@@ -21,6 +21,7 @@ from tests.conftest import _TEST_USER_ID
 from vts.db.models import (
     AsrSegment,
     MatchDecision,
+    Prompt,
     Recording,
     RecordingState,
     Step,
@@ -146,7 +147,9 @@ def _finished_dir(root: Path) -> None:
     _write(root, "logs/task.log", "first run log\n")
 
 
-async def _seed(factory, root: Path, *, user_id: uuid.UUID = USER_ID) -> tuple[uuid.UUID, uuid.UUID]:
+async def _seed(
+    factory, root: Path, *, user_id: uuid.UUID = USER_ID, run_options: dict | None = None,
+) -> tuple[uuid.UUID, uuid.UUID]:
     """A finished recording with its first run, files, ASR rows, a speaker
     binding and a search chunk. Returns (first run id, recording id)."""
     _finished_dir(root)
@@ -154,10 +157,17 @@ async def _seed(factory, root: Path, *, user_id: uuid.UUID = USER_ID) -> tuple[u
         if await session.get(User, user_id) is None:
             session.add(User(id=user_id, username=f"u-{user_id.hex[:6]}"))
             await session.flush()
+        for prompt_id, name in ((MEMO, "Memo"), (NOTE, "Note")):
+            if await session.get(Prompt, uuid.UUID(prompt_id)) is None:
+                session.add(Prompt(
+                    id=uuid.UUID(prompt_id), user_id=user_id, name=name, system_prompt=name,
+                ))
+        await session.flush()
         repo = Repo(session)
         task = await repo.create_task(
             user_id=user_id, source_url="https://example.com/talk",
-            options={**BASE_OPTIONS, "detected_language": "ru"}, artifact_dir=str(root),
+            options={**BASE_OPTIONS, "detected_language": "ru", **(run_options or {})},
+            artifact_dir=str(root),
         )
         recording = await session.get(Recording, task.recording_id)
         for name in HEAD_STEPS + ["summarize_final", f"finalize:user:{MEMO}"]:
@@ -477,16 +487,27 @@ async def test_rerun_logs_to_its_own_file(authed_app, client, tmp_path):
 # --- supporting tests -----------------------------------------------------------
 
 
+def _files(root: Path) -> dict[str, bytes]:
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in root.rglob("*") if p.is_file() and not p.relative_to(root).as_posix().startswith("versions/")
+    }
+
+
 @pytest.mark.asyncio
-async def test_failure_after_clearing_puts_the_files_back(authed_app, tmp_path, monkeypatch):
+@pytest.mark.parametrize("start", ["download", "transcription"])
+async def test_failure_after_clearing_puts_the_files_back(authed_app, tmp_path, monkeypatch, start):
     """A start that fails once the files are cleared leaves the recording as
-    it was: files back, no version, no run."""
+    it was: every file back byte for byte, derived ones included (they are
+    not in the version), no version, no run."""
     import vts.services.reprocess as reprocess
 
     _app, factory = authed_app
     root = tmp_path / "art"
     _first, rec_id = await _seed(factory, root)
-    before = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
+    _write(root, "media/audio_16k.wav", b"sixteen-k")
+    _write(root, "segments/seg_000.wav", b"segment zero")
+    before = _files(root)
 
     class _Boom(Exception):
         pass
@@ -498,25 +519,16 @@ async def test_failure_after_clearing_puts_the_files_back(authed_app, tmp_path, 
         raise _Boom()
 
     monkeypatch.setattr(reprocess, "clear_from_stage", clear_then_fail)
+    options = _options(audio_only=True) if start == "download" else _options(language="de")
     with pytest.raises(_Boom):
-        await _start(factory, rec_id, options=_options(language="de"),
-                     start_stage=_stage("transcription"))
+        await _start(factory, rec_id, options=options, start_stage=_stage(start))
 
-    after = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
-    assert [p for p in after if not p.startswith("versions/")] == [
-        p for p in before if p not in _DERIVED_CLEARED_AT_TRANSCRIPTION
-    ]
+    assert _files(root) == before
     assert _versions(root) == []
+    assert [p.name for p in root.iterdir() if p.name.startswith(".")] == []
     async with factory() as session:
         assert len(await Repo(session).tasks_for_recording(USER_ID, rec_id)) == 1
         assert await _count(session, AsrSegment, rec_id) == 3
-
-
-# Derived from the source and not results, so not versioned: a failed start
-# cannot put them back, and the next run rebuilds them.
-_DERIVED_CLEARED_AT_TRANSCRIPTION = {
-    "outputs/segments_manifest.json", "outputs/llama_model_ready.json",
-}
 
 
 @pytest.mark.asyncio
@@ -683,3 +695,204 @@ def test_every_file_a_recording_owns_belongs_to_a_stage():
     globs = [g for stage_globs in STAGE_OUTPUT_GLOBS.values() for g in stage_globs]
     globs += list(SYSTEM_SUMMARY_RELPATHS)
     assert [rel for rel in RECORDING_OWNED_RELPATHS if not any(fnmatch(rel, g) for g in globs)] == []
+
+
+# --- fix round 1 -----------------------------------------------------------------
+
+SOURCE_FILES = [
+    {"name": "c-third.m4a", "offset_sec": 0.0, "duration_sec": 10.0},
+    {"name": "a-first.m4a", "offset_sec": 10.0, "duration_sec": 20.0},
+    {"name": "b-second.m4a", "offset_sec": 30.0, "duration_sec": 5.0},
+]
+
+
+@pytest.mark.asyncio
+async def test_multi_file_rerun_from_download_keeps_its_source_files(authed_app, client, tmp_path):
+    """The files a multi-file upload was joined from are run input, not a
+    setting: without them extract_audio would take the single-file branch."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root, run_options={
+        "source_files": SOURCE_FILES,
+        "source_files_order": "creation_time",
+        "source_files_kind": "audio",
+    })
+
+    resp = await client.post(f"/api/recordings/{rec_id}/reprocess", json={
+        "options": BASE_OPTIONS, "start_stage": "download",
+    })
+    assert resp.status_code == 201, resp.text
+    # The About panel reads these from the run's options.
+    options = resp.json()["options"]
+    assert options["source_files"] == SOURCE_FILES
+    assert options["source_files_order"] == "creation_time"
+    assert options["source_files_kind"] == "audio"
+    runs = (await client.get(f"/api/recordings/{rec_id}/runs")).json()
+    assert runs[0]["id"] == resp.json()["id"]
+    assert runs[0]["options"]["source_files"] == SOURCE_FILES
+    async with factory() as session:
+        stored = (await session.get(Task, uuid.UUID(resp.json()["id"]))).options
+        assert [f["name"] for f in stored["source_files"]] == [f["name"] for f in SOURCE_FILES]
+
+
+async def _forget_language(factory, root: Path, rec_id, *, base_detected: str | None) -> None:
+    (root / "outputs/language_detection.json").unlink()
+    async with factory() as session:
+        recording = await session.get(Recording, rec_id)
+        recording.language = None
+        base = await session.get(Task, recording.source_task_id)
+        options = {k: v for k, v in base.options.items() if k != "detected_language"}
+        if base_detected:
+            options["detected_language"] = base_detected
+        base.options = options
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_unknown_language_limits_the_start_to_transcription(authed_app, client, tmp_path):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    await _forget_language(factory, root, rec_id, base_detected=None)
+
+    preview = (await client.post(
+        f"/api/recordings/{rec_id}/reprocess/preview", json={"options": BASE_OPTIONS},
+    )).json()
+    assert [s["stage"] for s in preview["stages"] if s["selectable"]] == [
+        "download", "transcription",
+    ]
+    resp = await client.post(f"/api/recordings/{rec_id}/reprocess", json={
+        "options": BASE_OPTIONS, "start_stage": "diarization",
+    })
+    assert resp.status_code == 422
+    assert resp.json()["detail"] == "language_unknown"
+    assert _versions(root) == []
+    # Without a transcript there is no language to know.
+    untranscribed = (await client.post(
+        f"/api/recordings/{rec_id}/reprocess/preview",
+        json={"options": _options(transcript=False, diarize=False, prompts=[])},
+    )).json()
+    assert [s["selectable"] for s in untranscribed["stages"]] == [True, True] + [False] * 5
+
+
+@pytest.mark.asyncio
+async def test_base_runs_detected_language_is_the_last_fallback(authed_app, tmp_path):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    await _forget_language(factory, root, rec_id, base_detected="uk")
+
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    async with factory() as session:
+        assert (await session.get(Task, run.id)).options["detected_language"] == "uk"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start", ["prompts", "clean_text"])
+async def test_failed_results_of_recomputed_prompts_are_dropped(authed_app, tmp_path, start):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    async with factory() as session:
+        recording = await session.get(Recording, rec_id)
+        recording.prompt_results = [
+            recording.prompt_results[0],
+            {"source": "user", "id": MEMO, "name": "Memo", "path": None, "status": "failed"},
+        ]
+        await session.commit()
+
+    # Nothing changed, so from Prompts every prompt is computed again.
+    await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage(start))
+    async with factory() as session:
+        assert (await session.get(Recording, rec_id)).prompt_results == []
+
+
+@pytest.mark.asyncio
+async def test_a_rerun_without_runs_keeps_the_recordings_title(authed_app, tmp_path):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first_id, rec_id = await _seed(factory, root)
+    async with factory() as session:
+        recording = await session.get(Recording, rec_id)
+        recording.title = "Quarterly planning"
+        recording.title_is_custom = False
+        await session.delete(await session.get(Task, first_id))
+        await session.commit()
+
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    async with factory() as session:
+        assert (await session.get(Task, run.id)).source_title == "Quarterly planning"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ref, detail", [
+    ({"source": "user", "id": "6f1d2c3b-0000-4000-8000-0000000000ff"},
+     "unknown prompt: user:6f1d2c3b-0000-4000-8000-0000000000ff"),
+    ({"source": "user", "id": "not-a-uuid"}, "invalid prompt id: not-a-uuid"),
+    ({"source": "system", "id": "nope"}, "unknown system prompt: nope"),
+])
+async def test_unknown_prompt_is_422(authed_app, client, tmp_path, ref, detail):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+
+    resp = await client.post(f"/api/recordings/{rec_id}/reprocess", json={
+        "options": _options(prompts=[{"source": "system", "id": "summary"}, ref]),
+        "start_stage": "prompts",
+    })
+    assert resp.status_code == 422
+    assert resp.json()["detail"] == detail
+    assert _versions(root) == []
+
+
+@pytest.mark.asyncio
+async def test_continuing_an_older_run_after_naming_voices_is_409(authed_app, client, tmp_path):
+    from tests.test_speaker_api import (
+        _FakeDiarizationBackend,
+        _override_diarization_backend,
+        _seed_task_with_preview,
+    )
+
+    app, factory = authed_app
+    task_id, _clip = await _seed_task_with_preview(factory, tmp_path, status="completed")
+    _override_diarization_backend(app, _FakeDiarizationBackend())
+    async with factory() as session:
+        recording = await Repo(session).recording_for_task(task_id)
+        await Repo(session).create_task_for_recording(recording, {}, user_id=USER_ID)
+        await session.commit()
+
+    resp = await client.post(f"/api/tasks/{task_id}/speakers", json={
+        "resolutions": [{
+            "speaker_label": "SPEAKER_00", "action": "leave_anonymous",
+            "add_fragment": False, "outcome": "left_anonymous",
+        }],
+        "continue_task": True,
+    })
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == "run_in_progress"
+    async with factory() as session:
+        assert (await session.get(Task, task_id)).status == TaskStatus.completed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [
+    {"mode": "full"},
+    {"mode": "final_only"},
+    {"mode": "final_only", "prompts": [{"source": "system", "id": "summary"}]},
+])
+async def test_restarting_a_superseded_run_is_409(authed_app, client, tmp_path, body):
+    """An old run's restart would clear the current results without a version."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first_id, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("delivery"))
+    async with factory() as session:
+        (await session.get(Task, run.id)).status = TaskStatus.completed
+        await session.commit()
+
+    resp = await client.post(f"/api/tasks/{first_id}/restart_summary", json=body)
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == "not_current_run"
+    assert (root / "summary/final.md").read_text(encoding="utf-8") == "# summary"
+    async with factory() as session:
+        assert (await session.get(Task, first_id)).status == TaskStatus.completed

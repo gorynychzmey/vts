@@ -495,7 +495,7 @@ def register(mcp: FastMCP) -> None:
         Needs the task that produced the recording; a recording whose task was
         deleted keeps its results but cannot re-run them.
         """
-        from vts.services.prompt_registry import parse_ref, system_prompt_keys
+        from vts.services.prompt_registry import parse_ref, unknown_prompt_error
         from vts.services.redis_bus import RedisBus
         from vts.services.redis_client import make_redis
         from vts.services.summary_restart import (
@@ -528,16 +528,9 @@ def register(mcp: FastMCP) -> None:
                     "The task that produced this recording was deleted; its "
                     "prompt results remain, but they cannot be re-run."
                 )
-            for ref in refs:
-                if ref["source"] == "system" and ref["id"] not in system_prompt_keys():
-                    raise ToolError(f"unknown system prompt: {ref['id']}")
-                if ref["source"] == "user":
-                    try:
-                        prompt_id = uuid.UUID(ref["id"])
-                    except ValueError:
-                        raise ToolError(f"invalid prompt id: {ref['id']}") from None
-                    if await repo.get_prompt(user_id, prompt_id) is None:
-                        raise ToolError(f"unknown prompt: user:{ref['id']}")
+            unknown = await unknown_prompt_error(repo, user_id, refs)
+            if unknown is not None:
+                raise ToolError(unknown)
             # Locked: two regenerate clicks must run one after the other, not
             # interleave their clear-and-rebuild of the same task.
             task = await repo.get_task_for_user(user_id, recording.source_task_id, lock=True)

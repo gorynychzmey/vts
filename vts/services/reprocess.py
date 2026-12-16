@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vts.api._helpers.artifact_store import (
     clear_from_stage,
     recording_label_language,
+    restore_held,
     stage_output_files,
 )
 from vts.api._helpers.base import _find_media_file, _is_path_within
@@ -40,7 +41,8 @@ from vts.db.models import (
 )
 from vts.db.repo import Repo
 from vts.pipeline.types import build_dag_steps
-from vts.services.prompt_registry import ref_key
+from vts.pipeline.steps.transcription import normalize_language
+from vts.services.prompt_registry import ref_key, unknown_prompt_error
 from vts.services.recording_versions import VERSIONS_DIR, snapshot_version
 from vts.services.reprocess_stages import (
     Stage,
@@ -55,8 +57,16 @@ logger = logging.getLogger(__name__)
 
 UNFINISHED_RUN_INDEX = "uq_tasks_one_unfinished_run"
 KEPT_STEP_MESSAGE = "kept from the previous version"
+_HOLD_PREFIX = ".reprocess-hold-"
 
 _PATH_COLUMNS = ("transcript_path", "summary_path", "redacted_path")
+
+# What a run is made from rather than how: written once when the task is
+# created (the multi-file upload's finalize, vts/api/routers/uploads.py) and
+# read by the steps as input (extract_audio joins the parts by this list) and
+# by the About panel. A new run of the recording processes the same input, so
+# these carry over from the base run; the settings come from the request.
+RUN_INPUT_KEYS = ("source_files", "source_files_order", "source_files_kind")
 
 
 class ReprocessRefused(Exception):
@@ -115,15 +125,63 @@ def _dependency_error(options: dict) -> str | None:
     )
 
 
-def preview_reprocess(recording: Any, options: dict) -> ReprocessPreview:
-    """What "Start from…" offers for `options` against the recording's order."""
+def _known_language(recording: Any, base_options: dict) -> str | None:
+    """The language the recording was transcribed in, if anything still says.
+
+    The recording's own language, the detection marker in its outputs, then
+    the detection its base run recorded.
+    """
+    return recording_label_language(recording) or normalize_language(
+        base_options.get("detected_language")
+    )
+
+
+def _language_limit(recording: Any, options: dict, base_options: dict) -> Stage | None:
+    """The latest stage a run may start from for want of a language, or None.
+
+    A run that keeps the transcription skips detect_language, which needs the
+    language. Without one it would detect again, from segment files merge
+    already removed, and fail; so it must start at Transcription at the latest.
+    """
+    if not bool(options.get("transcript", True)):
+        return None
+    if normalize_language(options.get("language")):
+        return None
+    if _known_language(recording, base_options):
+        return None
+    return Stage.transcription
+
+
+def preview_reprocess(
+    recording: Any, options: dict, base_options: dict | None = None
+) -> ReprocessPreview:
+    """What "Start from…" offers for `options` against the recording's order.
+
+    `base_options` are the options of the run the recording's results came
+    from (`base_run_options`).
+    """
     first = first_changed_stage(recording.options, options)
     selectable = set(selectable_stages(first))
+    limit = _language_limit(recording, options, base_options or {})
+    if limit is not None:
+        selectable = {stage for stage in selectable if stage <= limit}
     return ReprocessPreview(
         first_changed=first,
         stages=[ReprocessStageOut(stage=s, selectable=s in selectable) for s in Stage],
         error=_dependency_error(options),
     )
+
+
+async def base_run_options(repo: Repo, recording: Any) -> dict:
+    """The options of the run the recording's results came from: its source
+    run, else its latest. Empty when no run is left."""
+    run = None
+    if recording.source_task_id is not None:
+        run = await repo.session.get(Task, recording.source_task_id)
+    if run is None:
+        run = await repo.latest_task_for_recording(recording.user_id, recording.id)
+    options = run.options if run is not None else None
+    return dict(options) if isinstance(options, dict) else {}
 
 
 def _prompts_to_compute(
@@ -142,6 +200,23 @@ def _prompts_to_compute(
     return to_compute | removed, removed
 
 
+def _keeps_result(
+    entry: dict, root: Path, cleared: set[str], start_stage: Stage,
+    to_clear: set[str], removed: set[str],
+) -> bool:
+    """Whether a prompt-result entry outlives the start of a run.
+
+    Gone: entries whose file is cleared, removed prompts, and entries with no
+    file (a failed or pending result) of a prompt the run computes again.
+    """
+    ref = ref_key(str(entry.get("source")), str(entry.get("id")))
+    if ref in removed or _relpath(root, entry.get("path")) in cleared:
+        return False
+    if not entry.get("path") and (start_stage < Stage.prompts or ref in to_clear):
+        return False
+    return True
+
+
 def _relpath(root: Path, raw: str | None) -> str | None:
     if not raw:
         return None
@@ -152,28 +227,21 @@ def _relpath(root: Path, raw: str | None) -> str | None:
 
 
 def _run_options(
-    recording: Any, options: dict, start_stage: Stage, resend: bool
+    recording: Any, options: dict, base_options: dict, start_stage: Stage, resend: bool
 ) -> dict:
     run_options = {**options, "start_stage": start_stage.value, "resend": bool(resend)}
+    for key in RUN_INPUT_KEYS:
+        if key in base_options:
+            run_options[key] = base_options[key]
     run_options.pop("detected_language", None)
     run_options.pop("detected_language_confidence", None)
     if start_stage > Stage.transcription:
         # detect_language is kept, and its `already_done` reads this: without
         # it the step would detect again, from segment files merge removed.
-        language = recording_label_language(recording)
+        language = _known_language(recording, base_options)
         if language:
             run_options["detected_language"] = language
     return run_options
-
-
-def _put_back(root: Path, version_dir: Path, relpaths: list[str]) -> None:
-    """Copy cleared files back from the version they were saved into."""
-    for rel in relpaths:
-        source = version_dir / rel
-        target = root / rel
-        if source.is_file() and not target.exists():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
 
 
 async def start_reprocess(
@@ -214,15 +282,25 @@ async def start_reprocess(
     first = first_changed_stage(recording.options, options)
     if first is not None and start_stage > first:
         raise ReprocessRefused(422, "stage_after_change")
+    unknown = await unknown_prompt_error(repo, user_id, selected_prompt_refs(options))
+    if unknown is not None:
+        raise ReprocessRefused(422, unknown)
+    base_options = await base_run_options(repo, recording)
+    limit = _language_limit(recording, options, base_options)
+    if limit is not None and start_stage > limit:
+        raise ReprocessRefused(422, "language_unknown")
     to_clear, removed_prompts = _prompts_to_compute(recording, options, start_stage, first)
-    run_options = _run_options(recording, options, start_stage, resend)
+    run_options = _run_options(recording, options, base_options, start_stage, resend)
 
     async with unfinished_run_guard(session):
         run = await repo.create_task_for_recording(recording, run_options, user_id=user_id)
 
     root = Path(recording.artifact_dir)
+    # Cleared files wait here until the commit: a failure moves them back
+    # while this transaction still holds the run's row, so no second start
+    # can see the directory half-cleared.
+    hold = root / f"{_HOLD_PREFIX}{run.id}"
     version_dir: Path | None = None
-    planned: list[str] = []
     try:
         version_id = await snapshot_version(
             session, recording, reason="reprocess",
@@ -239,8 +317,7 @@ async def start_reprocess(
         recording.prompt_results = [
             dict(entry) for entry in (recording.prompt_results or [])
             if isinstance(entry, dict)
-            and _relpath(root, entry.get("path")) not in cleared
-            and ref_key(str(entry.get("source")), str(entry.get("id"))) not in removed_prompts
+            and _keeps_result(entry, root, cleared, start_stage, to_clear, removed_prompts)
         ]
         if start_stage <= Stage.transcription:
             await repo.clear_asr_for_recording(recording.id)
@@ -265,14 +342,16 @@ async def start_reprocess(
         recording.state = RecordingState.processing
         await session.flush()
 
-        clear_from_stage(root, start_stage, prompts_to_compute=to_clear)
+        clear_from_stage(root, start_stage, prompts_to_compute=to_clear, hold=hold)
         await session.commit()
     except BaseException:
+        restore_held(root, hold)
         await session.rollback()
         if version_dir is not None:
-            _put_back(root, version_dir, planned)
             shutil.rmtree(version_dir, ignore_errors=True)
         raise
+    # Committed: the held files are in the version or derived from the source.
+    shutil.rmtree(hold, ignore_errors=True)
 
     await bus.notify_queued()
     await bus.publish_event(

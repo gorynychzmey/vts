@@ -598,6 +598,12 @@ async def restart_summary_task(
     task = await repo.get_task_for_user(uuid.UUID(user.id), task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
+    # Only the run whose results the recording shows may restart them. An
+    # older run's restart would clear the current results without keeping
+    # them in a version (vts-6ybt).
+    recording = await repo.recording_for_task(task.id)
+    if recording is not None and recording.source_task_id != task.id:
+        raise HTTPException(status_code=409, detail="not_current_run")
     bus = RedisBus(redis, settings)
     from vts.services.prompt_results import downgrade_system_summary_entry
 
