@@ -4,7 +4,7 @@
 
 Every user-facing capability in VTS: what it acts on, what you can do, which states it moves through, which endpoint serves it, and where it lives in the interface. Rows are derived from the FastAPI route table, `vts/static/index.html`, the app scripts in `vts/static/js/`, `vts/static/i18n/en.js`, the `StrEnum`s in `vts/db/models.py`, and the Alembic migrations — nothing here is written from memory.
 
-**Counts:** 65 capabilities · 126 routes (95 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 449 English UI strings.
+**Counts:** 65 capabilities · 128 routes (97 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 449 English UI strings.
 
 ## Capabilities by entity
 
@@ -242,7 +242,7 @@ The web UI is a single page (`vts/static/index.html`): one New Task card, one Ta
 
 `vts/mcp/tools_registry/` exposes the same capabilities to agents. Tools with no matching UI control are the practical reason the “no screen” list above is not a gap.
 
-`submit_video`, `list_tasks`, `delete_task`, `get_status`, `get_transcript`, `get_prompt_result`, `wait_for_task`, `list_prompts`, `create_prompt`, `update_prompt`, `delete_prompt`, `list_presets`, `create_preset`, `update_preset`, `delete_preset`, `get_default_preset`, `set_default_preset`, `list_delivery_targets`, `list_delivery_credentials`, `create_delivery_credential`, `update_delivery_credential`, `delete_delivery_credential`, `create_delivery_target`, `update_delivery_target`, `delete_delivery_target`, `get_delivery_status`, `retry_delivery`, `search_transcripts`, `list_recordings`, `list_tags`, `tag_recording`, `list_people`, `get_recording_prompt_result`, `rename_recording`, `get_recording_transcript`, `show_recording`, `app_player_blocks`, `app_media_url`, `show_summary`, `regenerate_summary`, `show_speakers`, `app_speaker_preview_url`, `app_resolve_speakers`
+`submit_video`, `list_tasks`, `delete_task`, `get_status`, `get_transcript`, `get_prompt_result`, `wait_for_task`, `list_prompts`, `create_prompt`, `update_prompt`, `delete_prompt`, `list_presets`, `create_preset`, `update_preset`, `delete_preset`, `get_default_preset`, `set_default_preset`, `list_delivery_targets`, `list_delivery_credentials`, `create_delivery_credential`, `update_delivery_credential`, `delete_delivery_credential`, `create_delivery_target`, `update_delivery_target`, `delete_delivery_target`, `get_delivery_status`, `retry_delivery`, `search_transcripts`, `list_recordings`, `list_tags`, `tag_recording`, `list_people`, `get_recording_prompt_result`, `reprocess_recording`, `rename_recording`, `get_recording_transcript`, `show_recording`, `app_player_blocks`, `app_media_url`, `show_summary`, `show_speakers`, `app_speaker_preview_url`, `app_resolve_speakers`
 
 ## Route coverage
 
@@ -263,6 +263,8 @@ Machine-facing routes — the OAuth authorisation-server endpoints that MCP clie
 Routes not claimed by any capability above (each is a documentation gap):
 
 - `POST /api/recordings/{recording_id}/archive`
+- `POST /api/recordings/{recording_id}/reprocess`
+- `POST /api/recordings/{recording_id}/reprocess/preview`
 - `POST /api/recordings/{recording_id}/seen`
 - `GET /api/recordings/{recording_id}/speaker-previews/{speaker_label}/{index}/audio`
 - `GET /api/recordings/{recording_id}/speakers`
@@ -323,5 +325,7 @@ Migrations that introduced or changed the entities above.
 | `0042_recordings_seen_at` | a recording is New until its owner opens it (vts-6ybt) |
 | `0043_recordings_archived_at` | archive is a recording action (vts-6ybt) |
 | `0044_voice_samples_recording` | a voice sample names the recording it came from (vts-pfdy) |
+| `0045_one_unfinished_run` | at most one unfinished run per recording (vts-6ybt) |
+| `0045b_recordings_run_input` | the recording keeps the input of its runs (vts-6ybt) |
 | `29ea92208495_prompt_is_system_and_nullable_updated_at` | prompt is_system and nullable updated_at |
 

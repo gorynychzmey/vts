@@ -62,12 +62,12 @@ window.__start = function(config) {
       }, r.delay || 0);
     } else if (msg.method === "tools/call" && msg.params.name === "list_prompts") {
       reply({ jsonrpc: "2.0", id: msg.id, result: { content: [], structuredContent: { result: config.prompts || [] } } });
-    } else if (msg.method === "tools/call" && msg.params.name === "regenerate_summary") {
+    } else if (msg.method === "tools/call" && msg.params.name === "reprocess_recording") {
       if (config.regenError) {
         reply({ jsonrpc: "2.0", id: msg.id, result: { isError: true, content: [{ type: "text", text: config.regenError }] } });
       } else {
         reply({ jsonrpc: "2.0", id: msg.id, result: { content: [], structuredContent: {
-          task_id: "t-1", status: "queued", prompts: msg.params.arguments.prompts } } });
+          task_id: "t-1", start_stage: msg.params.arguments.start_stage, status: "queued" } } });
       }
     } else if (msg.method === "tools/call" && msg.params.name === "get_status") {
       var st = config.statuses.shift() || config.finalStatus || "completed";
@@ -111,7 +111,7 @@ export async function run() {
   const results = [{ ref: "system:summary", name: "Summary" }, { ref: "user:m1", name: "Memo" }, { ref: "user:m2", name: "Risks" }];
   // Regeneration polls fast here: the server says 5 s, the stub 50 ms.
   const regenOk = { available: true, reason: null, current: ["system:summary", "user:m1"], poll_sec: 0.05 };
-  const result = (ref, markdown, list, regenerate = { available: false, reason: "task_deleted", current: [], poll_sec: 5 }) => ({
+  const result = (ref, markdown, list, regenerate = { available: false, reason: "no_media", current: [], poll_sec: 5 }) => ({
     content: [{ type: "text", text: "s" }], structuredContent: {
       recording_id: REC, title: "Weekly call", ref, markdown, results: list, regenerate } });
   const prompts = [
@@ -218,7 +218,7 @@ export async function run() {
         hostContext: { locale: "ru" },
       });
       if (await frame.evaluate(() => document.querySelector("[data-regen]").hidden)) {
-        fail("regenerate should be offered for a recording whose task can re-run");
+        fail("regenerate should be offered for a recording that can be reprocessed");
       }
       await frame.click("[data-regen]");
       await frame.waitForFunction(() => document.querySelectorAll("[data-regen-prompts] input").length === 3, null,
@@ -240,7 +240,7 @@ export async function run() {
       if (!(await frame.evaluate(() => document.querySelector("[data-regen-run]").disabled))) {
         fail("with no prompt chosen, the run button should be disabled");
       }
-      if ((await page.evaluate(() => window.__log.filter((m) => m.params?.name === "regenerate_summary").length)) !== 0) {
+      if ((await page.evaluate(() => window.__log.filter((m) => m.params?.name === "reprocess_recording").length)) !== 0) {
         fail("nothing may run before the user confirms");
       }
       await frame.click('[data-regen-prompts] input[value="system:summary"]');
@@ -249,9 +249,10 @@ export async function run() {
       await frame.waitForFunction(() => document.querySelector("[data-markdown] strong")?.textContent === "summary", null,
         { timeout: 5000 }).catch(() => {});
       const log = await page.evaluate(() => window.__log);
-      const regen = log.filter((m) => m.params?.name === "regenerate_summary").map((m) => m.params.arguments);
-      if (JSON.stringify(regen) !== JSON.stringify([{ recording_id: REC, prompts: ["system:summary", "user:m2"] }])) {
-        fail(`regenerate_summary should get the chosen set: ${JSON.stringify(regen)}`);
+      const regen = log.filter((m) => m.params?.name === "reprocess_recording").map((m) => m.params.arguments);
+      if (JSON.stringify(regen) !== JSON.stringify([{
+        recording_id: REC, start_stage: "prompts", options: { prompts: ["system:summary", "user:m2"] } }])) {
+        fail(`reprocess_recording should start at prompts with the chosen set: ${JSON.stringify(regen)}`);
       }
       const polls = log.filter((m) => m.params?.name === "get_status").length;
       if (polls !== 4) fail(`the view should poll until completed (3 unfinished + 1 completed), polled ${polls}`);
@@ -292,7 +293,7 @@ export async function run() {
       // A refusal from the server is shown, not swallowed.
       const { page, frame } = await start({
         result: result("system:summary", "Old summary", results, regenOk),
-        results: {}, prompts, statuses: [], regenError: "The task is running; its prompts can be re-run once it has finished.",
+        results: {}, prompts, statuses: [], regenError: "run_in_progress: run r-1 of this recording is still unfinished; call wait_for_task with task_id=r-1 and retry once it has finished.",
       });
       await frame.click("[data-regen]");
       await frame.waitForFunction(() => document.querySelectorAll("[data-regen-prompts] input").length === 3, null, { timeout: 3000 });
@@ -300,7 +301,7 @@ export async function run() {
       await frame.waitForFunction(() => document.querySelector("[data-status]").textContent.startsWith("The task is running"),
         null, { timeout: 3000 }).catch(() => {});
       const status = await frame.evaluate(() => document.querySelector("[data-status]").textContent);
-      if (!status.startsWith("The task is running")) fail(`a refused re-run: ${JSON.stringify(status)}`);
+      if (!status.startsWith("run_in_progress:")) fail(`a refused re-run: ${JSON.stringify(status)}`);
       const back = await frame.evaluate(() => ({
         md: document.querySelector("[data-markdown]").textContent,
         regenHidden: document.querySelector("[data-regen]").hidden,
@@ -313,7 +314,7 @@ export async function run() {
       await page.close();
     }
 
-    // --- One result: no switcher, no regenerate for a lost task. An error result: its text ---
+    // --- One result: no switcher, no regenerate for a recording that cannot be reprocessed. An error result: its text ---
     {
       const { page, frame } = await start({
         result: result("system:summary", "Only one", [results[0]]),
@@ -323,7 +324,7 @@ export async function run() {
         fail("a single result needs no switcher");
       }
       if (!(await frame.evaluate(() => document.querySelector("[data-regen]").hidden))) {
-        fail("a recording whose task was deleted must not offer regenerate");
+        fail("a recording that cannot be reprocessed must not offer regenerate");
       }
       await page.close();
     }

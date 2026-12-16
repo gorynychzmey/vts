@@ -276,11 +276,27 @@ result itself is unchanged — only its `_meta.ui` is new.
 `ui://vts/summary` view, with a switcher to the recording's other finished
 prompt results; switching reads them through `get_recording_prompt_result`.
 Its "Regenerate…" button re-runs the recording's prompts with a chosen set,
-all at once — the same restart as "restart the final summary" in the web UI,
-through the `regenerate_summary(recording_id, prompts)` tool. The previous
-results are cleared first, so the view asks before running and the tool is
-annotated `destructiveHint`. It needs the task that produced the recording;
-for a recording whose task was deleted the button is not offered.
+all at once, through `reprocess_recording` started at the prompts stage. The
+previous results go to a version first, so the view asks before running but
+the tool is not destructive. The button is offered when the recording has
+media, is not archived and has no unfinished run; otherwise the view's
+`regenerate.reason` is `no_media`, `archived` or `run_in_progress`.
+
+`reprocess_recording(recording_id, start_stage?, options?, resend?, dry_run?)`
+processes a finished recording again as a new run, the same as "Reprocess…" in
+the web UI. `options` are the settings to change (`language`, `audio_only`,
+`transcript`, `diarize`, `speaker_no_manual_stop`, `prompts` as `"source:id"`
+refs, `delivery`); the rest stays as the recording has it. `start_stage`
+(`download`, `transcription`, `diarization`, `speaker_matching`, `clean_text`,
+`prompts`, `delivery`) defaults to the first stage a changed setting reaches
+and may not come after it; when nothing changed it is required. The result is
+`{task_id, start_stage, status: "queued"}`; follow the run with
+`wait_for_task`. `dry_run` checks everything a start checks and creates
+nothing: it returns `{first_changed, stages, error, would_start}`. Refusals are
+errors whose message starts with the code: `run_in_progress` (the message names
+the unfinished run, so a client can `wait_for_task` on it and retry),
+`archived`, `no_media`, `stage_after_change`, `language_unknown`,
+`nothing_changed`. `regenerate_summary` no longer exists.
 
 `show_speakers(recording_id)` opens the `ui://vts/speakers` view: each voice of
 the recording with a short clip to listen to, bound to a person, a new
@@ -298,14 +314,14 @@ read-only.
 | | tools | meaning |
 |---|---|---|
 | read-only | 22 | looks, changes nothing |
-| writes | 13 | creates or updates; nothing you had is lost |
-| destructive | 6 | the five `delete_*` tools and `regenerate_summary` — a client should confirm first |
+| writes | 14 | creates or updates; nothing you had is lost |
+| destructive | 5 | the five `delete_*` tools — a client should confirm first |
 
-`openWorldHint` is set on exactly two: `submit_video` (downloads from the open
-internet and occupies a GPU for the length of the recording) and
-`retry_delivery` (re-sends to an external system). Neither is marked
-destructive: a run can be cancelled, and a retry repeats something already
-configured.
+`openWorldHint` is set on exactly three: `submit_video` (downloads from the open
+internet and occupies a GPU for the length of the recording), `retry_delivery`
+(re-sends to an external system) and `reprocess_recording` (can deliver again).
+None is marked destructive: a run can be cancelled, a retry repeats something
+already configured, and a reprocess keeps the previous results in a version.
 
 A test asserts the classification is exhaustive — a tool added without an
 annotation fails the build, because a missing hint reads as "unknown" and some
