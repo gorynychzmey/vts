@@ -102,10 +102,10 @@ async def _second_run(session, recording_id: uuid.UUID, *, current: bool) -> Tas
     so `upsert_recording_for_task` moved `source_task_id` to it)."""
     repo = Repo(session)
     recording = await session.get(Recording, recording_id)
+    first = await session.scalar(select(Task).where(Task.recording_id == recording_id))
+    first.status = TaskStatus.completed
+    await session.flush()
     run = await repo.create_task_for_recording(recording, {"language": "ru"})
-    first = await session.scalar(
-        select(Task).where(Task.recording_id == recording_id, Task.id != run.id)
-    )
     run.created_at = first.created_at + timedelta(minutes=1)
     if current:
         await repo.upsert_recording_for_task(run)
@@ -495,7 +495,8 @@ async def test_deleting_the_active_current_run_leaves_the_recording_incomplete(
 @pytest.mark.parametrize(
     ("pointer_status", "expected"),
     [
-        (TaskStatus.failed, RecordingState.incomplete),
+        # A failed pointer run cannot sit beside a running newer one: a failed
+        # run blocks a new run (one unfinished run per recording).
         (TaskStatus.canceled, RecordingState.incomplete),
         (TaskStatus.archived, RecordingState.complete),
     ],
@@ -511,10 +512,10 @@ async def test_deleting_an_active_newest_run_follows_the_pointer_run(
     _seed_files(artifact_dir)
     async with factory() as s:
         first = await _first_run(s, artifact_dir, listed=True)
-        first.status = pointer_status
         first.options = {"language": "ru"}
         second = await _second_run(s, first.recording_id, current=False)
         second.status = TaskStatus.running
+        first.status = pointer_status
         recording = await s.get(Recording, first.recording_id)
         recording.state = RecordingState.processing
         recording.summary_path = str(artifact_dir / "outputs" / "summary.md")

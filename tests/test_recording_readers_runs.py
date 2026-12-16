@@ -73,6 +73,10 @@ async def _two_runs(s: AsyncSession, tmp_path: Path, shape: str):
     recording.listed_at = datetime.now(timezone.utc) - timedelta(minutes=30)
     await s.flush()
 
+    # A failed run blocks a new one, so the older run is finished first; the
+    # shapes below set the statuses they are about.
+    old.status = TaskStatus.completed
+    await s.flush()
     new = await repo.create_task_for_recording(recording, {"language": "de"})
     if shape == "newer_completed":
         new.status = TaskStatus.completed

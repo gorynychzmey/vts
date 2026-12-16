@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests._db import TEST_DATABASE_URL, ensure_pgvector, make_test_engine
 from vts.db.base import Base
-from vts.db.models import AsrSegment, Recording, Task, User
+from vts.db.models import AsrSegment, Recording, Task, TaskStatus, User
 from vts.db.repo import Repo
 
 _USER = uuid.UUID("00000000-0000-0000-0000-0000000003b1")
@@ -125,6 +125,7 @@ async def test_second_run_overwrites_same_index(factory, tmp_path):
         await _write(repo, first, 0, "first run", _RAW_A)
         await s.commit()
         recording = await repo.recording_for_task(first.id)
+        first.status = TaskStatus.completed
         second = await repo.create_task_for_recording(recording, {})
         await s.commit()
         await _write(repo, second, 0, "second run", _RAW_B)
@@ -167,6 +168,7 @@ async def test_progress_counts_the_run_s_own_rows(factory, tmp_path):
         await _write(repo, first, 0, "zero", _RAW_A)
         await _write(repo, first, 1, "", {})
         await s.commit()
+        first.status = TaskStatus.completed
         second = await repo.create_task_for_recording(
             await repo.recording_for_task(first.id), {}
         )
@@ -183,6 +185,7 @@ async def test_duration_comes_from_the_recording_s_segments(factory, tmp_path):
         await _write(repo, first, 0, "zero", _RAW_A, end=42.5)
         await s.commit()
         recording = await repo.recording_for_task(first.id)
+        first.status = TaskStatus.completed
         second = await repo.create_task_for_recording(recording, {})
         await s.commit()
         await s.execute(text("UPDATE recordings SET duration_sec = NULL"))
@@ -240,6 +243,7 @@ async def test_resume_skips_already_transcribed_segments_of_the_recording(factor
         await _write(repo, first, 0, "zero", _RAW_A)
         await _write(repo, first, 1, "one", _RAW_B)
         await s.commit()
+        first.status = TaskStatus.completed
         second = await repo.create_task_for_recording(
             await repo.recording_for_task(first.id), {}
         )
@@ -585,6 +589,7 @@ async def test_remerge_script_reads_the_recording_s_segments(factory, tmp_path):
         first = await _first_run(repo, tmp_path)
         await _write(repo, first, 0, "first run", _RAW_A, end=1.0)
         await s.commit()
+        first.status = TaskStatus.completed
         second = await repo.create_task_for_recording(
             await repo.recording_for_task(first.id), {"language": "en"}
         )

@@ -586,6 +586,10 @@ def test_every_unique_key_without_user_id_has_been_cleared_for_merging():
       recordings.source_task_id       partial-unique on a task id, and a task
                                       belongs to exactly one account, so no two
                                       accounts can point at the same one.
+      tasks.recording_id (uq_tasks_one_unfinished_run)
+                                      a recording belongs to one account and its
+                                      runs move with it; two accounts cannot
+                                      hold runs of the same recording.
       transcript_chunks(recording_id, chunk_index)
                                       the recording travels with the row; there
                                       is no cross-account overlap.
@@ -618,6 +622,7 @@ def test_every_unique_key_without_user_id_has_been_cleared_for_merging():
         ("api_tokens", ("token_hash",)),
         ("push_subscriptions", ("endpoint",)),
         ("recordings", ("source_task_id",)),
+        ("tasks", ("recording_id",)),
         ("transcript_chunks", ("recording_id", "chunk_index")),
         ("user_sessions", ("sid_hash",)),
     }

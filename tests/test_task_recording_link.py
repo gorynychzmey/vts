@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests._db import TEST_DATABASE_URL, ensure_pgvector, make_test_engine
 from vts.db.base import Base
-from vts.db.models import Recording, Step, Task, User
+from vts.db.models import Recording, Step, Task, TaskStatus, User
 from vts.db.repo import Repo
 
 _USER = uuid.UUID("00000000-0000-0000-0000-0000000003a1")
@@ -75,6 +75,7 @@ async def test_second_run_of_a_recording_reuses_it(factory, tmp_path):
         assert title == "Talk a"
         # The first run is older than the second, without relying on the clock.
         first.created_at = datetime.now(timezone.utc) - timedelta(hours=1)
+        first.status = TaskStatus.completed
         await s.commit()
 
         second = await repo.create_task_for_recording(recording, {"language": "de"})
@@ -158,6 +159,7 @@ async def test_deleting_a_recording_deletes_its_runs(factory, tmp_path):
         repo = Repo(s)
         first = await _first_run(repo, tmp_path, "a")
         recording = await repo.recording_for_task(first.id)
+        first.status = TaskStatus.completed
         second = await repo.create_task_for_recording(recording, {})
         s.add(Step(task_id=second.id, name="transcribe"))
         other = await _first_run(repo, tmp_path, "b")

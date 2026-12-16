@@ -140,6 +140,18 @@ class Task(Base):
         Index("ix_tasks_status_created", "status", "created_at"),
         Index("ix_tasks_source_url_status", "source_url", "status"),
         Index("ix_tasks_recording", "recording_id", "created_at"),
+        # One unfinished run per recording (vts-6ybt). The list is
+        # PROCESSING_STATUSES; the migration writes it out and a test keeps the
+        # two equal.
+        Index(
+            "uq_tasks_one_unfinished_run",
+            "recording_id",
+            unique=True,
+            postgresql_where=text(
+                "recording_id IS NOT NULL AND status IN "
+                "('queued', 'running', 'waiting', 'paused', 'awaiting_input', 'failed')"
+            ),
+        ),
     )
 
 

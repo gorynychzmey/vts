@@ -71,11 +71,13 @@ async def test_processing_excludes_tasks_without_a_recording(client, factory):
     assert len((await client.get("/api/tasks")).json()) == 1
 
 
-async def test_processing_hides_a_failed_run_once_a_newer_run_exists(client, factory):
+async def test_processing_lists_only_the_unfinished_run_of_a_recording(client, factory):
+    """A failed run blocks a new one (one unfinished run per recording), so the
+    older run of a recording is always finished by the time a newer one exists."""
     async with factory() as s:
         repo = Repo(s)
         first = await repo.create_task(USER_ID, "https://example.com/a", {}, "/tmp/x")
-        first.status = TaskStatus.failed
+        first.status = TaskStatus.completed
         recording = await repo.recording_for_task(first.id)
         await s.flush()
         second = await repo.create_task_for_recording(recording, {})

@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tests._db import TEST_DATABASE_URL, ensure_pgvector, make_test_engine
 from tests.conftest import _TEST_USER_ID
 from vts.db.base import Base
-from vts.db.models import Recording, Task, User
+from vts.db.models import Recording, Task, TaskStatus, User
 from vts.db.repo import Repo
 from vts.services.recording_meta import recording_options_snapshot
 
@@ -102,6 +102,7 @@ async def test_a_later_run_overwrites_the_snapshot(factory, tmp_path):
             options=dict(_ORDER), artifact_dir=str(tmp_path / "a"),
         )
         await repo.upsert_recording_for_task(first)
+        first.status = TaskStatus.completed
         await s.commit()
         recording_id = first.recording_id
 

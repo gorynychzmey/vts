@@ -12,7 +12,7 @@ _USER = uuid.UUID(_TEST_USER_ID)
 
 async def _recording_with_runs(factory, *, user_id=_USER, runs=2):
     """A recording and `runs` runs of it, the first one carrying a step."""
-    from vts.db.models import StepStatus, User
+    from vts.db.models import StepStatus, TaskStatus, User
     from vts.db.repo import Repo
 
     async with factory() as session:
@@ -28,9 +28,12 @@ async def _recording_with_runs(factory, *, user_id=_USER, runs=2):
         ids = [first.id]
         step = await repo.upsert_step(first.id, "transcribe")
         await repo.set_step_status(step, StepStatus.completed)
+        previous = first
         for _ in range(runs - 1):
+            previous.status = TaskStatus.completed
             run = await repo.create_task_for_recording(recording, {})
             ids.append(run.id)
+            previous = run
         await session.commit()
         return recording.id, ids
 
