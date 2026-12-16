@@ -28,6 +28,7 @@ from vts.worker.lanes import LaneManager
 from vts.services.indexing import reindex_task
 from vts.services.task_progress import selected_prompt_refs
 from vts.services.redis_bus import RedisBus
+from vts.services.reprocess import on_rerun_completed, on_rerun_failed
 from vts.services.storage import cow_copy_dir, ensure_task_dirs, task_log_path
 from vts.services.summarizer import LLMClient
 from vts.services.transcription import WhisperBackend, create_whisper_backend
@@ -245,6 +246,9 @@ class TaskProcessor:
                     await repo.upsert_recording_for_task(task)
                 except Exception:
                     logger.exception("failed to record task %s in the library", task.id)
+                # A finished rerun changed the results: the recording is New
+                # again (vts-6ybt). In the same commit as the status.
+                await on_rerun_completed(session, task)
                 await repo.set_task_status(task, TaskStatus.completed)
                 await session.commit()
                 await self.bus.publish_event(
@@ -366,6 +370,20 @@ class TaskProcessor:
                 failure_code = classify_failure_code(raw_error)
                 await repo.set_task_status(task, TaskStatus.failed, error_message=raw_error)
                 await session.commit()
+                # A failed rerun parks its results in a version and shows the
+                # recording's previous version again (vts-6ybt), before anyone
+                # is told: a page that reloads on the event must read the
+                # restored content. A failure here leaves the restore to the
+                # worker's next start (recover_failed_reruns).
+                try:
+                    await on_rerun_failed(session, task, settings=self.settings)
+                except Exception:
+                    logger.exception(
+                        "restoring the previous version after rerun %s failed", task_id
+                    )
+                    # The rollback expires the task, which the event below reads.
+                    await session.rollback()
+                    await session.refresh(task)
                 await self.bus.publish_event(
                     user_id=str(task.user_id),
                     task_id=str(task.id),

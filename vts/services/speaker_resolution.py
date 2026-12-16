@@ -22,6 +22,7 @@ from fastapi import HTTPException
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vts.services.recording_state import is_parked_rerun_options
 from vts.api._helpers.artifact_store import recording_label_language
 from vts.api._helpers.serialization import can_resolve_speakers_task
 from vts.core.config import Settings
@@ -80,6 +81,11 @@ async def resolve_task_speakers(
         raise HTTPException(status_code=404, detail="Task not found")
     if not can_resolve_speakers_task(task):
         raise HTTPException(status_code=409, detail="cannot_resolve_speakers")
+    if continue_task and is_parked_rerun_options(task.options):
+        # A failed rerun whose recording is back at its previous version
+        # continues only through Retry, which first brings its own results
+        # back (vts-6ybt). Queued from here it would run over the old ones.
+        raise HTTPException(status_code=409, detail="not_current_run")
 
     artifact_dir = Path(task.artifact_dir)
     diar_path = artifact_dir / "outputs" / "diarization.json"

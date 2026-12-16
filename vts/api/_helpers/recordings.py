@@ -226,17 +226,26 @@ async def delete_task(session: AsyncSession, task: Any) -> Path | None:
     return None
 
 
-async def cancel_and_delete_run(session: AsyncSession, repo: Repo, task: Task) -> Path | None:
+async def cancel_and_delete_run(
+    session: AsyncSession, repo: Repo, task: Task, *, settings: Any = None,
+) -> Path | None:
     """Cancel a run if it is still going, settle its recording's state, delete it.
 
     Whether the run was active is read BEFORE it is marked canceled (after that
     it looks finished). The state is settled while `source_task_id` still names
     the pointer run, then `delete_task` does the rest. Returns what
     `delete_task` returns.
+
+    A reprocessing run that has not completed takes the recording back to its
+    previous version on the way out (`on_rerun_deleted`), state and pointer
+    included; the rule for a deleted first run does not apply to it.
     """
+    from vts.services.reprocess import on_rerun_deleted
+
     was_active = not task_status.is_finished(task.status)
+    restored = await on_rerun_deleted(session, task, settings=settings)
     await repo.cancel_run_before_delete(task)
-    if was_active:
+    if was_active and not restored:
         recording = await Repo(session).recording_for_task(task.id)
         if recording is not None:
             newest = await repo.latest_task_for_recording(recording.user_id, recording.id)

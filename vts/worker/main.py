@@ -19,7 +19,7 @@ from vts.core.logging import configure_logging
 from sqlalchemy.orm import selectinload
 
 from vts.db.models import Task, TaskStatus
-from vts.services.reprocess import RunInProgress
+from vts.services.reprocess import RunInProgress, recover_failed_reruns
 from vts.services.summary_restart import reset_task_for_summary_restart
 from vts.db.repo import Repo
 from vts.db.session import SessionLocal
@@ -56,6 +56,15 @@ async def recover_pending_tasks(log: logging.Logger) -> list[uuid.UUID]:
         await session.commit()
     if recovered_running:
         log.info("recovered running tasks: %s", len(recovered_running))
+    # A rerun that failed while the worker died before restoring its
+    # recording's previous version gets the restore now (vts-6ybt).
+    try:
+        async with SessionLocal() as session:
+            restored = await recover_failed_reruns(session)
+        if restored:
+            log.info("restored the previous version for failed reruns: %s", len(restored))
+    except Exception:  # noqa: BLE001 - recovery must never break startup
+        log.warning("restoring failed reruns failed", exc_info=True)
     return recovered_running
 
 

@@ -21,15 +21,61 @@ def backoff_seconds(attempts: int, base: int, cap: int) -> int:
     return min(base * (2 ** (attempts - 1)), cap)
 
 
+def _target_key(ref: object) -> str | None:
+    try:
+        return str(uuid.UUID(str(ref)))
+    except ValueError:
+        return None
+
+
+async def _already_delivered(repo, task) -> set[str] | None:
+    """The targets the recording's previous version was delivered to.
+
+    For a reprocessing run with "Send again" unchecked (`resend` False): the
+    `delivery` of its base version's options. Read from the version rather than
+    from delivery attempts, which go with a deleted run. None when it cannot be
+    read.
+    """
+    from vts.services.recording_versions import version_manifest
+
+    recording = await repo.recording_for_task(task.id)
+    if recording is None:
+        return None
+    try:
+        manifest = version_manifest(recording, task.options["base_version"])
+    except (OSError, ValueError, KeyError):
+        return None
+    options = manifest.get("options") if isinstance(manifest.get("options"), dict) else {}
+    delivery = options.get("delivery") if isinstance(options.get("delivery"), list) else []
+    keys = {_target_key(item.get("deliver_to")) for item in delivery if isinstance(item, dict)}
+    return {key for key in keys if key is not None}
+
+
 async def enqueue_deliveries(repo, task, *, max_attempts: int, now: datetime) -> int:
     """Create one DeliveryAttempt per resolved delivery target on `task`.
 
     Reads `task.options["delivery"]`, a list of `{deliver_to, variant?}`.
     Returns the number of attempts enqueued.
+
+    A reprocessing run with "Send again" unchecked (`resend` False) delivers
+    only to targets its recording's previous version was not delivered to: a
+    target added in the dialog still gets its first delivery. When the
+    previous version cannot be read, nothing is delivered: the user asked not
+    to send again, and a duplicate cannot be taken back.
     """
-    spec = (task.options or {}).get("delivery") or []
+    options = task.options or {}
+    spec = options.get("delivery") or []
     if not isinstance(spec, list):
         return 0
+    skip: set[str] = set()
+    if options.get("resend") is False and options.get("base_version"):
+        delivered = await _already_delivered(repo, task)
+        if delivered is None:
+            logger.warning(
+                "task %s: previous version unreadable; not sending again", task.id
+            )
+            return 0
+        skip = delivered
     count = 0
     for item in spec:
         if not isinstance(item, dict):
@@ -45,6 +91,8 @@ async def enqueue_deliveries(repo, task, *, max_attempts: int, now: datetime) ->
             logger.warning(
                 "delivery ref %r on task %s is not a target id; skipping", ref, task.id
             )
+            continue
+        if str(target_id) in skip:
             continue
         target = await repo.get_delivery_target(task.user_id, target_id)
         if target is None:

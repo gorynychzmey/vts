@@ -77,7 +77,7 @@ from vts.services.auth import AuthenticatedUser
 from vts.services.redis_bus import RedisBus
 from vts.services.speaker_resolution import unresolved_voices_by_task
 from vts.services.storage import task_dir
-from vts.services.reprocess import unfinished_run_guard
+from vts.services.reprocess import on_rerun_retry, unfinished_run_guard
 from vts.services.summary_restart import WORKER_HELD_STATUSES as _WORKER_HELD_STATUSES
 from vts.services.summary_restart import reset_task_for_summary_restart
 from vts.services.task_progress import summary_progress_for_task
@@ -736,6 +736,10 @@ async def resume_tasks(
         await bus.clear_pause_request(task_id)
         await bus.clear_cancel_request(task_id)
         await bus.clear_restart_request(task_id)
+        # A failed rerun gets its partial results back and the recording
+        # follows it again (vts-6ybt). A restore that raises fails the
+        # request, so the run is not queued over the previous version.
+        await on_rerun_retry(session, task, settings=settings)
         # Every resumable status is already unfinished, so the run was the
         # recording's one unfinished run before and stays it; guarded so a
         # violation could only ever read as 409, never as a 500.
@@ -797,7 +801,7 @@ async def delete_tasks(
             # unless the run left nothing behind (vts-6ybt). Deleting
             # everything is DELETE /api/recordings/{id}. The directory comes
             # back only when it may go, and goes after the commit.
-            artifact = await cancel_and_delete_run(session, repo, task)
+            artifact = await cancel_and_delete_run(session, repo, task, settings=settings)
             if artifact is not None:
                 artifacts_to_remove.append(artifact)
     # Read before the commit expires the deleted rows' attributes.

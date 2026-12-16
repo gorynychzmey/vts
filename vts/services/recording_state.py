@@ -24,6 +24,19 @@ _STATUS_TO_STATE: dict[TaskStatus, RecordingState | None] = {
 }
 
 
+def is_rerun_options(options: object) -> bool:
+    """Whether a run with these options is a reprocessing run (vts-6ybt): one
+    started from a version of its recording's results."""
+    return isinstance(options, dict) and bool(options.get("base_version"))
+
+
+def is_parked_rerun_options(options: object) -> bool:
+    """Whether a run with these options is a failed rerun whose recording
+    shows its base version again (vts-6ybt). Such a run is not the
+    recording's current run until a Retry brings its results back."""
+    return is_rerun_options(options) and bool(options.get("base_restored"))  # type: ignore[union-attr]
+
+
 def state_for_status(status: TaskStatus) -> RecordingState | None:
     """State a task status moves its recording to; None means leave it unchanged."""
     return _STATUS_TO_STATE[TaskStatus(status)]

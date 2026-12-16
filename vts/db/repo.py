@@ -47,7 +47,12 @@ from vts.services.recording_meta import (
     recording_display_name,
     recording_options_snapshot,
 )
-from vts.services.recording_state import initial_state, state_for_status
+from vts.services.recording_state import (
+    initial_state,
+    is_parked_rerun_options,
+    is_rerun_options,
+    state_for_status,
+)
 from vts.services.delivery_status import RETRYABLE_STATUSES
 
 # Sentinel for "argument not given", distinct from an explicit None (which
@@ -634,6 +639,14 @@ class Repo:
         state = state_for_status(status)
         if status != TaskStatus.archived and state is None:
             return
+        if state == RecordingState.incomplete:
+            # A rerun that fails or is cancelled does not leave the recording
+            # incomplete: the previous version is restored, and the state comes
+            # back with it (vts.services.reprocess.on_rerun_failed /
+            # on_rerun_deleted). Until then the recording stays as it was.
+            options = await self.session.scalar(select(Task.options).where(Task.id == task_id))
+            if is_rerun_options(options):
+                return
         # Only the recording's NEWEST run moves its state (vts-6ybt): that run
         # is the one writing the recording's content, and an older run's late
         # status (archived, cancelled) must not relabel a newer run's results.
@@ -923,7 +936,11 @@ class Repo:
         # and the run the pointer already names (after a restore, an older
         # one) keeps writing.
         newest = await self.latest_task_for_recording(recording.user_id, recording.id)
-        current = (
+        # A failed rerun whose recording was restored to its previous version
+        # is not current, even as the newest run or with the pointer cleared:
+        # its re-index must not write over the restored results. A Retry
+        # makes it current again.
+        current = not is_parked_rerun_options(task.options) and (
             recording.source_task_id is None
             or recording.source_task_id == task.id
             or newest is None
