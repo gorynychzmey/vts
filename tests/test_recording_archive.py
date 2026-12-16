@@ -153,7 +153,7 @@ async def test_archive_refuses_when_a_newer_run_is_queued(authed_app, client, tm
     async with factory() as s:
         first = await _run(s, tmp_path, TaskStatus.completed)
         recording = await s.get(Recording, first.recording_id)
-        await Repo(s).create_task_for_recording(recording, {})
+        await Repo(s).create_task_for_recording(recording, {}, user_id=recording.user_id)
         await s.commit()
         recording_id = first.recording_id
 
@@ -168,7 +168,7 @@ async def test_archive_marks_finished_runs_archived(authed_app, client, tmp_path
     async with factory() as s:
         first = await _run(s, tmp_path, TaskStatus.completed)
         recording = await s.get(Recording, first.recording_id)
-        second = await Repo(s).create_task_for_recording(recording, {})
+        second = await Repo(s).create_task_for_recording(recording, {}, user_id=recording.user_id)
         second.created_at = first.created_at + timedelta(minutes=1)
         second.status = TaskStatus.failed
         await s.commit()
@@ -212,7 +212,7 @@ async def test_task_archive_of_a_newer_run_reaches_its_recording(authed_app, cli
     async with factory() as s:
         first = await _run(s, tmp_path, TaskStatus.completed)
         recording = await s.get(Recording, first.recording_id)
-        second = await Repo(s).create_task_for_recording(recording, {})
+        second = await Repo(s).create_task_for_recording(recording, {}, user_id=recording.user_id)
         second.created_at = first.created_at + timedelta(minutes=1)
         second.status = TaskStatus.failed
         await s.commit()
@@ -233,7 +233,7 @@ async def test_task_archive_refuses_while_a_sibling_run_is_in_progress(
     async with factory() as s:
         first = await _run(s, tmp_path, TaskStatus.completed)
         recording = await s.get(Recording, first.recording_id)
-        await Repo(s).create_task_for_recording(recording, {})
+        await Repo(s).create_task_for_recording(recording, {}, user_id=recording.user_id)
         await s.commit()
         first_id, recording_id = first.id, first.recording_id
 
@@ -513,10 +513,10 @@ async def test_archive_recording_announces_each_run_it_archived(authed_app, clie
         oldest = await _run(s, tmp_path, TaskStatus.archived)
         recording = await s.get(Recording, oldest.recording_id)
         repo = Repo(s)
-        middle = await repo.create_task_for_recording(recording, {})
+        middle = await repo.create_task_for_recording(recording, {}, user_id=recording.user_id)
         middle.created_at = oldest.created_at + timedelta(minutes=1)
         middle.status = TaskStatus.completed
-        newest = await repo.create_task_for_recording(recording, {})
+        newest = await repo.create_task_for_recording(recording, {}, user_id=recording.user_id)
         newest.created_at = oldest.created_at + timedelta(minutes=2)
         newest.status = TaskStatus.failed
         await s.commit()
@@ -559,10 +559,10 @@ async def test_task_archive_announces_each_run_it_archived(authed_app, client, t
         oldest = await _run(s, tmp_path, TaskStatus.archived)
         recording = await s.get(Recording, oldest.recording_id)
         repo = Repo(s)
-        middle = await repo.create_task_for_recording(recording, {})
+        middle = await repo.create_task_for_recording(recording, {}, user_id=recording.user_id)
         middle.created_at = oldest.created_at + timedelta(minutes=1)
         middle.status = TaskStatus.completed
-        newest = await repo.create_task_for_recording(recording, {})
+        newest = await repo.create_task_for_recording(recording, {}, user_id=recording.user_id)
         newest.created_at = oldest.created_at + timedelta(minutes=2)
         newest.status = TaskStatus.failed
         await s.commit()
@@ -612,7 +612,7 @@ async def test_refused_task_archive_announces_nothing(authed_app, client, tmp_pa
     async with factory() as s:
         first = await _run(s, tmp_path, TaskStatus.completed)
         recording = await s.get(Recording, first.recording_id)
-        await Repo(s).create_task_for_recording(recording, {})
+        await Repo(s).create_task_for_recording(recording, {}, user_id=recording.user_id)
         await s.commit()
 
     r = await client.post("/api/tasks/archive", json={"task_ids": [str(first.id)]})

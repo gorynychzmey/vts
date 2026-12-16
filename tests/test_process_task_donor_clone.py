@@ -531,7 +531,7 @@ async def test_a_donor_run_whose_results_were_replaced_is_not_cloned(tmp_path) -
         )
         await repo.set_task_status(donor, TaskStatus.completed)
         recording = await session.get(Recording, donor.recording_id)
-        rerun = await repo.create_task_for_recording(recording, {"language": "de"})
+        rerun = await repo.create_task_for_recording(recording, {"language": "de"}, user_id=recording.user_id)
         recording.source_task_id = rerun.id
         rerun.status = TaskStatus.completed
         clone = await repo.create_task(

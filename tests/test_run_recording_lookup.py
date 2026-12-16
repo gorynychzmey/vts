@@ -54,7 +54,7 @@ async def test_a_newer_run_belongs_to_its_recording_before_it_writes(authed_app,
     async with factory() as s:
         first = await _first_run(s, tmp_path)
         recording = await s.get(Recording, first.recording_id)
-        newer = await Repo(s).create_task_for_recording(recording, {})
+        newer = await Repo(s).create_task_for_recording(recording, {}, user_id=recording.user_id)
         await s.commit()
         assert recording.source_task_id == first.id
         assert (await Repo(s).recording_for_task(newer.id)).id == recording.id
@@ -105,7 +105,7 @@ async def test_clearing_a_custom_name_takes_the_newest_run_when_the_pointer_is_g
         first = await _first_run(s, tmp_path, title="Old title")
         recording = await s.get(Recording, first.recording_id)
         repo = Repo(s)
-        newest = await repo.create_task_for_recording(recording, {})
+        newest = await repo.create_task_for_recording(recording, {}, user_id=recording.user_id)
         newest.created_at = first.created_at + timedelta(minutes=1)
         newest.source_title = "Newest title"
         recording.source_task_id = None
@@ -126,7 +126,7 @@ async def test_cancelling_the_newest_active_run_settles_by_the_pointer(authed_ap
         first = await _first_run(s, tmp_path)
         recording = await s.get(Recording, first.recording_id)
         repo = Repo(s)
-        newest = await repo.create_task_for_recording(recording, {})
+        newest = await repo.create_task_for_recording(recording, {}, user_id=recording.user_id)
         newest.created_at = first.created_at + timedelta(minutes=1)
         newest.status = TaskStatus.running
         recording.state = RecordingState.processing

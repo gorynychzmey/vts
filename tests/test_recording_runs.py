@@ -31,7 +31,7 @@ async def _recording_with_runs(factory, *, user_id=_USER, runs=2):
         previous = first
         for _ in range(runs - 1):
             previous.status = TaskStatus.completed
-            run = await repo.create_task_for_recording(recording, {})
+            run = await repo.create_task_for_recording(recording, {}, user_id=recording.user_id)
             ids.append(run.id)
             previous = run
         await session.commit()

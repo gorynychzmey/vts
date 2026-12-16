@@ -109,7 +109,7 @@ async def test_a_later_run_overwrites_the_snapshot(factory, tmp_path):
         second_order = {**_ORDER, "language": "de", "diarize": False,
                         "prompts": [{"source": "user", "id": "p2"}], "delivery": []}
         second = await repo.create_task_for_recording(
-            await s.get(Recording, recording_id), dict(second_order)
+            await s.get(Recording, recording_id), dict(second_order), user_id=first.user_id,
         )
         await repo.upsert_recording_for_task(second)
         await s.commit()

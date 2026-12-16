@@ -80,7 +80,7 @@ async def test_processing_lists_the_unfinished_run_and_not_the_finished_one(clie
         first.status = TaskStatus.completed
         recording = await repo.recording_for_task(first.id)
         await s.flush()
-        second = await repo.create_task_for_recording(recording, {})
+        second = await repo.create_task_for_recording(recording, {}, user_id=recording.user_id)
         await s.commit()
         second_id = second.id
     r = await client.get("/api/tasks?view=processing")

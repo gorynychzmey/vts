@@ -105,7 +105,7 @@ async def _second_run(session, recording_id: uuid.UUID, *, current: bool) -> Tas
     first = await session.scalar(select(Task).where(Task.recording_id == recording_id))
     first.status = TaskStatus.completed
     await session.flush()
-    run = await repo.create_task_for_recording(recording, {"language": "ru"})
+    run = await repo.create_task_for_recording(recording, {"language": "ru"}, user_id=recording.user_id)
     run.created_at = first.created_at + timedelta(minutes=1)
     if current:
         await repo.upsert_recording_for_task(run)

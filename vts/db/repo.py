@@ -255,9 +255,13 @@ class Repo:
         recording: Recording,
         options: dict[str, object],
         *,
+        user_id: uuid.UUID,
         task_id: uuid.UUID | None = None,
     ) -> Task:
         """A new run of a recording that already exists (vts-6ybt).
+
+        `user_id` is who asks for the run: a recording of another user raises
+        LookupError, the same answer as a recording that does not exist.
 
         No recording is created, and `source_task_id` stays on the run whose
         results are current: a queued run has produced nothing yet.
@@ -267,6 +271,8 @@ class Repo:
         the recording was made from — taken from the latest run, which also
         carries the source title the recording's default name is built from.
         """
+        if recording.user_id != user_id:
+            raise LookupError(f"recording {recording.id} not found")
         latest = await self.latest_task_for_recording(recording.user_id, recording.id)
         source_url = (
             latest.source_url if latest is not None

@@ -78,7 +78,7 @@ async def test_second_run_of_a_recording_reuses_it(factory, tmp_path):
         first.status = TaskStatus.completed
         await s.commit()
 
-        second = await repo.create_task_for_recording(recording, {"language": "de"})
+        second = await repo.create_task_for_recording(recording, {"language": "de"}, user_id=recording.user_id)
         await s.commit()
         # A new run is an order, not a result: the current results are still
         # the first run's until the second one produces its own.
@@ -160,7 +160,7 @@ async def test_deleting_a_recording_deletes_its_runs(factory, tmp_path):
         first = await _first_run(repo, tmp_path, "a")
         recording = await repo.recording_for_task(first.id)
         first.status = TaskStatus.completed
-        second = await repo.create_task_for_recording(recording, {})
+        second = await repo.create_task_for_recording(recording, {}, user_id=recording.user_id)
         s.add(Step(task_id=second.id, name="transcribe"))
         other = await _first_run(repo, tmp_path, "b")
         await s.commit()

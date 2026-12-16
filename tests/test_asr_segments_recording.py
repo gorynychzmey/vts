@@ -126,7 +126,7 @@ async def test_second_run_overwrites_same_index(factory, tmp_path):
         await s.commit()
         recording = await repo.recording_for_task(first.id)
         first.status = TaskStatus.completed
-        second = await repo.create_task_for_recording(recording, {})
+        second = await repo.create_task_for_recording(recording, {}, user_id=recording.user_id)
         await s.commit()
         await _write(repo, second, 0, "second run", _RAW_B)
         await s.commit()
@@ -170,7 +170,7 @@ async def test_progress_counts_the_run_s_own_rows(factory, tmp_path):
         await s.commit()
         first.status = TaskStatus.completed
         second = await repo.create_task_for_recording(
-            await repo.recording_for_task(first.id), {}
+            await repo.recording_for_task(first.id), {}, user_id=first.user_id,
         )
         await s.commit()
         progress = await repo.get_asr_progress_for_tasks([first.id, second.id])
@@ -186,7 +186,7 @@ async def test_duration_comes_from_the_recording_s_segments(factory, tmp_path):
         await s.commit()
         recording = await repo.recording_for_task(first.id)
         first.status = TaskStatus.completed
-        second = await repo.create_task_for_recording(recording, {})
+        second = await repo.create_task_for_recording(recording, {}, user_id=recording.user_id)
         await s.commit()
         await s.execute(text("UPDATE recordings SET duration_sec = NULL"))
         await s.commit()
@@ -245,7 +245,7 @@ async def test_resume_skips_already_transcribed_segments_of_the_recording(factor
         await s.commit()
         first.status = TaskStatus.completed
         second = await repo.create_task_for_recording(
-            await repo.recording_for_task(first.id), {}
+            await repo.recording_for_task(first.id), {}, user_id=first.user_id,
         )
         await s.commit()
 
@@ -591,7 +591,7 @@ async def test_remerge_script_reads_the_recording_s_segments(factory, tmp_path):
         await s.commit()
         first.status = TaskStatus.completed
         second = await repo.create_task_for_recording(
-            await repo.recording_for_task(first.id), {"language": "en"}
+            await repo.recording_for_task(first.id), {"language": "en"}, user_id=first.user_id,
         )
         await s.commit()
         outputs = Path(second.artifact_dir) / "outputs"

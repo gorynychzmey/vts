@@ -77,7 +77,7 @@ async def _two_runs(s: AsyncSession, tmp_path: Path, shape: str):
     # shapes below set the statuses they are about.
     old.status = TaskStatus.completed
     await s.flush()
-    new = await repo.create_task_for_recording(recording, {"language": "de"})
+    new = await repo.create_task_for_recording(recording, {"language": "de"}, user_id=recording.user_id)
     if shape == "newer_completed":
         new.status = TaskStatus.completed
         recording.source_task_id = new.id
