@@ -205,9 +205,21 @@ def _archive_task_artifacts(task: Task, recording: Any | None) -> None:
     archive_artifact_dir(task.artifact_dir, recording)
 
 
+def _is_history(artifact_root: Path, file_path: Path) -> bool:
+    """A recording's history, which archiving keeps (vts-6ybt): its versions
+    (earlier results are results too) and the log of each rerun
+    (`logs/<run id>.log`). The first run's `logs/task.log` is replaced by the
+    archive marker instead."""
+    rel = file_path.relative_to(artifact_root).parts
+    if rel and rel[0] == "versions":
+        return True
+    return len(rel) == 2 and rel[0] == "logs" and rel[1].endswith(".log") and rel[1] != "task.log"
+
+
 def archive_artifact_dir(artifact_dir: str, recording: Any | None) -> None:
     """Strip an artifact directory down to what its recording owns.
 
+    Its history stays too: versions and the reruns' logs (`_is_history`).
     The recording's own stored paths are kept too, wherever they point inside
     the directory. `recording` is required so a caller cannot forget it; None
     means there is no recording, and only the fixed file set is kept.
@@ -260,6 +272,8 @@ def archive_artifact_dir(artifact_dir: str, recording: Any | None) -> None:
         except OSError:
             continue
         if file_resolved in keep_files or file_resolved == log_resolved:
+            continue
+        if _is_history(artifact_root, file_path):
             continue
         file_path.unlink(missing_ok=True)
 
