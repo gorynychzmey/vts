@@ -143,9 +143,11 @@ async def test_reindex_of_an_older_run_does_not_move_the_pointer(authed_app, tmp
         first.created_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
         newer.created_at = datetime(2026, 1, 2, tzinfo=timezone.utc)
         first.source_title = "Old title"
+        first.source_url = "https://example.com/old"
         first.options = {**BASE_OPTIONS, "language": "de", "transcript": False}
         recording = await session.get(Recording, rec_id)
         recording.title = "New title"
+        recording.duration_sec = 99.0
         recording.title_is_custom = False
         recording.language = "ru"
         recording.options = dict(current_options)
@@ -160,11 +162,14 @@ async def test_reindex_of_an_older_run_does_not_move_the_pointer(authed_app, tmp
         assert recording.title == "New title"
         assert recording.language == "ru"
         assert recording.options == current_options
+        assert recording.source_url == "https://example.com/talk"
+        assert recording.duration_sec == 99.0
 
     # The newest run still writes.
     async with factory() as session:
         newer = await session.get(Task, run.id)
         newer.source_title = "Newest title"
+        newer.source_url = "https://example.com/new"
         newer.options = {**BASE_OPTIONS, "language": "en"}
         await Repo(session).upsert_recording_for_task(newer)
         await session.commit()
@@ -174,6 +179,9 @@ async def test_reindex_of_an_older_run_does_not_move_the_pointer(authed_app, tmp
         assert recording.title == "Newest title"
         assert recording.language == "en"
         assert recording.options["language"] == "en"
+        assert recording.source_url == "https://example.com/new"
+        # The last of the seeded ASR segments ends at 30 s.
+        assert recording.duration_sec == 30.0
 
 
 @pytest.mark.asyncio
@@ -350,3 +358,33 @@ async def test_donor_clone_skipped_for_a_second_run(authed_app, tmp_path, monkey
         assert await _donor_processor()._try_donor_clone(session, repo, task, task_id) is task
 
     assert len(lookups) == (1 if case == "only_run" else 0)
+
+
+# --- fix round 1: the pointer after a restore ---------------------------------
+
+
+@pytest.mark.asyncio
+async def test_reindex_of_the_run_a_restore_points_at_writes(authed_app, tmp_path):
+    """A restore points the recording back at an older run while a newer one
+    exists: that run's results are the current ones, so its re-index writes."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first_id, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    async with factory() as session:
+        first = await session.get(Task, first_id)
+        first.created_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        (await session.get(Task, run.id)).created_at = datetime(2026, 1, 2, tzinfo=timezone.utc)
+        first.source_title = "Restored title"
+        recording = await session.get(Recording, rec_id)
+        recording.source_task_id = first_id
+        recording.title_is_custom = False
+        await session.commit()
+
+    async with factory() as session:
+        await Repo(session).upsert_recording_for_task(await session.get(Task, first_id))
+        await session.commit()
+    async with factory() as session:
+        recording = await session.get(Recording, rec_id)
+        assert recording.source_task_id == first_id
+        assert recording.title == "Restored title"

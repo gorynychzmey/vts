@@ -511,12 +511,10 @@ class TaskProcessor:
         # result is not a version of it. A reprocess run is one even when the
         # recording's earlier runs were deleted.
         reprocess = isinstance(task.options, dict) and bool(task.options.get("base_version"))
-        if (
-            self.settings.features_donor_clone
-            and not reprocess
-            and not await repo.has_other_run(task)
-        ):
+        if self.settings.features_donor_clone and not reprocess:
             try:
+                if await repo.has_other_run(task):
+                    return task
                 donor = await repo.find_completed_donor(
                     source_url=task.source_url,
                     options=task.options,

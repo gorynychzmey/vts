@@ -902,10 +902,13 @@ class Repo:
         # The recording follows its newest run: an older run re-indexed later
         # (a voice saved on it, a retry) must not take the recording back, nor
         # write its title, language or options over the newest run's
-        # (vts-6ybt). With no current run (it was deleted) any run takes it.
+        # (vts-6ybt). With no current run (it was deleted) any run takes it,
+        # and the run the pointer already names (after a restore, an older
+        # one) keeps writing.
         newest = await self.latest_task_for_recording(recording.user_id, recording.id)
         current = (
             recording.source_task_id is None
+            or recording.source_task_id == task.id
             or newest is None
             or newest.id == task.id
         )
