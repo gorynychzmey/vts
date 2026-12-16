@@ -43,6 +43,7 @@ from vts.db.repo import Repo
 from vts.pipeline.types import build_dag_steps
 from vts.pipeline.steps.transcription import normalize_language
 from vts.services.prompt_registry import ref_key, unknown_prompt_error
+from vts.services.recording_meta import RUN_INPUT_KEYS
 from vts.services.recording_versions import VERSIONS_DIR, snapshot_version
 from vts.services.reprocess_stages import (
     Stage,
@@ -60,13 +61,6 @@ KEPT_STEP_MESSAGE = "kept from the previous version"
 _HOLD_PREFIX = ".reprocess-hold-"
 
 _PATH_COLUMNS = ("transcript_path", "summary_path", "redacted_path")
-
-# What a run is made from rather than how: written once when the task is
-# created (the multi-file upload's finalize, vts/api/routers/uploads.py) and
-# read by the steps as input (extract_audio joins the parts by this list) and
-# by the About panel. A new run of the recording processes the same input, so
-# these carry over from the base run; the settings come from the request.
-RUN_INPUT_KEYS = ("source_files", "source_files_order", "source_files_kind")
 
 
 class ReprocessRefused(Exception):
@@ -230,9 +224,12 @@ def _run_options(
     recording: Any, options: dict, base_options: dict, start_stage: Stage, resend: bool
 ) -> dict:
     run_options = {**options, "start_stage": start_stage.value, "resend": bool(resend)}
+    # The same input as before: the base run's, or with no run left the copy
+    # the recording keeps.
+    source = base_options or (recording.options if isinstance(recording.options, dict) else {})
     for key in RUN_INPUT_KEYS:
-        if key in base_options:
-            run_options[key] = base_options[key]
+        if key in source:
+            run_options[key] = source[key]
     run_options.pop("detected_language", None)
     run_options.pop("detected_language_confidence", None)
     if start_stage > Stage.transcription:

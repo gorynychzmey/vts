@@ -159,3 +159,19 @@ def test_stages_compare_in_pipeline_order_not_alphabetically():
         "download", "transcription", "diarization", "speaker_matching",
         "clean_text", "prompts", "delivery",
     ]
+
+
+def test_run_input_is_not_a_changed_setting():
+    """The recording keeps its run input next to the order; it is not a
+    setting, so it never moves the first changed stage."""
+    from vts.services.reprocess_stages import first_changed_stage
+
+    order = {"language": "ru", "transcript": True, "prompts": ["system:summary"]}
+    with_input = {
+        **order,
+        "source_files": [{"name": "a.mp3", "offset_sec": 0.0, "duration_sec": 3.0}],
+        "source_files_order": "filename",
+        "source_files_kind": "audio",
+    }
+    assert first_changed_stage(with_input, order) is None
+    assert first_changed_stage(order, with_input) is None

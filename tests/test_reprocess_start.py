@@ -896,3 +896,30 @@ async def test_restarting_a_superseded_run_is_409(authed_app, client, tmp_path, 
     assert (root / "summary/final.md").read_text(encoding="utf-8") == "# summary"
     async with factory() as session:
         assert (await session.get(Task, first_id)).status == TaskStatus.completed
+
+
+@pytest.mark.asyncio
+async def test_a_multi_file_rerun_with_every_run_deleted_keeps_its_input(authed_app, tmp_path):
+    """With no run left, the recording's own options hold the run input."""
+    from vts.services.recording_meta import recording_options_snapshot
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first_id, rec_id = await _seed(factory, root, run_options={
+        "source_files": SOURCE_FILES,
+        "source_files_order": "creation_time",
+        "source_files_kind": "audio",
+    })
+    async with factory() as session:
+        recording = await session.get(Recording, rec_id)
+        first = await session.get(Task, first_id)
+        recording.options = recording_options_snapshot(first.options)
+        await session.delete(first)
+        await session.commit()
+
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("download"))
+    async with factory() as session:
+        options = (await session.get(Task, run.id)).options
+        assert options["source_files"] == SOURCE_FILES
+        assert options["source_files_order"] == "creation_time"
+        assert options["source_files_kind"] == "audio"

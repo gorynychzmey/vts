@@ -34,19 +34,29 @@ _ORDER = {
     "prompts": [{"source": "user", "id": "p1"}],
     "delivery": [{"deliver_to": "wiki", "variant": "summary"}],
 }
+# What the run was made from: kept with the order, so a recording whose runs
+# are all deleted can still be processed again from Download (vts-6ybt).
+_RUN_INPUT = {
+    "source_files": [{"name": "a.mp3", "offset_sec": 0.0, "duration_sec": 3.0}],
+    "source_files_order": "filename",
+    "source_files_kind": "audio",
+}
 _RUN_STATE = {
     "detected_language": "russian",
     "detected_language_confidence": 0.93,
     "prompt_results": [{"source": "user", "id": "p1", "path": "/x"}],
-    "source_files": [{"filename": "a.mp3"}],
-    "source_files_order": ["a.mp3"],
-    "source_files_kind": "audio",
     "video": {"anything": 1},
 }
 
 
 def test_snapshot_keeps_the_order_and_drops_run_state():
     assert recording_options_snapshot({**_ORDER, **_RUN_STATE}) == _ORDER
+
+
+def test_snapshot_keeps_the_run_input():
+    assert recording_options_snapshot({**_ORDER, **_RUN_INPUT, **_RUN_STATE}) == {
+        **_ORDER, **_RUN_INPUT,
+    }
 
 
 def test_snapshot_is_a_deep_copy():
@@ -85,13 +95,13 @@ async def test_upsert_writes_the_snapshot_without_run_state(factory, tmp_path):
         repo = Repo(s)
         task = await repo.create_task(
             user_id=_USER, source_url="https://example.com/a.mp4",
-            options={**_ORDER, **_RUN_STATE}, artifact_dir=str(tmp_path / "a"),
+            options={**_ORDER, **_RUN_INPUT, **_RUN_STATE}, artifact_dir=str(tmp_path / "a"),
         )
         await repo.upsert_recording_for_task(task)
         await s.commit()
     async with factory() as s:
         recording = (await s.scalars(select(Recording))).one()
-        assert recording.options == _ORDER
+        assert recording.options == {**_ORDER, **_RUN_INPUT}
 
 
 async def test_a_later_run_overwrites_the_snapshot(factory, tmp_path):
@@ -332,3 +342,61 @@ def test_migration_key_list_is_frozen():
         "language", "audio_only", "transcript", "diarize",
         "speaker_no_manual_stop", "prompts", "delivery",
     )
+
+
+# ---------------------------------------------------------------------------
+# Migration 0045b: the recording keeps its run input
+# ---------------------------------------------------------------------------
+
+BEFORE_RUN_INPUT = "0045_one_unfinished_run"
+HEAD_RUN_INPUT = "0045b_recordings_run_input"
+
+
+def test_backfill_copies_the_run_input_of_the_newest_run_that_has_it(chain):
+    import json
+    from datetime import datetime, timezone
+
+    cfg = chain
+    command.upgrade(cfg, BEFORE_RUN_INPUT)
+    multi, plain, bare = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    older_input = {**_RUN_INPUT, "source_files_order": "creation_time"}
+    task = (
+        "INSERT INTO tasks (id, user_id, source_url, status, artifact_dir, options, "
+        "recording_id, created_at, updated_at) VALUES (:id, :u, 'file://a.mp3', "
+        "'completed', '/a', CAST(:o AS json), :r, :c, :c)"
+    )
+    recording = (
+        "INSERT INTO recordings (id, user_id, artifact_dir, options, created_at, updated_at) "
+        "VALUES (:id, :u, '/a', CAST(:o AS json), now(), now())"
+    )
+    _sql([
+        ("INSERT INTO users (id, username, created_at) VALUES (:id, 'mig', now())", {"id": MIG_USER}),
+        (recording, {"id": multi, "u": MIG_USER, "o": json.dumps(_ORDER)}),
+        (recording, {"id": plain, "u": MIG_USER, "o": json.dumps(_ORDER)}),
+        (recording, {"id": bare, "u": MIG_USER, "o": None}),
+        # The newest run of `multi` carries no input (a settings-only rerun of
+        # an older build): the newest run that HAS it wins.
+        (task, {"id": uuid.uuid4(), "u": MIG_USER, "r": multi,
+                "o": json.dumps({**_ORDER, **older_input}),
+                "c": datetime(2026, 1, 1, tzinfo=timezone.utc)}),
+        (task, {"id": uuid.uuid4(), "u": MIG_USER, "r": multi,
+                "o": json.dumps({**_ORDER, **_RUN_INPUT, **_RUN_STATE}),
+                "c": datetime(2026, 2, 2, tzinfo=timezone.utc)}),
+        (task, {"id": uuid.uuid4(), "u": MIG_USER, "r": multi, "o": json.dumps(_ORDER),
+                "c": datetime(2026, 3, 3, tzinfo=timezone.utc)}),
+        (task, {"id": uuid.uuid4(), "u": MIG_USER, "r": plain, "o": json.dumps(_ORDER),
+                "c": datetime(2026, 1, 1, tzinfo=timezone.utc)}),
+        (task, {"id": uuid.uuid4(), "u": MIG_USER, "r": bare,
+                "o": json.dumps({**_ORDER, **older_input}),
+                "c": datetime(2026, 1, 1, tzinfo=timezone.utc)}),
+    ])
+
+    command.upgrade(cfg, HEAD_RUN_INPUT)
+    assert _options() == {
+        multi: {**_ORDER, **_RUN_INPUT},
+        plain: _ORDER,
+        bare: older_input,
+    }
+    # Downgrade keeps the copies: once runs are deleted they are the only one.
+    command.downgrade(cfg, BEFORE_RUN_INPUT)
+    assert _options()[multi] == {**_ORDER, **_RUN_INPUT}

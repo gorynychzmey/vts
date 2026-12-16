@@ -103,8 +103,17 @@ ORDER_OPTION_KEYS = (
 )
 
 
+# What a run is made from rather than how: written once when the task is
+# created (the multi-file upload's finalize, vts/api/routers/uploads.py) and
+# read as input by extract_audio, which joins the parts in this order, and by
+# the About panel. Not a setting, so not in ORDER_OPTION_KEYS: it never counts
+# as a changed setting. The recording keeps it next to the order, so a new run
+# processes the same input even when every earlier run was deleted.
+RUN_INPUT_KEYS = ("source_files", "source_files_order", "source_files_kind")
+
+
 def recording_options_snapshot(options: Any) -> dict[str, Any]:
-    """The order of a run, as the recording keeps it (vts-6ybt).
+    """The order and the input of a run, as the recording keeps them (vts-6ybt).
 
     A deep copy: the snapshot lives in its own JSON column, and sharing nested
     lists with the task's options would let a later in-place edit of one change
@@ -112,4 +121,5 @@ def recording_options_snapshot(options: Any) -> dict[str, Any]:
     """
     if not isinstance(options, dict):
         return {}
-    return copy.deepcopy({key: options[key] for key in ORDER_OPTION_KEYS if key in options})
+    keys = ORDER_OPTION_KEYS + RUN_INPUT_KEYS
+    return copy.deepcopy({key: options[key] for key in keys if key in options})
