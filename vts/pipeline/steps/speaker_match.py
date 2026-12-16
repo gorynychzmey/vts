@@ -107,6 +107,13 @@ class MatchSpeakersStep(Step):
         matches: dict[str, dict] = {}
         async with ctx.session_factory() as session:
             repo = Repo(session)
+            # What the recording already knows: a voice the user decided, in
+            # this run or an earlier one (named, anonymous or noise), is not
+            # asked about again (vts-6ybt).
+            decided = (
+                set(await repo.decisions_for_recording(uuid.UUID(st.user_id), st.recording_id))
+                if st.recording_id is not None else set()
+            )
             # limit is a pathology guard (hundreds/thousands of speakers), NOT
             # a UX top-N: the resolution dialog needs ALL of the user's
             # candidates sorted by distance, so a real match is never hidden
@@ -134,11 +141,12 @@ class MatchSpeakersStep(Step):
 
         write_json(st.dirs["outputs"] / "speaker_matches.json", matches)
 
-        if not decide_pause(matches, no_stop=False):
+        undecided = {label: m for label, m in matches.items() if label not in decided}
+        if not decide_pause(undecided, no_stop=False):
             await self._record_automatic_decisions(ctx, st, matches, model)
 
         no_stop = ctx.task_flag(st.task_options, "speaker_no_manual_stop", default=False)
-        if decide_pause(matches, no_stop):
+        if decide_pause(undecided, no_stop):
             # Imported lazily: vts.pipeline.processor imports the step registry
             # at module load time (to resolve DAG steps), and this module is
             # registered there — a top-level import back to processor would
@@ -172,7 +180,7 @@ class MatchSpeakersStep(Step):
             repo = Repo(session)
             # The bindings belong to the task's recording and outlive the task
             # (vts-0ze3); a legacy task without one passes None.
-            recording_id = await repo.recording_id_for_task(task_id)
+            recording_id = st.recording_id
             # Matching again must not bury what the user saved since, in this
             # run or an earlier one of the recording. A rerun from Diarization
             # starts without decisions, so known people re-bind (vts-6ybt).

@@ -49,7 +49,7 @@ async def test_matched_voices_are_named_in_the_transcript(authed_app, tmp_path):
     task_id = uuid.uuid4()
     async with factory() as session:
         repo = Repo(session)
-        await repo.create_task(
+        task = await repo.create_task(
             user_id=uuid.UUID(_TEST_USER_ID), source_url="file://x.mkv",
             options={"diarize": True, "language": "de"}, artifact_dir=str(tmp_path), task_id=task_id,
         )
@@ -77,6 +77,7 @@ async def test_matched_voices_are_named_in_the_transcript(authed_app, tmp_path):
     st = SimpleNamespace(
         task_id=task_id, user_id=_TEST_USER_ID, task_options={"diarize": True, "language": "de"},
         dirs={"outputs": outputs}, logger=logging.getLogger("test"),
+        recording_id=task.recording_id,
     )
 
     assert await MatchSpeakersStep().run(ctx, st) is True

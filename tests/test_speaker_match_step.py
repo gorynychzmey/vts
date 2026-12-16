@@ -90,13 +90,13 @@ class _FakeRepo:
     async def has_decisions_for_recording(self, user_id, recording_id):
         return self.has_decisions
 
+    async def decisions_for_recording(self, user_id, recording_id):
+        return {}
+
     async def record_decision(self, **kwargs):
         self.__dict__.setdefault("decisions", []).append(kwargs)
 
     recording = SimpleNamespace(id=uuid.UUID("00000000-0000-0000-0000-000000000ec0"))
-
-    async def recording_id_for_task(self, task_id):
-        return self.recording.id
 
     async def get_task_by_id(self, task_id):
         return None
@@ -136,6 +136,7 @@ def _state(dirs: dict[str, Path], options: dict) -> SimpleNamespace:
         dirs=dirs,
         logger=logging.getLogger("test"),
         task_options=options,
+        recording_id=_FakeRepo.recording.id,
     )
 
 

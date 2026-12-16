@@ -72,10 +72,9 @@ async def rerender_transcript(task, session, *, language: str | None) -> None:
     # The speakers are the recording's, whichever of its runs named them: a
     # run from Prompts has no decisions of its own (vts-6ybt).
     repo = Repo(session)
-    recording_id = await repo.recording_id_for_task(task.id)
     decisions = (
-        await repo.decisions_for_recording(task.user_id, recording_id)
-        if recording_id is not None else {}
+        await repo.decisions_for_recording(task.user_id, task.recording_id)
+        if task.recording_id is not None else {}
     )
     names = {label: d["name"] for label, d in decisions.items() if d["name"] is not None}
     decision_noise = {label for label, d in decisions.items() if d["is_noise"]}

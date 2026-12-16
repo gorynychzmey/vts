@@ -388,3 +388,55 @@ async def test_reindex_of_the_run_a_restore_points_at_writes(authed_app, tmp_pat
         recording = await session.get(Recording, rec_id)
         assert recording.source_task_id == first_id
         assert recording.title == "Restored title"
+
+
+# --- fix round 1: matching asks only about undecided voices ---------------------
+
+BOB_VOICE = [0.0, 1.0] + [0.0] * 254
+
+
+@pytest.mark.asyncio
+async def test_rerun_from_speaker_matching_does_not_ask_about_decided_voices(
+    authed_app, tmp_path,
+):
+    from vts.db.models import TaskStatus
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first_id, rec_id = await _seed(factory, root)
+    await _bind_alice(factory, first_id, rec_id)
+    async with factory() as session:
+        # SPEAKER_01 was named by hand: Bob has no voice sample, so matching
+        # cannot recognise him and would ask.
+        bob = await Repo(session).create_speaker(USER_ID, "Bob")
+        noise = await session.scalar(select(MatchDecision).where(
+            MatchDecision.recording_id == rec_id, MatchDecision.speaker_label == "SPEAKER_01",
+        ))
+        noise.speaker_id, noise.is_noise, noise.outcome = bob.id, False, "bind_new"
+        await session.commit()
+    before = await _decisions(factory, rec_id)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("speaker_matching"))
+
+    (root / "outputs/diarization.json").write_text(json.dumps({
+        "embedding_model": "ecapa",
+        "embeddings": {"SPEAKER_00": ALICE_VOICE, "SPEAKER_01": BOB_VOICE},
+        "segments": [
+            {"start": 0.0, "end": 5.0, "speaker": "SPEAKER_00"},
+            {"start": 5.0, "end": 10.0, "speaker": "SPEAKER_01"},
+        ],
+    }), encoding="utf-8")
+    entries = [
+        {"start": 0.0, "end": 5.0, "speaker": "SPEAKER_00", "text": "original words"},
+        {"start": 5.0, "end": 10.0, "speaker": "SPEAKER_01", "text": "more words"},
+    ]
+    (root / "outputs/transcript.json").write_text(json.dumps({
+        "text": "", "entries": entries, "all_entries": entries,
+    }), encoding="utf-8")
+
+    # True: no TaskAwaitingInput, the run goes on.
+    assert await MatchSpeakersStep().run(_match_ctx(factory), _match_state(run, root, rec_id)) is True
+    matches = json.loads((root / "outputs/speaker_matches.json").read_text(encoding="utf-8"))
+    assert matches["SPEAKER_01"]["outcome"] != "auto"
+    assert await _decisions(factory, rec_id) == before
+    async with factory() as session:
+        assert (await session.get(Task, run.id)).status == TaskStatus.queued

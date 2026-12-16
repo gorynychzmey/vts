@@ -302,10 +302,9 @@ async def speaker_matches_view(
     # voices it left out (marginal or noise) in diarization order — see
     # voice_display_labels. Both are additive — existing fields are untouched.
     # The recording's decisions, whichever run saved them (vts-6ybt).
-    recording_id = await repo.recording_id_for_task(task.id)
     decisions = (
-        await repo.decisions_for_recording(user_id, recording_id)
-        if recording_id is not None else {}
+        await repo.decisions_for_recording(user_id, task.recording_id)
+        if task.recording_id is not None else {}
     )
 
     language = effective_language(
