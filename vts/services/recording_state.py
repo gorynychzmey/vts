@@ -24,6 +24,14 @@ _STATUS_TO_STATE: dict[TaskStatus, RecordingState | None] = {
 }
 
 
+# The options a rerun's lifecycle writes (vts-6ybt). They are only ever
+# written on a freshly locked row (`Repo.merge_task_options`), and a writer
+# holding an older copy of the options never writes them back.
+RUN_MARKER_KEYS: tuple[str, ...] = (
+    "partial_version", "base_restored", "rerun_completed", "delete_requested",
+)
+
+
 def is_rerun_options(options: object) -> bool:
     """Whether a run with these options is a reprocessing run that has not
     completed (vts-6ybt): one started from a version of its recording's

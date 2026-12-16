@@ -238,13 +238,15 @@ class PipelineContext:
     async def persist_task_options(self, task_id: uuid.UUID, options: dict) -> None:
         """Write back options the pipeline computed (e.g. source_files offsets).
 
-        JSON column: the caller passes a fresh dict and this reassigns it —
-        mutating in place would not be seen by SQLAlchemy (vts-vm0).
+        JSON column: the options are reassigned, never mutated in place —
+        mutating would not be seen by SQLAlchemy (vts-vm0).
         """
+        from vts.services.recording_state import RUN_MARKER_KEYS
+
+        # Merged into the row as it is now: the pipeline's copy of the options
+        # dates from the run's start, and a rerun's lifecycle markers written
+        # since (a requested delete) must survive (vts-6ybt).
+        changes = {key: value for key, value in options.items() if key not in RUN_MARKER_KEYS}
         async with self.session_factory() as session:
-            repo = Repo(session)
-            task = await repo.get_task_by_id(task_id)
-            if task is None:
-                return
-            task.options = dict(options)
+            await Repo(session).merge_task_options(task_id, changes)
             await session.commit()

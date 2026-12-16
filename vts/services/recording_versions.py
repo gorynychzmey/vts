@@ -190,7 +190,7 @@ def _stage_files(recording: Any, stage_spec: dict | None) -> list[str]:
 
 async def snapshot_version(
     session: AsyncSession, recording: Any, *, reason: str, include_asr: bool,
-    stage_spec: dict | None = None,
+    stage_spec: dict | None = None, moved_in: frozenset[str] = frozenset(),
 ) -> str:
     """Copy the recording's current results into a new version. Returns its id.
 
@@ -198,6 +198,10 @@ async def snapshot_version(
     version is made for), the version also holds every existing file such a
     run replaces or rewrites, derived ones included, and restoring it removes
     the current ones first.
+
+    `moved_in` are relpaths the caller moves into the version itself right
+    after (the files a run clears, `clear_from_stage(hold=...)`): listed, not
+    copied, so a run's start does not hold two copies of its media.
 
     Only reads the database; the caller decides what the run then replaces.
     Built under a temporary name and renamed once complete: a failure on the
@@ -210,7 +214,7 @@ async def snapshot_version(
     try:
         await _fill_version(
             session, recording, target, reason=reason, include_asr=include_asr,
-            stage_spec=stage_spec,
+            stage_spec=stage_spec, moved_in=moved_in,
         )
         target.rename(final)
     except BaseException:
@@ -221,12 +225,14 @@ async def snapshot_version(
 
 async def _fill_version(
     session: AsyncSession, recording: Any, target: Path, *, reason: str, include_asr: bool,
-    stage_spec: dict | None,
+    stage_spec: dict | None, moved_in: frozenset[str] = frozenset(),
 ) -> None:
     root = Path(recording.artifact_dir)
 
     files = sorted(set(_owned_files(recording)) | set(_stage_files(recording, stage_spec)))
     for rel in files:
+        if rel in moved_in:
+            continue
         dest = target / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(root / rel, dest)

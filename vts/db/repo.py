@@ -708,9 +708,45 @@ class Repo:
         await self.session.flush()
         return bool(result.rowcount)
 
+    async def lock_task(self, task_id: uuid.UUID) -> Task | None:
+        """The task's row, locked until this session's next commit
+        (`SELECT … FOR UPDATE`), its columns read afresh over whatever the
+        session held. The steps come along: reading afresh resets the loaded
+        relation, and a lazy load is not allowed in async code."""
+        return await self.session.scalar(
+            select(Task)
+            .options(selectinload(Task.steps))
+            .where(Task.id == task_id)
+            .with_for_update(of=Task)
+            .execution_options(populate_existing=True)
+        )
+
+    async def merge_task_options(
+        self, task_id: uuid.UUID, changes: dict[str, Any], *, drop: tuple[str, ...] = (),
+    ) -> Task | None:
+        """Merge `changes` into the task's options, read afresh under a lock,
+        and remove the keys in `drop`. Returns the task, or None when it is
+        gone. A writer holding an older copy of the options must come through
+        here: writing its copy back would drop what was written since (a
+        rerun's lifecycle markers, vts-6ybt)."""
+        task = await self.lock_task(task_id)
+        if task is None:
+            return None
+        options = {
+            key: value for key, value in (task.options or {}).items() if key not in drop
+        }
+        task.options = {**options, **changes}  # reassigned, never mutated in place
+        await self.session.flush()
+        return task
+
     async def requeue_running_tasks(self) -> list[uuid.UUID]:
-        # "Active" set (running/waiting) for recovery/requeue on startup.
-        stmt = select(Task).where(Task.status.in_(list(task_status.ACTIVE_STATUSES)))
+        # "Active" set (running/waiting) for recovery/requeue on startup. A run
+        # whose delete was requested is not queued again: it is deleted
+        # (vts-6ybt).
+        stmt = select(Task).where(
+            Task.status.in_(list(task_status.ACTIVE_STATUSES)),
+            Task.options["delete_requested"].as_string().is_(None),
+        )
         result = await self.session.scalars(stmt)
         tasks = list(result.all())
         for task in tasks:

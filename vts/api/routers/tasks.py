@@ -77,7 +77,15 @@ from vts.services.auth import AuthenticatedUser
 from vts.services.redis_bus import RedisBus
 from vts.services.speaker_resolution import unresolved_voices_by_task
 from vts.services.storage import task_dir
-from vts.services.reprocess import defers_delete, on_rerun_retry, request_delete, unfinished_run_guard
+from vts.services.reprocess import (
+    ReprocessRefused,
+    defers_delete,
+    lock_run_for_delete,
+    on_rerun_retry,
+    refuse_if_being_deleted,
+    request_delete,
+    unfinished_run_guard,
+)
 from vts.services.summary_restart import WORKER_HELD_STATUSES as _WORKER_HELD_STATUSES
 from vts.services.summary_restart import reset_task_for_summary_restart
 from vts.services.task_progress import summary_progress_for_task
@@ -601,6 +609,11 @@ async def restart_summary_task(
     # Only the run whose results the recording shows may restart them. An
     # older run's restart would clear the current results without keeping
     # them in a version (vts-6ybt).
+    # A run whose delete was requested is not queued again (vts-6ybt).
+    try:
+        await refuse_if_being_deleted(session, task)
+    except ReprocessRefused as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.reason) from exc
     recording = await repo.recording_for_task(task.id)
     if recording is not None and recording.source_task_id != task.id:
         raise HTTPException(status_code=409, detail="not_current_run")
@@ -719,6 +732,14 @@ async def resume_tasks(
     task_map = {task.id: task for task in tasks}
     results: dict[str, str] = {}
     bus = RedisBus(redis, settings)
+    # A run whose delete was requested is not queued again (vts-6ybt).
+    # Checked on each run read afresh under a lock, before anything changes.
+    for task in tasks:
+        try:
+            await refuse_if_being_deleted(session, task)
+        except ReprocessRefused as exc:
+            await session.rollback()
+            raise HTTPException(status_code=exc.status_code, detail=exc.reason) from exc
     for task_id in request.task_ids:
         tid = str(task_id)
         task = task_map.get(task_id)
@@ -742,7 +763,11 @@ async def resume_tasks(
         # A failed rerun gets its partial results back and the recording
         # follows it again (vts-6ybt). A restore that raises fails the
         # request, so the run is not queued over the previous version.
-        await on_rerun_retry(session, task, settings=settings)
+        try:
+            await on_rerun_retry(session, task, settings=settings)
+        except ReprocessRefused as exc:
+            await session.rollback()
+            raise HTTPException(status_code=exc.status_code, detail=exc.reason) from exc
         # Every resumable status is already unfinished, so the run was the
         # recording's one unfinished run before and stays it; guarded so a
         # violation could only ever read as 409, never as a 500.
@@ -801,9 +826,15 @@ async def delete_tasks(
         # the files the restore puts back. Its delete is only requested here,
         # committed before the cancel so the worker cannot let go of it
         # unmarked, and finished by the worker (vts-6ybt).
-        deferred = [t for t in tasks_to_delete if defers_delete(t)]
+        # Decided on the run as it is now, locked: a failure hook may have
+        # just parked it.
+        deferred = []
+        for task in tasks_to_delete:
+            locked = await lock_run_for_delete(session, task)
+            if locked is not None and defers_delete(locked):
+                deferred.append(task)
         for task in deferred:
-            request_delete(task)
+            await request_delete(session, task)
             results[str(task.id)] = "deleting"
         if deferred:
             await session.commit()

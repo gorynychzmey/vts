@@ -120,6 +120,7 @@ STAGE_OUTPUT_GLOBS: dict[Stage, tuple[str, ...]] = {
 # recording made before a run from that stage holds them too, and restoring
 # it replaces the run's copies (vts-6ybt).
 VERSIONED_STAGE_GLOBS: dict[Stage, tuple[str, ...]] = {
+    Stage.download: ("outputs/audio_preprocess.json",),
     Stage.transcription: ("outputs/language_detection.json",),
     Stage.diarization: ("outputs/speaker_previews.json", "outputs/preview_*.wav"),
 }

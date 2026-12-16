@@ -1230,3 +1230,309 @@ async def test_search_reads_the_same_passages_after_a_cancel(
 
     assert chunks_before
     assert await _chunks() == chunks_before
+
+
+# --- fix round 2 ---------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_delete_waits_for_the_failure_hook_and_acts_on_the_parked_state(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    """The worker's failure hook holds the run while it restores; a delete
+    sent meanwhile waits for it, then finds the run parked: it restores
+    nothing more and deletes the run."""
+    import asyncio
+
+    from vts.pipeline import processor as processor_module
+    from vts.services import reprocess
+
+    real_restore = reprocess.restore_version
+    rec_root = [tmp_path / "art"]
+    observed: list[tuple[bool, bool]] = []
+    hook_holds = asyncio.Event()
+    release = asyncio.Event()
+    delete_task: list[asyncio.Task] = []
+
+    async def _slow_restore(*args, **kwargs):
+        # Only the hook's restore waits; any other caller goes straight on.
+        if not hook_holds.is_set():
+            hook_holds.set()
+            await release.wait()
+        return await real_restore(*args, **kwargs)
+
+    real_hook = processor_module.on_rerun_failed
+
+    async def _hook_with_delete(session, run, **kwargs):
+        run_id = run.id
+
+        async def _delete():
+            await hook_holds.wait()
+            return await client.request(
+                "DELETE", "/api/tasks", json={"task_ids": [str(run_id)]},
+            )
+
+        delete_task.append(asyncio.ensure_future(_delete()))
+        hook = asyncio.ensure_future(real_hook(session, run, **kwargs))
+        await hook_holds.wait()
+        files_held = _files(rec_root[0])
+        await asyncio.sleep(0.5)
+        # The delete is waiting for the run's lock, and has touched nothing.
+        # Recorded, not asserted: the processor would swallow the error.
+        observed.append((delete_task[0].done(), _files(rec_root[0]) == files_held))
+        release.set()
+        await hook
+
+    monkeypatch.setattr(reprocess, "restore_version", _slow_restore)
+    monkeypatch.setattr(processor_module, "on_rerun_failed", _hook_with_delete)
+    factory, root, rec_id, run_id, before, _calls, _proc = await _fail_a_rerun_from_transcription(
+        authed_app, tmp_path, monkeypatch,
+    )
+    resp = await asyncio.wait_for(delete_task[0], timeout=10)
+
+    assert observed == [(False, True)]
+    assert resp.json()["results"] == {str(run_id): "deleted"}
+    assert await _run(factory, run_id) is None
+    after = await _recording_state(factory, rec_id)
+    assert after == before["recording"]
+    assert await _rows(factory, rec_id) == before["rows"]
+    reasons = sorted(_version_manifests(root))
+    assert reasons == sorted(["reprocess", f"partial-{run_id}"])
+
+
+@pytest.mark.asyncio
+async def test_the_delete_mark_survives_a_concurrent_completion(
+    authed_app, tmp_path, monkeypatch,
+):
+    from vts.db import repo as repo_module
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    monkeypatch.setattr("vts.pipeline.processor.build_dag_steps", lambda opts: [])
+    real_upsert = repo_module.Repo.upsert_recording_for_task
+
+    async def _upsert_then_delete(self, task):
+        result = await real_upsert(self, task)
+        async with factory() as other:
+            stored = await other.get(Task, task.id)
+            stored.options = {**stored.options, "delete_requested": True}
+            await other.commit()
+        return result
+
+    monkeypatch.setattr(repo_module.Repo, "upsert_recording_for_task", _upsert_then_delete)
+
+    await _processor(factory, tmp_path, monkeypatch).process_task(run.id)
+
+    stored = await _run(factory, run.id)
+    assert stored.status == TaskStatus.completed
+    assert stored.options["rerun_completed"] is True
+    assert stored.options["delete_requested"] is True
+
+
+@pytest.mark.asyncio
+async def test_the_delete_mark_survives_a_multi_file_options_write(authed_app, tmp_path):
+    from vts.pipeline.context import PipelineContext
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("download"))
+    pipeline_options = {**run.options, "source_files": [{"name": "a.m4a", "offset_sec": 0.0}]}
+    async with factory() as session:
+        stored = await session.get(Task, run.id)
+        stored.options = {**stored.options, "delete_requested": True}
+        await session.commit()
+    ctx = PipelineContext.__new__(PipelineContext)
+    ctx.session_factory = factory
+
+    await ctx.persist_task_options(run.id, pipeline_options)
+
+    stored = await _run(factory, run.id)
+    assert stored.options["delete_requested"] is True
+    assert stored.options["source_files"] == [{"name": "a.m4a", "offset_sec": 0.0}]
+
+
+@pytest.mark.asyncio
+async def test_a_stale_delete_request_keeps_the_failure_markers(authed_app, tmp_path):
+    """The API read the run before the failure hook parked it; marking it for
+    deletion from that read must not drop the hook's markers."""
+    from vts.services.reprocess import request_delete
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    async with factory() as api:
+        stale = await api.get(Task, run.id)
+        assert "partial_version" not in stale.options
+        async with factory() as hook:
+            stored = await hook.get(Task, run.id)
+            stored.options = {**stored.options, "partial_version": "009-x", "base_restored": True}
+            await hook.commit()
+        await request_delete(api, stale)
+        await api.commit()
+
+    stored = await _run(factory, run.id)
+    assert stored.options["partial_version"] == "009-x"
+    assert stored.options["base_restored"] is True
+    assert stored.options["delete_requested"] is True
+
+
+async def _marked(factory, run_id, status: TaskStatus) -> None:
+    async with factory() as session:
+        stored = await session.get(Task, run_id)
+        stored.options = {**stored.options, "delete_requested": True}
+        stored.status = status
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_resume_of_a_run_being_deleted_is_refused(authed_app, client, tmp_path, monkeypatch):
+    factory, _root, _rec_id, run_id, _before, _calls, _proc = await _fail_a_rerun_from_transcription(
+        authed_app, tmp_path, monkeypatch,
+    )
+    await _marked(factory, run_id, TaskStatus.failed)
+
+    resp = await client.post("/api/tasks/resume", json={"task_ids": [str(run_id)]})
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == "being_deleted"
+    assert (await _run(factory, run_id)).status == TaskStatus.failed
+
+
+@pytest.mark.asyncio
+async def test_restart_of_a_run_being_deleted_is_refused(authed_app, client, tmp_path, monkeypatch):
+    factory, _root, _rec_id, run_id, _before, _calls, _proc = await _fail_a_rerun_from_transcription(
+        authed_app, tmp_path, monkeypatch, failing="summarize_windows",
+    )
+    await _marked(factory, run_id, TaskStatus.failed)
+
+    resp = await client.post(f"/api/tasks/{run_id}/restart_summary", json={"mode": "full"})
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == "being_deleted"
+
+
+@pytest.mark.asyncio
+async def test_start_up_deletes_a_marked_running_run_instead_of_requeuing_it(
+    authed_app, tmp_path, monkeypatch,
+):
+    import logging as logging_module
+
+    from vts.worker import main as worker_main
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id, before = await _seen_listed_seed(factory, root)
+    run_id = await _rerun_the_worker_holds(factory, root, rec_id)
+    await _marked(factory, run_id, TaskStatus.running)
+    monkeypatch.setattr(worker_main, "SessionLocal", factory)
+
+    requeued = await worker_main.recover_pending_tasks(logging_module.getLogger("test"))
+
+    assert requeued == []
+    assert await _run(factory, run_id) is None
+    assert _files(root) == before["files"]
+    assert await _recording_state(factory, rec_id) == before["recording"]
+
+
+@pytest.mark.asyncio
+async def test_admission_does_not_start_a_run_being_deleted(authed_app, tmp_path):
+    from vts.worker.main import WorkerPool
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id, before = await _seen_listed_seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    await _marked(factory, run.id, TaskStatus.queued)
+
+    class _PoolBus:
+        def __init__(self) -> None:
+            self.events: list[dict] = []
+
+        async def is_cancel_requested(self, task_id) -> bool:
+            return False
+
+        async def is_pause_requested(self, task_id) -> bool:
+            return False
+
+        async def clear_cancel_request(self, task_id) -> None:
+            return None
+
+        async def publish_event(self, **kwargs) -> None:
+            self.events.append(kwargs)
+
+    class _Processor:
+        def __init__(self) -> None:
+            self.started: list = []
+
+        async def process_task(self, task_id) -> None:
+            self.started.append(task_id)
+
+    bus, processor = _PoolBus(), _Processor()
+    pool = WorkerPool(session_factory=factory, bus=bus, processor=processor, max_active=1)
+
+    await pool.admit()
+
+    assert processor.started == []
+    assert await _run(factory, run.id) is None
+    assert _files(root) == before["files"]
+    assert [(e["task_id"], e["data"]) for e in bus.events] == [(str(run.id), {"status": "deleted"})]
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_rerun_from_download_restores_the_trim_marker(
+    authed_app, client, tmp_path,
+):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id, before = await _seen_listed_seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("download"))
+    _write(root, "outputs/audio_preprocess.json", json.dumps({"trimmed_seconds": 0.0}))
+
+    await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run.id)]})
+
+    assert _files(root) == before["files"]
+
+
+@pytest.mark.asyncio
+async def test_the_base_version_takes_the_cleared_files_by_move(authed_app, tmp_path):
+    import os
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    inode = os.stat(root / "summary/final.md").st_ino
+    content = (root / "summary/final.md").read_bytes()
+
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+
+    held = root / "versions" / run.options["base_version"] / "summary/final.md"
+    assert not (root / "summary/final.md").exists()
+    assert held.read_bytes() == content
+    assert os.stat(held).st_ino == inode
+    assert not list(root.glob(".reprocess-hold-*"))
+
+
+@pytest.mark.asyncio
+async def test_a_retry_version_holds_only_the_recordings_own_files(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    factory, root, _rec_id, run_id, _before, _calls, _proc = await _fail_a_rerun_from_transcription(
+        authed_app, tmp_path, monkeypatch,
+    )
+
+    await client.post("/api/tasks/resume", json={"task_ids": [str(run_id)]})
+
+    kept = _version_manifests(root)[f"retry-{run_id}"]
+    assert kept["stage"] is None
+    assert kept["has_asr"] is False
+    for rel in (
+        "outputs/speaker_previews.json", "outputs/preview_SPEAKER_00_0.wav",
+        "outputs/language_detection.json", "outputs/segments_manifest.json",
+        "media/audio_16k_trimmed.wav",
+    ):
+        assert rel not in kept["files"], rel
+    assert "outputs/transcript.json" in kept["files"]

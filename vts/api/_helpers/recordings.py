@@ -245,8 +245,14 @@ async def cancel_and_delete_run(
     previous version on the way out (`on_rerun_deleted`), state and pointer
     included; the rule for a deleted first run does not apply to it.
     """
-    from vts.services.reprocess import on_rerun_deleted
+    from vts.services.reprocess import lock_run_for_delete, on_rerun_deleted
 
+    # A rerun is locked (task row first) and read afresh: the worker's
+    # failure hook may be restoring the same recording right now.
+    locked = await lock_run_for_delete(session, task)
+    if locked is None:
+        return None
+    task = locked
     was_active = not task_status.is_finished(task.status)
     restored = await on_rerun_deleted(session, task, settings=settings)
     await repo.cancel_run_before_delete(task)

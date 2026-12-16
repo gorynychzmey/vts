@@ -25,7 +25,6 @@ from sqlalchemy.orm import selectinload
 from vts.api._helpers.artifact_store import (
     clear_from_stage,
     recording_label_language,
-    restore_held,
     stage_output_files,
 )
 from vts.api._helpers.base import _find_media_file, _is_path_within
@@ -67,7 +66,6 @@ logger = logging.getLogger(__name__)
 
 UNFINISHED_RUN_INDEX = "uq_tasks_one_unfinished_run"
 KEPT_STEP_MESSAGE = "kept from the previous version"
-_HOLD_PREFIX = ".reprocess-hold-"
 
 _PATH_COLUMNS = ("transcript_path", "summary_path", "redacted_path")
 
@@ -220,6 +218,16 @@ def _keeps_result(
     return True
 
 
+def _move_back(root: Path, version_dir: Path, relpaths: list[str]) -> None:
+    """Move the files a failed start already moved into its version back."""
+    for rel in relpaths:
+        source = version_dir / rel
+        target = root / rel
+        if source.is_file() and not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            source.rename(target)
+
+
 def _relpath(root: Path, raw: str | None) -> str | None:
     if not raw:
         return None
@@ -302,22 +310,24 @@ async def start_reprocess(
         run = await repo.create_task_for_recording(recording, run_options, user_id=user_id)
 
     root = Path(recording.artifact_dir)
-    # Cleared files wait here until the commit: a failure moves them back
-    # while this transaction still holds the run's row, so no second start
-    # can see the directory half-cleared.
-    hold = root / f"{_HOLD_PREFIX}{run.id}"
+    # The files the run clears are moved into its base version rather than
+    # copied: no second copy of the media, and until the commit they can be
+    # moved back. A failure moves them back while this transaction still
+    # holds the run's row, so no second start can see the directory
+    # half-cleared, and the version goes.
+    planned = stage_output_files(root, start_stage, prompts_to_compute=to_clear)
+    cleared = set(planned)
     version_dir: Path | None = None
     try:
         version_id = await snapshot_version(
             session, recording, reason="reprocess",
             include_asr=start_stage <= Stage.transcription,
             stage_spec={"start_stage": start_stage.value, "prompts": sorted(to_clear)},
+            moved_in=frozenset(planned),
         )
         version_dir = root / VERSIONS_DIR / version_id
         run.options = {**run_options, "base_version": version_id}
 
-        planned = stage_output_files(root, start_stage, prompts_to_compute=to_clear)
-        cleared = set(planned)
         for column in _PATH_COLUMNS:
             if _relpath(root, getattr(recording, column)) in cleared:
                 setattr(recording, column, None)
@@ -349,16 +359,15 @@ async def start_reprocess(
         recording.state = RecordingState.processing
         await session.flush()
 
-        clear_from_stage(root, start_stage, prompts_to_compute=to_clear, hold=hold)
+        clear_from_stage(root, start_stage, prompts_to_compute=to_clear, hold=version_dir)
         await session.commit()
     except BaseException:
-        restore_held(root, hold)
+        if version_dir is not None:
+            _move_back(root, version_dir, planned)
         await session.rollback()
         if version_dir is not None:
             shutil.rmtree(version_dir, ignore_errors=True)
         raise
-    # Committed: the held files are in the version or derived from the source.
-    shutil.rmtree(hold, ignore_errors=True)
 
     await bus.notify_queued()
     await bus.publish_event(
@@ -405,17 +414,53 @@ def is_parked(run: Any) -> bool:
 
 
 async def _lock_run(session: AsyncSession, run_id: uuid.UUID) -> Task | None:
-    """The run's row, locked until this session's next commit, its columns
-    read afresh over whatever the session held."""
-    # The steps come along: reading afresh resets the loaded relation, and
-    # callers walk it after (a lazy load is not allowed in async code).
-    return await session.scalar(
-        select(Task)
-        .options(selectinload(Task.steps))
-        .where(Task.id == run_id)
-        .with_for_update(of=Task)
-        .execution_options(populate_existing=True)
-    )
+    """The run's row, locked until this session's next commit, read afresh."""
+    return await Repo(session).lock_task(run_id)
+
+
+async def lock_run_for_delete(session: AsyncSession, run: Task) -> Task | None:
+    """Lock a run about to be deleted, task row first (the order every rerun
+    hook takes: the run, then its recording), and read it afresh. Only a
+    rerun is locked: deleting one may restore its recording, which the
+    worker's failure hook may be doing too. Returns the run, or None when it
+    is gone."""
+    if not (isinstance(run.options, dict) and run.options.get("base_version")):
+        return run
+    return await _lock_run(session, run.id)
+
+
+async def merge_run_options(
+    session: AsyncSession, run_id: uuid.UUID, *, drop: tuple[str, ...] = (), **changes: Any,
+) -> Task | None:
+    """Merge `changes` into the run's options as they are now, under a lock.
+
+    For any writer that holds an older copy of the run: writing that copy
+    back would drop a marker written since (a delete request, a failure's
+    versions). The caller commits.
+    """
+    return await Repo(session).merge_task_options(run_id, changes, drop=drop)
+
+
+class RunBeingDeleted(ReprocessRefused):
+    """The run's delete was requested; it cannot be queued again."""
+
+    def __init__(self) -> None:
+        super().__init__(409, "being_deleted")
+
+
+def is_being_deleted(run: Any) -> bool:
+    options = run.options if isinstance(run.options, dict) else {}
+    return bool(options.get("delete_requested"))
+
+
+async def refuse_if_being_deleted(session: AsyncSession, run: Task) -> None:
+    """Raise RunBeingDeleted when the run, read afresh under a lock, is
+    marked for deletion. For every path that queues a run again (resume,
+    Retry, restart, continue after naming voices). The lock lasts until the
+    caller commits, so a delete request cannot slip in before the queuing."""
+    locked = await _lock_run(session, run.id)
+    if locked is not None and is_being_deleted(locked):
+        raise RunBeingDeleted()
 
 
 async def _fresh_recording(session: AsyncSession, run_id: uuid.UUID) -> Any:
@@ -446,17 +491,16 @@ async def _snapshot_for_run(
 async def on_rerun_completed(session: AsyncSession, run: Task) -> None:
     """A rerun completed: its results are new, so the recording is New again.
 
-    Marks the run `rerun_completed`, so it never restores anything later. The
-    state goes to complete through the usual status sync, and the base
-    version stays on disk. The caller commits.
+    Marks the run `rerun_completed` on its freshly locked row, so it never
+    restores anything later and a mark written meanwhile (a delete request)
+    survives. The state goes to complete through the usual status sync, and
+    the base version stays on disk. The caller commits.
     """
     if not is_rerun(run):
         return
-    options = {
-        key: value for key, value in run.options.items()
-        if key not in ("partial_version", "base_restored")
-    }
-    run.options = {**options, "rerun_completed": True}
+    await merge_run_options(
+        session, run.id, drop=("partial_version", "base_restored"), rerun_completed=True,
+    )
     recording = await Repo(session).recording_for_task(run.id)
     if recording is not None:
         Repo.mark_recording_new(recording)
@@ -559,7 +603,8 @@ async def on_rerun_retry(session: AsyncSession, run: Task, *, settings: Any = No
     Retry, and every other path that queues a failed rerun again (restarting
     its summary). Locks the run, which stays locked until the caller commits.
     When `partial_version` is set, the recording's current state is first
-    kept as `retry-<run id>` (edits made while the run was failed), then the
+    kept as `retry-<run id>` (edits made while the run was failed; its own
+    files and rows, no stage media), then the
     partial version is restored; whether the base was restored before or
     not, the restore makes the files and rows the run's own again. Both
     markers go: the run is current again, and a later failure snapshots what
@@ -568,6 +613,8 @@ async def on_rerun_retry(session: AsyncSession, run: Task, *, settings: Any = No
     and commits; a restore that raises must leave the run unqueued.
     """
     locked = await _lock_run(session, run.id)
+    if locked is not None and is_being_deleted(locked):
+        raise RunBeingDeleted()
     if locked is None or not is_rerun(locked) or TaskStatus(locked.status) is not TaskStatus.failed:
         return
     recording = await _fresh_recording(session, run.id)
@@ -576,8 +623,10 @@ async def on_rerun_retry(session: AsyncSession, run: Task, *, settings: Any = No
     options = dict(locked.options)
     partial = options.get("partial_version")
     if partial:
-        await _snapshot_for_run(
-            session, recording, options, reason=f"retry-{run.id}", include_asr=False,
+        # The recording's own results and rows only: the stage's media and
+        # derived files are in the base version already.
+        await snapshot_version(
+            session, recording, reason=f"retry-{run.id}", include_asr=False,
         )
         await restore_version(session, recording, partial, settings=settings)
     options.pop("partial_version", None)
@@ -638,7 +687,8 @@ def defers_delete(run: Any) -> bool:
     return is_rerun(run) and TaskStatus(run.status) in WORKER_HELD_STATUSES
 
 
-def request_delete(run: Task) -> None:
-    """Mark a worker-held rerun for deletion; the caller commits, then asks
-    the worker to cancel it. Nothing is touched until the worker lets go."""
-    run.options = {**run.options, "delete_requested": True}
+async def request_delete(session: AsyncSession, run: Task) -> None:
+    """Mark a worker-held rerun for deletion, on its freshly locked row; the
+    caller commits, then asks the worker to cancel it. Nothing is touched
+    until the worker lets go."""
+    await merge_run_options(session, run.id, delete_requested=True)
