@@ -448,17 +448,14 @@ class Repo:
     @staticmethod
     def _apply_processing(stmt):
         """Narrow a task statement to the Processing set (vts-6ybt): runs in a
-        Processing status that belong to a recording and have no newer run of
-        it. A legacy task without a recording has no page to open, so it would
-        be a dead row; it stays reachable through the unfiltered list."""
-        newer = aliased(Task)
+        Processing status that belong to a recording. A legacy task without a
+        recording has no page to open, so it would be a dead row; it stays
+        reachable through the unfiltered list."""
         return stmt.where(
             Task.status.in_(task_status.PROCESSING_STATUSES),
             Task.recording_id.is_not(None),
-            ~exists().where(
-                newer.recording_id == Task.recording_id,
-                tuple_(newer.created_at, newer.id) > tuple_(Task.created_at, Task.id),
-            ),
+            # No "newer run exists" test: uq_tasks_one_unfinished_run guarantees
+            # one unfinished run per recording.
         )
 
     async def count_tasks_page(
