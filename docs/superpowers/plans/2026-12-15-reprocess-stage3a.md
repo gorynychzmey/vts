@@ -10,7 +10,7 @@
 3. Creates the run with `Repo.create_task_for_recording` and pre-marks the earlier steps as completed.
 4. Points `recordings.source_task_id` at the new run.
 
-The worker needs no new skip logic, because a step whose outputs are on disk already short-circuits. On completion, failure, retry and cancel, the run's lifecycle hooks restore or keep the version. Stage 3b (a separate plan) adds the dialog, the "Start from…" dropdown, the edit lock and in-place editing of an unfinished run. 3a exposes only the endpoints and wires MCP `regenerate_summary` onto them.
+The worker needs no new skip logic, because a step whose outputs are on disk already short-circuits. On completion, failure, retry and cancel, the run's lifecycle hooks restore or keep the version. Stage 3b (a separate plan) adds the dialog, the "Start from…" dropdown, the edit lock and in-place editing of an unfinished run. 3a exposes the endpoints and the MCP tool `reprocess_recording`, which replaces `regenerate_summary`.
 
 **Tech Stack:** FastAPI, SQLAlchemy async, Alembic, Postgres; build-less JS (classic scripts plus the `record/*.js` ES modules); Playwright suite `tests/ui`.
 
@@ -66,7 +66,7 @@ The worker needs no new skip logic, because a step whose outputs are on disk alr
 | Library rows found by `data-source-task-id` only | 8 |
 | `maybeFlagNewerTask` / `insertTaskRowInOrder` ignore "newest run per recording" | 8 |
 | Library New chip hidden locally while the newest run failed (payload lacks the run status) | 8 |
-| Restart summary + Cancel leaves the recording incomplete | 3b: the restart endpoints are removed there; 3a's regenerate_summary path goes through versions (Task 6) |
+| Restart summary + Cancel leaves the recording incomplete | 3b removes the REST restart endpoint; MCP gets `reprocess_recording` and loses `regenerate_summary` (Task 6) |
 | `logs/task.log` shared by all runs, but About processing shows a log per run | 3 |
 | donor clone must not run for a run of an existing recording | 4 |
 
@@ -237,23 +237,51 @@ What a version holds, under `<artifact_dir>/versions/<id>/`:
   - `test_seen_gate_after_failed_rerun`: the page's `POST /seen` stays a no-op while the failed rerun is newest. The recording was already seen; assert `seen_at` is unchanged, not set or cleared.
 - [ ] **Step 2–5.**
 
-### Task 6: MCP `regenerate_summary` goes through reprocess
+### Task 6: MCP gets `reprocess_recording`; `regenerate_summary` is removed
+
+Victor, 2026-12-16: reprocessing must be available in MCP too. The old methods are either redirected or removed. Choice made: **removed**. Keeping one tool per action spares a client's model a near-duplicate, and the summary view, its only internal caller, moves to the new tool.
 
 **Files:**
-- Modify: `vts/mcp/tools_registry/apps.py` (~481)
-- Test: `tests/mcp/test_regenerate_summary_reprocess.py`
+- Modify:
+  - `vts/mcp/tools_registry/apps.py`: remove `regenerate_summary` (~481) and `regenerate_state` (~221), and add the new tool, placed where the recording tools live.
+  - `vts/mcp/ui/summary_main.js`: the "Regenerate…" panel calls `reprocess_recording`.
+  - `docs/API.md`: the tool table, the destructive count, and the text at ~280.
+  - `make ui-inventory`.
+- Test: `tests/mcp/test_reprocess_recording.py`, plus an updated summary-view test.
 
 **Interfaces:**
-- `regenerate_summary(recording_id, prompts)` calls `start_reprocess(options = recording.options with prompts replaced, start_stage=Stage.prompts, resend=True)`.
-- It works when `source_task_id` is NULL.
-- It answers the tool's existing error shape for `run_in_progress`, `archived` and `no_media`.
+- **Signature:** `reprocess_recording(recording_id: uuid.UUID, start_stage: Stage | None = None, options: ReprocessOptionsIn | None = None, resend: bool = True, dry_run: bool = False) -> ReprocessResult`.
+- **`ReprocessOptionsIn`:** every field is optional (language, audio_only, transcript, diarize, speaker_no_manual_stop, delivery as in `TaskCreateRequest`). `prompts` is a list of `"source:id"` strings, like the removed tool, resolved with the same helper it used.
+- **Options:** the effective options are `recording.options` overlaid with the given fields.
+- **`start_stage`:**
+  - It defaults to `first_changed_stage(recording.options, effective)`.
+  - When nothing changed and none is given, the tool raises `ToolError("nothing_changed: pass start_stage to recompute unchanged settings")`.
+  - A `start_stage` after the first change raises `stage_after_change`, as REST does.
+- **Result shape:**
+  - `dry_run=True` returns the preview: `{first_changed, stages, error, would_start}` and creates nothing.
+  - Otherwise it calls `start_reprocess` and returns `{task_id, start_stage, status: "queued"}`.
+  - `wait_for_task` works on that task id.
+- **Errors:** `run_in_progress`, `archived`, `no_media` and `being_edited` come as a `ToolError` whose code is the first word. MCP does not edit an unfinished run in place: the lock is a browser dialog's concern. The message for `run_in_progress` names the run id, so the client can `wait_for_task` and retry.
+- **Annotations:**
+  - `destructiveHint=False`: previous results go to a version and come back on failure.
+  - `idempotentHint=False`.
+  - `openWorldHint=True`, because it can deliver again.
+- **The summary view:**
+  - Its `regenerate` block is computed from the recording, not the task: available iff the recording has media, is not archived and has no unfinished run.
+  - Its reason values are `archived`, `no_media`, `run_in_progress`.
+  - The panel calls `reprocess_recording(recording_id, start_stage="prompts", options={prompts: refs})` and polls the returned task id as it did.
 
 - [ ] **Step 1: Failing tests.**
-  - It works for a recording whose task was deleted.
-  - It creates a new run, not an in-place restart.
-  - It refuses while a run is unfinished.
-  - The version holds the old summary.
-- [ ] **Step 2–5.**
+  - `test_reprocess_tool_defaults_start_to_first_change`: diarize toggled → a run with `start_stage="diarization"`.
+  - `test_reprocess_tool_nothing_changed_needs_start_stage`.
+  - `test_reprocess_tool_dry_run_creates_nothing`: the preview is exact, and the task count is unchanged.
+  - `test_reprocess_tool_works_without_a_source_task`: the first task was deleted.
+  - `test_reprocess_tool_refuses_run_in_progress_naming_the_run`.
+  - `test_reprocess_tool_refuses_archived_and_mediumless`.
+  - `test_regenerate_summary_is_gone`: it is absent from the tool list.
+  - `test_summary_view_regenerate_state_from_recording`: each of the three reasons.
+  - A summary-view UI test, if one exists for the panel: it calls `reprocess_recording` with the exact arguments.
+- [ ] **Step 2–5:** see them fail, implement, see them pass, commit.
 
 ### Task 7: The recording page follows the newest run
 
