@@ -109,7 +109,7 @@ async def _merge(repo: Repo, task: Task, settings: Any) -> tuple[dict[str, Any],
         entries.append({"start": segment.start_sec, "end": segment.end_sec, "text": text})
 
     language = effective_language(task.options or {}, {"outputs": outputs})
-    names = await repo.speaker_names_for_task(task.user_id, task.id)
+    names = await repo.speaker_names_for_recording(task.user_id, task.recording_id)
     merged, text, cleanup = apply_diarization(
         entries,
         raw_json_by_index,
@@ -169,7 +169,7 @@ async def _run(args: argparse.Namespace) -> int:
             print(f"{task.id}: {changed} of {compared} words change speaker ({share:.1%})")
 
             if args.show:
-                names = await repo.speaker_names_for_task(task.user_id, task.id)
+                names = await repo.speaker_names_for_recording(task.user_id, task.recording_id)
                 old_words, new_words = _words(old_entries), _words(payload["all_entries"])
                 matcher = difflib.SequenceMatcher(
                     a=[w for w, _ in old_words], b=[w for w, _ in new_words], autojunk=False
