@@ -45,6 +45,8 @@ async def _already_delivered(repo, task) -> set[str] | None:
         manifest = version_manifest(recording, task.options["base_version"])
     except (OSError, ValueError, KeyError):
         return None
+    if not isinstance(manifest, dict):
+        return None
     options = manifest.get("options") if isinstance(manifest.get("options"), dict) else {}
     delivery = options.get("delivery") if isinstance(options.get("delivery"), list) else []
     keys = {_target_key(item.get("deliver_to")) for item in delivery if isinstance(item, dict)}

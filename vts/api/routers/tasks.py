@@ -77,7 +77,7 @@ from vts.services.auth import AuthenticatedUser
 from vts.services.redis_bus import RedisBus
 from vts.services.speaker_resolution import unresolved_voices_by_task
 from vts.services.storage import task_dir
-from vts.services.reprocess import on_rerun_retry, unfinished_run_guard
+from vts.services.reprocess import defers_delete, on_rerun_retry, request_delete, unfinished_run_guard
 from vts.services.summary_restart import WORKER_HELD_STATUSES as _WORKER_HELD_STATUSES
 from vts.services.summary_restart import reset_task_for_summary_restart
 from vts.services.task_progress import summary_progress_for_task
@@ -615,6 +615,9 @@ async def restart_summary_task(
                 status_code=409,
                 detail=f"cannot_restart_final:{task.status.value}",
             )
+        # A failed rerun gets its own results back first, as on Retry
+        # (vts-6ybt); the resets below then apply to them.
+        await on_rerun_retry(session, task, settings=settings)
         if request.prompts is not None:
             # New-set restart: every prompt re-run at once. Shared with the
             # MCP summary view's regenerate (vts-vtma.8).
@@ -793,9 +796,21 @@ async def delete_tasks(
             len(tasks_to_delete),
             ",".join(str(t.id) for t in tasks_to_delete),
         )
+        # A rerun a worker is processing is restored to the recording's
+        # previous version when it goes, and the worker may still be writing
+        # the files the restore puts back. Its delete is only requested here,
+        # committed before the cancel so the worker cannot let go of it
+        # unmarked, and finished by the worker (vts-6ybt).
+        deferred = [t for t in tasks_to_delete if defers_delete(t)]
+        for task in deferred:
+            request_delete(task)
+            results[str(task.id)] = "deleting"
+        if deferred:
+            await session.commit()
         await asyncio.gather(
             *[bus.request_cancel(t.id) for t in tasks_to_delete],
         )
+        tasks_to_delete = [t for t in tasks_to_delete if t not in deferred]
         for task in tasks_to_delete:
             # One run goes; its recording stays with its files and segments,
             # unless the run left nothing behind (vts-6ybt). Deleting

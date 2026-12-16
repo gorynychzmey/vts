@@ -20,7 +20,7 @@ from typing import Any
 from vts.api._helpers.artifact_store import _reset_summary_artifacts, _reset_summary_steps
 from vts.db.models import Task, TaskStatus
 from vts.db.repo import Repo
-from vts.services.reprocess import unfinished_run_guard
+from vts.services.reprocess import on_rerun_retry, unfinished_run_guard
 from vts.services.prompt_results import (
     downgrade_all_result_entries,
     remove_finalize_result_files,
@@ -77,6 +77,8 @@ async def reset_task_for_summary_restart(repo: Repo, task: Task) -> None:
     ordering only holds if the commit and the deletion stay together, and both
     callers previously got that wrong in their own copy.
     """
+    # A failed rerun gets its own results back first, as on Retry (vts-6ybt).
+    await on_rerun_retry(repo.session, task)
     _reset_summary_steps(task)
     recording = await repo.recording_for_task(task.id)
     if recording is not None:
@@ -125,6 +127,8 @@ async def restart_final_with_prompts(
     if not can_restart_final_summary_task(task):
         raise SummaryRestartRefused(f"cannot_restart_final:{task.status.value}")
     new_refs = [{"source": p["source"], "id": p["id"]} for p in prompts]
+    # A failed rerun gets its own results back first, as on Retry (vts-6ybt).
+    await on_rerun_retry(repo.session, task)
     artifact_dir = task.artifact_dir
     await repo.set_task_prompt_results(task, [])
     new_options = dict(task.options or {})

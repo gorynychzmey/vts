@@ -31,7 +31,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vts.db.models import AsrSegment, Recording, Task, TaskStatus
 from vts.db.repo import Repo
 from vts.services import task_status
-from vts.services.recording_state import archived_is_complete, state_after_deleting_run
+from vts.services.recording_state import (
+    archived_is_complete,
+    is_parked_rerun_options,
+    is_rerun_options,
+    state_after_deleting_run,
+)
 
 # The audit line of a delete goes out under this name.
 logger = logging.getLogger("vts.api.recordings")
@@ -278,6 +283,60 @@ async def cancel_and_delete_run(
     return await delete_task(session, task)
 
 
+async def finish_requested_delete(
+    session: AsyncSession, run_id: Any, *, settings: Any = None,
+) -> tuple[str, str] | None:
+    """Delete a run whose delete was requested while a worker held it.
+
+    The worker calls this once it has let go of the run (and the start-up
+    sweep for runs left over), so restoring the recording's previous version
+    races nobody. Locks the run, deletes it as `cancel_and_delete_run` does,
+    commits once, and removes a directory that may go. Returns (owner id,
+    run id) for the `deleted` announcement, or None when there was nothing to
+    delete.
+    """
+    import asyncio
+    import shutil
+
+    from sqlalchemy import select
+
+    task = await session.scalar(
+        select(Task).where(Task.id == run_id).with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if task is None or not (task.options or {}).get("delete_requested"):
+        await session.commit()
+        return None
+    deleted = (str(task.user_id), str(task.id))
+    artifact = await cancel_and_delete_run(session, Repo(session), task, settings=settings)
+    await session.commit()
+    if artifact is not None:
+        await asyncio.to_thread(shutil.rmtree, artifact, True)
+    return deleted
+
+
+async def finish_requested_deletes(session: AsyncSession, *, settings: Any = None) -> list[tuple[str, str]]:
+    """`finish_requested_delete` for every run still marked, for the worker's
+    start: a worker that died before letting go never deleted them."""
+    from sqlalchemy import select
+
+    run_ids = (await session.scalars(
+        select(Task.id).where(Task.options["delete_requested"].as_string().isnot(None))
+    )).all()
+    await session.commit()
+    deleted: list[tuple[str, str]] = []
+    for run_id in run_ids:
+        try:
+            done = await finish_requested_delete(session, run_id, settings=settings)
+        except Exception:  # noqa: BLE001 - one run must not stop the others
+            await session.rollback()
+            logger.exception("deleting requested run %s failed", run_id)
+            continue
+        if done is not None:
+            deleted.append(done)
+    return deleted
+
+
 async def rename_recording_for_task(session: AsyncSession, task: Any) -> None:
     """Carry a task rename through to the recording it produced.
 
@@ -353,11 +412,25 @@ async def recording_runs(session: AsyncSession, recording: Recording) -> list[Ta
     return list((await session.scalars(stmt)).all())
 
 
+def _blocks_archive(run: Task) -> bool:
+    status = TaskStatus(run.status)
+    if status in _ARCHIVE_BLOCKING_STATUSES:
+        return True
+    # A rerun waiting for voices, or failed with the recording still showing
+    # its results, holds the recording between two versions: archiving would
+    # settle it as it is. The user cancels the rerun first, which restores the
+    # previous version (vts-6ybt). A parked failed rerun is settled already.
+    if is_rerun_options(run.options):
+        if status is TaskStatus.awaiting_input:
+            return True
+        if status is TaskStatus.failed and not is_parked_rerun_options(run.options):
+            return True
+    return False
+
+
 def archive_blocking_run(runs: list[Task]) -> Task | None:
     """The run that keeps the recording from being archived, if any."""
-    return next(
-        (run for run in runs if TaskStatus(run.status) in _ARCHIVE_BLOCKING_STATUSES), None
-    )
+    return next((run for run in runs if _blocks_archive(run)), None)
 
 
 class ArchiveOutcome(NamedTuple):

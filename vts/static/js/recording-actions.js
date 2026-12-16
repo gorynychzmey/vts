@@ -49,7 +49,9 @@ async function deleteRecordingConfirmed(recordingId) {
 
 // Cancel a run that is still processing: the run is deleted (the server
 // cancels it first and settles the recording's state); what it already
-// produced stays with the recording. True when the run was deleted.
+// produced stays with the recording. True when the run was deleted, or, for a
+// reprocessing run a worker holds, when its delete was accepted ("deleting"):
+// the worker deletes it and announces `deleted` once it lets go.
 async function cancelRunConfirmed(taskId) {
   if (!window.confirm(t("confirm.cancel_processing"))) return false;
   const outcome = await api("/api/tasks", {
@@ -57,7 +59,8 @@ async function cancelRunConfirmed(taskId) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ task_ids: [taskId] }),
   });
-  return outcome?.results?.[String(taskId)] === "deleted";
+  const result = outcome?.results?.[String(taskId)];
+  return result === "deleted" || result === "deleting";
 }
 
 // The owner has seen the recording: it stops being New. The server ignores

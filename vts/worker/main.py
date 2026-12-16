@@ -19,6 +19,7 @@ from vts.core.logging import configure_logging
 from sqlalchemy.orm import selectinload
 
 from vts.db.models import Task, TaskStatus
+from vts.api._helpers.recordings import announce_deleted, finish_requested_delete, finish_requested_deletes
 from vts.services.reprocess import RunInProgress, recover_failed_reruns
 from vts.services.summary_restart import reset_task_for_summary_restart
 from vts.db.repo import Repo
@@ -56,8 +57,16 @@ async def recover_pending_tasks(log: logging.Logger) -> list[uuid.UUID]:
         await session.commit()
     if recovered_running:
         log.info("recovered running tasks: %s", len(recovered_running))
-    # A rerun that failed while the worker died before restoring its
-    # recording's previous version gets the restore now (vts-6ybt).
+    # Reruns deleted while a worker held them, and reruns that failed while
+    # the worker died before restoring the recording's previous version, are
+    # finished now (vts-6ybt).
+    try:
+        async with SessionLocal() as session:
+            deleted = await finish_requested_deletes(session)
+        if deleted:
+            log.info("deleted reruns whose delete was pending: %s", len(deleted))
+    except Exception:  # noqa: BLE001 - recovery must never break startup
+        log.warning("finishing pending rerun deletes failed", exc_info=True)
     try:
         async with SessionLocal() as session:
             restored = await recover_failed_reruns(session)
@@ -347,6 +356,23 @@ class WorkerPool:
                 self._cancel_sent.discard(task_id)
                 self._pause_deadline.pop(task_id, None)
                 await self._restart_if_requested(task_id)
+                await self._delete_if_requested(task_id)
+
+    async def _delete_if_requested(self, task_id: uuid.UUID) -> None:
+        """Delete a rerun whose delete was requested while this worker held it.
+
+        Like `_restart_if_requested`: the run is nobody's once reaped, so
+        restoring its recording's previous version races no step (vts-6ybt).
+        A failure is logged; the start-up sweep finishes the delete.
+        """
+        try:
+            async with self._session_factory() as session:
+                deleted = await finish_requested_delete(session, task_id)
+            if deleted is not None:
+                await announce_deleted(self._bus, [deleted])
+                self._log.info("deleted rerun %s after its cancel", task_id)
+        except Exception:
+            self._log.exception("deleting rerun %s after its cancel failed", task_id)
 
     async def _restart_if_requested(self, task_id: uuid.UUID) -> None:
         """Reset a task's summary stages if a restart was asked for.

@@ -81,8 +81,9 @@ async def resolve_task_speakers(
         raise HTTPException(status_code=404, detail="Task not found")
     if not can_resolve_speakers_task(task):
         raise HTTPException(status_code=409, detail="cannot_resolve_speakers")
-    if continue_task and is_parked_rerun_options(task.options):
-        # A failed rerun whose recording is back at its previous version
+    if is_parked_rerun_options(task.options):
+        # A failed rerun whose recording is back at its previous version: the
+        # voices on disk are the previous version's, not this run's, and it
         # continues only through Retry, which first brings its own results
         # back (vts-6ybt). Queued from here it would run over the old ones.
         raise HTTPException(status_code=409, detail="not_current_run")

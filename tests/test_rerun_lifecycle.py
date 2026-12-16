@@ -159,7 +159,10 @@ class _Calls:
         self.final_fails = True
 
 
-def _install_steps(monkeypatch, factory, root: Path, rec_id, calls: _Calls, steps: list[str]):
+def _install_steps(
+    monkeypatch, factory, root: Path, rec_id, calls: _Calls, steps: list[str],
+    failing: str = "summarize_final",
+):
     """The processor walks `steps`. transcribe_segments and merge_transcript are
     the real steps with their real `already_done`; only `run` is replaced, so a
     skip is the processor's own decision. summarize_final fails while
@@ -216,7 +219,7 @@ def _install_steps(monkeypatch, factory, root: Path, rec_id, calls: _Calls, step
             return True
 
     def _resolve(name):
-        return _Final() if name == "summarize_final" else resolve_step(name)
+        return _Final() if name == failing else resolve_step(name)
 
     monkeypatch.setattr("vts.pipeline.processor.resolve_step", _resolve)
 
@@ -248,7 +251,9 @@ async def test_completed_rerun_marks_new_and_keeps_version(authed_app, tmp_path,
 # --- failure -------------------------------------------------------------------
 
 
-async def _fail_a_rerun_from_transcription(authed_app, tmp_path, monkeypatch):
+async def _fail_a_rerun_from_transcription(
+    authed_app, tmp_path, monkeypatch, *, failing="summarize_final",
+):
     """Seed, rerun from Transcription, transcribe new words, fail at the summary.
     Returns (factory, root, rec_id, run_id, before, calls, proc)."""
     _app, factory = authed_app
@@ -268,7 +273,7 @@ async def _fail_a_rerun_from_transcription(authed_app, tmp_path, monkeypatch):
     calls = _Calls()
     _install_steps(
         monkeypatch, factory, root, rec_id, calls,
-        ["transcribe_segments", "merge_transcript", "summarize_final"],
+        ["transcribe_segments", "merge_transcript", failing], failing=failing,
     )
     proc = _processor(factory, tmp_path, monkeypatch)
     await proc.process_task(run.id)
@@ -706,8 +711,9 @@ def test_archive_keeps_versions_and_rerun_logs(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_continuing_a_parked_rerun_after_naming_voices_is_409(
-    authed_app, client, tmp_path, monkeypatch,
+@pytest.mark.parametrize("continue_task", [True, False])
+async def test_naming_voices_of_a_parked_rerun_is_409(
+    authed_app, client, tmp_path, monkeypatch, continue_task,
 ):
     """Naming voices with "continue" would queue the failed rerun over the
     restored previous version, skipping Retry's restore of its own results."""
@@ -725,7 +731,7 @@ async def test_continuing_a_parked_rerun_after_naming_voices_is_409(
             "speaker_label": "SPEAKER_00", "action": "leave_anonymous",
             "add_fragment": False, "outcome": "left_anonymous",
         }],
-        "continue_task": True,
+        "continue_task": continue_task,
     })
 
     assert resp.status_code == 409, resp.text
@@ -770,3 +776,457 @@ async def test_a_restore_that_fails_still_reports_the_failure(authed_app, tmp_pa
     async with factory() as session:
         assert await recover_failed_reruns(session) == [run.id]
     assert await _recording_state(factory, rec_id) == before
+
+
+# --- fix round 1 ---------------------------------------------------------------
+
+
+def _version_manifests(root: Path) -> dict[str, dict]:
+    return {
+        json.loads((v / "manifest.json").read_text(encoding="utf-8"))["reason"]:
+            json.loads((v / "manifest.json").read_text(encoding="utf-8"))
+        for v in _versions(root)
+    }
+
+
+async def _rerun_the_worker_holds(factory, root: Path, rec_id) -> uuid.UUID:
+    """A rerun from Transcription that a worker is processing: it has written
+    new ASR rows, a new detection marker and new voice previews."""
+    run = await _start(
+        factory, rec_id, options={**BASE_OPTIONS, "language": "de"},
+        start_stage=_stage("transcription"),
+    )
+    _write(root, "outputs/language_detection.json", json.dumps({"language": "de"}))
+    _write(root, "outputs/speaker_previews.json", '{"SPEAKER_07": []}')
+    _write(root, "outputs/preview_SPEAKER_07_0.wav", b"new clip")
+    async with factory() as session:
+        await Repo(session).add_asr_segment(
+            recording_id=rec_id, task_id=run.id, segment_index=0, start_sec=0.0,
+            end_sec=10.0, text="new0", raw_json={"text": "new0", "segments": []},
+        )
+        stored = await session.get(Task, run.id)
+        stored.status = TaskStatus.running
+        await session.commit()
+    return run.id
+
+
+async def _seen_listed_seed(factory, root):
+    first_id, rec_id = await _seed(factory, root)
+    await _mark_seen_and_listed(factory, rec_id)
+    return first_id, rec_id, {
+        "files": _files(root),
+        "recording": await _recording_state(factory, rec_id),
+        "rows": await _rows(factory, rec_id),
+    }
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_running_rerun_leaves_it_to_the_worker(authed_app, client, tmp_path):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id, _before = await _seen_listed_seed(factory, root)
+    run_id = await _rerun_the_worker_holds(factory, root, rec_id)
+    files_running = _files(root)
+    recording_running = await _recording_state(factory, rec_id)
+
+    resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+
+    assert resp.json()["results"] == {str(run_id): "deleting"}
+    assert _files(root) == files_running
+    assert await _recording_state(factory, rec_id) == recording_running
+    run = await _run(factory, run_id)
+    assert run.status == TaskStatus.running
+    assert run.options["delete_requested"] is True
+
+
+async def _reap(factory, run_id):
+    import asyncio
+
+    from vts.worker.main import WorkerPool
+
+    class _PoolBus:
+        def __init__(self) -> None:
+            self.events: list[dict] = []
+
+        async def clear_cancel_request(self, task_id) -> None:
+            return None
+
+        async def is_restart_requested(self, task_id) -> bool:
+            return False
+
+        async def publish_event(self, **kwargs) -> None:
+            self.events.append(kwargs)
+
+    bus = _PoolBus()
+    pool = WorkerPool(session_factory=factory, bus=bus, processor=None, max_active=1)
+
+    async def _cancelled():
+        raise asyncio.CancelledError
+
+    atask = asyncio.ensure_future(_cancelled())
+    await asyncio.sleep(0)
+    pool._active[run_id] = atask
+    await pool.reap()
+    return bus
+
+
+@pytest.mark.asyncio
+async def test_the_worker_finishes_a_requested_delete_exactly(authed_app, client, tmp_path):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id, before = await _seen_listed_seed(factory, root)
+    run_id = await _rerun_the_worker_holds(factory, root, rec_id)
+    await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+
+    bus = await _reap(factory, run_id)
+
+    assert await _run(factory, run_id) is None
+    assert _files(root) == before["files"]
+    assert await _recording_state(factory, rec_id) == before["recording"]
+    assert await _rows(factory, rec_id) == before["rows"]
+    assert [(e["task_id"], e["data"]) for e in bus.events] == [
+        (str(run_id), {"status": "deleted"}),
+    ]
+    # What the run had transcribed is kept.
+    kept = _version_manifests(root)[f"deleted-{run_id}"]
+    assert kept["has_asr"] is True
+
+
+@pytest.mark.asyncio
+async def test_the_start_up_sweep_finishes_a_requested_delete(authed_app, client, tmp_path):
+    from vts.api._helpers.recordings import finish_requested_deletes
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id, before = await _seen_listed_seed(factory, root)
+    run_id = await _rerun_the_worker_holds(factory, root, rec_id)
+    await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+
+    async with factory() as session:
+        assert await finish_requested_deletes(session) == [(str(USER_ID), str(run_id))]
+    async with factory() as session:
+        assert await finish_requested_deletes(session) == []
+
+    assert await _run(factory, run_id) is None
+    assert _files(root) == before["files"]
+    assert await _recording_state(factory, rec_id) == before["recording"]
+
+
+@pytest.mark.asyncio
+async def test_cancel_from_transcription_restores_derived_files(authed_app, client, tmp_path):
+    """The detection marker and the voice previews are rewritten in place by a
+    run from Transcription; they come back with the version, and the run's
+    new preview clip goes."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id, before = await _seen_listed_seed(factory, root)
+    run = await _start(
+        factory, rec_id, options={**BASE_OPTIONS, "language": "de"},
+        start_stage=_stage("transcription"),
+    )
+    _write(root, "outputs/language_detection.json", json.dumps({"language": "de"}))
+    _write(root, "outputs/speaker_previews.json", '{"SPEAKER_07": []}')
+    _write(root, "outputs/preview_SPEAKER_00_0.wav", b"rewritten clip")
+    _write(root, "outputs/preview_SPEAKER_07_0.wav", b"new clip")
+
+    await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run.id)]})
+
+    assert _files(root) == before["files"]
+    assert await _recording_state(factory, rec_id) == before["recording"]
+
+
+@pytest.mark.asyncio
+async def test_retry_after_a_base_restore_that_broke_midway(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    """The base restore copied one file and raised: the run's own results are
+    half replaced. Retry still brings them all back and continues."""
+    from vts.services import recording_versions, reprocess
+
+    real_restore = reprocess.restore_version
+    real_copy = recording_versions.shutil.copy2
+
+    async def _breaking_restore(session, recording, version_id, **kwargs):
+        copied = []
+
+        def _copy(src, dst, *a, **k):
+            if copied:
+                raise OSError("disk full")
+            copied.append(dst)
+            return real_copy(src, dst, *a, **k)
+
+        monkeypatch.setattr(recording_versions.shutil, "copy2", _copy)
+        try:
+            return await real_restore(session, recording, version_id, **kwargs)
+        finally:
+            monkeypatch.setattr(recording_versions.shutil, "copy2", real_copy)
+
+    monkeypatch.setattr(reprocess, "restore_version", _breaking_restore)
+    factory, root, rec_id, run_id, _before, calls, proc = await _fail_a_rerun_from_transcription(
+        authed_app, tmp_path, monkeypatch,
+    )
+    stored = await _run(factory, run_id)
+    assert "partial_version" in stored.options and "base_restored" not in stored.options
+    monkeypatch.setattr(reprocess, "restore_version", real_restore)
+
+    resp = await client.post("/api/tasks/resume", json={"task_ids": [str(run_id)]})
+    assert resp.json()["results"] == {str(run_id): "queued"}
+    calls.final_fails = False
+    await proc.process_task(run_id)
+
+    assert calls.transcribe == 1 and calls.merge == 1
+    assert (await _run(factory, run_id)).status == TaskStatus.completed
+    assert (await client.get(f"/api/recordings/{rec_id}/transcript")).json()["content"] == (
+        "new words"
+    )
+
+
+@pytest.mark.asyncio
+async def test_archive_refuses_a_rerun_waiting_for_voices(authed_app, client, tmp_path):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    async with factory() as session:
+        await Repo(session).set_awaiting_input(await session.get(Task, run.id), "match_speakers")
+        await session.commit()
+
+    resp = await client.post(f"/api/recordings/{rec_id}/archive")
+
+    assert resp.status_code == 409
+    assert (root / "media/video.mkv").exists()
+
+
+@pytest.mark.asyncio
+async def test_archive_refuses_a_failed_rerun_still_shown(authed_app, client, tmp_path):
+    """Failed, but its recording was never restored (the restore broke)."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    async with factory() as session:
+        stored = await session.get(Task, run.id)
+        await Repo(session).set_task_status(stored, TaskStatus.failed)
+        await session.commit()
+
+    resp = await client.post(f"/api/recordings/{rec_id}/archive")
+
+    assert resp.status_code == 409
+    assert (root / "media/video.mkv").exists()
+
+
+@pytest.mark.asyncio
+async def test_archive_with_a_parked_rerun_keeps_the_previous_version(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    factory, root, rec_id, run_id, before, _calls, _proc = await _fail_a_rerun_from_transcription(
+        authed_app, tmp_path, monkeypatch,
+    )
+
+    resp = await client.post(f"/api/recordings/{rec_id}/archive")
+
+    assert resp.status_code == 200, resp.text
+    assert not (root / "media/video.mkv").exists()
+    assert (await client.get(f"/api/recordings/{rec_id}/transcript")).json()["content"] == (
+        "original words"
+    )
+    assert (await _recording_state(factory, rec_id))["state"] == RecordingState.complete
+    assert _versions(root)
+
+
+@pytest.mark.asyncio
+async def test_a_completed_rerun_queued_again_is_an_ordinary_run(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    from tests.test_speaker_api import _FakeDiarizationBackend, _override_diarization_backend
+
+    app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    monkeypatch.setattr("vts.pipeline.processor.build_dag_steps", lambda opts: [])
+    proc = _processor(factory, tmp_path, monkeypatch)
+    await proc.process_task(run.id)
+    assert (await _run(factory, run.id)).status == TaskStatus.completed
+    versions_done = [p.name for p in _versions(root)]
+
+    _override_diarization_backend(app, _FakeDiarizationBackend())
+    resp = await client.post(f"/api/tasks/{run.id}/speakers", json={
+        "resolutions": [{
+            "speaker_label": "SPEAKER_00", "action": "leave_anonymous",
+            "add_fragment": False, "outcome": "left_anonymous",
+        }],
+        "continue_task": True,
+    })
+    assert resp.status_code == 200, resp.text
+    assert (await _run(factory, run.id)).status == TaskStatus.queued
+    # Naming the voice re-rendered the transcript: that is the state to keep.
+    files_done = _files(root)
+    calls = _Calls()
+    _install_steps(monkeypatch, factory, root, rec_id, calls, ["summarize_final"])
+    await proc.process_task(run.id)
+
+    stored = await _run(factory, run.id)
+    assert stored.status == TaskStatus.failed
+    assert "partial_version" not in stored.options
+    assert "base_restored" not in stored.options
+    assert [p.name for p in _versions(root)] == versions_done
+    def _no_logs(files):
+        return {rel: data for rel, data in files.items() if not rel.startswith("logs/")}
+
+    assert _no_logs(_files(root)) == _no_logs(files_done)
+    assert (await _recording_state(factory, rec_id))["source_task_id"] == run.id
+
+
+@pytest.mark.asyncio
+async def test_retry_between_the_failed_status_and_the_hook(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    """Retry lands after the worker wrote `failed` and before its hook ran:
+    the run stays queued with its results, and the base is not restored."""
+    from vts.pipeline import processor as processor_module
+
+    real_hook = processor_module.on_rerun_failed
+
+    async def _retry_first(session, run, **kwargs):
+        resp = await client.post("/api/tasks/resume", json={"task_ids": [str(run.id)]})
+        assert resp.json()["results"] == {str(run.id): "queued"}
+        return await real_hook(session, run, **kwargs)
+
+    monkeypatch.setattr(processor_module, "on_rerun_failed", _retry_first)
+    factory, root, rec_id, run_id, _before, _calls, _proc = await _fail_a_rerun_from_transcription(
+        authed_app, tmp_path, monkeypatch,
+    )
+
+    run = await _run(factory, run_id)
+    assert run.status == TaskStatus.queued
+    assert "partial_version" not in run.options
+    assert "base_restored" not in run.options
+    assert [p.name for p in _versions(root)] == [run.options["base_version"]]
+    after = await _recording_state(factory, rec_id)
+    assert after["source_task_id"] == run_id
+    assert (await client.get(f"/api/recordings/{rec_id}/transcript")).json()["content"] == (
+        "new words"
+    )
+
+
+@pytest.mark.asyncio
+async def test_retry_keeps_edits_made_while_failed(authed_app, client, tmp_path, monkeypatch):
+    factory, root, rec_id, run_id, _before, _calls, _proc = await _fail_a_rerun_from_transcription(
+        authed_app, tmp_path, monkeypatch,
+    )
+    async with factory() as session:
+        decision = await session.scalar(
+            select(MatchDecision).where(MatchDecision.recording_id == rec_id)
+        )
+        decision.outcome = "manual"
+        decision.is_noise = True
+        await session.commit()
+
+    await client.post("/api/tasks/resume", json={"task_ids": [str(run_id)]})
+
+    kept = _version_manifests(root)[f"retry-{run_id}"]
+    assert kept["has_asr"] is False
+    [version] = [v for v in _versions(root) if f"retry-{run_id}" in (v / "manifest.json").read_text()]
+    decisions = json.loads((version / "decisions.json").read_text(encoding="utf-8"))
+    assert [(d["outcome"], d["is_noise"]) for d in decisions] == [("manual", True)]
+
+
+@pytest.mark.asyncio
+async def test_restarting_the_summary_of_a_failed_rerun_brings_its_results_back(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    """Its base restore broke, so the run is still current and may restart its
+    summary: that clears its markers as Retry does."""
+    from vts.services import reprocess
+
+    async def _broken_restore(*args, **kwargs):
+        raise OSError("disk full")
+
+    real_restore = reprocess.restore_version
+    monkeypatch.setattr(reprocess, "restore_version", _broken_restore)
+    factory, root, rec_id, run_id, _before, _calls, _proc = await _fail_a_rerun_from_transcription(
+        authed_app, tmp_path, monkeypatch, failing="summarize_windows",
+    )
+    monkeypatch.setattr(reprocess, "restore_version", real_restore)
+    assert "partial_version" in (await _run(factory, run_id)).options
+
+    resp = await client.post(f"/api/tasks/{run_id}/restart_summary", json={"mode": "full"})
+
+    assert resp.status_code == 200, resp.text
+    run = await _run(factory, run_id)
+    assert run.status == TaskStatus.queued
+    assert "partial_version" not in run.options
+    assert f"retry-{run_id}" in _version_manifests(root)
+    assert (await client.get(f"/api/recordings/{rec_id}/transcript")).json()["content"] == (
+        "new words"
+    )
+
+
+@pytest.mark.asyncio
+async def test_resend_false_with_an_odd_manifest_sends_nothing(authed_app, tmp_path):
+    from vts.delivery.queue import enqueue_deliveries
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    targets = await _targets(factory, ["a"])
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(
+        factory, rec_id,
+        options={**BASE_OPTIONS, "delivery": [{"deliver_to": str(targets["a"])}]},
+        start_stage=_stage("delivery"), resend=False,
+    )
+    (root / "versions" / run.options["base_version"] / "manifest.json").write_text("[]")
+    async with factory() as session:
+        count = await enqueue_deliveries(
+            Repo(session), await session.get(Task, run.id), max_attempts=3, now=utcnow(),
+        )
+    assert count == 0
+
+
+@pytest.mark.asyncio
+async def test_search_reads_the_same_passages_after_a_cancel(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    from vts.db.models import TranscriptChunk
+    from vts.services.indexing import reindex_recording
+
+    class _Embedder:
+        def __init__(self, **kwargs) -> None:
+            pass
+
+        async def embed(self, texts):
+            return [[0.1] * 1024 for _ in texts]
+
+    monkeypatch.setattr("vts.services.indexing._embedding_model", lambda settings: "bge-m3")
+    monkeypatch.setattr("vts.services.embeddings.EmbeddingClient", _Embedder)
+    settings = SimpleNamespace(
+        embedding_enabled=True, embedding_model="bge-m3", llm_url="http://x.invalid",
+        llm_api_key=None,
+    )
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+
+    async def _chunks():
+        async with factory() as session:
+            rows = (await session.scalars(
+                select(TranscriptChunk).where(TranscriptChunk.recording_id == rec_id)
+                .order_by(TranscriptChunk.chunk_index)
+            )).all()
+            return [(r.chunk_index, r.text, r.start_sec, r.end_sec) for r in rows]
+
+    async with factory() as session:
+        assert await reindex_recording(session, await session.get(Recording, rec_id), settings)
+        await session.commit()
+    chunks_before = await _chunks()
+    run = await _start(
+        factory, rec_id, options={**BASE_OPTIONS, "language": "de"},
+        start_stage=_stage("transcription"),
+    )
+    assert await _chunks() == []
+
+    await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run.id)]})
+
+    assert chunks_before
+    assert await _chunks() == chunks_before

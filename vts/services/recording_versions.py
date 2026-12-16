@@ -44,6 +44,7 @@ from vts.api._helpers.artifact_store import (
     RECORDING_OWNED_RELPATHS,
     WINDOW_TEXT_GLOB,
     _load_transcript_entries,
+    stage_version_files,
 )
 from vts.api._helpers.base import _is_path_within
 from vts.db.models import (
@@ -56,6 +57,7 @@ from vts.db.models import (
     VoiceSample,
 )
 from vts.db.repo import Repo
+from vts.services.reprocess_stages import Stage
 
 logger = logging.getLogger(__name__)
 
@@ -174,10 +176,28 @@ async def _existing_ids(session: AsyncSession, model: type, ids: set[uuid.UUID])
     return set(rows.all())
 
 
+def _stage_files(recording: Any, stage_spec: dict | None) -> list[str]:
+    """The files a run from `stage_spec["start_stage"]` replaces or rewrites
+    (`stage_version_files`), as they exist now. Empty without a spec."""
+    if not isinstance(stage_spec, dict) or not stage_spec.get("start_stage"):
+        return []
+    return stage_version_files(
+        Path(recording.artifact_dir),
+        Stage(stage_spec["start_stage"]),
+        prompts_to_compute=set(stage_spec.get("prompts") or []),
+    )
+
+
 async def snapshot_version(
-    session: AsyncSession, recording: Any, *, reason: str, include_asr: bool
+    session: AsyncSession, recording: Any, *, reason: str, include_asr: bool,
+    stage_spec: dict | None = None,
 ) -> str:
     """Copy the recording's current results into a new version. Returns its id.
+
+    With `stage_spec` (`{"start_stage": ..., "prompts": [...]}`, the run the
+    version is made for), the version also holds every existing file such a
+    run replaces or rewrites, derived ones included, and restoring it removes
+    the current ones first.
 
     Only reads the database; the caller decides what the run then replaces.
     Built under a temporary name and renamed once complete: a failure on the
@@ -188,7 +208,10 @@ async def snapshot_version(
     target = _versions_root(recording) / f"{_TMP_PREFIX}{version_id}"
     target.mkdir(parents=True, exist_ok=False)
     try:
-        await _fill_version(session, recording, target, reason=reason, include_asr=include_asr)
+        await _fill_version(
+            session, recording, target, reason=reason, include_asr=include_asr,
+            stage_spec=stage_spec,
+        )
         target.rename(final)
     except BaseException:
         shutil.rmtree(target, ignore_errors=True)
@@ -197,11 +220,12 @@ async def snapshot_version(
 
 
 async def _fill_version(
-    session: AsyncSession, recording: Any, target: Path, *, reason: str, include_asr: bool
+    session: AsyncSession, recording: Any, target: Path, *, reason: str, include_asr: bool,
+    stage_spec: dict | None,
 ) -> None:
     root = Path(recording.artifact_dir)
 
-    files = _owned_files(recording)
+    files = sorted(set(_owned_files(recording)) | set(_stage_files(recording, stage_spec)))
     for rel in files:
         dest = target / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -247,6 +271,7 @@ async def _fill_version(
         "prompt_results": recording.prompt_results or [],
         "has_asr": bool(include_asr),
         "files": files,
+        "stage": stage_spec,
     }
     (target / _MANIFEST).write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -287,8 +312,12 @@ async def restore_version(
     manifest = version_manifest(recording, version_id)
     root = Path(recording.artifact_dir)
     # Taken before the path columns change: what to remove is what the
-    # recording owns now, not what the version owned.
-    current_files = _owned_files(recording)
+    # recording owns now, not what the version owned, and what the run the
+    # version was made for replaced or rewrote (a run's new preview clips must
+    # not sit next to the restored preview index).
+    current_files = sorted(
+        set(_owned_files(recording)) | set(_stage_files(recording, manifest.get("stage")))
+    )
 
     # Columns.
     raw_task = manifest.get("source_task_id")

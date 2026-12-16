@@ -20,6 +20,7 @@ from typing import Any
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from vts.api._helpers.artifact_store import (
     clear_from_stage,
@@ -30,6 +31,7 @@ from vts.api._helpers.artifact_store import (
 from vts.api._helpers.base import _find_media_file, _is_path_within
 from vts.api.schemas import ReprocessPreview, ReprocessStageOut, stage_dependency_error
 from vts.db.models import (
+    AsrSegment,
     MatchDecision,
     RecordingState,
     Step,
@@ -46,7 +48,12 @@ from vts.services.prompt_registry import ref_key, unknown_prompt_error
 from vts.services.recording_meta import RUN_INPUT_KEYS
 from vts.services.recording_state import is_parked_rerun_options, is_rerun_options
 from vts.services import task_status
-from vts.services.recording_versions import VERSIONS_DIR, restore_version, snapshot_version
+from vts.services.recording_versions import (
+    VERSIONS_DIR,
+    restore_version,
+    snapshot_version,
+    version_manifest,
+)
 from vts.services.reprocess_stages import (
     Stage,
     changed_prompt_refs,
@@ -304,6 +311,7 @@ async def start_reprocess(
         version_id = await snapshot_version(
             session, recording, reason="reprocess",
             include_asr=start_stage <= Stage.transcription,
+            stage_spec={"start_stage": start_stage.value, "prompts": sorted(to_clear)},
         )
         version_dir = root / VERSIONS_DIR / version_id
         run.options = {**run_options, "base_version": version_id}
@@ -364,22 +372,30 @@ async def start_reprocess(
 
 # --- the end of a rerun ------------------------------------------------------
 #
-# A rerun carries three markers in its options:
+# A rerun carries these markers in its options:
 #
 # - `base_version`: the version holding the recording as it was before the run
-#   (set by `start_reprocess`);
+#   (set by `start_reprocess`). Its manifest's `stage` names the run's start,
+#   so every later version of the run holds the same set of files;
 # - `partial_version`: the version holding what the run had computed when it
 #   failed. Set by `on_rerun_failed`, consumed (removed) by `on_rerun_retry`;
 # - `base_restored`: the recording shows `base_version` again, not this run.
-#   Set with the restore, removed by `on_rerun_retry`.
+#   Set with the restore, removed by `on_rerun_retry`;
+# - `rerun_completed`: the run completed. From then on it is an ordinary run
+#   (`is_rerun_options`), whatever happens to it later;
+# - `delete_requested`: the user deleted the run while a worker held it. The
+#   worker deletes it once it lets go of it (`finish_requested_delete`).
 #
 # While `base_restored` is set the run is "parked": failed, its results in a
 # version, the recording back as it was. The run is not the recording's
 # current run then, so nothing it does may write the recording.
+#
+# Every hook locks the run's row and reads its status and options afresh: the
+# worker's failure hook and a Retry from the API can meet on the same run.
 
 
 def is_rerun(run: Any) -> bool:
-    """Whether `run` is a reprocessing run (it was started from a version)."""
+    """Whether `run` is a reprocessing run that has not completed."""
     return is_rerun_options(run.options)
 
 
@@ -388,18 +404,63 @@ def is_parked(run: Any) -> bool:
     return is_parked_rerun_options(run.options)
 
 
+async def _lock_run(session: AsyncSession, run_id: uuid.UUID) -> Task | None:
+    """The run's row, locked until this session's next commit, its columns
+    read afresh over whatever the session held."""
+    # The steps come along: reading afresh resets the loaded relation, and
+    # callers walk it after (a lazy load is not allowed in async code).
+    return await session.scalar(
+        select(Task)
+        .options(selectinload(Task.steps))
+        .where(Task.id == run_id)
+        .with_for_update(of=Task)
+        .execution_options(populate_existing=True)
+    )
+
+
+async def _fresh_recording(session: AsyncSession, run_id: uuid.UUID) -> Any:
+    recording = await Repo(session).recording_for_task(run_id)
+    if recording is not None:
+        await session.refresh(recording)
+    return recording
+
+
+def _base_stage_spec(recording: Any, options: dict) -> dict | None:
+    """The `stage` of the run's base version: which files its versions hold."""
+    try:
+        spec = version_manifest(recording, options["base_version"]).get("stage")
+    except (OSError, ValueError, KeyError):
+        return None
+    return spec if isinstance(spec, dict) else None
+
+
+async def _snapshot_for_run(
+    session: AsyncSession, recording: Any, options: dict, *, reason: str, include_asr: bool,
+) -> str:
+    return await snapshot_version(
+        session, recording, reason=reason, include_asr=include_asr,
+        stage_spec=_base_stage_spec(recording, options),
+    )
+
+
 async def on_rerun_completed(session: AsyncSession, run: Task) -> None:
     """A rerun completed: its results are new, so the recording is New again.
 
-    The state goes to complete through the usual status sync, and the base
+    Marks the run `rerun_completed`, so it never restores anything later. The
+    state goes to complete through the usual status sync, and the base
     version stays on disk. The caller commits.
     """
     if not is_rerun(run):
         return
+    options = {
+        key: value for key, value in run.options.items()
+        if key not in ("partial_version", "base_restored")
+    }
+    run.options = {**options, "rerun_completed": True}
     recording = await Repo(session).recording_for_task(run.id)
     if recording is not None:
         Repo.mark_recording_new(recording)
-        await session.flush()
+    await session.flush()
 
 
 async def on_rerun_failed(session: AsyncSession, run: Task, *, settings: Any = None) -> None:
@@ -411,28 +472,48 @@ async def on_rerun_failed(session: AsyncSession, run: Task, *, settings: Any = N
     1. snapshot the run's partial results (ASR included) as
        `partial-<run id>` and record `options.partial_version`; skipped when
        it is already recorded;
-    2. restore `base_version` and record `options.base_restored`; skipped
-       when it is already recorded.
+    2. restore `base_version` and record `options.base_restored`.
 
-    The restore brings back the previous content, state and `source_task_id`.
-    If the snapshot fails, the base is not restored: the run's results stay in
-    place, so a Retry still continues from them.
+    Each step locks the run and goes ahead only while it is still a failed,
+    unparked rerun: a Retry that landed first has queued it again, and its
+    results must stay. A run whose delete is pending is left to the delete.
+    If the snapshot fails, the base is not restored: the run's results stay
+    in place, so a Retry still continues from them.
     """
-    options = run.options if isinstance(run.options, dict) else {}
-    base = options.get("base_version")
-    if not base or options.get("base_restored"):
-        return
-    recording = await Repo(session).recording_for_task(run.id)
-    if recording is None:
-        return
-    if not options.get("partial_version"):
-        partial = await snapshot_version(
-            session, recording, reason=f"partial-{run.id}", include_asr=True,
+    run_id = run.id
+
+    def _proceeds(locked: Task | None) -> bool:
+        return (
+            locked is not None
+            and TaskStatus(locked.status) is TaskStatus.failed
+            and is_rerun(locked)
+            and not is_parked(locked)
+            and not locked.options.get("delete_requested")
         )
-        run.options = {**options, "partial_version": partial}
+
+    locked = await _lock_run(session, run_id)
+    if not _proceeds(locked):
         await session.commit()
-    await restore_version(session, recording, base, settings=settings)
-    run.options = {**run.options, "base_restored": True}
+        return
+    recording = await _fresh_recording(session, run_id)
+    if recording is None:
+        await session.commit()
+        return
+    if not locked.options.get("partial_version"):
+        options = dict(locked.options)
+        partial = await _snapshot_for_run(
+            session, recording, options, reason=f"partial-{run_id}", include_asr=True,
+        )
+        locked.options = {**options, "partial_version": partial}
+        await session.commit()
+        locked = await _lock_run(session, run_id)
+        if not _proceeds(locked):
+            await session.commit()
+            return
+        await session.refresh(recording)
+    options = dict(locked.options)
+    await restore_version(session, recording, options["base_version"], settings=settings)
+    locked.options = {**options, "base_restored": True}
     await session.commit()
 
 
@@ -445,46 +526,63 @@ async def recover_failed_reruns(session: AsyncSession, *, settings: Any = None) 
     is logged and left for the next start.
     """
     candidates = (await session.scalars(
-        select(Task).where(Task.status == TaskStatus.failed).order_by(Task.created_at)
+        select(Task.id)
+        .where(
+            Task.status == TaskStatus.failed,
+            Task.options["base_version"].as_string().isnot(None),
+            Task.options["base_restored"].as_string().is_(None),
+            Task.options["rerun_completed"].as_string().is_(None),
+        )
+        .order_by(Task.created_at)
     )).all()
+    await session.commit()
     finished: list[uuid.UUID] = []
-    for run in candidates:
-        if not is_rerun(run) or is_parked(run):
-            continue
-        run_id = run.id
+    for run_id in candidates:
         try:
+            run = await session.get(Task, run_id)
+            if run is None:
+                continue
             await on_rerun_failed(session, run, settings=settings)
+            run = await session.get(Task, run_id)
         except Exception:  # noqa: BLE001 - one run must not stop the others
             await session.rollback()
             logger.exception("restoring the recording of failed rerun %s failed", run_id)
             continue
-        finished.append(run_id)
+        if run is not None and is_parked(run):
+            finished.append(run_id)
     return finished
 
 
 async def on_rerun_retry(session: AsyncSession, run: Task, *, settings: Any = None) -> None:
-    """Retry of a failed rerun: bring its partial results back, then resume.
+    """A failed rerun is queued again: bring its partial results back.
 
-    When the run is parked, `partial_version` is restored (the base stays in
-    its own version), and both markers are removed: the run is current again,
-    and a later failure snapshots what it has by then. `source_task_id` points
-    at the run. Steps completed before the failure keep their files and are
-    skipped by the resumed run. The caller queues the run and commits; a
-    restore that raises must leave the run unqueued.
+    Retry, and every other path that queues a failed rerun again (restarting
+    its summary). Locks the run, which stays locked until the caller commits.
+    When `partial_version` is set, the recording's current state is first
+    kept as `retry-<run id>` (edits made while the run was failed), then the
+    partial version is restored; whether the base was restored before or
+    not, the restore makes the files and rows the run's own again. Both
+    markers go: the run is current again, and a later failure snapshots what
+    it has by then. `source_task_id` points at the run. Steps completed before
+    the failure keep their files and are skipped. The caller queues the run
+    and commits; a restore that raises must leave the run unqueued.
     """
-    if not is_rerun(run) or TaskStatus(run.status) is not TaskStatus.failed:
+    locked = await _lock_run(session, run.id)
+    if locked is None or not is_rerun(locked) or TaskStatus(locked.status) is not TaskStatus.failed:
         return
-    repo = Repo(session)
-    recording = await repo.recording_for_task(run.id)
+    recording = await _fresh_recording(session, run.id)
     if recording is None:
         return
-    options = dict(run.options)
+    options = dict(locked.options)
     partial = options.get("partial_version")
-    if partial and options.get("base_restored"):
+    if partial:
+        await _snapshot_for_run(
+            session, recording, options, reason=f"retry-{run.id}", include_asr=False,
+        )
         await restore_version(session, recording, partial, settings=settings)
     options.pop("partial_version", None)
     options.pop("base_restored", None)
-    run.options = options
+    locked.options = options
     recording.source_task_id = run.id
     await session.flush()
 
@@ -493,10 +591,13 @@ async def on_rerun_deleted(session: AsyncSession, run: Task, *, settings: Any = 
     """A rerun is about to be deleted: show the recording's base again.
 
     Called before the run's row goes, with the run's status as it was before
-    the delete marked it canceled. For a rerun that is unfinished or failed,
-    is the newest run and is not parked, `base_version` is restored: content,
-    state and `source_task_id`. A completed rerun changes nothing (its results
-    are current), and neither does a parked one (the base is already back).
+    the delete marked it canceled, and only once no worker holds the run.
+    For a rerun that is unfinished or failed, is the newest run and is not
+    parked, `base_version` is restored: content, state and `source_task_id`.
+    What the run had transcribed is first kept as `deleted-<run id>`, ASR
+    included (unless a failure already kept it). A completed rerun changes
+    nothing (its results are current), and neither does a parked one (the
+    base is already back).
 
     Returns whether the recording's state was settled here; the caller then
     skips the generic state rule for deleted runs.
@@ -513,5 +614,31 @@ async def on_rerun_deleted(session: AsyncSession, run: Task, *, settings: Any = 
     newest = await repo.latest_task_for_recording(recording.user_id, recording.id)
     if newest is None or newest.id != run.id:
         return False
-    await restore_version(session, recording, run.options["base_version"], settings=settings)
+    options = dict(run.options)
+    transcribed = await session.scalar(
+        select(AsrSegment.id).where(AsrSegment.task_id == run.id).limit(1)
+    )
+    if transcribed is not None and not options.get("partial_version"):
+        await _snapshot_for_run(
+            session, recording, options, reason=f"deleted-{run.id}", include_asr=True,
+        )
+    await restore_version(session, recording, options["base_version"], settings=settings)
     return True
+
+
+def defers_delete(run: Any) -> bool:
+    """Whether deleting `run` must wait for the worker that holds it.
+
+    A rerun being processed is restored on delete, and the worker may still
+    write the files the restore puts back; so the delete is only requested
+    (`request_delete`) and finished once the worker has let go.
+    """
+    from vts.services.summary_restart import WORKER_HELD_STATUSES
+
+    return is_rerun(run) and TaskStatus(run.status) in WORKER_HELD_STATUSES
+
+
+def request_delete(run: Task) -> None:
+    """Mark a worker-held rerun for deletion; the caller commits, then asks
+    the worker to cancel it. Nothing is touched until the worker lets go."""
+    run.options = {**run.options, "delete_requested": True}

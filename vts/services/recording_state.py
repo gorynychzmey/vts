@@ -25,9 +25,20 @@ _STATUS_TO_STATE: dict[TaskStatus, RecordingState | None] = {
 
 
 def is_rerun_options(options: object) -> bool:
-    """Whether a run with these options is a reprocessing run (vts-6ybt): one
-    started from a version of its recording's results."""
-    return isinstance(options, dict) and bool(options.get("base_version"))
+    """Whether a run with these options is a reprocessing run that has not
+    completed (vts-6ybt): one started from a version of its recording's
+    results, which a failure or a delete takes the recording back to.
+
+    A completed rerun is an ordinary run from then on: its results are the
+    recording's, and queuing it again (naming voices, restarting the summary)
+    must not restore anything. It keeps `base_version`, which "Send again"
+    reads.
+    """
+    return (
+        isinstance(options, dict)
+        and bool(options.get("base_version"))
+        and not options.get("rerun_completed")
+    )
 
 
 def is_parked_rerun_options(options: object) -> bool:

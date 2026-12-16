@@ -96,9 +96,9 @@ STAGE_OUTPUT_GLOBS: dict[Stage, tuple[str, ...]] = {
         "outputs/segments_manifest.json",
         "segments/*",
     ),
-    # The voice preview clips and their index are not listed: they are not
-    # versioned, so a failed run could not put them back, and diarize
-    # rewrites them whenever it runs.
+    # The voice preview clips and their index are not listed: diarize
+    # rewrites them whenever it runs. They are versioned with the stage
+    # (VERSIONED_STAGE_GLOBS), so a failed or cancelled run puts them back.
     Stage.diarization: (
         "outputs/diarization.json",
         "outputs/transcript.json",
@@ -113,6 +113,15 @@ STAGE_OUTPUT_GLOBS: dict[Stage, tuple[str, ...]] = {
     ),
     Stage.prompts: (),
     Stage.delivery: (),
+}
+
+
+# Files a stage rewrites without a run clearing them first. A version of the
+# recording made before a run from that stage holds them too, and restoring
+# it replaces the run's copies (vts-6ybt).
+VERSIONED_STAGE_GLOBS: dict[Stage, tuple[str, ...]] = {
+    Stage.transcription: ("outputs/language_detection.json",),
+    Stage.diarization: ("outputs/speaker_previews.json", "outputs/preview_*.wav"),
 }
 
 
@@ -159,6 +168,27 @@ def stage_output_files(
         for path in root.glob(pattern):
             if path.is_file() and _is_path_within(root_resolved, path):
                 found.add(path.resolve().relative_to(root_resolved).as_posix())
+    return sorted(found)
+
+
+def stage_version_files(
+    recording_dir: Path, stage: Stage, *, prompts_to_compute: set[str]
+) -> list[str]:
+    """The existing files a version made for a run from `stage` holds besides
+    the recording's own: every file `clear_from_stage` removes, and the files
+    the run rewrites in place (`VERSIONED_STAGE_GLOBS`). Relpaths."""
+    root = Path(recording_dir)
+    found = set(stage_output_files(root, stage, prompts_to_compute=prompts_to_compute))
+    if not root.is_dir():
+        return sorted(found)
+    root_resolved = root.resolve()
+    for later, patterns in VERSIONED_STAGE_GLOBS.items():
+        if later < stage:
+            continue
+        for pattern in patterns:
+            for path in root.glob(pattern):
+                if path.is_file() and _is_path_within(root_resolved, path):
+                    found.add(path.resolve().relative_to(root_resolved).as_posix())
     return sorted(found)
 
 
