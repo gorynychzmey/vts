@@ -50,6 +50,7 @@ from vts.mcp.annotations import READ_ONLY, RERUN_PROMPTS, UPDATE
 from vts.mcp.auth import mcp_authenticate
 from vts.mcp.ui import player_view_html, search_view_html, speakers_view_html, summary_view_html
 from vts.services.prompt_registry import ref_key
+from vts.services.reprocess import RunInProgress
 
 PLAYER_URI = "ui://vts/player"
 SEARCH_URI = "ui://vts/search"
@@ -555,6 +556,11 @@ def register(mcp: FastMCP) -> None:
                     f"The task is {task.status.value}; its prompts can be re-run "
                     "once it has finished."
                 ) from None
+            except RunInProgress:
+                raise ToolError(
+                    "A newer run of this recording is still in progress; its "
+                    "prompts can be re-run once that run has finished."
+                ) from None
             finally:
                 await redis.aclose()
         names = ", ".join(ref_key(r["source"], r["id"]) for r in refs)
@@ -736,6 +742,11 @@ def register(mcp: FastMCP) -> None:
                         settings.diarization_url, settings.diarization_backend
                     ),
                 )
+            except RunInProgress:
+                raise ToolError(
+                    "The voices were saved, but the task cannot continue: a newer "
+                    "run of this recording is still in progress."
+                ) from None
             finally:
                 await redis.aclose()
         return ToolResult(

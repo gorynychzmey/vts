@@ -20,6 +20,7 @@ from typing import Any
 from vts.api._helpers.artifact_store import _reset_summary_artifacts, _reset_summary_steps
 from vts.db.models import Task, TaskStatus
 from vts.db.repo import Repo
+from vts.services.reprocess import unfinished_run_guard
 from vts.services.prompt_results import (
     downgrade_all_result_entries,
     remove_finalize_result_files,
@@ -84,8 +85,11 @@ async def reset_task_for_summary_restart(repo: Repo, task: Task) -> None:
         )
     await repo.set_task_content(task, summary_path=None, redacted_path=None)
     await repo.set_task_summary_progress(task, 0, 0)
-    await repo.set_task_status(task, TaskStatus.queued)
-    await repo.session.commit()
+    # Re-queuing an older run while a newer one of the recording is unfinished
+    # is refused by the database: RunInProgress, before any file is touched.
+    async with unfinished_run_guard(repo.session):
+        await repo.set_task_status(task, TaskStatus.queued)
+        await repo.session.commit()
     # Committed: from here on the DB says "queued", so losing the process
     # mid-deletion leaves stale files for the next run to overwrite rather
     # than a completed task whose artefacts are gone.
@@ -106,7 +110,8 @@ async def restart_final_with_prompts(
     clear ALL existing finalize results, rebuild the finalize tail and queue
     the task. Returns "queued". Raises SummaryRestartRefused for a task that
     cannot restart its final summary (still running, failed before the
-    summary, ...).
+    summary, ...), and RunInProgress while a newer run of the recording is
+    unfinished.
 
     ``prompts`` are refs: [{"source": "system"|"user", "id": ...}], non-empty.
 
@@ -128,8 +133,9 @@ async def restart_final_with_prompts(
     await _rebuild_finalize_tail(repo, task, new_options)
     await repo.set_task_content(task, summary_path=None)
     await repo.set_task_summary_progress(task, 0, 0)
-    await repo.set_task_status(task, TaskStatus.queued)
-    await repo.session.commit()
+    async with unfinished_run_guard(repo.session):
+        await repo.set_task_status(task, TaskStatus.queued)
+        await repo.session.commit()
     # Committed: the DB says "queued" with an empty result index.
     await _remove_after_commit(remove_finalize_result_files, artifact_dir, task.id)
     await bus.notify_queued()

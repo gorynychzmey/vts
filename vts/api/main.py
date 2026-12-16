@@ -390,6 +390,16 @@ def create_app() -> FastAPI:
     )
     _install_custom_openapi(app, settings)
 
+    from fastapi.responses import JSONResponse
+
+    from vts.services.reprocess import ReprocessRefused
+
+    @app.exception_handler(ReprocessRefused)
+    async def _reprocess_refused(_request, exc: ReprocessRefused) -> JSONResponse:
+        # One answer for every path that starts or re-queues a run, including
+        # RunInProgress (409 `run_in_progress`) from a restart or a resume.
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.reason})
+
     if settings.oauth_enabled:
         app.add_middleware(
             SessionMiddleware,

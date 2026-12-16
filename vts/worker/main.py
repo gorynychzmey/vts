@@ -19,6 +19,7 @@ from vts.core.logging import configure_logging
 from sqlalchemy.orm import selectinload
 
 from vts.db.models import Task, TaskStatus
+from vts.services.reprocess import RunInProgress
 from vts.services.summary_restart import reset_task_for_summary_restart
 from vts.db.repo import Repo
 from vts.db.session import SessionLocal
@@ -379,6 +380,13 @@ class WorkerPool:
             await self._bus.clear_restart_request(task_id)
             await self._bus.notify_queued()
             self._log.info("summary restarted for task %s", task_id)
+        except RunInProgress:
+            # A newer run of the recording is unfinished, so this one cannot
+            # be queued again; retrying would meet the same refusal forever.
+            self._log.warning(
+                "restart of task %s refused: its recording has an unfinished run", task_id
+            )
+            await self._bus.clear_restart_request(task_id)
         except Exception:
             self._log.exception(
                 "restart failed for task %s; leaving the flag set to retry", task_id

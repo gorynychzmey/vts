@@ -77,6 +77,7 @@ from vts.services.auth import AuthenticatedUser
 from vts.services.redis_bus import RedisBus
 from vts.services.speaker_resolution import unresolved_voices_by_task
 from vts.services.storage import task_dir
+from vts.services.reprocess import unfinished_run_guard
 from vts.services.summary_restart import WORKER_HELD_STATUSES as _WORKER_HELD_STATUSES
 from vts.services.summary_restart import reset_task_for_summary_restart
 from vts.services.task_progress import summary_progress_for_task
@@ -600,7 +601,8 @@ async def restart_summary_task(
     bus = RedisBus(redis, settings)
     from vts.services.prompt_results import downgrade_system_summary_entry
 
-    artifact_resets: list[asyncio.Task[None]] = []
+    # Callables, not coroutines: they run only once the task is queued.
+    artifact_resets: list = []
     if request.mode == "final_only":
         if not can_restart_final_summary_task(task):
             raise HTTPException(
@@ -623,7 +625,7 @@ async def restart_summary_task(
                 await repo.set_task_prompt_results(
                     task, downgrade_system_summary_entry(recording.prompt_results)
                 )
-            artifact_resets.append(asyncio.to_thread(_reset_final_summary_artifacts, task))
+            artifact_resets.append(lambda: asyncio.to_thread(_reset_final_summary_artifacts, task))
     else:
         if not can_restart_summary_task(task):
             raise HTTPException(
@@ -658,8 +660,9 @@ async def restart_summary_task(
         return MessageOut(status="queued")
     await repo.set_task_content(task, summary_path=None)
     await repo.set_task_summary_progress(task, 0, 0)
-    await repo.set_task_status(task, TaskStatus.queued)
-    await asyncio.gather(*artifact_resets)
+    async with unfinished_run_guard(session):
+        await repo.set_task_status(task, TaskStatus.queued)
+    await asyncio.gather(*(reset() for reset in artifact_resets))
     await session.commit()
     await bus.notify_queued()
     return MessageOut(status="queued")
@@ -727,9 +730,14 @@ async def resume_tasks(
         await bus.clear_pause_request(task_id)
         await bus.clear_cancel_request(task_id)
         await bus.clear_restart_request(task_id)
-        await repo.set_task_status(task, TaskStatus.queued)
+        # Every resumable status is already unfinished, so the run was the
+        # recording's one unfinished run before and stays it; guarded so a
+        # violation could only ever read as 409, never as a 500.
+        async with unfinished_run_guard(session):
+            await repo.set_task_status(task, TaskStatus.queued)
         results[tid] = "queued"
-    await session.commit()
+    async with unfinished_run_guard(session):
+        await session.commit()
     if any(v == "queued" for v in results.values()):
         await bus.notify_queued()
     return BatchResultOut(results=results)

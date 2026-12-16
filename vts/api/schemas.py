@@ -13,6 +13,8 @@ from pydantic import (
     model_validator,
 )
 
+from vts.services.reprocess_stages import Stage
+
 
 class PromptRef(BaseModel):
     source: Literal["system", "user"]
@@ -332,7 +334,28 @@ def _default_prompts() -> list["PromptRef"]:
     return [PromptRef(source="system", id="summary")]
 
 
-class TaskCreateRequest(BaseModel):
+class TaskOptionsIn(BaseModel):
+    """The processing settings of a run: what a new task and a reprocess share.
+
+    Judged as a whole by `stage_dependency_error`, which the callers apply to
+    the options as they will be stored.
+    """
+
+    language: str | None = None
+    audio_only: bool = False
+    transcript: bool = Field(default=True, validation_alias=AliasChoices("transcript", "do_transcribe"))
+    diarize: bool = False
+    # Skips the awaiting_input pause in MatchSpeakersStep: read via
+    # ctx.task_flag(task_options, "speaker_no_manual_stop", ...) (vts-80i).
+    # Meaningless without diarize, same dependency shape as diarize/transcript.
+    speaker_no_manual_stop: bool = False
+    prompts: list[PromptRef] = Field(default_factory=_default_prompts)
+    # Optional delivery destinations, by target name. Validated against the
+    # caller's targets (and their adapters' availability) in the endpoint.
+    delivery: list[DeliveryRef] = Field(default_factory=list)
+
+
+class TaskCreateRequest(TaskOptionsIn):
     url: str = Field(min_length=3)
 
     @field_validator("url")
@@ -349,18 +372,6 @@ class TaskCreateRequest(BaseModel):
             return validate_source_url(value)
         except InvalidSourceUrl as exc:
             raise ValueError(str(exc)) from exc
-    language: str | None = None
-    audio_only: bool = False
-    transcript: bool = Field(default=True, validation_alias=AliasChoices("transcript", "do_transcribe"))
-    diarize: bool = False
-    # Skips the awaiting_input pause in MatchSpeakersStep: read via
-    # ctx.task_flag(task_options, "speaker_no_manual_stop", ...) (vts-80i).
-    # Meaningless without diarize, same dependency shape as diarize/transcript.
-    speaker_no_manual_stop: bool = False
-    prompts: list[PromptRef] = Field(default_factory=_default_prompts)
-    # Optional delivery destinations, by target name. Validated against the
-    # caller's targets (and their adapters' availability) in the endpoint.
-    delivery: list[DeliveryRef] = Field(default_factory=list)
     # Tag names for the recording created with the task; missing ones are
     # created (vts-qwcj).
     tags: list[str] = Field(default_factory=list)
@@ -422,6 +433,34 @@ def stage_dependency_error(
     if speaker_no_manual_stop and not diarize:
         return "speaker_no_manual_stop requires diarize"
     return None
+
+
+class ReprocessRequest(BaseModel):
+    """A new run of a finished recording, from `start_stage` on (vts-6ybt)."""
+
+    options: TaskOptionsIn
+    start_stage: Stage
+    # Deliver again to every target. Off: only targets the recording was not
+    # delivered to before get the result.
+    resend: bool = True
+
+
+class ReprocessPreviewRequest(BaseModel):
+    options: TaskOptionsIn
+
+
+class ReprocessStageOut(BaseModel):
+    stage: Stage
+    selectable: bool
+
+
+class ReprocessPreview(BaseModel):
+    """What "Start from…" offers for a settings change."""
+
+    first_changed: Stage | None
+    stages: list[ReprocessStageOut]
+    # The broken stage dependency of the options, as POST /api/tasks words it.
+    error: str | None = None
 
 
 class TaskUpdate(BaseModel):

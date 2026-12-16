@@ -42,6 +42,9 @@ from vts.api._helpers.task_input import tag_filter_or_none, tag_names_or_422
 from vts.api.deps import get_current_user, get_redis, get_session_dep, get_settings_dep
 from vts.api.schemas import (
     RecordingListOut,
+    ReprocessPreview,
+    ReprocessPreviewRequest,
+    ReprocessRequest,
     RecordingOut,
     RecordingSpeakersOut,
     RecordingTranscriptOut,
@@ -241,6 +244,64 @@ async def get_recording_runs(
     recording = await recording_for_user_or_404(repo, user_id, recording_id)
     runs = await repo.tasks_for_recording(user_id, recording_id, load_steps=True)
     return [serialize_task(run, recording=recording) for run in runs]
+
+
+@router.post(
+    "/api/recordings/{recording_id}/reprocess", response_model=TaskOut, status_code=201,
+)
+async def reprocess_recording_endpoint(
+    recording_id: uuid.UUID,
+    payload: ReprocessRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session_dep),
+    redis: Redis = Depends(get_redis),
+    settings: Settings = Depends(get_settings_dep),
+) -> TaskOut:
+    """Process a finished recording again as a new run from `start_stage`.
+    The current results are kept as a version first. 409 `run_in_progress`,
+    `archived` or `no_media`; 422 for a start after the first changed setting;
+    404 for another user's recording.
+    """
+    # vts-6ybt. The docstring is the OpenAPI description, capped at 300
+    # characters for ChatGPT Actions.
+    from vts.services.delivery_submit import DeliveryValidationError, validate_delivery_refs
+    from vts.services.reprocess import start_reprocess
+
+    repo = Repo(session)
+    user_id = uuid.UUID(user.id)
+    await recording_for_user_or_404(repo, user_id, recording_id)
+    options = payload.options.model_dump()
+    try:
+        options["delivery"] = await validate_delivery_refs(repo, user_id, options.get("delivery"))
+    except DeliveryValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    run = await start_reprocess(
+        session, RedisBus(redis, settings), user_id=user_id, recording_id=recording_id,
+        options=options, start_stage=payload.start_stage, resend=payload.resend,
+    )
+    await session.refresh(run, attribute_names=["steps"])
+    recording = await repo.get_recording_for_user(user_id, recording_id)
+    return serialize_task(run, recording=recording)
+
+
+@router.post(
+    "/api/recordings/{recording_id}/reprocess/preview", response_model=ReprocessPreview,
+)
+async def preview_reprocess_endpoint(
+    recording_id: uuid.UUID,
+    payload: ReprocessPreviewRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session_dep),
+) -> ReprocessPreview:
+    """Which stages a reprocess with these settings may start from: the
+    first changed stage and those before it, or every stage when nothing
+    changed. `error` names a broken setting dependency. 404 for another
+    user's recording.
+    """
+    from vts.services.reprocess import preview_reprocess
+
+    recording = await recording_for_user_or_404(Repo(session), uuid.UUID(user.id), recording_id)
+    return preview_reprocess(recording, payload.options.model_dump())
 
 
 @router.post("/api/recordings/{recording_id}/seen")

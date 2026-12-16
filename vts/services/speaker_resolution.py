@@ -33,6 +33,7 @@ from vts.services.diarization.merge import speaker_label_word, speaker_shares
 from vts.services.indexing import reindex_task
 from vts.services.redis_bus import RedisBus
 from vts.services.voice_labels import voice_display_labels
+from vts.services.reprocess import unfinished_run_guard
 
 
 # A fragment this close to one the person already has is that same fragment.
@@ -259,7 +260,12 @@ async def resolve_task_speakers(
         # pause request before requeuing, so a leftover pause flag can't
         # survive a resume through this path either.
         await bus.clear_pause_request(task_id)
-        await repo.set_task_status(task, TaskStatus.queued)
+        # Continuing a finished run re-queues it: refused with RunInProgress
+        # while a newer run of the recording is unfinished. The names above
+        # are already committed.
+        async with unfinished_run_guard(session):
+            await repo.set_task_status(task, TaskStatus.queued)
+            await session.commit()
 
     await session.commit()
 
