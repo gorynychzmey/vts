@@ -551,3 +551,102 @@ async def test_a_donor_run_whose_results_were_replaced_is_not_cloned(tmp_path) -
         assert task.status != TaskStatus.completed
     assert not (tmp_path / "clone" / "outputs" / "transcript.txt").exists()
     await engine.dispose()
+
+
+# --- vts-6ybt final fix wave: a donor is a finished recording's current run ----
+
+
+async def _fresh_factory():
+    engine = make_test_engine()
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+        await conn.run_sync(Base.metadata.create_all)
+    return engine, async_sessionmaker(engine, expire_on_commit=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["superseded", "rerun_unfinished"])
+async def test_the_donor_lookup_skips_a_run_its_recording_has_moved_past(tmp_path, case) -> None:
+    """`superseded`: the recording was reprocessed since; its results are
+    the newer run's, made under other options. `rerun_unfinished`: a rerun of
+    the recording is under way and is replacing its files."""
+    from vts.db.models import Recording
+    from vts.db.repo import Repo
+
+    engine, session_factory = await _fresh_factory()
+    owner, asker = uuid.uuid4(), uuid.uuid4()
+    options = {"language": "en", "transcript": True}
+    async with session_factory() as session:
+        session.add_all([User(id=owner, username="owner"), User(id=asker, username="asker")])
+        await session.commit()
+        repo = Repo(session)
+        donor = await repo.create_task(
+            user_id=owner, source_url="http://x/v", options=dict(options),
+            artifact_dir=str(tmp_path / "donor"),
+        )
+        donor.status = TaskStatus.completed
+        recording = await session.get(Recording, donor.recording_id)
+        rerun = await repo.create_task_for_recording(
+            recording, {"language": "de", "transcript": True}, user_id=owner,
+        )
+        if case == "superseded":
+            rerun.status = TaskStatus.completed
+            recording.source_task_id = rerun.id
+        await session.commit()
+
+        found = await repo.find_completed_donor(
+            source_url="http://x/v", options=dict(options), exclude_user_id=asker,
+        )
+
+    assert found is None
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_clone_copies_neither_the_donors_versions_nor_its_rerun_logs(tmp_path) -> None:
+    from vts.db.repo import Repo
+
+    engine, session_factory = await _fresh_factory()
+    donor_user, clone_user = uuid.uuid4(), uuid.uuid4()
+    donor_dir = tmp_path / "donor"
+    clone_dir = tmp_path / "clone"
+    rerun_log = f"{uuid.uuid4()}.log"
+    for rel, content in {
+        "outputs/transcript.txt": "hello",
+        "logs/task.log": "first run",
+        f"logs/{rerun_log}": "a rerun of the donor",
+        "versions/001-20261201T000000/manifest.json": "{}",
+        "versions/001-20261201T000000/outputs/transcript.txt": "older words",
+    }.items():
+        (donor_dir / rel).parent.mkdir(parents=True, exist_ok=True)
+        (donor_dir / rel).write_text(content)
+    (clone_dir / "logs").mkdir(parents=True)
+
+    async with session_factory() as session:
+        session.add_all([User(id=donor_user, username="donor"), User(id=clone_user, username="clone")])
+        await session.commit()
+        repo = Repo(session)
+        donor = await repo.create_task(
+            user_id=donor_user, source_url="http://x/v", options={}, artifact_dir=str(donor_dir),
+        )
+        await repo.set_task_content(donor, transcript_path=str(donor_dir / "outputs/transcript.txt"))
+        await repo.set_task_status(donor, TaskStatus.completed)
+        clone = await repo.create_task(
+            user_id=clone_user, source_url="http://x/v", options={}, artifact_dir=str(clone_dir),
+        )
+        await session.commit()
+        task_id, donor_id = clone.id, donor.id
+
+    proc = _make_processor(session_factory, _CapturingBus())
+    async with session_factory() as session:
+        repo = Repo(session)
+        task = await session.get(Task, task_id)
+        donor_row = await session.get(Task, donor_id)
+        await session.refresh(donor_row, attribute_names=["steps"])
+        await proc._clone_from_donor(session, repo, task, donor_row)
+        await session.commit()
+
+    copied = sorted(p.relative_to(clone_dir).as_posix() for p in clone_dir.rglob("*") if p.is_file())
+    assert copied == ["logs/task.log", "outputs/transcript.txt"]
+    assert (clone_dir / "outputs/transcript.txt").read_text() == "hello"
+    await engine.dispose()

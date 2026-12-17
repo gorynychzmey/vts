@@ -12,11 +12,12 @@ from pathlib import Path
 from typing import Any
 
 from redis.asyncio import Redis
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from vts.core.config import Settings
 from vts.core.failures import classify_failure_code
-from vts.db.models import StepStatus, TaskStatus
+from vts.db.models import Recording, StepStatus, TaskStatus
 from vts.db.repo import Repo
 from vts.services import task_status as _ts
 from vts.pipeline.steps.base import StepState, run_in_thread
@@ -28,6 +29,7 @@ from vts.worker.lanes import LaneManager
 from vts.services.indexing import reindex_task
 from vts.services.task_progress import selected_prompt_refs
 from vts.services.redis_bus import RedisBus, task_status_data
+from vts.services.recording_versions import VERSIONS_DIR
 from vts.services.reprocess import on_rerun_completed, on_rerun_failed
 from vts.services.storage import cow_copy_dir, ensure_task_dirs, task_log_path
 from vts.services.summarizer import LLMClient
@@ -48,6 +50,17 @@ from vts.metrics import MetricsEmitter, aggregate_task_metrics
 # active task without a timeout, so that hang becomes a shutdown that only
 # SIGKILL ends — the regression vts-9er already paid for once.
 _CANCEL_ABSORB_BUDGET_S = 5.0
+
+
+def _donor_history(donor_dir: Path) -> frozenset[str]:
+    """What a donor clone leaves behind: the donor's versions and the logs
+    of its reruns (`logs/<run id>.log`; the first run logs to `task.log`)."""
+    logs = donor_dir / "logs"
+    rerun_logs = (
+        {f"logs/{path.name}" for path in logs.glob("*.log") if path.name != "task.log"}
+        if logs.is_dir() else set()
+    )
+    return frozenset({VERSIONS_DIR, *rerun_logs})
 
 
 def utcnow() -> datetime:
@@ -747,9 +760,21 @@ class TaskProcessor:
             raise RuntimeError(f"donor {donor.id} has no recording with a transcript")
         # The recording holds the results of its current run only. Another
         # run of it may have replaced them with results made under other
-        # options than the donor's, which are the ones that matched (vts-6ybt).
+        # options than the donor's, which are the ones that matched, or be
+        # replacing them now (vts-6ybt). Checked on the recording's row held
+        # in share mode until this clone commits: a start or a restore of
+        # the donor's recording waits for the copy rather than moving files
+        # under it.
+        donor_recording = await session.scalar(
+            select(Recording).where(Recording.id == donor_recording.id)
+            .with_for_update(read=True).execution_options(populate_existing=True)
+        )
         if donor_recording.source_task_id != donor.id:
             raise RuntimeError(f"donor {donor.id} is not its recording's current run")
+        if await repo.unfinished_run_for_recording(
+            donor_recording.user_id, donor_recording.id,
+        ) is not None:
+            raise RuntimeError(f"donor {donor.id}'s recording has a run under way")
         # Checked before anything is copied: a raise after the CoW copy would
         # leave the donor's files in this task's directory for the fallback
         # pipeline to run over (vts-6ybt).
@@ -764,9 +789,11 @@ class TaskProcessor:
             task.user_id,
         )
 
-        # CoW-copy all artifacts from donor dir to task dir
+        # CoW-copy the donor's artifacts to the task dir: not its versions
+        # (earlier results of the donor's recording) nor the logs of its
+        # reruns, which are the donor user's history, not this result.
         if donor_dir.exists():
-            await run_in_thread(cow_copy_dir, donor_dir, task_dir)
+            await run_in_thread(cow_copy_dir, donor_dir, task_dir, skip=_donor_history(donor_dir))
 
         # Fix up paths that are stored as absolute strings pointing to donor dir
         def _remap(path_str: str | None) -> str | None:

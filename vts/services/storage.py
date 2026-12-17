@@ -79,20 +79,55 @@ def write_json_atomic(path: Path, payload: Any) -> None:
         raise
 
 
-def cow_copy_dir(src: Path, dst: Path) -> None:
+def cow_copy_dir(src: Path, dst: Path, *, skip: frozenset[str] = frozenset()) -> None:
     """Copy src directory to dst using CoW (reflink) when supported, falling back to regular copy.
 
-    dst must already exist as an empty directory.
+    dst must already exist as an empty directory. `skip` names paths
+    relative to src (files or directories, posix form) that are not copied.
     """
+    import shutil
     import subprocess
 
+    if skip:
+        _copy_skipping(src, dst, skip, "")
+        return
     result = subprocess.run(
         ["cp", "-a", "--reflink=auto", f"{src}/.", str(dst)],
         capture_output=True,
     )
     if result.returncode != 0:
         # Fallback: pure-Python copy (no reflink)
-        import shutil
-
         shutil.copytree(str(src), str(dst), dirs_exist_ok=True)
+
+
+def _copy_skipping(src: Path, dst: Path, skip: frozenset[str], prefix: str) -> None:
+    dst.mkdir(parents=True, exist_ok=True)
+    for child in sorted(src.iterdir()):
+        rel = f"{prefix}{child.name}"
+        if rel in skip:
+            continue
+        if child.is_dir() and not child.is_symlink() and any(
+            path.startswith(f"{rel}/") for path in skip
+        ):
+            _copy_skipping(child, dst / child.name, skip, f"{rel}/")
+        else:
+            _copy_entry(child, dst)
+
+
+def _copy_entry(src: Path, dst_dir: Path) -> None:
+    """`cp -a --reflink=auto src dst_dir`, falling back to a plain copy."""
+    import shutil
+    import subprocess
+
+    result = subprocess.run(
+        ["cp", "-a", "--reflink=auto", str(src), str(dst_dir)],
+        capture_output=True,
+    )
+    if result.returncode == 0:
+        return
+    # Fallback: pure-Python copy (no reflink)
+    if src.is_dir():
+        shutil.copytree(str(src), str(dst_dir / src.name), dirs_exist_ok=True, symlinks=True)
+    else:
+        shutil.copy2(str(src), str(dst_dir / src.name))
 

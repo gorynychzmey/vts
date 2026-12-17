@@ -608,3 +608,72 @@ async def test_search_filters_people_by_recording(
         )
     assert [h.recording_id for h in hits] == [rec_id]
     assert total == 1
+
+
+# --- final fix wave: a clone waits for a start on the donor's recording ----------
+
+
+@pytest.mark.asyncio
+async def test_a_clone_waits_for_a_start_on_the_donors_recording_then_refuses(
+    authed_app, tmp_path, monkeypatch,
+):
+    """A start of the donor's recording is moving its files into a version.
+    A clone must not copy the directory meanwhile: it waits for the start,
+    then finds the donor no longer current, and copies nothing."""
+    import asyncio
+
+    import vts.services.reprocess as reprocess
+    from vts.db.models import User
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first_id, rec_id = await _seed(factory, root)
+    clone_dir = tmp_path / "clone"
+    clone_dir.mkdir()
+    cloner = uuid.uuid4()
+    async with factory() as session:
+        session.add(User(id=cloner, username="cloner"))
+        await session.flush()
+        clone = await Repo(session).create_task(
+            user_id=cloner, source_url="https://example.com/talk", options=dict(BASE_OPTIONS),
+            artifact_dir=str(clone_dir),
+        )
+        await session.commit()
+        clone_id = clone.id
+
+    in_snapshot = asyncio.Event()
+    go = asyncio.Event()
+    real_snapshot = reprocess.snapshot_version
+
+    async def _held_snapshot(*args, **kwargs):
+        in_snapshot.set()
+        await go.wait()
+        return await real_snapshot(*args, **kwargs)
+
+    monkeypatch.setattr(reprocess, "snapshot_version", _held_snapshot)
+    start = asyncio.ensure_future(
+        _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("transcription"))
+    )
+    await asyncio.wait_for(in_snapshot.wait(), timeout=10)
+
+    async def _clone():
+        async with factory() as session:
+            repo = Repo(session)
+            await _donor_processor()._clone_from_donor(
+                session, repo, await session.get(Task, clone_id), await session.get(Task, first_id),
+            )
+
+    cloning = asyncio.ensure_future(_clone())
+    try:
+        await asyncio.wait({cloning}, timeout=1)
+        waited = not cloning.done()
+    finally:
+        go.set()
+        outcomes = await asyncio.wait_for(
+            asyncio.gather(start, cloning, return_exceptions=True), timeout=10,
+        )
+
+    assert waited is True
+    assert isinstance(outcomes[1], RuntimeError)
+    assert "not its recording's current run" in str(outcomes[1])
+    assert sorted(p.name for p in clone_dir.iterdir()) == []

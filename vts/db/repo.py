@@ -1258,7 +1258,14 @@ class Repo:
         options: dict,
         exclude_user_id: uuid.UUID,
     ) -> Task | None:
-        """Find a completed task from another user with the same source_url and options."""
+        """Find a completed task from another user with the same source_url and options.
+
+        Only a run whose results its recording still holds: the recording's
+        current run, with no run of it unfinished (a rerun under way is
+        replacing its files). A legacy task without a recording passes here
+        and is refused by the clone.
+        """
+        other_run = aliased(Task)
         stmt = (
             select(Task)
             .options(selectinload(Task.steps))
@@ -1266,6 +1273,17 @@ class Repo:
                 Task.source_url == source_url,
                 Task.status == TaskStatus.completed,
                 Task.user_id != exclude_user_id,
+                or_(
+                    Task.recording_id.is_(None),
+                    exists().where(
+                        Recording.id == Task.recording_id,
+                        Recording.source_task_id == Task.id,
+                    ),
+                ),
+                ~exists().where(
+                    other_run.recording_id == Task.recording_id,
+                    other_run.status.in_(task_status.PROCESSING_STATUSES),
+                ),
             )
             .order_by(Task.updated_at.desc())
             .limit(_DONOR_CANDIDATE_LIMIT)
