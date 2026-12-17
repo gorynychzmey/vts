@@ -431,3 +431,46 @@ async def test_a_deleted_prompts_result_outlives_an_edit_in_place(
     assert edited.status_code == 200, edited.text
     await _assert_ghost_kept(factory, root, rec_id)
     assert not (root / f"summary/results/user__{MEMO}.md").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_prompts_result_outlives_a_failed_rerun_and_its_retry(
+    authed_app, client, redis, tmp_path,
+):
+    """The run fails (its partial results are parked, the base comes back)
+    and is retried (the partial results come back): the deleted prompt's
+    result is in the parked version as a copy, and on the recording through
+    both restores."""
+    from vts.services.reprocess import on_rerun_failed
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id = await _with_a_deleted_prompts_result(factory, root)
+    started = await client.post(f"/api/recordings/{rec_id}/reprocess", json={
+        "options": FORM_SEEDED, "start_stage": "transcription",
+    })
+    assert started.status_code == 201, started.text
+    run_id = uuid.UUID(started.json()["id"])
+
+    async with factory() as session:
+        run = await session.get(Task, run_id)
+        run.status = TaskStatus.failed
+        await session.commit()
+    async with factory() as session:
+        await on_rerun_failed(session, await session.get(Task, run_id))
+    async with factory() as session:
+        partial = (await session.get(Task, run_id)).options["partial_version"]
+    manifest = json.loads((root / "versions" / partial / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["reason"] == f"partial-{run_id}"
+    assert GHOST_RESULT in manifest["files"]
+    assert (root / "versions" / partial / GHOST_RESULT).read_text(encoding="utf-8") == "ghost result"
+    await _assert_ghost_kept(factory, root, rec_id)
+
+    resumed = await client.post("/api/tasks/resume", json={"task_ids": [str(run_id)]})
+    assert resumed.status_code == 200, resumed.text
+    assert resumed.json()["results"] == {str(run_id): "queued"}
+    async with factory() as session:
+        run = await session.get(Task, run_id)
+        assert run.status == TaskStatus.queued
+        assert "partial_version" not in run.options
+    await _assert_ghost_kept(factory, root, rec_id)
