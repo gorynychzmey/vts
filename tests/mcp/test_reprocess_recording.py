@@ -564,3 +564,25 @@ def test_options_mirror_the_web_api_settings():
     from vts.mcp.schemas import ReprocessOptionsIn
 
     assert set(ReprocessOptionsIn.model_fields) == set(TaskOptionsIn.model_fields)
+
+
+async def test_an_inherited_prompt_that_is_gone_is_named_not_a_stage_after_change(
+    factory, client, tmp_path,
+):
+    """The recording's order names a prompt that was deleted since. The tool
+    inherits it, and a start after Prompts is refused for that prompt, not
+    because the order seems changed (vts-6ybt: both sides are judged
+    without the gone ref)."""
+    _first, rec_id = await _seed(factory, tmp_path / "art")
+    ghost = "6f1d2c3b-0000-4000-8000-0000000000ff"
+    async with factory() as session:
+        recording = await session.get(Recording, rec_id)
+        recording.options = {
+            **BASE_OPTIONS, "prompts": [*BASE_OPTIONS["prompts"], {"source": "user", "id": ghost}],
+        }
+        await session.commit()
+
+    dry = (await _call(client, {
+        "recording_id": str(rec_id), "start_stage": "delivery", "dry_run": True,
+    })).structured_content
+    assert dry["error"] == f"unknown prompt: user:{ghost}"

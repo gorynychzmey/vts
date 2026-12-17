@@ -358,19 +358,30 @@ async def preview_reprocess_endpoint(
     recording.
     """
     # vts-6ybt. The docstring is the OpenAPI description (300 characters).
+    from vts.services.delivery_submit import DeliveryValidationError, validate_delivery_refs
     from vts.services.reprocess import align_options, preview_for_dialog
 
     repo = Repo(session)
     user_id = uuid.UUID(user.id)
     recording = await recording_for_user_or_404(repo, user_id, recording_id)
+    options = payload.options.model_dump()
+    # The start refuses a destination first (422, as POST /api/tasks words it).
+    delivery_error: str | None = None
+    try:
+        options["delivery"] = await validate_delivery_refs(repo, user_id, options.get("delivery"))
+    except DeliveryValidationError as exc:
+        delivery_error = str(exc)
     # An unfinished run is edited in place: its own options are what the
     # dialog shows and what a change is measured against.
     unfinished = await repo.unfinished_run_for_recording(user_id, recording_id)
     order = unfinished.options if unfinished is not None else recording.options
-    options = await align_options(repo, user_id, order, payload.options.model_dump())
-    return await preview_for_dialog(
+    options = await align_options(repo, user_id, order, options)
+    preview = await preview_for_dialog(
         repo, recording, user_id, options, run=unfinished, lock_token=payload.lock_token,
     )
+    if delivery_error is not None:
+        return preview.model_copy(update={"error": delivery_error})
+    return preview
 
 
 @router.post("/api/recordings/{recording_id}/seen")

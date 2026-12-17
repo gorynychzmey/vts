@@ -229,10 +229,11 @@ async def preview_for_dialog(
     """
     refusal: str | None = None
     if run is None:
-        order = await comparable_order(repo, user_id, recording.options)
         preview = preview_reprocess(
-            recording, options, await base_run_options(repo, recording),
-            order_options=order, in_place=False,
+            recording, await comparable_order(repo, user_id, options),
+            await base_run_options(repo, recording),
+            order_options=await comparable_order(repo, user_id, recording.options),
+            in_place=False,
         )
         if lock_token is not None:
             # The dialog thought it was editing a run that has finished.
@@ -245,8 +246,10 @@ async def preview_for_dialog(
     else:
         from vts.services import edit_lock
 
-        order = await comparable_order(repo, user_id, run.options)
-        preview = preview_reprocess(recording, options, order_options=order, in_place=True)
+        preview = preview_reprocess(
+            recording, await comparable_order(repo, user_id, options),
+            order_options=await comparable_order(repo, user_id, run.options), in_place=True,
+        )
         if lock_token is None:
             refusal = "lock_required"
         elif is_being_deleted(run):
@@ -285,17 +288,36 @@ async def _delivery_target_exists(repo: Repo, user_id: uuid.UUID, ref: Any) -> b
     return await repo.get_delivery_target(user_id, target_id) is not None
 
 
+async def _vendor_prompt_id(repo: Repo, user_id: uuid.UUID) -> uuid.UUID | None:
+    """The user's copy of the vendor prompt (`Prompt.is_system`), if made."""
+    return await repo.session.scalar(
+        select(Prompt.id).where(Prompt.user_id == user_id, Prompt.is_system)
+    )
+
+
 async def comparable_order(repo: Repo, user_id: uuid.UUID, order: Any) -> Any:
-    """`order` as the dialog can show it, for judging what changed: refs to
-    prompts and delivery targets that no longer exist are left out. The
-    dialog cannot show them, so their absence from its settings is not a
-    change. A missing order stays missing (it reads as the defaults)."""
+    """`order` as the dialog can show it, for judging what changed; applied
+    to both sides of a comparison.
+
+    Refs to prompts and delivery targets that no longer exist are left out:
+    the dialog cannot show them, so their absence from its settings is not a
+    change. The vendor prompt's two refs (see `align_options`) read as one.
+    A missing order stays missing (it reads as the defaults)."""
     if not isinstance(order, dict):
         return order
     out = dict(order)
+    vendor = await _vendor_prompt_id(repo, user_id)
+    vendor_key = ref_key("user", str(vendor)) if vendor is not None else None
     refs = selected_prompt_refs(order)
-    kept = [ref for ref in refs if await unknown_prompt_error(repo, user_id, [ref]) is None]
-    if len(kept) != len(refs):
+    kept: list[dict] = []
+    for ref in refs:
+        if await unknown_prompt_error(repo, user_id, [ref]) is not None:
+            continue
+        if ref_key(ref["source"], ref["id"]) == vendor_key:
+            ref = {"source": "system", "id": "summary"}
+        if ref not in kept:
+            kept.append(ref)
+    if kept != refs:
         out["prompts"] = kept
     delivery = order.get("delivery")
     if isinstance(delivery, list):
@@ -322,9 +344,7 @@ async def align_options(repo: Repo, user_id: uuid.UUID, order: Any, options: dic
     Returns a new dict; `options` is not changed.
     """
     out = dict(options)
-    vendor = await repo.session.scalar(
-        select(Prompt.id).where(Prompt.user_id == user_id, Prompt.is_system)
-    )
+    vendor = await _vendor_prompt_id(repo, user_id)
     prompts = options.get("prompts")
     if vendor is not None and isinstance(prompts, list):
         row = ref_key("user", str(vendor))
@@ -554,8 +574,10 @@ async def check_start(
     error = _dependency_error(options)
     if error is not None:
         raise ReprocessRefused(422, error)
-    order = await comparable_order(repo, user_id, recording.options)
-    first = first_changed_stage(order, order_options or options)
+    first = first_changed_stage(
+        await comparable_order(repo, user_id, recording.options),
+        await comparable_order(repo, user_id, order_options or options),
+    )
     if first is not None and start_stage > first:
         raise ReprocessRefused(422, "stage_after_change")
     unknown = await unknown_prompt_error(repo, user_id, selected_prompt_refs(options))
@@ -1349,7 +1371,10 @@ async def check_edit(
     error = _dependency_error(options)
     if error is not None:
         raise ReprocessRefused(422, error)
-    first = first_changed_stage(await comparable_order(repo, user_id, run.options), options)
+    first = first_changed_stage(
+        await comparable_order(repo, user_id, run.options),
+        await comparable_order(repo, user_id, options),
+    )
     if first is not None and start_stage > first:
         raise ReprocessRefused(422, "stage_after_change")
     unknown = await unknown_prompt_error(repo, user_id, selected_prompt_refs(options))
@@ -1558,7 +1583,10 @@ async def apply_edit(
         if was_status is TaskStatus.failed:
             await on_rerun_retry(session, locked, settings=settings)
         run_options = dict(locked.options)
-        first = first_changed_stage(await comparable_order(repo, owner_id, run_options), options)
+        first = first_changed_stage(
+            await comparable_order(repo, owner_id, run_options),
+            await comparable_order(repo, owner_id, options),
+        )
         position = run_position(locked)
         restart = position is None or start_stage <= position
         edited = _edited_options(run_options, options, start_stage, resend, restart=restart)

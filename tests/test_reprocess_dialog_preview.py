@@ -162,18 +162,52 @@ async def test_a_real_change_still_counts(authed_app, client, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_untouched_start_from_prompts_keeps_the_summary_under_its_ref(
+async def test_an_order_naming_both_summary_spellings_matches_the_form(
     authed_app, client, tmp_path,
 ):
+    _app, factory = authed_app
+    rec_id = await _seeded(factory, tmp_path / "art", options={
+        **BASE_OPTIONS,
+        "prompts": [
+            {"source": "system", "id": "summary"},
+            {"source": "user", "id": VENDOR},
+            {"source": "user", "id": MEMO},
+        ],
+    })
+
+    assert await _preview(client, rec_id, FORM_SEEDED) == UNTOUCHED
+
+
+@pytest.mark.asyncio
+async def test_a_legacy_order_without_a_transcript_has_no_prompts(authed_app, client, tmp_path):
+    """No `prompts` key reads as the summary fallback; without a transcript
+    no prompt runs, and the form sends none."""
+    _app, factory = authed_app
+    rec_id = await _seeded(factory, tmp_path / "art", options={
+        "language": None, "audio_only": False, "transcript": False, "diarize": False,
+    })
+
+    body = await _preview(client, rec_id, {
+        "language": "", "audio_only": False, "transcript": False, "diarize": False,
+        "speaker_no_manual_stop": False, "prompts": [], "delivery": [],
+    })
+    assert body == UNTOUCHED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start_stage", ["prompts", "delivery"])
+async def test_an_untouched_start_stores_the_summary_under_the_orders_ref(
+    authed_app, client, tmp_path, start_stage,
+):
     """Start agrees with the preview: the form's spelling of the vendor prompt
-    is stored as the order spells it, so the run recomputes the summary under
-    its own step and result, not as a new prompt next to it."""
+    is stored as the order spells it, so the run keeps (or recomputes) the
+    summary under its own step and result, not as a new prompt next to it."""
     _app, factory = authed_app
     root = tmp_path / "art"
     rec_id = await _seeded(factory, root)
 
     resp = await client.post(f"/api/recordings/{rec_id}/reprocess", json={
-        "options": FORM_SEEDED, "start_stage": "delivery",
+        "options": FORM_SEEDED, "start_stage": start_stage,
     })
     assert resp.status_code == 201, resp.text
     run_id = uuid.UUID(resp.json()["id"])
@@ -183,11 +217,14 @@ async def test_untouched_start_from_prompts_keeps_the_summary_under_its_ref(
             {"source": "system", "id": "summary"}, {"source": "user", "id": MEMO},
         ]
         recording = await session.get(Recording, rec_id)
-        assert [(e["source"], e["id"]) for e in recording.prompt_results] == [
-            ("system", "summary"), ("user", MEMO),
-        ]
-    assert (root / "summary/final.md").read_text(encoding="utf-8") == "# summary"
+        entries = [(e["source"], e["id"]) for e in recording.prompt_results]
     assert "finalize:user:" + VENDOR not in await _steps(factory, run_id)
+    if start_stage == "delivery":
+        assert entries == [("system", "summary"), ("user", MEMO)]
+        assert (root / "summary/final.md").read_text(encoding="utf-8") == "# summary"
+    else:
+        # Recomputed: no entry is left over under the row's own ref.
+        assert ("user", VENDOR) not in entries
 
 
 # --- the preview answers what a start would refuse ---------------------------
@@ -227,6 +264,25 @@ async def test_unknown_prompt_is_a_code_in_the_preview_and_the_start(authed_app,
     })
     assert resp.status_code == 422
     assert resp.json() == {"detail": "unknown_prompt"}
+    assert _versions(root) == []
+
+
+@pytest.mark.asyncio
+async def test_a_destination_the_start_refuses_is_refused_by_the_preview(
+    authed_app, client, tmp_path,
+):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id = await _seeded(factory, root)
+    options = {**FORM_SEEDED, "delivery": [{"deliver_to": GHOST_TARGET}]}
+
+    resp = await client.post(f"/api/recordings/{rec_id}/reprocess", json={
+        "options": options, "start_stage": "delivery",
+    })
+    assert resp.status_code == 422
+    assert resp.json() == {"detail": f"Unknown delivery target: {GHOST_TARGET}"}
+    preview = await _preview(client, rec_id, options)
+    assert preview["error"] == f"Unknown delivery target: {GHOST_TARGET}"
     assert _versions(root) == []
 
 

@@ -135,9 +135,27 @@ def _delivery_refs(options: dict | None) -> set[tuple[str, str]]:
     return out
 
 
+def _effective_flag(key: str, options: dict | None) -> bool:
+    value = options.get(key) if isinstance(options, dict) else None
+    return _SCALAR_DEFAULTS[key] if value is None else bool(value)
+
+
 def _normalised(key: str, options: dict | None) -> Any:
+    # What a run does with the order: without a transcript no prompt runs and
+    # nobody is diarized, and without diarization no speaker is matched (the
+    # new-task form sends them off in that case, as stage_dependency_error
+    # requires). A legacy order without `prompts` but with the transcript off
+    # names the summary fallback; it never ran.
+    transcript = _effective_flag("transcript", options)
     if key == "prompts":
-        return _prompt_refs(options)
+        return _prompt_refs(options) if transcript else set()
+    if key == "diarize":
+        return transcript and _effective_flag("diarize", options)
+    if key == "speaker_no_manual_stop":
+        return (
+            transcript and _effective_flag("diarize", options)
+            and _effective_flag("speaker_no_manual_stop", options)
+        )
     if key == "delivery":
         return _delivery_refs(options)
     value = options.get(key) if isinstance(options, dict) else None
