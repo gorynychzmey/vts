@@ -2220,3 +2220,215 @@ async def test_a_failed_delete_on_reap_fails_only_a_run_the_worker_let_go(
     assert stored.status == expected
     assert stored.options["delete_requested"] is True
     assert (await _recording_state(factory, rec_id))["state"] == state_before
+
+
+# --- stage-end cleanup: start-up sweeps ------------------------------------------
+
+
+def _age(directory: Path, seconds: float) -> None:
+    """Make a directory and everything in it look `seconds` old."""
+    import os
+    import time
+
+    stamp = time.time() - seconds
+    for path in [*directory.rglob("*"), directory]:
+        os.utime(path, (stamp, stamp))
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_removes_only_abandoned_temporary_versions(authed_app, tmp_path):
+    """A snapshot that died while being built leaves `versions/.tmp-*`. The
+    sweep removes one older than an hour that holds no moved files: without
+    a manifest, or with one that moved nothing. A recent one, and one whose
+    manifest lists files moved in that are still there, stay."""
+    from vts.services.reprocess import recover_interrupted_starts
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    versions = root / "versions"
+
+    no_manifest = versions / ".tmp-005-20261201T000000"
+    (no_manifest / "outputs").mkdir(parents=True)
+    (no_manifest / "outputs/transcript.txt").write_text("half a copy", encoding="utf-8")
+    _age(no_manifest, 2 * 3600)
+
+    copied_only = versions / ".tmp-006-20261201T000000"
+    (copied_only / "summary").mkdir(parents=True)
+    (copied_only / "summary/final.md").write_text("a copy", encoding="utf-8")
+    (copied_only / "manifest.json").write_text(json.dumps({
+        "reason": "partial", "moved_in": [], "pending_move": False,
+    }), encoding="utf-8")
+    _age(copied_only, 2 * 3600)
+
+    recent = versions / ".tmp-007-20261201T000000"
+    (recent / "outputs").mkdir(parents=True)
+    (recent / "outputs/transcript.txt").write_text("being copied", encoding="utf-8")
+    _age(recent, 10 * 60)
+
+    # Moved files of a start whose run exists: the existing recovery keeps
+    # them, and so does the clean-up.
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    holds_moved = versions / ".tmp-008-20261201T000000"
+    (holds_moved / "summary").mkdir(parents=True)
+    (holds_moved / "summary/moved.md").write_text("moved in", encoding="utf-8")
+    (holds_moved / "manifest.json").write_text(json.dumps({
+        "reason": "reprocess", "run_id": str(run.id),
+        "moved_in": ["summary/moved.md"], "pending_move": True,
+    }), encoding="utf-8")
+    _age(holds_moved, 2 * 3600)
+
+    async with factory() as session:
+        assert await recover_interrupted_starts(session) == 0
+
+    left = sorted(p.name for p in versions.iterdir())
+    assert left == sorted([
+        run.options["base_version"], ".tmp-007-20261201T000000", ".tmp-008-20261201T000000",
+    ])
+    assert (holds_moved / "summary/moved.md").read_text(encoding="utf-8") == "moved in"
+    assert (recent / "outputs/transcript.txt").read_text(encoding="utf-8") == "being copied"
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_reads_the_manifest_again_once_it_holds_the_recording(
+    authed_app, tmp_path, monkeypatch,
+):
+    """Between the sweep's first read and its lock, the version was settled
+    (its run committed and has since been deleted). The sweep must act on the
+    manifest as it is under the lock: the version is history, not a crash to
+    undo."""
+    from vts.services.reprocess import recover_interrupted_starts
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first_id, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    version_id = run.options["base_version"]
+    async with factory() as session:
+        (await session.get(Recording, rec_id)).source_task_id = first_id
+        await session.delete(await session.get(Task, run.id))
+        await session.commit()
+    manifest_path = root / "versions" / version_id / "manifest.json"
+    settled = manifest_path.read_text(encoding="utf-8")
+    live = _files(root)
+    kept = _files(root / "versions" / version_id)
+    # What the sweep reads first: the version still pending.
+    manifest_path.write_text(
+        json.dumps({**json.loads(settled), "pending_move": True}), encoding="utf-8",
+    )
+
+    async with factory() as session:
+        real_scalar = session.scalar
+
+        async def _scalar(statement, *args, **kwargs):
+            if getattr(statement, "_for_update_arg", None) is not None:
+                # Settled while the sweep waited for the row.
+                manifest_path.write_text(settled, encoding="utf-8")
+            return await real_scalar(statement, *args, **kwargs)
+
+        monkeypatch.setattr(session, "scalar", _scalar)
+        assert await recover_interrupted_starts(session) == 0
+
+    assert _files(root) == live
+    assert _files(root / "versions" / version_id) == kept
+
+
+@pytest.mark.asyncio
+async def test_a_failing_rollback_does_not_stop_the_sweep(authed_app, tmp_path, monkeypatch):
+    """One version that cannot be handled, whose rollback raises as well,
+    leaves the sweep going on to the next."""
+    from vts.services import reprocess
+    from vts.services.reprocess import recover_interrupted_starts
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    await _seed(factory, root)
+    (root / "versions" / "001-a").mkdir(parents=True)
+    (root / "versions" / "002-b").mkdir(parents=True)
+    seen: list[str] = []
+
+    async def _one(session, recording_id, root_dir, directory):
+        seen.append(directory.name)
+        if directory.name == "001-a":
+            raise RuntimeError("broken version")
+        return 1
+
+    monkeypatch.setattr(reprocess, "_recover_interrupted_start", _one)
+    async with factory() as session:
+        async def _rollback():
+            raise RuntimeError("connection lost")
+
+        monkeypatch.setattr(session, "rollback", _rollback)
+        assert await recover_interrupted_starts(session) == 1
+
+    assert seen == ["001-a", "002-b"]
+
+
+@pytest.mark.asyncio
+async def test_worker_start_up_sweeps_are_bounded(authed_app, monkeypatch):
+    """A sweep that hangs is given up after its time and logged; the next
+    sweep still runs and the worker starts."""
+    import asyncio
+    import logging as logging_module
+
+    from vts.worker import main as worker_main
+
+    _app, factory = authed_app
+    monkeypatch.setattr(worker_main, "SessionLocal", factory)
+    monkeypatch.setattr(worker_main, "_START_UP_SWEEP_TIMEOUT_S", 0.2)
+    ran: list[str] = []
+
+    async def _hangs(session) -> int:
+        ran.append("interrupted_starts")
+        await asyncio.Event().wait()
+        return 0
+
+    async def _restores(session) -> list:
+        ran.append("failed_reruns")
+        return []
+
+    monkeypatch.setattr(worker_main, "recover_interrupted_starts", _hangs)
+    monkeypatch.setattr(worker_main, "recover_failed_reruns", _restores)
+
+    requeued = await asyncio.wait_for(
+        worker_main.recover_pending_tasks(logging_module.getLogger("test")), timeout=5,
+    )
+
+    assert requeued == []
+    assert ran == ["interrupted_starts", "failed_reruns"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_api_start_leaves_no_recovery_sweep_running(monkeypatch):
+    """The sweep is created inside the try whose finally cancels it: a start
+    that fails after it (here Redis) leaves nothing running."""
+    import asyncio
+
+    from vts.api import main as api_main
+    from vts.api.main import create_app
+
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def _hangs(session) -> int:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+        return 0
+
+    def _no_redis(url):
+        raise RuntimeError("redis is down")
+
+    monkeypatch.setattr("vts.services.reprocess.recover_interrupted_starts", _hangs)
+    monkeypatch.setattr(api_main, "make_redis", _no_redis)
+    app = create_app()
+    lifespan = app.router.lifespan_context(app)
+
+    with pytest.raises(RuntimeError, match="redis is down"):
+        await asyncio.wait_for(lifespan.__aenter__(), timeout=5)
+    # Give a leaked sweep the chance to start.
+    await asyncio.sleep(0.2)
+
+    assert not started.is_set() or stopped.is_set()

@@ -340,11 +340,7 @@ def create_app() -> FastAPI:
         from vts.services.system_prompt import log_prompt_overrides
 
         log_prompt_overrides(settings.prompts_dir)
-        # A reprocess start that died after moving the recording's files
-        # into its version is undone here as at the worker's start
-        # (vts-6ybt). In the background, so a database that does not answer
-        # never keeps the API from serving.
-        recovery = asyncio.create_task(_recover_interrupted_starts_in_background())
+        recovery: asyncio.Task | None = None
         # Watched by long-lived streams (/api/events) so they can end
         # themselves. Without it uvicorn's graceful shutdown waits on SSE
         # clients that never disconnect, so the container only died once
@@ -388,6 +384,12 @@ def create_app() -> FastAPI:
             else:
                 installed.append(sig)
         try:
+            # A reprocess start that died after moving the recording's files
+            # into its version is undone here as at the worker's start
+            # (vts-6ybt). In the background, so a database that does not
+            # answer never keeps the API from serving; created inside the
+            # try, so the finally below always cancels it.
+            recovery = asyncio.create_task(_recover_interrupted_starts_in_background())
             if mcp_app is not None:
                 async with mcp_app.router.lifespan_context(mcp_app):
                     yield
@@ -395,9 +397,10 @@ def create_app() -> FastAPI:
                 yield
         finally:
             app.state.shutting_down.set()
-            recovery.cancel()
-            with suppress(asyncio.CancelledError):
-                await recovery
+            if recovery is not None:
+                recovery.cancel()
+                with suppress(asyncio.CancelledError):
+                    await recovery
             for sig in installed:
                 # Hand the signal back, so uvicorn's own restore in
                 # capture_signals() puts back what was there before us.

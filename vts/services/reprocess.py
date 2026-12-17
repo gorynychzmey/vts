@@ -52,6 +52,7 @@ from vts.services.redis_bus import task_status_data
 from vts.services import task_status
 from vts.services.recording_versions import (
     VERSIONS_DIR,
+    is_unpublished_version_dir,
     pending_version_dir,
     publish_version,
     restore_version,
@@ -822,18 +823,76 @@ async def recover_interrupted_starts(session: AsyncSession) -> int:
             continue
         for directory in directories:
             # One version that cannot be handled (unreadable, a broken
-            # manifest, a database error) must not stop the others.
+            # manifest, a database error) must not stop the others; nor
+            # must a rollback or commit that fails after it.
             try:
                 undone += await _recover_interrupted_start(session, recording_id, root, directory)
+                await session.commit()
             except Exception:  # noqa: BLE001 - logged, the sweep goes on
-                await session.rollback()
                 logger.exception(
                     "could not check %s of recording %s for an interrupted start",
                     directory.name, recording_id,
                 )
-            else:
-                await session.commit()
+                try:
+                    await session.rollback()
+                except Exception:  # noqa: BLE001 - logged, the sweep goes on
+                    logger.exception("rolling back after %s failed", directory.name)
     return undone
+
+
+# A temporary version this much older than now is no snapshot in flight.
+_ABANDONED_AFTER_S = 3600.0
+
+
+def _read_manifest(directory: Path) -> dict | None:
+    """A version directory's manifest; {} when it has none, None when it
+    cannot be read."""
+    path = directory / "manifest.json"
+    if not path.exists():
+        return {}
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return manifest if isinstance(manifest, dict) else None
+
+
+def _newest_mtime(directory: Path) -> float:
+    """The latest change anywhere in the directory: a large file still being
+    copied deep inside leaves the directory's own time alone."""
+    newest = directory.stat().st_mtime
+    for path in directory.rglob("*"):
+        try:
+            newest = max(newest, path.stat().st_mtime)
+        except OSError:
+            continue
+    return newest
+
+
+def _is_abandoned_tmp(directory: Path, manifest: dict | None) -> bool:
+    """A temporary version left by a snapshot that died: over an hour old
+    and holding no moved files (no manifest yet, or one that moved nothing
+    or whose moved files are gone). A manifest that cannot be read is kept."""
+    import time
+
+    if not is_unpublished_version_dir(directory) or manifest is None:
+        return False
+    if manifest.get("pending_move"):
+        moved = [rel for rel in manifest.get("moved_in") or [] if isinstance(rel, str)]
+        if any((directory / rel).exists() for rel in moved):
+            return False
+    try:
+        return time.time() - _newest_mtime(directory) > _ABANDONED_AFTER_S
+    except OSError:
+        return False
+
+
+def _is_pending_start(manifest: dict | None) -> bool:
+    return (
+        isinstance(manifest, dict)
+        and manifest.get("reason") == "reprocess"
+        and bool(manifest.get("pending_move"))
+    )
 
 
 async def _recover_interrupted_start(
@@ -841,21 +900,26 @@ async def _recover_interrupted_start(
 ) -> int:
     """`recover_interrupted_starts` for one version directory. Returns 1 when
     it undid a start. The caller commits or rolls back."""
-    try:
-        manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return 0
-    if (
-        not isinstance(manifest, dict)
-        or manifest.get("reason") != "reprocess"
-        or not manifest.get("pending_move")
-    ):
+    manifest = _read_manifest(directory)
+    if not _is_pending_start(manifest) and not _is_abandoned_tmp(directory, manifest):
         return 0
     held = await session.scalar(
         select(Recording.id).where(Recording.id == recording_id)
         .with_for_update(skip_locked=True)
     )
     if held is None:
+        return 0
+    # Read again under the lock: a start that was in flight may have settled
+    # its version meanwhile.
+    manifest = _read_manifest(directory)
+    if _is_abandoned_tmp(directory, manifest):
+        shutil.rmtree(directory, ignore_errors=True)
+        logger.warning(
+            "removed %s of recording %s, left by a snapshot that did not finish",
+            directory.name, recording_id,
+        )
+        return 0
+    if not _is_pending_start(manifest):
         return 0
     raw_run = manifest.get("run_id")
     run_exists = raw_run is not None and await session.scalar(

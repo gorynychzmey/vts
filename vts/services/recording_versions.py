@@ -236,6 +236,12 @@ def pending_version_dir(recording: Any, version_id: str) -> Path:
     return _versions_root(recording) / f"{_TMP_PREFIX}{version_id}"
 
 
+def is_unpublished_version_dir(directory: Path) -> bool:
+    """Whether a directory under `versions/` is one still being built (or
+    left behind by a build that died), not a published version."""
+    return directory.name.startswith(_TMP_PREFIX)
+
+
 def publish_version(recording: Any, version_id: str) -> Path:
     """Rename a version built with `publish=False` into place."""
     final = _versions_root(recording) / version_id

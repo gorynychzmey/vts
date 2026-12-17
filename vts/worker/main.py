@@ -59,6 +59,11 @@ _PAUSE_GRACE_S = 3.0
 # only: held by a worker, or stopped by the delete's own cancel (vts-6ybt).
 _FAILABLE_UNDELETED = frozenset((*WORKER_HELD_STATUSES, TaskStatus.canceled))
 
+# How long each start-up recovery sweep may take before the worker gives up
+# on it, logs, and starts anyway: a sweep that hangs (a lock never granted, a
+# stalled disk) must not keep the queue from being served. As the API's.
+_START_UP_SWEEP_TIMEOUT_S = 600.0
+
 
 async def recover_pending_tasks(log: logging.Logger) -> list[uuid.UUID]:
     # Reruns deleted while a worker held them are finished first, before the
@@ -67,7 +72,9 @@ async def recover_pending_tasks(log: logging.Logger) -> list[uuid.UUID]:
     # too, should this fail.
     try:
         async with SessionLocal() as session:
-            deleted = await finish_requested_deletes(session)
+            deleted = await asyncio.wait_for(
+                finish_requested_deletes(session), timeout=_START_UP_SWEEP_TIMEOUT_S,
+            )
         if deleted:
             log.info("deleted reruns whose delete was pending: %s", len(deleted))
     except Exception:  # noqa: BLE001 - recovery must never break startup
@@ -82,7 +89,9 @@ async def recover_pending_tasks(log: logging.Logger) -> list[uuid.UUID]:
     # their version are undone.
     try:
         async with SessionLocal() as session:
-            undone = await recover_interrupted_starts(session)
+            undone = await asyncio.wait_for(
+                recover_interrupted_starts(session), timeout=_START_UP_SWEEP_TIMEOUT_S,
+            )
         if undone:
             log.info("undid interrupted reprocess starts: %s", undone)
     except Exception:  # noqa: BLE001 - recovery must never break startup
@@ -91,7 +100,9 @@ async def recover_pending_tasks(log: logging.Logger) -> list[uuid.UUID]:
     # recording's previous version get the restore now.
     try:
         async with SessionLocal() as session:
-            restored = await recover_failed_reruns(session)
+            restored = await asyncio.wait_for(
+                recover_failed_reruns(session), timeout=_START_UP_SWEEP_TIMEOUT_S,
+            )
         if restored:
             log.info("restored the previous version for failed reruns: %s", len(restored))
     except Exception:  # noqa: BLE001 - recovery must never break startup
