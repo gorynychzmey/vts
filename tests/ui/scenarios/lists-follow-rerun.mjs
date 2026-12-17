@@ -20,8 +20,9 @@
 // New:
 //  c. Opening a row whose newest run failed (parked) leaves New: the page
 //     does not mark it seen while that run waits in Processing.
-//  d. At 375 px, in en, ru and de, the failed note is shown whole and the
-//     page does not scroll sideways (the note is never cut; the lead is).
+//  d. At 375 px, in en, ru and de, the failed note is shown whole, the page
+//     does not scroll sideways, and the lead (cut, the note never is) still
+//     shows the date and the duration.
 //
 // The stub plays the server's rules: a lookup by task_id finds the recording
 // of ANY of its runs; a lookup by recording_id finds the recording.
@@ -297,7 +298,7 @@ export async function run() {
     await page.close();
 
     // d. Phone width, every locale.
-    const NOTES = { en: FAILED_NOTE, ru: "повторная обработка не удалась", de: "Neuverarbeitung fehlgeschlagen" };
+    const NOTES = { en: FAILED_NOTE, ru: "ошибка повторной обработки", de: "Neuverarbeitung fehlgeschlagen" };
     for (const [locale, want] of Object.entries(NOTES)) {
       const phone = await browser.newPage({ viewport: { width: 375, height: 800 } });
       await phone.addInitScript((l) => { try { localStorage.setItem("vts_locale", l); } catch {} }, locale);
@@ -312,6 +313,20 @@ export async function run() {
         return {
           text: note.textContent.replace(/^ · /, ""),
           overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          leadWidth: Math.round(row.querySelector(".list-row-meta-lead").getBoundingClientRect().width),
+          leadNeeds: Math.round(row.querySelector(".list-row-meta-lead").scrollWidth),
+          leadText: row.querySelector(".list-row-meta-lead").textContent,
+          // What a glance needs from the lead: the date and the duration.
+          leadMin: (() => {
+            const lead = row.querySelector(".list-row-meta-lead");
+            const probe = lead.cloneNode(false);
+            probe.textContent = lead.textContent.split(" · ").slice(0, 2).join(" · ");
+            Object.assign(probe.style, { position: "absolute", visibility: "hidden", width: "auto", maxWidth: "none", overflow: "visible" });
+            lead.parentElement.appendChild(probe);
+            const w = Math.ceil(probe.getBoundingClientRect().width);
+            probe.remove();
+            return w;
+          })(),
           noteLeft: Math.round(note.getBoundingClientRect().left),
           metaLeft: Math.round(meta.getBoundingClientRect().left),
           noteRight: Math.round(note.getBoundingClientRect().right),
@@ -321,6 +336,9 @@ export async function run() {
       }, libRow(RB));
       if (m.text !== want) fail(`d (${locale}): the note reads ${JSON.stringify(m.text)}, expected ${JSON.stringify(want)}`);
       if (m.overflow > 0) fail(`d (${locale}): at 375 px the page scrolls ${m.overflow}px sideways`);
+      // The note never shrinks; the lead does, but the restored version's
+      // date and duration stay readable.
+      if (m.leadWidth < m.leadMin) fail(`d (${locale}): the note leaves the lead ${m.leadWidth}px, the date and duration need ${m.leadMin}px: ${JSON.stringify(m.leadText)}`);
       if (m.noteLeft < m.metaLeft || m.noteRight > m.metaRight || m.noteRight > m.rowRight) fail(`d (${locale}): the note is cut: ${JSON.stringify(m)}`);
       await phone.close();
     }

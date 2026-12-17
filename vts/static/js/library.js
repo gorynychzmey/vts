@@ -343,6 +343,7 @@ const LIBRARY_LOOKUP_DEBOUNCE_MS = 500;
 const libraryLookups = new Map(); // key -> { timer, inFlight, again, byRecording }
 
 function libraryKeyAnnounced(key) {
+  if (libraryPaging.newIds.has(key)) return true; // the recording itself
   for (const keys of libraryPaging.newIds.values()) if (keys.has(key)) return true;
   return false;
 }
