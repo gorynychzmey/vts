@@ -2981,3 +2981,23 @@ async def test_a_delete_batch_locks_its_runs_in_id_order(authed_app, client, tmp
 
     assert resp.json()["results"] == {str(r): "deleted" for r in runs}
     assert locked == ordered + ordered
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_parked_rerun_keeps_files_rewritten_while_it_was_parked(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    """Naming voices on the restored recording re-renders its transcript
+    while the failed rerun waits. Deleting the rerun afterwards must not put
+    the base version's transcript back over it: only a Retry that reached
+    its swap and failed to commit leaves other files to undo."""
+    factory, root, rec_id, run_id, _before, _calls, _proc = await _fail_a_rerun_from_transcription(
+        authed_app, tmp_path, monkeypatch,
+    )
+    _write(root, "outputs/transcript.txt", "original words, voices named")
+    edited = _files(root)
+
+    resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+
+    assert resp.json()["results"] == {str(run_id): "deleted"}
+    assert _files(root) == edited

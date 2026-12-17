@@ -856,7 +856,7 @@ async def _restore_parked_files(session: AsyncSession, run: Task) -> None:
     and then failed to commit left the partial's files on disk; nothing else
     would ever put the base's back. Files only: the rows, and any edit made
     to them while the run was parked, stay. In the usual case the files are
-    the base's already, and copying them again changes nothing."""
+    the base's already, and nothing is copied (`_retry_swapped_since_parking`)."""
     repo = Repo(session)
     recording = await repo.recording_for_task(run.id)
     if recording is None or recording.archived_at is not None:
@@ -864,7 +864,31 @@ async def _restore_parked_files(session: AsyncSession, run: Task) -> None:
     newest = await repo.latest_task_for_recording(recording.user_id, recording.id)
     if newest is None or newest.id != run.id:
         return
+    if not _retry_swapped_since_parking(recording, run):
+        # Files rewritten while the run was parked (voices named on the
+        # restored recording re-render its transcript) are the recording's.
+        return
     restore_version_files(recording, run.options["base_version"])
+
+
+def _retry_swapped_since_parking(recording: Any, run: Task) -> bool:
+    """Whether a Retry of the parked run reached its swap since the run was
+    parked: its `retry-<run id>` version sorts after the run's
+    `partial_version` (versions are numbered in order). A Retry that
+    committed consumed that partial version, and a later failure made a
+    newer one, so only a Retry whose commit failed leaves this."""
+    partial = run.options.get("partial_version")
+    root = Path(recording.artifact_dir) / VERSIONS_DIR
+    if not partial or not root.is_dir():
+        return False
+    reason = f"retry-{run.id}"
+    for directory in root.iterdir():
+        if is_unpublished_version_dir(directory) or directory.name <= partial:
+            continue
+        manifest = _read_manifest(directory)
+        if isinstance(manifest, dict) and manifest.get("reason") == reason:
+            return True
+    return False
 
 
 def defers_delete(run: Any, *, pause_requested: bool = False) -> bool:
