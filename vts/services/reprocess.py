@@ -287,6 +287,15 @@ def _run_options(
     return run_options
 
 
+def check_recording_state(recording: Any) -> None:
+    """Refuse a recording that cannot be reprocessed whatever the settings:
+    archived, or without media."""
+    if recording.archived_at is not None:
+        raise ReprocessRefused(409, "archived")
+    if _find_media_file(recording.artifact_dir) is None:
+        raise ReprocessRefused(409, "no_media")
+
+
 async def check_start(
     repo: Repo, recording: Any, user_id: uuid.UUID, options: dict, start_stage: Stage
 ) -> tuple[Stage | None, dict]:
@@ -296,10 +305,7 @@ async def check_start(
     A dry run calls this too, so it refuses exactly what a start would. The
     unfinished-run refusal is not here: the database index decides that one.
     """
-    if recording.archived_at is not None:
-        raise ReprocessRefused(409, "archived")
-    if _find_media_file(recording.artifact_dir) is None:
-        raise ReprocessRefused(409, "no_media")
+    check_recording_state(recording)
     error = _dependency_error(options)
     if error is not None:
         raise ReprocessRefused(422, error)

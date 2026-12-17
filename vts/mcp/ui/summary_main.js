@@ -6,25 +6,67 @@
     en: { loading: "Loading…", failed: "The result could not be loaded.", empty: "This result is empty.",
       cancelled: "Cancelled.", untitled: "Untitled recording", summary: "Summary",
       regen: "Regenerate…", run: "Re-run", cancel: "Cancel",
-      warning: "All prompt results of this recording will be replaced by new ones. This takes a few minutes.",
-      running: "Re-running the prompts… new results appear here when they are ready.",
-      regenFailed: "Re-running the prompts failed." },
+      warningSame: "All prompt results will be computed again. This takes a few minutes.",
+      warningChanged: "Added prompts will be computed; removed results are kept in the history; the others stay. This takes a few minutes.",
+      running: "Computing the prompts… new results appear here when they are ready.",
+      regenFailed: "Computing the prompts failed.",
+      refusals: {
+        run_in_progress: "This recording is still being processed. Try again when it has finished.",
+        archived: "The recording is archived and cannot be processed again.",
+        no_media: "The recording's media is gone, so there is nothing to process again.",
+        stage_after_change: "Settings changed at an earlier stage, so this run cannot start from the prompts.",
+        language_unknown: "The recording's language is not known, so the prompts cannot be computed from the kept transcript.",
+        unknown_prompt: "One of the chosen prompts no longer exists.",
+        delivery_target: "A delivery target of this recording no longer exists." } },
     ru: { loading: "Загружаю…", failed: "Не удалось загрузить результат.", empty: "Этот результат пуст.",
       cancelled: "Отменено.", untitled: "Запись без названия", summary: "Саммари",
       regen: "Перегенерировать…", run: "Запустить", cancel: "Отмена",
-      warning: "Все результаты промптов этой записи будут заменены новыми. Это займёт несколько минут.",
-      running: "Промпты перезапущены… новые результаты появятся здесь, когда будут готовы.",
-      regenFailed: "Перезапуск промптов не удался." },
+      warningSame: "Все результаты промптов будут вычислены заново. Это займёт несколько минут.",
+      warningChanged: "Будут вычислены добавленные промпты; результаты убранных сохранятся в истории; остальные останутся. Это займёт несколько минут.",
+      running: "Промпты вычисляются… новые результаты появятся здесь, когда будут готовы.",
+      regenFailed: "Не удалось вычислить промпты.",
+      refusals: {
+        run_in_progress: "Эта запись ещё обрабатывается. Повторите, когда обработка завершится.",
+        archived: "Запись в архиве, её нельзя обработать заново.",
+        no_media: "Медиафайла записи больше нет, обрабатывать нечего.",
+        stage_after_change: "Настройки изменены на более раннем этапе, поэтому запуск с промптов невозможен.",
+        language_unknown: "Язык записи неизвестен, поэтому промпты нельзя вычислить по сохранённой расшифровке.",
+        unknown_prompt: "Одного из выбранных промптов больше нет.",
+        delivery_target: "Одного из адресов доставки этой записи больше нет." } },
     de: { loading: "Wird geladen…", failed: "Das Ergebnis konnte nicht geladen werden.", empty: "Dieses Ergebnis ist leer.",
       cancelled: "Abgebrochen.", untitled: "Aufnahme ohne Titel", summary: "Zusammenfassung",
       regen: "Neu erzeugen…", run: "Starten", cancel: "Abbrechen",
-      warning: "Alle Prompt-Ergebnisse dieser Aufnahme werden durch neue ersetzt. Das dauert einige Minuten.",
-      running: "Die Prompts laufen erneut… neue Ergebnisse erscheinen hier, sobald sie fertig sind.",
-      regenFailed: "Der erneute Lauf der Prompts ist fehlgeschlagen." },
+      warningSame: "Alle Prompt-Ergebnisse werden neu berechnet. Das dauert einige Minuten.",
+      warningChanged: "Hinzugefügte Prompts werden berechnet; entfernte Ergebnisse bleiben im Verlauf erhalten; die übrigen bleiben bestehen. Das dauert einige Minuten.",
+      running: "Die Prompts werden berechnet… neue Ergebnisse erscheinen hier, sobald sie fertig sind.",
+      regenFailed: "Die Prompts konnten nicht berechnet werden.",
+      refusals: {
+        run_in_progress: "Diese Aufnahme wird noch verarbeitet. Versuchen Sie es nach Abschluss erneut.",
+        archived: "Die Aufnahme ist archiviert und kann nicht erneut verarbeitet werden.",
+        no_media: "Die Mediendatei der Aufnahme fehlt; es gibt nichts erneut zu verarbeiten.",
+        stage_after_change: "Die Einstellungen wurden in einer früheren Stufe geändert; ein Start bei den Prompts ist nicht möglich.",
+        language_unknown: "Die Sprache der Aufnahme ist unbekannt; die Prompts lassen sich nicht aus dem vorhandenen Transkript berechnen.",
+        unknown_prompt: "Einer der gewählten Prompts existiert nicht mehr.",
+        delivery_target: "Ein Zustellziel dieser Aufnahme existiert nicht mehr." } },
   };
   // For the model, not the user: always English.
   var SWITCHED = "In the VTS summary view the user is now reading";
-  var RERUN = "In the VTS summary view the user re-ran the prompts";
+  var RERUN = "In the VTS summary view the user started reprocessing from the prompts stage";
+  // The refusal codes `reprocess_recording` puts first in its error text, and
+  // the texts of the other refusals it passes through.
+  var REFUSALS = [
+    [/\brun_in_progress\b/, "run_in_progress"], [/\barchived\b/, "archived"],
+    [/\bno_media\b/, "no_media"], [/\bstage_after_change\b/, "stage_after_change"],
+    [/\blanguage_unknown\b/, "language_unknown"],
+    [/unknown (system )?prompt|invalid prompt id/i, "unknown_prompt"],
+    [/delivery target/i, "delivery_target"],
+  ];
+  function refusalText(message) {
+    for (var i = 0; i < REFUSALS.length; i++) {
+      if (REFUSALS[i][0].test(message || "")) return msgs.refusals[REFUSALS[i][1]];
+    }
+    return message || msgs.regenFailed;
+  }
   // Task statuses after which there is nothing more to wait for.
   var FINISHED = { completed: true, failed: true, canceled: true, archived: true, deleted: true };
 
@@ -43,7 +85,7 @@
     $("data-regen").textContent = msgs.regen;
     $("data-regen-run").textContent = msgs.run;
     $("data-regen-cancel").textContent = msgs.cancel;
-    $("data-regen-warning").textContent = msgs.warning;
+    updateWarning();
   }
 
   function reportSize() {
@@ -108,15 +150,30 @@
     $("data-regen").hidden = !regen.available;
   }
 
-  // --- Regenerate: every prompt re-run at once, as the web UI does ---
-  // The previous results are cleared on the server before the new ones
-  // exist, so the panel says so and runs nothing until the user confirms.
+  // --- Regenerate: a reprocess from the prompts stage ---
+  // The same set as the recording has: every prompt result is computed again.
+  // A changed set: only the added prompts are computed, a removed prompt's
+  // result moves to the history, the others stay. The panel says which
+  // applies and runs nothing until the user confirms.
   function selectedRefs() {
     return Array.from(document.querySelectorAll("[data-regen-prompts] input:checked"))
       .map(function(box) { return box.value; });
   }
 
+  function currentRefs() { return (data && data.regenerate && data.regenerate.current) || []; }
+
+  function sameSet(a, b) {
+    return a.length === b.length && a.every(function(ref) { return b.indexOf(ref) >= 0; });
+  }
+
+  function updateWarning() {
+    var el = $("data-regen-warning");
+    if (!el) return;
+    el.textContent = sameSet(selectedRefs(), currentRefs()) ? msgs.warningSame : msgs.warningChanged;
+  }
+
   function updateRunState() {
+    updateWarning();
     $("data-regen-run").disabled = !selectedRefs().length;
   }
 
@@ -134,7 +191,7 @@
     } catch (e) {
       prompts = [];
     }
-    var current = (data.regenerate && data.regenerate.current) || [];
+    var current = currentRefs();
     prompts.forEach(function(p) {
       var ref = p.source + ":" + p.id;
       var label = document.createElement("label");
@@ -181,15 +238,18 @@
       // Refused before anything was cleared: the summary on screen is still
       // true, so bring the Regenerate… control back next to the error.
       closeRegen();
-      setStatus(e.message || msgs.regenFailed);
+      setStatus(refusalText(e.message));
       return;
     }
     $("data-regen-panel").hidden = true;
     $("data-switcher").hidden = true;
     $("data-markdown").innerHTML = "";
     setStatus(msgs.running);
-    bridge.updateModelContext(RERUN + " " + refs.join(", ") + " for recording " + data.recording_id
-      + " (task " + started.task_id + "); the new results are being produced.");
+    var all = sameSet(refs, currentRefs());
+    bridge.updateModelContext(RERUN + " for recording " + data.recording_id + " (task " + started.task_id
+      + "): " + (all ? "all prompt results are computed again (" + refs.join(", ") + ")"
+        : "the added prompts are computed, removed results are kept in the history, the others stay (now "
+          + refs.join(", ") + ")") + ".");
     var pollMs = Math.max(0.01, Number((data.regenerate || {}).poll_sec) || 5) * 1000;
     var status = "";
     // Bounded: a view left open on a task that never finishes stops asking
@@ -205,9 +265,8 @@
       if (FINISHED[status]) break;
     }
     if (status !== "completed") {
-      // The run cleared the old results server-side, so show what is there
-      // now rather than the old text, and keep the Regenerate… control so
-      // the user can try again.
+      // Show what the recording has now rather than the old text, and keep
+      // the Regenerate… control so the user can try again.
       await restoreAfterFailedRun();
       setStatus(msgs.regenFailed);
       return;

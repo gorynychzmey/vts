@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests._db import ensure_pgvector, make_test_engine
-from tests.test_reprocess_start import MEMO, NOTE, USER_ID, _seed
+from tests.test_reprocess_start import BASE_OPTIONS, MEMO, NOTE, OTHER_USER_ID, USER_ID, _seed
 from vts.core.config import Settings
 from vts.db.base import Base
 from vts.db.models import Recording, Step, Task, TaskStatus
@@ -276,10 +276,186 @@ async def test_reprocess_tool_refuses_archived_and_mediumless(factory, client, t
     assert len(await _runs(factory, rec_id)) == 1
 
 
-async def test_reprocess_tool_refuses_a_foreign_recording(factory, client):
-    result = await _call(client, {"recording_id": str(uuid.uuid4()), "start_stage": "prompts"},
+async def test_reprocess_tool_refuses_a_foreign_recording(factory, client, tmp_path):
+    _theirs, their_rec = await _seed(factory, tmp_path / "theirs", user_id=OTHER_USER_ID)
+
+    for target in (their_rec, uuid.uuid4()):
+        for dry_run in (False, True):
+            result = await _call(client, {
+                "recording_id": str(target), "start_stage": "prompts", "dry_run": dry_run,
+            }, raise_on_error=False)
+            assert result.is_error
+            assert result.content[0].text.endswith("Recording not found"), result.content[0].text
+    assert await _runs(factory, their_rec) != []
+    assert len(await _runs(factory, their_rec)) == 1
+
+
+@pytest.mark.parametrize("what", ["archived", "no_media"])
+async def test_the_recordings_state_is_judged_before_nothing_changed(factory, client, tmp_path, what):
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    if what == "archived":
+        async with factory() as s:
+            (await s.get(Recording, rec_id)).archived_at = datetime.now(timezone.utc)
+            await s.commit()
+    else:
+        shutil.rmtree(root / "media")
+
+    real = await _call(client, {"recording_id": str(rec_id)}, raise_on_error=False)
+    assert real.is_error and what in real.content[0].text
+    assert "nothing_changed" not in real.content[0].text
+    dry = (await _call(client, {"recording_id": str(rec_id), "dry_run": True})).structured_content
+    assert dry["would_start"] is None and dry["error"].startswith(what)
+
+
+async def test_a_lost_race_names_the_run_that_won(factory, client, tmp_path, monkeypatch):
+    """The pre-check sees no unfinished run, then the index refuses the insert."""
+    _first, rec_id = await _seed(factory, tmp_path / "art")
+    started = await _call(client, {"recording_id": str(rec_id), "start_stage": "prompts"})
+    winner = started.structured_content["task_id"]
+
+    from vts.db.repo import Repo
+
+    real = Repo.unfinished_run_for_recording
+    calls = []
+
+    async def blind_once(self, user_id, recording_id):
+        calls.append(1)
+        return None if len(calls) == 1 else await real(self, user_id, recording_id)
+
+    monkeypatch.setattr(Repo, "unfinished_run_for_recording", blind_once)
+    result = await _call(client, {"recording_id": str(rec_id), "start_stage": "prompts"},
                          raise_on_error=False)
-    assert result.is_error
+
+    assert result.is_error and len(calls) == 2
+    assert result.content[0].text.endswith(
+        f"run_in_progress: run {winner} of this recording is still unfinished; call wait_for_task "
+        f"with task_id={winner} and retry once it has finished."
+    )
+    assert len(await _runs(factory, rec_id)) == 2
+
+
+async def test_language_null_clears_the_language(factory, client, tmp_path):
+    _first, rec_id = await _seed(factory, tmp_path / "art")
+    async with factory() as s:
+        (await s.get(Recording, rec_id)).options = {**BASE_OPTIONS, "language": "en"}
+        await s.commit()
+
+    # Not given: the recording's own language stays, nothing changed.
+    kept = await _call(client, {"recording_id": str(rec_id), "dry_run": True})
+    assert kept.structured_content["first_changed"] is None
+
+    result = await _call(client, {"recording_id": str(rec_id), "options": {"language": None}})
+
+    assert result.structured_content["start_stage"] == "transcription"
+    new = (await _runs(factory, rec_id))[-1]
+    assert new.options["language"] is None
+
+
+async def test_resend_false_reaches_the_run(factory, client, tmp_path):
+    _first, rec_id = await _seed(factory, tmp_path / "art")
+    await _call(client, {"recording_id": str(rec_id), "start_stage": "prompts", "resend": False})
+    assert (await _runs(factory, rec_id))[-1].options["resend"] is False
+
+
+async def test_unknown_prompt_is_refused_with_its_name(factory, client, tmp_path):
+    _first, rec_id = await _seed(factory, tmp_path / "art")
+    ghost = "6f1d2c3b-0000-4000-8000-0000000000ff"
+    args = {"recording_id": str(rec_id), "start_stage": "prompts",
+            "options": {"prompts": [f"user:{ghost}"]}}
+
+    dry = (await _call(client, {**args, "dry_run": True})).structured_content
+    assert dry["would_start"] is None
+    assert dry["error"] == f"unknown prompt: user:{ghost}"
+
+    real = await _call(client, args, raise_on_error=False)
+    assert real.is_error and real.content[0].text.endswith(f"unknown prompt: user:{ghost}")
+    assert len(await _runs(factory, rec_id)) == 1
+
+
+# --- delivery ----------------------------------------------------------------
+
+
+@pytest.fixture
+def adapters(monkeypatch):
+    import vts.delivery.registry as registry
+
+    monkeypatch.setattr(registry, "get_adapter", lambda name: object())
+
+
+async def _target(factory) -> uuid.UUID:
+    from vts.db.repo import Repo
+
+    async with factory() as s:
+        repo = Repo(s)
+        cred = await repo.create_delivery_credential(
+            USER_ID, name="conn", adapter="rec", config={}, secrets_enc=b"",
+        )
+        t = await repo.create_delivery_target(
+            USER_ID, name="out", adapter="rec", credential_id=cred.id, config={},
+        )
+        await s.commit()
+        return t.id
+
+
+async def test_delivery_overlay_is_validated_and_stored_without_empty_keys(
+    factory, client, tmp_path, adapters,
+):
+    _first, rec_id = await _seed(factory, tmp_path / "art")
+    target = await _target(factory)
+
+    result = await _call(client, {
+        "recording_id": str(rec_id),
+        "options": {"delivery": [{"deliver_to": str(target)}]},
+    })
+
+    assert result.structured_content["start_stage"] == "delivery"
+    new = (await _runs(factory, rec_id))[-1]
+    assert new.options["delivery"] == [{"deliver_to": str(target)}]
+
+
+async def test_delivery_to_an_unknown_target_is_refused(factory, client, tmp_path, adapters):
+    _first, rec_id = await _seed(factory, tmp_path / "art")
+    ghost = uuid.uuid4()
+    args = {"recording_id": str(rec_id), "options": {"delivery": [{"deliver_to": str(ghost)}]}}
+
+    real = await _call(client, args, raise_on_error=False)
+    assert real.is_error and real.content[0].text.endswith(f"Unknown delivery target: {ghost}")
+    dry = (await _call(client, {**args, "dry_run": True})).structured_content
+    assert dry["would_start"] is None and dry["error"] == f"Unknown delivery target: {ghost}"
+    assert len(await _runs(factory, rec_id)) == 1
+
+
+async def test_an_inherited_target_deleted_since_is_refused_up_front(
+    factory, client, tmp_path, adapters,
+):
+    from vts.db.repo import Repo
+
+    _first, rec_id = await _seed(factory, tmp_path / "art")
+    target = await _target(factory)
+    async with factory() as s:
+        (await s.get(Recording, rec_id)).options = {
+            **BASE_OPTIONS, "delivery": [{"deliver_to": str(target), "variant": None}],
+        }
+        await s.commit()
+    # While the target exists, the inherited delivery is stored in the validated shape.
+    ok = await _call(client, {"recording_id": str(rec_id), "start_stage": "prompts"})
+    assert (await _runs(factory, rec_id))[-1].options["delivery"] == [{"deliver_to": str(target)}]
+    assert ok.structured_content["start_stage"] == "prompts"
+    async with factory() as s:
+        for run in await _runs(factory, rec_id):
+            (await s.get(Task, run.id)).status = TaskStatus.completed
+        await s.commit()
+    async with factory() as s:
+        repo = Repo(s)
+        await repo.delete_delivery_target(USER_ID, target)
+        await s.commit()
+
+    result = await _call(client, {"recording_id": str(rec_id), "start_stage": "prompts"},
+                         raise_on_error=False)
+
+    assert result.is_error and result.content[0].text.endswith(f"Unknown delivery target: {target}")
+    assert len(await _runs(factory, rec_id)) == 2
 
 
 # --- the summary view's regenerate block ------------------------------------

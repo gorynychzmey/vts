@@ -275,12 +275,14 @@ result itself is unchanged — only its `_meta.ui` is new.
 `show_summary(recording_id, ref?)` opens a recording's summary in the
 `ui://vts/summary` view, with a switcher to the recording's other finished
 prompt results; switching reads them through `get_recording_prompt_result`.
-Its "Regenerate…" button re-runs the recording's prompts with a chosen set,
-all at once, through `reprocess_recording` started at the prompts stage. The
-previous results go to a version first, so the view asks before running but
-the tool is not destructive. The button is offered when the recording has
-media, is not archived and has no unfinished run; otherwise the view's
-`regenerate.reason` is `no_media`, `archived` or `run_in_progress`.
+Its "Regenerate…" button starts `reprocess_recording` at the prompts stage
+with the chosen set. With the set the recording already has, every prompt
+result is computed again. With a changed set only the added prompts are
+computed, the results of removed prompts go to the history (a version) and
+the others stay; the panel words which of the two applies before it runs.
+Refusals are shown in the user's language. The button is offered when the
+recording has media, is not archived and has no unfinished run; otherwise the
+view's `regenerate.reason` is `no_media`, `archived` or `run_in_progress`.
 
 `reprocess_recording(recording_id, start_stage?, options?, resend?, dry_run?)`
 processes a finished recording again as a new run, the same as "Reprocess…" in
@@ -296,7 +298,9 @@ nothing: it returns `{first_changed, stages, error, would_start}`. Refusals are
 errors whose message starts with the code: `run_in_progress` (the message names
 the unfinished run, so a client can `wait_for_task` on it and retry),
 `archived`, `no_media`, `stage_after_change`, `language_unknown`,
-`nothing_changed`. `regenerate_summary` no longer exists.
+`nothing_changed`. The recording's own state (`archived`, `no_media`) is judged
+before `nothing_changed`. Delivery targets, given or inherited, are validated
+as the web API does. `regenerate_summary` no longer exists.
 
 `show_speakers(recording_id)` opens the `ui://vts/speakers` view: each voice of
 the recording with a short clip to listen to, bound to a person, a new

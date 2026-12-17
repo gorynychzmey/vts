@@ -246,9 +246,8 @@ Victor's model, decided in this brainstorm:
   numbering follows the stored transcript (10b).
 - Light and dark theme; ru/en/de; phone layout; public repo rules; build-less
   frontend (the recording page is an ES module; list code is classic scripts).
-- MCP tools keep working: `regenerate_summary` maps onto the new reprocess
-  backend ("start from prompts"); `list_tasks` / `get_status` unchanged in
-  shape.
+- MCP: `reprocess_recording` offers reprocessing; `regenerate_summary` is removed (Victor, 2026-12-16).
+  `list_tasks` / `get_status` unchanged in shape.
 
 ## What is left to the builder
 

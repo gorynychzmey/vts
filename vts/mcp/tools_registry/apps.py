@@ -15,9 +15,11 @@ no existing tool changed its result for this.
   mark it noise. Saved by `app_resolve_speakers` through the same service as
   the web UI's speaker dialog; clips play through `app_speaker_preview_url`.
 * The summary view's "Regenerate…" panel calls `reprocess_recording`
-  (recordings.py) from the prompts stage with the chosen set; the previous
-  results go to a version first, so the tool is not destructive, but the
-  panel still asks before running.
+  (recordings.py) from the prompts stage with the chosen set. With the set
+  the recording already has, every prompt result is computed again; with a
+  changed set only the added prompts are computed, a removed prompt's result
+  goes to the history and the others stay. The panel says which applies and
+  asks before running.
 * `show_recording` — model-visible entry tool: "the user wants to look at this
   recording". Its result carries the first page of player blocks.
 * `app_player_blocks` — app-only (`visibility: ["app"]`): further pages, for

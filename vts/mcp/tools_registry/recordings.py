@@ -149,7 +149,7 @@ def _run_in_progress_text(run_id: uuid.UUID) -> str:
 
 
 async def _effective_options(repo: Repo, user_id: uuid.UUID, recording: Recording,
-                             given: ReprocessOptionsIn | None) -> dict:
+                             given: ReprocessOptionsIn | None, *, validate: bool = True) -> dict:
     """The recording's own order overlaid with the settings given, in the shape
     the web API's reprocess takes."""
     from vts.api.schemas import TaskOptionsIn
@@ -176,12 +176,18 @@ async def _effective_options(repo: Repo, user_id: uuid.UUID, recording: Recordin
             if ref not in refs:
                 refs.append(ref)
         merged["prompts"] = refs
-    if changes.get("delivery") is not None:
+    effective = TaskOptionsIn.model_validate(merged).model_dump()
+    # Validated as REST does, given or inherited: a target deleted since the
+    # recording was processed is refused up front, and the stored shape has
+    # no empty keys.
+    if validate:
         try:
-            merged["delivery"] = await validate_delivery_refs(repo, user_id, changes["delivery"])
+            effective["delivery"] = await validate_delivery_refs(
+                repo, user_id, effective.get("delivery")
+            )
         except DeliveryValidationError as exc:
             raise ToolError(str(exc)) from None
-    return TaskOptionsIn.model_validate(merged).model_dump()
+    return effective
 
 
 def register(mcp: FastMCP) -> None:
@@ -437,6 +443,7 @@ def register(mcp: FastMCP) -> None:
             ReprocessRefused,
             RunInProgress,
             base_run_options,
+            check_recording_state,
             check_start,
             preview_reprocess,
             start_reprocess,
@@ -450,27 +457,47 @@ def register(mcp: FastMCP) -> None:
             recording = await repo.get_recording_for_user(user_id, recording_id)
             if recording is None:
                 raise HTTPException(status_code=404, detail="Recording not found")
-            effective = await _effective_options(repo, user_id, recording, options)
+            # The recording's own state is judged before anything about the
+            # settings, so an archived recording never reads "nothing changed".
+            state_refusal: str | None = None
+            try:
+                check_recording_state(recording)
+            except ReprocessRefused as exc:
+                state_refusal = _refusal_text(exc.reason)
+            if state_refusal is not None and not dry_run:
+                raise ToolError(state_refusal)
+
+            settings_error: str | None = None
+            try:
+                effective = await _effective_options(repo, user_id, recording, options)
+            except ToolError as exc:
+                if not dry_run:
+                    raise
+                # A dry run reports it; the stages shown are those of the
+                # recording's own order.
+                settings_error = str(exc)
+                effective = await _effective_options(repo, user_id, recording, None, validate=False)
             preview = preview_reprocess(recording, effective, await base_run_options(repo, recording))
             start = start_stage or preview.first_changed
 
-            refusal: str | None = None
-            if start is None:
-                refusal = _NOTHING_CHANGED
-            else:
-                try:
-                    await check_start(repo, recording, user_id, effective, start)
-                except ReprocessRefused as exc:
-                    refusal = _refusal_text(exc.reason)
+            refusal: str | None = state_refusal or settings_error
+            if refusal is None:
+                if start is None:
+                    refusal = _NOTHING_CHANGED
                 else:
-                    unfinished = await repo.unfinished_run_for_recording(user_id, recording.id)
-                    if unfinished is not None:
-                        refusal = _run_in_progress_text(unfinished.id)
+                    try:
+                        await check_start(repo, recording, user_id, effective, start)
+                    except ReprocessRefused as exc:
+                        refusal = _refusal_text(exc.reason)
+                    else:
+                        unfinished = await repo.unfinished_run_for_recording(user_id, recording.id)
+                        if unfinished is not None:
+                            refusal = _run_in_progress_text(unfinished.id)
 
             if dry_run:
                 return ToolResult(
                     content=(
-                        f"Would start at {start.value}." if refusal is None
+                        f"Would start at {start.value}." if refusal is None and start is not None
                         else f"Would be refused: {refusal}"
                     ),
                     structured_content={
@@ -479,7 +506,7 @@ def register(mcp: FastMCP) -> None:
                             {"stage": s.stage.value, "selectable": s.selectable} for s in preview.stages
                         ],
                         "error": refusal or preview.error,
-                        "would_start": None if refusal else start.value,
+                        "would_start": None if refusal or start is None else start.value,
                     },
                 )
             if refusal is not None:

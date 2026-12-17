@@ -228,7 +228,9 @@ export async function run() {
         boxes: Array.from(document.querySelectorAll("[data-regen-prompts] label")).map((l) =>
           [l.querySelector("input").value, l.querySelector("input").checked, l.textContent]),
       }));
-      if (!panel.warning.includes("будут заменены")) fail(`the panel should warn that results are replaced: ${JSON.stringify(panel.warning)}`);
+      if (panel.warning !== "Все результаты промптов будут вычислены заново. Это займёт несколько минут.") {
+        fail(`the same set should say every result is computed again: ${JSON.stringify(panel.warning)}`);
+      }
       // The current set is preselected, as in the web UI's dialog.
       if (JSON.stringify(panel.boxes) !== JSON.stringify([
         ["system:summary", true, "Саммари"], ["user:m1", true, "Memo"], ["user:m2", false, "Risks"]])) {
@@ -245,6 +247,10 @@ export async function run() {
       }
       await frame.click('[data-regen-prompts] input[value="system:summary"]');
       await frame.click('[data-regen-prompts] input[value="user:m2"]');
+      const changedWarning = await frame.evaluate(() => document.querySelector("[data-regen-warning]").textContent);
+      if (changedWarning !== "Будут вычислены добавленные промпты; результаты убранных сохранятся в истории; остальные останутся. Это займёт несколько минут.") {
+        fail(`a changed set should say what is computed, kept and stays: ${JSON.stringify(changedWarning)}`);
+      }
       await frame.click("[data-regen-run]");
       await frame.waitForFunction(() => document.querySelector("[data-markdown] strong")?.textContent === "summary", null,
         { timeout: 5000 }).catch(() => {});
@@ -262,7 +268,7 @@ export async function run() {
       }));
       if (shown.text !== "New summary" || shown.status !== "") fail(`after regeneration: ${JSON.stringify(shown)}`);
       const ctx = log.filter((m) => m.method === "ui/update-model-context").map((m) => m.params.content[0].text).join(" | ");
-      if (!ctx.includes("re-ran") || !ctx.includes("user:m2")) fail(`the model should hear about the re-run: ${JSON.stringify(ctx)}`);
+      if (ctx !== `In the VTS summary view the user started reprocessing from the prompts stage for recording ${REC} (task t-1): the added prompts are computed, removed results are kept in the history, the others stay (now system:summary, user:m2).`) fail(`the model should hear about the re-run: ${JSON.stringify(ctx)}`);
       if (errors.length) fail(`regenerate: JS errors ${JSON.stringify(errors)}`);
       await page.close();
     }
@@ -276,13 +282,13 @@ export async function run() {
       await frame.click("[data-regen]");
       await frame.waitForFunction(() => document.querySelectorAll("[data-regen-prompts] input").length === 3, null, { timeout: 3000 });
       await frame.click("[data-regen-run]", { timeout: 3000 }).catch(() => fail("the run button could not be clicked"));
-      await frame.waitForFunction(() => document.querySelector("[data-status]").textContent === "Re-running the prompts failed.",
+      await frame.waitForFunction(() => document.querySelector("[data-status]").textContent === "Computing the prompts failed.",
         null, { timeout: 3000 }).catch(() => {});
       const st = await frame.evaluate(() => ({
         status: document.querySelector("[data-status]").textContent,
         md: document.querySelector("[data-markdown]").textContent,
       }));
-      if (st.status !== "Re-running the prompts failed.") fail(`a failed run: ${JSON.stringify(st.status)}`);
+      if (st.status !== "Computing the prompts failed.") fail(`a failed run: ${JSON.stringify(st.status)}`);
       if (st.md !== "") fail(`the cleared results must not linger on screen: ${JSON.stringify(st.md)}`);
       if (await frame.evaluate(() => document.querySelector("[data-regen]").hidden)) {
         fail("after a failed run the Regenerate… control must come back so the user can retry");
@@ -298,10 +304,12 @@ export async function run() {
       await frame.click("[data-regen]");
       await frame.waitForFunction(() => document.querySelectorAll("[data-regen-prompts] input").length === 3, null, { timeout: 3000 });
       await frame.click("[data-regen-run]", { timeout: 3000 }).catch(() => fail("the run button could not be clicked"));
-      await frame.waitForFunction(() => document.querySelector("[data-status]").textContent.startsWith("The task is running"),
+      await frame.waitForFunction(() => document.querySelector("[data-status]").textContent.startsWith("This recording is still"),
         null, { timeout: 3000 }).catch(() => {});
       const status = await frame.evaluate(() => document.querySelector("[data-status]").textContent);
-      if (!status.startsWith("run_in_progress:")) fail(`a refused re-run: ${JSON.stringify(status)}`);
+      if (status !== "This recording is still being processed. Try again when it has finished.") {
+        fail(`a refused re-run: ${JSON.stringify(status)}`);
+      }
       const back = await frame.evaluate(() => ({
         md: document.querySelector("[data-markdown]").textContent,
         regenHidden: document.querySelector("[data-regen]").hidden,
@@ -311,6 +319,30 @@ export async function run() {
       if (JSON.stringify(back) !== JSON.stringify({ md: "Old summary", regenHidden: false, regenText: "Regenerate…", panelHidden: true })) {
         fail(`after a refused re-run the summary and the control must be back: ${JSON.stringify(back)}`);
       }
+      await page.close();
+    }
+
+    // --- Every refusal reads in the user's language; the model's text stays as it is ---
+    for (const [code, text, locale, want] of [
+      ["archived: the recording is archived and cannot be reprocessed.", null, "en", "The recording is archived and cannot be processed again."],
+      ["no_media: the recording's media is gone, so there is nothing to process again.", null, "en", "The recording's media is gone, so there is nothing to process again."],
+      ["stage_after_change: start_stage comes after the first changed setting.", null, "en", "Settings changed at an earlier stage, so this run cannot start from the prompts."],
+      ["language_unknown: the recording's language is not known.", null, "en", "The recording's language is not known, so the prompts cannot be computed from the kept transcript."],
+      ["unknown prompt: user:x", null, "en", "One of the chosen prompts no longer exists."],
+      ["Unknown delivery target: x", null, "en", "A delivery target of this recording no longer exists."],
+      ["run_in_progress: run r-1 is unfinished", null, "ru", "Эта запись ещё обрабатывается. Повторите, когда обработка завершится."],
+      ["archived: x", null, "de", "Die Aufnahme ist archiviert und kann nicht erneut verarbeitet werden."],
+    ]) {
+      const { page, frame } = await start({
+        result: result("system:summary", "Old summary", results, regenOk),
+        results: {}, prompts, statuses: [], regenError: code, hostContext: { locale },
+      });
+      await frame.click("[data-regen]");
+      await frame.waitForFunction(() => document.querySelectorAll("[data-regen-prompts] input").length === 3, null, { timeout: 3000 });
+      await frame.click("[data-regen-run]", { timeout: 3000 }).catch(() => fail("the run button could not be clicked"));
+      await frame.waitForFunction((w) => document.querySelector("[data-status]").textContent === w, want, { timeout: 3000 }).catch(() => {});
+      const shown = await frame.evaluate(() => document.querySelector("[data-status]").textContent);
+      if (shown !== want) fail(`refusal ${JSON.stringify(code)} (${locale}): ${JSON.stringify(shown)}`);
       await page.close();
     }
 
