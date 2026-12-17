@@ -7,7 +7,16 @@
 // (createRuntime, resolveActiveStep, computeOverallProgress, stepText),
 // statusPred, openVoiceDialog and t — all defined by the time a module runs.
 //
-// What the events do (each only for this page's task):
+// The page follows one run, ctx.task (record/task-state.js followedRunId):
+// the newest run while it is in Processing, otherwise the run the recording's
+// content came from. Each re-read decides it again, so a rerun is followed
+// from its first event, and a failed rerun stays followed until Retry.
+// An event about another run of this recording (an older one, a new one
+// started from another tab or by MCP) re-reads the page; an event about a
+// task the page does not know re-reads it once, to find out whether it is a
+// new run of this recording — then it is followed — or another recording's.
+//
+// What the events do (each only for the run the page follows):
 //   media_progress, transcribe_progress, …  patch the strip's runtime through
 //                        the same patchers the task card uses (it is a
 //                        registered runtime view)
@@ -67,15 +76,23 @@ export function mountLive(ctx) {
   // The task this page follows. Kept apart from ctx.task, which becomes null
   // when the task is deleted.
   let taskId = ctx.task ? String(ctx.task.id) : "";
-  // Two different ends: the task is gone (deleted; the recording may live
-  // on, so a reconnect still re-reads it), and the recording itself is gone
-  // (a re-read found it 404: nothing is read again).
-  let taskGone = false;
+  // Two different ends: a task is gone (deleted; the recording may live on,
+  // so a reconnect still re-reads it, and a later run is followed), and the
+  // recording itself is gone (a re-read found it 404: nothing is read again).
+  // A deleted task's late events are ignored.
+  const goneTasks = new Set();
   let recordingGone = false;
+  // Tasks an event named that the page did not know, each re-read for once:
+  // one that turned out to be another recording's is not read for again.
+  const askedAbout = new Set();
   let runtime = null;
   let unregister = null;
 
-  const mine = (payload) => Boolean(!taskGone && taskId && payload && String(payload.task_id) === taskId);
+  const eventTask = (payload) => String((payload && payload.task_id) || "");
+  const mine = (payload) => {
+    const id = eventTask(payload);
+    return Boolean(!recordingGone && taskId && id === taskId && !goneTasks.has(id));
+  };
 
   // The strip shows while the task is not finished.
   function following() {
@@ -144,6 +161,8 @@ export function mountLive(ctx) {
   }
 
   function refresh() {
+    // The re-read may have chosen another run to follow (a rerun started, a
+    // parked one retried).
     if (ctx.task) taskId = String(ctx.task.id);
     syncRuntime();
     renderStrip();
@@ -223,7 +242,7 @@ export function mountLive(ctx) {
 
   // The task's events end here, and the strip stops following.
   function stopFollowing() {
-    taskGone = true;
+    if (taskId) goneTasks.add(taskId);
     clearTimeout(timer);
     timer = null;
     again = false;
@@ -257,8 +276,27 @@ export function mountLive(ctx) {
     scheduleRefresh();
   }
 
+  // An event about a run the page does not follow: another run of this
+  // recording re-reads the page (the re-read follows a new one); a task the
+  // page has never heard of is read for once.
+  function otherRun(payload) {
+    const id = eventTask(payload);
+    if (!id || recordingGone || id === taskId || goneTasks.has(id)) return;
+    const known = Array.isArray(ctx.runs) && ctx.runs.some((run) => String(run.id) === id);
+    if (!known) {
+      // A task deleted before the page heard of it adds no run.
+      if (String((payload.data && payload.data.status) || "") === "deleted") return;
+      if (askedAbout.has(id)) return;
+      askedAbout.add(id);
+    }
+    scheduleRefresh();
+  }
+
   onServerEvent("task_status", (payload) => {
-    if (!mine(payload)) return;
+    if (!mine(payload)) {
+      otherRun(payload);
+      return;
+    }
     const status = String((payload.data && payload.data.status) || "");
     if (status === "deleted") {
       detach();

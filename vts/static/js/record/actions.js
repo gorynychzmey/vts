@@ -22,6 +22,8 @@
 //                            voices" button is the way)
 //   Restart summary          the task's capabilities.can_restart_summary
 //   Apply a prompt…          the task's capabilities.can_restart_final_summary
+//   (these three only while the followed run is the one the content came
+//   from: a parked rerun's would act on results the page does not show)
 //   Cancel processing        the newest run is in Processing; deletes it
 //   Archive                  not archived and no run in progress (the
 //                            server's rule; it stays the judge: a 409 shows)
@@ -29,6 +31,7 @@
 import { closeTab, recordingName, renderHeader } from "./header.js";
 import { mediaAvailable } from "./media.js";
 import { resultTabs } from "./tabs.js";
+import { followsContentRun } from "./task-state.js";
 
 function shareLabel(tab) {
   if (tab.kind === "prompt") return tab.label;
@@ -93,15 +96,16 @@ export function menuEntries(ctx) {
   const newest = runs[0];
   // The current run counts too: a failed read of the runs leaves them empty.
   const inProgress = [ctx.task, ...runs].some((run) => run && blocksArchive(run));
+  const own = followsContentRun(ctx);
   return {
     rename: true,
     tags: true,
     // The page's own rule: canceled or archived media is shown as not
     // available, so the menu does not offer to download it either.
     download: mediaAvailable(ctx),
-    edit_voices: Boolean(ctx.task?.capabilities?.can_resolve_speakers) && !waitingForVoices(ctx.task),
-    restart: Boolean(ctx.task) && statusPred.canRestartSummary(ctx.task),
-    apply: Boolean(ctx.task) && statusPred.canRestartFinalSummary(ctx.task),
+    edit_voices: own && Boolean(ctx.task?.capabilities?.can_resolve_speakers) && !waitingForVoices(ctx.task),
+    restart: own && statusPred.canRestartSummary(ctx.task),
+    apply: own && statusPred.canRestartFinalSummary(ctx.task),
     cancel: Boolean(newest) && statusPred.inProcessing(String(newest.status || "")),
     archive: !ctx.recording.archived_at && !inProgress,
     delete: true,

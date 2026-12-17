@@ -1,6 +1,7 @@
 // record/load.js — finds the recording a /r/{id} address names.
 // ES module. It uses the classic scripts' globals (api, apiStatus,
 // apiErrorDetail), which are all defined by the time any module runs.
+import { followedRunId } from "./task-state.js";
 
 // Neither lookup found a recording: the id is unknown, deleted, or another
 // account's. Any other failure (a 500, no network) is thrown as it came.
@@ -31,17 +32,33 @@ async function readRecording(path) {
   }
 }
 
+// A task read, or null for a task that is gone (404).
+async function readTask(taskId) {
+  try {
+    return await api(`/api/tasks/${encodeURIComponent(taskId)}`);
+  } catch (err) {
+    if (!isNotFound(err)) throw err;
+    return null;
+  }
+}
+
 // The recording's task, or null for a recording whose task is gone (detached).
 async function withTask(recording) {
-  let task = null;
-  if (recording.source_task_id) {
-    try {
-      task = await api(`/api/tasks/${encodeURIComponent(recording.source_task_id)}`);
-    } catch (err) {
-      if (!isNotFound(err)) throw err;
-    }
-  }
+  const task = recording.source_task_id ? await readTask(recording.source_task_id) : null;
   return { recording, task };
+}
+
+// The run the page follows, once the runs are known (record/task-state.js
+// followedRunId): `found.task` when that is it — the recording's own run,
+// read with it — otherwise that run read now (a rerun that failed and was
+// parked: the recording points at the previous run again). Without the runs
+// (their read failed), the recording's own run.
+export async function followedTask(found, runs) {
+  if (!Array.isArray(runs)) return found.task;
+  const want = followedRunId(found.recording, runs);
+  // The recording's own run was read with it (null: it is gone).
+  if (want === String(found.recording.source_task_id || "")) return found.task;
+  return want ? readTask(want) : null;
 }
 
 // `id` is a task id or a recording id, resolved as the old player resolved

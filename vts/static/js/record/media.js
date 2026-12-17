@@ -203,7 +203,19 @@ export function mountMedia(ctx, slotEl) {
       console.warn("transcript failed to load", err);
       // A 404 is a transcript not assembled yet (a running task), not a
       // failure; anything else is said in the panel, over what it showed.
-      if (mine === generation) showLoadError(apiStatus(err) === 404 ? "" : apiErrorText(err));
+      if (mine !== generation) return;
+      const missing = apiStatus(err) === 404;
+      showLoadError(missing ? "" : apiErrorText(err));
+      // A rerun that recognises the speech again starts without a transcript
+      // (spec decision 19): the previous version's goes from the page, and
+      // the same text, restored when the run fails, is drawn again.
+      if (missing && !ctx.recording.has_transcript && shownJson !== null) {
+        shownJson = null;
+        shownBlocks = [];
+        // The player keeps a transcript on an empty render: the list is
+        // emptied here, and the next render fills it again.
+        panel.querySelector(".transcript")?.replaceChildren();
+      }
       return;
     }
     // A newer load started meanwhile: its answer is the one to show.

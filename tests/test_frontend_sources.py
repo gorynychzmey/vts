@@ -50,7 +50,7 @@ EXPECTED = [
 
 # Loaded by import from the record.js module, not by a tag of their own.
 MODULE_IMPORTS = [
-    "record/load", "record/header", "record/media", "record/deeplink", "record/side", "record/task-state",
+    "record/load", "record/task-state", "record/header", "record/media", "record/deeplink", "record/side",
     "record/tabs", "record/runs",
     "record/actions", "record/live",
 ]

@@ -4,7 +4,7 @@
 // classic scripts' globals (state, api, bootstrapCommon, loadUserContext,
 // connectEvents, recordPageId, …), which all exist by the time a module runs;
 // nothing in the classic scripts depends on this module.
-import { resolveRecording, reloadRecording, loadRuns, RecordNotFound } from "./record/load.js";
+import { resolveRecording, reloadRecording, loadRuns, followedTask, RecordNotFound } from "./record/load.js";
 import { initHeaderControls, renderHeader } from "./record/header.js";
 import { mediaAvailable, mountMedia } from "./record/media.js";
 import { mountTabs } from "./record/tabs.js";
@@ -92,23 +92,31 @@ export function mountRecordPage(ctx, { reload = true } = {}) {
 // (vts-6ybt): it stops being New. Checked after every render, so a run that
 // completes while the owner watches marks it then (the live re-read renders
 // again). Not for an admin acting as the owner, nor once the page has
-// marked it; nor while the newest run is still in Processing — a failed one
-// included: it waits for Retry, and what the retry brings must reach the
-// Library New. These checks come before the latch, so a render they turn
-// away does not use it up. A failed POST, or one the server refused (it
-// answers seen_at null), is tried again on the next render.
+// marked it for the run it shows; nor while the newest run is still in
+// Processing — a failed one included: it waits for Retry, and what the retry
+// brings must reach the Library New. The mark is per run: a rerun that
+// completes makes the recording New again on the server, and the owner
+// watching it finish has seen that too. These checks come before the latch,
+// so a render they turn away does not use it up. A failed POST, or one the
+// server refused (it answers seen_at null), is tried again on the next
+// render.
 function markSeenIfDue(ctx) {
   const recording = ctx.recording;
-  if (ctx.seenMarked || ctx.deleted || state.actingAs) return;
+  if (ctx.deleted || state.actingAs) return;
   if (!recording || recording.seen_at || recording.state === "processing") return;
   const newest = Array.isArray(ctx.runs) ? ctx.runs[0] : null;
   if (newest && statusPred.inProcessing(String(newest.status || ""))) return;
-  ctx.seenMarked = true;
+  const runId = String((newest && newest.id) || recording.source_task_id || "");
+  if (ctx.seenMarkedFor === runId) return;
+  ctx.seenMarkedFor = runId;
+  const release = () => {
+    if (ctx.seenMarkedFor === runId) ctx.seenMarkedFor = null;
+  };
   markRecordingSeen(recording.id).then((answer) => {
-    if (!answer || !answer.seen_at) ctx.seenMarked = false;
+    if (!answer || !answer.seen_at) release();
   }, (err) => {
     console.warn("marking the recording seen failed", err);
-    ctx.seenMarked = false;
+    release();
   });
 }
 
@@ -147,9 +155,9 @@ function makeContext(found) {
     sideTabs: [],
     // A re-read found the recording gone (deleted elsewhere).
     deleted: false,
-    // The page has told the server the owner saw the recording (or is
-    // telling it now).
-    seenMarked: false,
+    // The run the page has told the server the owner saw the recording
+    // for (or is telling it now); null for none.
+    seenMarkedFor: null,
     // Bumped by every render and every re-read: a re-read whose answer comes
     // back after either is older than what the page shows and is dropped
     // (a task deleted while the read was in flight stays deleted).
@@ -191,9 +199,12 @@ function makeContext(found) {
         mountRecordPage(ctx, { reload: false });
         return;
       }
+      // The run to follow: known once the runs are (a parked rerun is not
+      // the recording's own run).
+      const task = await followedTask(fresh, runs);
       if (mine !== ctx.generation) return;
       ctx.recording = fresh.recording;
-      ctx.task = fresh.task;
+      ctx.task = task;
       if (runs) ctx.runs = runs;
       // A re-read that cannot read the speakers keeps the ones shown: losing
       // them would drop the column and repaint the transcript on a blip.
@@ -282,6 +293,12 @@ async function drawPage(id, early) {
       return [];
     }),
   ]);
+  // A failed read of the followed run keeps the recording's own: the next
+  // re-read tries again.
+  found.task = await followedTask(found, found.runs).catch((err) => {
+    console.warn("reading the followed run failed", err);
+    return found.task;
+  });
   const ctx = makeContext(found);
   mountRecordPage(ctx);
   // The task changed while the page was loading: read it again, through the

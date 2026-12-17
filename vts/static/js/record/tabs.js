@@ -4,6 +4,7 @@
 // ES module. It uses the classic scripts' globals (api, apiStatus,
 // apiErrorText, t, selectedPromptRefs, isSystemPromptRef,
 // promptTabName, promptDisplayName, aboutResolvePromptName,
+// promptsCache, ensurePromptsCache,
 // bindTabsScrollHints, updateTabsScrollHints) and the shared VtsMarkdown,
 // which all exist by the time a module runs.
 //
@@ -31,9 +32,11 @@ const LABEL_KEYS = {
   processing: "record.tab.processing",
 };
 
-// What a tab says while its result does not exist yet and the task is not
-// finished.
+// What a tab says while its result does not exist yet and the run the page
+// follows is not finished (spec decision 19: a rerun shows only what it has
+// produced so far, never the previous version's text).
 const APPEARS_AFTER_KEYS = {
+  transcript: "record.appears_after.transcript",
   redacted: "record.appears_after.redacted",
   summary: "record.appears_after.summary",
   prompt: "record.appears_after.prompt",
@@ -57,6 +60,8 @@ function remember(recordingId, name) {
 
 // The summary tab exists once there is a summary, or while a task runs that
 // will write one (its prompts include the vendor summary) is not finished.
+// The recording's summary during a run is the run's own: a rerun that
+// recomputes it starts without one.
 function wantsSummary(ctx) {
   if (ctx.recording.has_summary) return true;
   if (!taskUnfinished(ctx)) return false;
@@ -72,21 +77,31 @@ function tabSpecs(ctx) {
   const specs = [{ name: "transcript", kind: "transcript" }];
   if (rec.has_redacted || taskUnfinished(ctx)) specs.push({ name: "redacted", kind: "redacted" });
   if (wantsSummary(ctx)) specs.push({ name: "summary", kind: "summary" });
+  // While the run is not finished its prompts decide the prompt tabs: the
+  // results it has written, and one saying when it appears for each it has
+  // not. Otherwise the recording's results do, whatever any run asked for
+  // (a parked rerun's recording shows the previous version's results).
+  const running = taskUnfinished(ctx);
+  const runRefs = running ? selectedPromptRefs(ctx.task.options || {}) : [];
+  const runNames = new Set(runRefs.map((ref) => promptTabName(ref)));
   const seen = new Set();
+  const addPrompt = (source, id, name) => {
+    const ref = { source, id };
+    // The vendor summary is the Summary tab, not a second tab beside it.
+    if (isSystemPromptRef(ref)) return;
+    const tabName = promptTabName(ref);
+    if (seen.has(tabName) || (running && !runNames.has(tabName))) return;
+    seen.add(tabName);
+    const label = name ? promptDisplayName({ source, id, name }) : aboutResolvePromptName(source, id);
+    specs.push({ name: tabName, kind: "prompt", ref, label, unnamed: !name });
+  };
   for (const entry of Array.isArray(rec.prompt_results) ? rec.prompt_results : []) {
     const source = String((entry && entry.source) || "");
     const id = String((entry && entry.id) || "");
-    if (!source || !id) continue;
-    const ref = { source, id };
-    // The vendor summary is the Summary tab, not a second tab beside it.
-    if (isSystemPromptRef(ref)) continue;
-    const name = promptTabName(ref);
-    if (seen.has(name)) continue;
-    seen.add(name);
-    const label = entry.name
-      ? promptDisplayName({ source, id, name: String(entry.name) })
-      : aboutResolvePromptName(source, id);
-    specs.push({ name, kind: "prompt", ref, label });
+    if (source && id) addPrompt(source, id, entry.name ? String(entry.name) : "");
+  }
+  for (const ref of runRefs) {
+    if (ref.source && ref.id) addPrompt(String(ref.source), String(ref.id), "");
   }
   if (Array.isArray(ctx.runs) && ctx.runs.length) specs.push({ name: "processing", kind: "processing" });
   for (const spec of specs) {
@@ -142,9 +157,16 @@ function place(parent, node, prev) {
 export function mountTabs(ctx, stripEl, panelsEl) {
   const transcriptPanel = panelsEl.querySelector('.record-panel[data-tab="transcript"]');
   const transcriptNote = transcriptPanel.querySelector(".record-appears-after");
+  transcriptNote.setAttribute("data-i18n", APPEARS_AFTER_KEYS.transcript);
+  transcriptNote.textContent = t(APPEARS_AFTER_KEYS.transcript);
+  // The run the result panels were read under: another run's panels are
+  // emptied, so its text is not shown, or streamed onto, under the new one.
+  let panelsRun = String((ctx.task && ctx.task.id) || "");
   // name -> {spec, button, panel, loaded, generation, text}
   const tabs = new Map();
   let active = null;
+  // The prompt list has been asked for the names of prompts without results.
+  let promptsAsked = false;
 
   function makeButton(spec) {
     const button = document.createElement("button");
@@ -211,6 +233,14 @@ export function mountTabs(ctx, stripEl, panelsEl) {
     // Text that is streaming in says more than "appears once …".
     const streaming = Boolean(transcriptPanel.querySelector(".record-streaming"));
     transcriptNote.hidden = !(taskUnfinished(ctx) && !ctx.recording.has_transcript) || streaming;
+    // A prompt without a result yet is named from the prompt list, read
+    // once; its tab takes the name when the list is there.
+    if (!promptsAsked && !promptsCache.length && specs.some((spec) => spec.unnamed)) {
+      promptsAsked = true;
+      void ensurePromptsCache().then(() => {
+        if (promptsCache.length) sync();
+      });
+    }
     bindTabsScrollHints(stripEl);
     updateTabsScrollHints(stripEl);
   }
@@ -322,6 +352,15 @@ export function mountTabs(ctx, stripEl, panelsEl) {
     // grown): read it again when its tab is next open, and now for the open
     // one. Not when the recording is gone: there is nothing left to read.
     if (reload) for (const tab of tabs.values()) tab.loaded = false;
+    const run = String((ctx.task && ctx.task.id) || "");
+    if (reload && run !== panelsRun) {
+      panelsRun = run;
+      for (const tab of tabs.values()) {
+        if (!APPEARS_AFTER_KEYS[tab.spec.kind] || tab.spec.kind === "transcript") continue;
+        tab.panel.replaceChildren();
+        tab.text = null;
+      }
+    }
     const target = name && tabs.has(name) ? name : tabs.has(active) ? active : "transcript";
     activate(target);
   }
