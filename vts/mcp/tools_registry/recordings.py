@@ -460,6 +460,9 @@ def register(mcp: FastMCP) -> None:
         the returned `task_id` with `wait_for_task`. `resend` delivers to every
         target again (false: only to targets not delivered to before). A
         recording has one unfinished run at a time: `run_in_progress` names it.
+        A rerun is cancelled in the web app, which brings the previous results
+        back; `delete_task` on it deletes the whole recording, every version
+        included.
 
         `dry_run=true` checks everything a start checks and creates nothing: it
         returns `first_changed`, `stages` (which can be started from), `error`
