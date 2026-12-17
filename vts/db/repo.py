@@ -331,19 +331,23 @@ class Repo:
 
     async def newest_runs_for_recordings(
         self, user_id: uuid.UUID, recording_ids: list[uuid.UUID],
-    ) -> dict[uuid.UUID, tuple[uuid.UUID, TaskStatus]]:
-        """(id, status) of each recording's newest run, as
+    ) -> dict[uuid.UUID, tuple[uuid.UUID, TaskStatus, bool]]:
+        """(id, status, parked) of each recording's newest run, as
         `latest_task_for_recording` orders them, for a whole page in ONE query.
-        A recording without runs is absent."""
+        `parked`: a failed rerun whose recording shows its base version again
+        (`is_parked_rerun_options`). A recording without runs is absent."""
         if not recording_ids:
             return {}
         rows = await self.session.execute(
-            select(Task.recording_id, Task.id, Task.status)
+            select(Task.recording_id, Task.id, Task.status, Task.options)
             .where(Task.user_id == user_id, Task.recording_id.in_(recording_ids))
             .order_by(Task.recording_id, Task.created_at.desc(), Task.id.desc())
             .distinct(Task.recording_id)
         )
-        return {rec_id: (run_id, status) for rec_id, run_id, status in rows.all()}
+        return {
+            rec_id: (run_id, status, is_parked_rerun_options(options))
+            for rec_id, run_id, status, options in rows.all()
+        }
 
     async def unfinished_run_for_recording(
         self, user_id: uuid.UUID, recording_id: uuid.UUID

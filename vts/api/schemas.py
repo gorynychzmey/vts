@@ -602,10 +602,12 @@ class RestartSummaryRequest(BaseModel):
 
 
 class NewestRunOut(BaseModel):
-    """The id and status of a recording's newest run (vts-6ybt)."""
+    """The id and status of a recording's newest run (vts-6ybt). `parked`: a
+    failed rerun whose recording shows its previous version again."""
 
     id: UUID
     status: str
+    parked: bool = False
 
 
 class RecordingOut(BaseModel):

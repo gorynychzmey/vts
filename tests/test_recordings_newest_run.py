@@ -3,7 +3,7 @@
 A recording has several runs. The row follows the run whose results it shows
 (`source_task_id`) AND the newest run, which may be a rerun in Processing or a
 failed rerun parked with the previous version restored. `newest_run` is
-{id, status} of the newest run by (created_at, id), null without runs, filled
+{id, status, parked} of the newest run by (created_at, id), null without runs, filled
 for a whole page in one query.
 """
 from __future__ import annotations
@@ -73,7 +73,7 @@ async def test_newest_run_of_one_run(authed_app, client):
 
     body = (await client.get("/api/recordings")).json()
 
-    assert _item(body, rec)["newest_run"] == {"id": str(run), "status": "completed"}
+    assert _item(body, rec)["newest_run"] == {"id": str(run), "status": "completed", "parked": False}
 
 
 @pytest.mark.asyncio
@@ -84,7 +84,7 @@ async def test_newest_run_of_two_runs_is_the_later_one(authed_app, client):
     body = (await client.get("/api/recordings")).json()
 
     item = _item(body, rec)
-    assert item["newest_run"] == {"id": str(second), "status": "running"}
+    assert item["newest_run"] == {"id": str(second), "status": "running", "parked": False}
     assert first != second
 
 
@@ -95,7 +95,7 @@ async def test_single_read_carries_newest_run(authed_app, client):
 
     body = (await client.get(f"/api/recordings/{rec}")).json()
 
-    assert body["newest_run"] == {"id": str(second), "status": "failed"}
+    assert body["newest_run"] == {"id": str(second), "status": "failed", "parked": False}
 
 
 @pytest.mark.asyncio
@@ -167,9 +167,28 @@ async def test_a_parked_failed_rerun_lists_the_restored_recording_with_the_faile
     item = _item(body, rec_id)
     assert item["source_task_id"] == str(before["first_id"])
     assert item["state"] == "complete"
-    assert item["newest_run"] == {"id": str(run_id), "status": "failed"}
+    assert item["newest_run"] == {"id": str(run_id), "status": "failed", "parked": True}
     # A failed rerun does not make the recording New again.
     assert item["seen_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_run_that_is_no_rerun_is_not_parked(authed_app, client):
+    """A first run failed and the recording lost its pointer: the run is
+    newest and failed, and is not the pointer, yet nothing was parked. The
+    row must not read as a failed reprocessing."""
+    from vts.db.models import Recording
+
+    _app, factory = authed_app
+    rec, [run] = await _recording(factory, runs=["failed"])
+    async with factory() as session:
+        (await session.get(Recording, rec)).source_task_id = None
+        await session.commit()
+
+    item = _item((await client.get("/api/recordings")).json(), rec)
+
+    assert item["source_task_id"] is None
+    assert item["newest_run"] == {"id": str(run), "status": "failed", "parked": False}
 
 
 @pytest.mark.asyncio

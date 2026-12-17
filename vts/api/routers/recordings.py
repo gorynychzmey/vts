@@ -92,7 +92,7 @@ def _listed_prompt_results(recording: Recording) -> list[dict]:
 def _serialize(
     recording: Recording, tags: list[Tag] | None = None,
     speaker_names: list[str] | None = None,
-    newest_run: tuple[uuid.UUID, Any] | None = None,
+    newest_run: tuple[uuid.UUID, Any, bool] | None = None,
 ) -> RecordingOut:
     """A recording as the library shows it.
 
@@ -138,7 +138,10 @@ def _serialize(
         can_reprocess=media_file is not None and recording.archived_at is None,
         speaker_names=speaker_names or [],
         newest_run=(
-            NewestRunOut(id=newest_run[0], status=getattr(newest_run[1], "value", newest_run[1]))
+            NewestRunOut(
+                id=newest_run[0], status=getattr(newest_run[1], "value", newest_run[1]),
+                parked=newest_run[2],
+            )
             if newest_run is not None else None
         ),
         updated_at=recording.updated_at,

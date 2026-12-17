@@ -330,10 +330,10 @@ function recordingRowSpeakers(names) {
 // Processing for Retry (vts-6ybt). The row keeps its content line and says
 // that the reprocessing failed.
 function hasParkedFailedRun(recording) {
+  // The server says so (`newest_run.parked`): the run's own markers decide,
+  // not a guess from its status and the recording's pointer.
   const newest = recording.newest_run;
-  // specific status, not a group: only a failure parks a rerun.
-  return Boolean(newest) && newest.status === "failed"
-    && String(newest.id) !== String(recording.source_task_id || "");
+  return Boolean(newest && newest.parked);
 }
 
 // Archived first: an archived recording has lost its media whatever state its

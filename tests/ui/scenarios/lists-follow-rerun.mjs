@@ -166,7 +166,7 @@ export async function run() {
         rec(RA, RUN(1), "2026-12-10T10:00:00Z", "Talk A"),
         // A rerun of B failed and is parked: B shows run 1's version.
         rec(RB, RUN(11), "2026-12-09T10:00:00Z", "Talk B", {
-          seen_at: null, newest_run: { id: RUN(12), status: "failed" },
+          seen_at: null, newest_run: { id: RUN(12), status: "failed", parked: true },
           speaker_names: ["Anna Petrovna", "Boris Nikolaevich", "Clara"],
           tags: [{ id: 1, name: "meeting" }, { id: 2, name: "quarterly" }],
         }),
@@ -273,7 +273,7 @@ export async function run() {
     await status(RUN(4), "queued", RA);
     if (!(await noteIs(RA, "processing"))) fail(`a3: the row does not say "processing" for the rerun: ${await describe(RA)}`);
     s.tasks = [task(RUN(4), RA, 40, "failed")];
-    setA({ source_task_id: RUN(2), state: "complete", newest_run: { id: RUN(4), status: "failed" } });
+    setA({ source_task_id: RUN(2), state: "complete", newest_run: { id: RUN(4), status: "failed", parked: true } });
     await status(RUN(4), "failed", RA);
     if (!(await noteIs(RA, FAILED_NOTE))) fail(`a3: the parked rerun's row reads ${await describe(RA)}, expected the note ${JSON.stringify(FAILED_NOTE)}`);
     {
@@ -317,6 +317,14 @@ export async function run() {
       if (a.count !== 1 || a.rows !== 3 || a.banner) fail(`a4: ${JSON.stringify(a)}`);
     }
     if (srv.lists.length !== loadsBefore) fail(`the library list was loaded ${srv.lists.length - loadsBefore} more times; rows repaint in place`);
+
+    // a5. A failed run that parked nothing (a first run, the recording's
+    // pointer lost) is newest and is not the pointer: the server says it is
+    // not parked, and the row reads incomplete, not a failed reprocessing.
+    s.tasks = [task(RUN(4), RA, 40, "failed")];
+    setA({ source_task_id: null, state: "incomplete", newest_run: { id: RUN(4), status: "failed", parked: false } });
+    await status(RUN(4), "failed", RA);
+    if (!(await noteIs(RA, "incomplete"))) fail(`a5: a failed run that is no parked rerun reads ${await describe(RA)}, expected "incomplete"`);
 
     // c. Open B (its newest run failed, parked), then C (an ordinary New
     // row): C's New goes once its click is handled; B's stays.
