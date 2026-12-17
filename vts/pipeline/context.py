@@ -19,6 +19,10 @@ from vts.services.push import notify_user as push_notify_user
 from vts.services.redis_bus import task_status_data
 from vts.services.recording_meta import recording_display_name
 
+# The options a pipeline step computes and writes back (extract_audio's
+# offsets of a multi-file upload): `source_files`, `source_files_kind`, ...
+COMPUTED_OPTION_PREFIX = "source_files"
+
 
 class PipelineContext:
     """Shared services + infra helpers handed to every pipeline Step.
@@ -239,17 +243,20 @@ class PipelineContext:
             await session.commit()
 
     async def persist_task_options(self, task_id: uuid.UUID, options: dict) -> None:
-        """Write back options the pipeline computed (e.g. source_files offsets).
+        """Write back the options the pipeline computed: the source files'
+        offsets (`source_files*`), and nothing else.
 
         JSON column: the options are reassigned, never mutated in place —
         mutating would not be seen by SQLAlchemy (vts-vm0).
         """
-        from vts.services.recording_state import RUN_MARKER_KEYS
-
-        # Merged into the row as it is now: the pipeline's copy of the options
-        # dates from the run's start, and a rerun's lifecycle markers written
-        # since (a requested delete) must survive (vts-6ybt).
-        changes = {key: value for key, value in options.items() if key not in RUN_MARKER_KEYS}
+        # Only the computed keys, merged into the row as it is now: the
+        # pipeline's copy of the options dates from the run's start, and what
+        # was written since must survive: a rerun's lifecycle markers (a
+        # requested delete) and the settings of an edit applied while the
+        # step ran (vts-6ybt).
+        changes = {
+            key: value for key, value in options.items() if key.startswith(COMPUTED_OPTION_PREFIX)
+        }
         async with self.session_factory() as session:
             await Repo(session).merge_task_options(task_id, changes)
             await session.commit()
