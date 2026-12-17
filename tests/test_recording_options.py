@@ -400,3 +400,45 @@ def test_backfill_copies_the_run_input_of_the_newest_run_that_has_it(chain):
     # Downgrade keeps the copies: once runs are deleted they are the only one.
     command.downgrade(cfg, BEFORE_RUN_INPUT)
     assert _options()[multi] == {**_ORDER, **_RUN_INPUT}
+
+
+def test_backfill_reads_a_json_null_as_no_input(chain):
+    """A key holding JSON null is no input: a newer run whose keys are all
+    null does not hide an older run's input, and a null key is not copied."""
+    import json
+    from datetime import datetime, timezone
+
+    cfg = chain
+    command.upgrade(cfg, BEFORE_RUN_INPUT)
+    shadowed, partial = uuid.uuid4(), uuid.uuid4()
+    nulls = {key: None for key in _RUN_INPUT}
+    task = (
+        "INSERT INTO tasks (id, user_id, source_url, status, artifact_dir, options, "
+        "recording_id, created_at, updated_at) VALUES (:id, :u, 'file://a.mp3', "
+        "'completed', '/a', CAST(:o AS json), :r, :c, :c)"
+    )
+    recording = (
+        "INSERT INTO recordings (id, user_id, artifact_dir, options, created_at, updated_at) "
+        "VALUES (:id, :u, '/a', CAST(:o AS json), now(), now())"
+    )
+    _sql([
+        ("INSERT INTO users (id, username, created_at) VALUES (:id, 'mig', now())", {"id": MIG_USER}),
+        (recording, {"id": shadowed, "u": MIG_USER, "o": json.dumps(_ORDER)}),
+        (recording, {"id": partial, "u": MIG_USER, "o": json.dumps(_ORDER)}),
+        (task, {"id": uuid.uuid4(), "u": MIG_USER, "r": shadowed,
+                "o": json.dumps({**_ORDER, **_RUN_INPUT}),
+                "c": datetime(2026, 1, 1, tzinfo=timezone.utc)}),
+        (task, {"id": uuid.uuid4(), "u": MIG_USER, "r": shadowed,
+                "o": json.dumps({**_ORDER, **nulls}),
+                "c": datetime(2026, 2, 2, tzinfo=timezone.utc)}),
+        (task, {"id": uuid.uuid4(), "u": MIG_USER, "r": partial,
+                "o": json.dumps({**_ORDER, **nulls, "source_files_order": "filename"}),
+                "c": datetime(2026, 1, 1, tzinfo=timezone.utc)}),
+    ])
+
+    command.upgrade(cfg, HEAD_RUN_INPUT)
+
+    assert _options() == {
+        shadowed: {**_ORDER, **_RUN_INPUT},
+        partial: {**_ORDER, "source_files_order": "filename"},
+    }

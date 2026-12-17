@@ -7,7 +7,7 @@ new run would join nothing and transcribe one part. The application now keeps
 these keys in the recording's options as well; this backfills them.
 
 Backfill: for each recording, from the newest run (created_at, then id) whose
-options carry any of the keys, through `tasks.recording_id` or the
+options carry any of the keys with a value other than null, through `tasks.recording_id` or the
 recording's `source_task_id`. Only these keys are written; the rest of
 `recordings.options` stays as it was (NULL becomes an object holding just
 them). Nothing is deleted.
@@ -36,8 +36,10 @@ _RUN_INPUT_KEYS = ("source_files", "source_files_order", "source_files_kind")
 
 def upgrade() -> None:
     bind = op.get_bind()
+    # A key holding JSON null is no input (`-> key` is then 'null', not SQL
+    # NULL; jsonb_typeof of an absent key is SQL NULL, which is not true).
     has_input = " OR ".join(
-        f"(t.options::jsonb -> '{key}') IS NOT NULL" for key in _RUN_INPUT_KEYS
+        f"jsonb_typeof(t.options::jsonb -> '{key}') <> 'null'" for key in _RUN_INPUT_KEYS
     )
     rows = bind.execute(sa.text(
         "SELECT r.id AS id, r.options::jsonb AS options, ("
@@ -53,7 +55,7 @@ def upgrade() -> None:
             continue
         options = dict(row["options"]) if isinstance(row["options"], dict) else {}
         for key in _RUN_INPUT_KEYS:
-            if key in run_options:
+            if run_options.get(key) is not None:
                 options[key] = run_options[key]
         bind.execute(
             sa.text("UPDATE recordings SET options = CAST(:o AS json) WHERE id = :id"),
