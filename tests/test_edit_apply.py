@@ -818,6 +818,34 @@ async def test_preview_compares_with_the_unfinished_runs_options(
     assert resp.json()["first_changed"] is None
 
 
+@pytest.mark.asyncio
+async def test_preview_of_a_first_run_offers_every_stage_up_to_the_change(
+    authed_app, client, redis, tmp_path,
+):
+    """A queued first run has detected no language yet; that limits nothing
+    for an edit in place, which never skips a detection it still needs. The
+    preview must offer what the edit accepts."""
+    _app, factory = authed_app
+    _run_id, rec_id = await _queued_first_run(factory, tmp_path / "art")
+
+    resp = await client.post(f"/api/recordings/{rec_id}/reprocess/preview", json={
+        "options": {**BASE_OPTIONS, "prompts": WITH_NOTE},
+    })
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["first_changed"] == "prompts"
+    assert body["stages"] == [
+        {"stage": "download", "selectable": True},
+        {"stage": "transcription", "selectable": True},
+        {"stage": "diarization", "selectable": True},
+        {"stage": "speaker_matching", "selectable": True},
+        {"stage": "clean_text", "selectable": True},
+        {"stage": "prompts", "selectable": True},
+        {"stage": "delivery", "selectable": False},
+    ]
+
+
 # --- restarting earlier than the run's own start (carry 2) -------------------
 
 

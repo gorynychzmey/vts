@@ -178,7 +178,12 @@ def preview_reprocess(
     order = order_options if order_options is not None else recording.options
     first = first_changed_stage(order, options)
     selectable = set(selectable_stages(first))
-    limit = _language_limit(recording, options, base_options or {})
+    # An edit in place keeps the run's own detection, or still runs it: no
+    # stage is out of reach for want of a language (`check_edit` agrees).
+    limit = (
+        _language_limit(recording, options, base_options or {})
+        if order_options is None else None
+    )
     if limit is not None:
         selectable = {stage for stage in selectable if stage <= limit}
     return ReprocessPreview(

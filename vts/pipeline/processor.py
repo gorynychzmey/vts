@@ -518,6 +518,9 @@ class TaskProcessor:
                     raise _TaskGone() from exc
                 dropped.pending_edit = None
                 await session.commit()
+                if not idle_commit:
+                    # The completion goes on under the run's lock.
+                    await repo.lock_task(task.id)
                 return False
             except Exception:
                 # Not left to be applied again by a Retry of the failed run.
