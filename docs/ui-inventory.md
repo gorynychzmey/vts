@@ -4,7 +4,7 @@
 
 Every user-facing capability in VTS: what it acts on, what you can do, which states it moves through, which endpoint serves it, and where it lives in the interface. Rows are derived from the FastAPI route table, `vts/static/index.html`, the app scripts in `vts/static/js/`, `vts/static/i18n/en.js`, the `StrEnum`s in `vts/db/models.py`, and the Alembic migrations — nothing here is written from memory.
 
-**Counts:** 65 capabilities · 128 routes (97 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 450 English UI strings.
+**Counts:** 65 capabilities · 131 routes (100 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 452 English UI strings.
 
 ## Capabilities by entity
 
@@ -234,6 +234,7 @@ The web UI is a single page (`vts/static/index.html`): one New Task card, one Ta
 | `#delivery-dialog` | Manage delivery |
 | `#share-dialog` | Share |
 | `#restart-final-dialog` | Rebuild the result |
+| `#reprocess-dialog` | Process again |
 | `#speaker-registry-dialog` | Voice registry |
 | `#voice-resolution-dialog` | Resolve voices |
 | `#speaker-picker-dialog` | Move fragment to a person (set at runtime) |
@@ -269,6 +270,9 @@ Routes not claimed by any capability above (each is a documentation gap):
 - `GET /api/recordings/{recording_id}/speaker-previews/{speaker_label}/{index}/audio`
 - `GET /api/recordings/{recording_id}/speakers`
 - `GET /api/tasks/count`
+- `DELETE /api/tasks/{task_id}/edit-lock`
+- `POST /api/tasks/{task_id}/edit-lock`
+- `PUT /api/tasks/{task_id}/edit-lock`
 - `GET /api/tasks/{task_id}/transcript-entries`
 
 Frontend call sites with no matching route (would be a bug):
@@ -327,5 +331,6 @@ Migrations that introduced or changed the entities above.
 | `0044_voice_samples_recording` | a voice sample names the recording it came from (vts-pfdy) |
 | `0045_one_unfinished_run` | at most one unfinished run per recording (vts-6ybt) |
 | `0045b_recordings_run_input` | the recording keeps the input of its runs (vts-6ybt) |
+| `0046_task_edit_lock` | the edit lock of the reprocess dialog (vts-6ybt, Stage 3b) |
 | `29ea92208495_prompt_is_system_and_nullable_updated_at` | prompt is_system and nullable updated_at |
 
