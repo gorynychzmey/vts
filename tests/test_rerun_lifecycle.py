@@ -849,6 +849,23 @@ async def test_deleting_a_running_rerun_leaves_it_to_the_worker(authed_app, clie
     assert run.options["delete_requested"] is True
 
 
+@pytest.mark.asyncio
+async def test_a_run_being_deleted_reads_as_such_in_the_recordings_runs(authed_app, client, tmp_path):
+    """The recording page shows "Deleting..." for a run whose delete the
+    worker finishes (record/actions.js deletingRun): a reload reads it from
+    the run's options in the runs list."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id, _before = await _seen_listed_seed(factory, root)
+    run_id = await _rerun_the_worker_holds(factory, root, rec_id)
+    resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+    assert resp.json()["results"] == {str(run_id): "deleting"}
+
+    runs = (await client.get(f"/api/recordings/{rec_id}/runs")).json()
+    marks = {run["id"]: run["options"].get("delete_requested") for run in runs}
+    assert marks == {str(run_id): True, str(_first): None}
+
+
 async def _reap(factory, run_id):
     import asyncio
 
