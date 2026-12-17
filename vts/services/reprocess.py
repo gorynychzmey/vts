@@ -28,6 +28,7 @@ from vts.api._helpers.artifact_store import (
     clear_from_stage,
     recording_label_language,
     stage_output_files,
+    stage_version_files,
 )
 from vts.api._helpers.base import _find_media_file, _is_path_within
 from vts.api.schemas import ReprocessPreview, ReprocessStageOut, stage_dependency_error
@@ -946,7 +947,11 @@ def defers_delete(run: Any, *, pause_requested: bool = False) -> bool:
     status = TaskStatus(run.status)
     if status in WORKER_HELD_STATUSES:
         return True
-    return status is TaskStatus.paused and pause_requested
+    # A paused run with an edit pending is held too: the edit's Start
+    # withdrew the pause flag while the worker was still in its step.
+    return status is TaskStatus.paused and (
+        pause_requested or bool(getattr(run, "pending_edit", None))
+    )
 
 
 async def request_delete(session: AsyncSession, run: Task) -> None:
@@ -1155,11 +1160,13 @@ def holds_edit_for_worker(run: Any, *, pause_requested: bool) -> bool:
 
     Running and waiting runs are the worker's. So is a paused one whose pause
     is still pending (`pause_requested`, the bus's flag): the API sets
-    `paused` at once, while the worker finishes its step."""
+    `paused` at once, while the worker finishes its step. And a paused one
+    with an edit pending: the edit was stored for a worker in its step, and
+    withdrew that pause's flag (`submit_edit`)."""
     status = TaskStatus(run.status)
     if status in _WORKER_HELD:
         return True
-    return status is TaskStatus.paused and pause_requested
+    return status is TaskStatus.paused and (pause_requested or bool(run.pending_edit))
 
 
 def run_position(run: Task) -> Stage | None:
@@ -1255,13 +1262,16 @@ async def _lock_recording(session: AsyncSession, recording_id: uuid.UUID) -> Any
     )
 
 
-def _undo_edit_files(recording: Any, *, parked_base: str | None, edit_version: str | None) -> None:
+def _undo_edit_files(
+    recording: Any, *, parked_base: str | None, edit_version: str | None,
+) -> bool:
     """An edit failed before its commit; its rows rolled back. Put back the
     files those rows describe: the base version's for a run that was parked
-    (a Retry's restore had replaced them), else the edit's own version."""
+    (a Retry's restore had replaced them), else the edit's own version.
+    Returns whether the files are back (trivially, when nothing was moved)."""
     version = parked_base or edit_version
     if version is None:
-        return
+        return True
     try:
         restore_version_files(recording, version)
     except Exception:  # noqa: BLE001 - the version still holds the files
@@ -1269,6 +1279,66 @@ def _undo_edit_files(recording: Any, *, parked_base: str | None, edit_version: s
             "an edit of recording %s failed and its files could not be put back from %s",
             recording.id, version,
         )
+        return False
+    return True
+
+
+def _remove_versions(recording: Any, version_ids: list[str]) -> None:
+    """Remove the versions a failed edit made. They are copies: the files
+    and rows they hold are back where they were, so nothing is lost."""
+    root = Path(recording.artifact_dir) / VERSIONS_DIR
+    for version_id in version_ids:
+        shutil.rmtree(root / version_id, ignore_errors=True)
+
+
+async def _clears_anything(
+    session: AsyncSession, recording: Any, start_stage: Stage, *,
+    to_clear: set[str], removed: set[str],
+) -> bool:
+    """Whether a restart from `start_stage` clears or rewrites anything the
+    recording has: files, prompt results, ASR segments or speaker bindings.
+    A Delivery-only change of a run that has done every step clears nothing,
+    and gets no version."""
+    root = Path(recording.artifact_dir)
+    if stage_version_files(root, start_stage, prompts_to_compute=to_clear):
+        return True
+    for entry in recording.prompt_results or []:
+        if isinstance(entry, dict) and not _keeps_result(
+            entry, root, set(), start_stage, to_clear, removed,
+        ):
+            return True
+    if start_stage <= Stage.transcription and await session.scalar(
+        select(AsrSegment.id).where(AsrSegment.recording_id == recording.id).limit(1)
+    ) is not None:
+        return True
+    if start_stage <= Stage.diarization and await session.scalar(
+        select(MatchDecision.id).where(MatchDecision.recording_id == recording.id).limit(1)
+    ) is not None:
+        return True
+    return False
+
+
+async def _editable_run(
+    session: AsyncSession, run_id: uuid.UUID, lock_token: uuid.UUID | None,
+) -> Task:
+    """The run read afresh under its lock, if an edit may touch it: RunGone,
+    RunBeingDeleted (409 `being_deleted`), NotEditable (409 `not_editable`)
+    otherwise, and with `lock_token`, LockLost (409 `lock_lost`) unless it
+    is the run's lock."""
+    from vts.services import edit_lock
+
+    locked = await Repo(session).lock_task(run_id)
+    if locked is None:
+        raise edit_lock.RunGone()
+    if is_being_deleted(locked):
+        raise RunBeingDeleted()
+    if locked.status not in edit_lock.EDITABLE_STATUSES:
+        raise edit_lock.NotEditable()
+    if lock_token is not None and (
+        locked.edit_lock_token is None or locked.edit_lock_token != lock_token
+    ):
+        raise edit_lock.LockLost()
+    return locked
 
 
 async def apply_edit(
@@ -1281,6 +1351,7 @@ async def apply_edit(
     resend: bool,
     lock_token: uuid.UUID | None = None,
     settings: Any = None,
+    requeue: bool = True,
 ) -> None:
     """Apply an edit to an unfinished run, queue it, and COMMIT.
 
@@ -1291,33 +1362,32 @@ async def apply_edit(
     `check_edit`. A failed rerun first gets its partial results back
     (`on_rerun_retry`: Retry continues). Then, against the run's position:
 
-    - a start earlier than it: what the run has from `start_stage` on goes
-      into a version `edit-<run id>` (ASR included from Transcription), those
-      steps go back to pending and their rows and files are cleared
+    - a start at or before it (Ruling O: a stage is not atomic, so a
+      partly done one runs again whole): what the run has from `start_stage`
+      on goes into a version `edit-<run id>` (ASR included from
+      Transcription; none when nothing is cleared), those steps go back to
+      pending and their rows and files are cleared
       (`clear_results_from_stage`). For a rerun restarting earlier than its
       own start, the recording first goes back to its base version and a new
       base is taken from there: the old one lacks the earlier stage's files;
-    - otherwise only the settings change.
+    - a start after it: only the settings change.
 
-    The run is queued and `pending_edit` cleared. With `lock_token` the
-    dialog's lock is released last (`edit_lock.release(changed=True)`, which
-    commits); without one (the worker applying a pending edit) a lock another
-    dialog holds stays. The pause, cancel and restart flags are withdrawn, as
-    Resume does; after the commit the worker is woken and `queued` announced.
-    A failure before the commit puts the cleared files back.
+    `pending_edit` is cleared and the run queued; with `requeue=False` (the
+    worker letting go of the run for another reason: a user's pause, a label
+    wait, a failure) its status is left to the caller, and nothing is
+    announced. With `lock_token` the dialog's lock is released last
+    (`edit_lock.release(changed=True)`, which commits); without one (the
+    worker applying a pending edit) a lock another dialog holds stays. After
+    the commit: the dialog's Start withdraws the run's pause, cancel and
+    restart requests, as Resume does (the worker's path withdraws none: a
+    user's command after the Start wins), then the worker is woken and
+    `queued` announced. A failure before the commit puts the cleared files
+    back and removes the versions it made.
     """
     from vts.services import edit_lock
 
     repo = Repo(session)
-    locked = await repo.lock_task(task.id)
-    if locked is None:
-        raise edit_lock.RunGone()
-    if is_being_deleted(locked):
-        raise RunBeingDeleted()
-    if locked.status not in edit_lock.EDITABLE_STATUSES:
-        raise edit_lock.NotEditable()
-    if lock_token is not None and locked.edit_lock_token != lock_token:
-        raise edit_lock.LockLost()
+    locked = await _editable_run(session, task.id, lock_token)
     recording = await _lock_recording(session, locked.recording_id)
     if recording is None:
         raise edit_lock.RunGone()
@@ -1326,27 +1396,31 @@ async def apply_edit(
     was_status = TaskStatus(locked.status)
     run_id, owner_id, recording_id = locked.id, locked.user_id, recording.id
     parked_base = locked.options.get("base_version") if is_parked(locked) else None
-    edit_version: str | None = None
+    made: list[str] = []
     try:
         if was_status is TaskStatus.failed:
             await on_rerun_retry(session, locked, settings=settings)
         run_options = dict(locked.options)
         first = first_changed_stage(run_options, options)
         position = run_position(locked)
-        restart = position is None or start_stage < position
+        restart = position is None or start_stage <= position
         edited = _edited_options(run_options, options, start_stage, resend, restart=restart)
         if restart:
             to_clear, removed = _prompts_to_compute(run_options, options, start_stage, first)
             stage_spec = {"start_stage": start_stage.value, "prompts": sorted(to_clear)}
             include_asr = start_stage <= Stage.transcription
-            # What the run has from the start stage on: cleared below, and
-            # nothing else holds the run's own results.
-            edit_version = await snapshot_version(
-                session, recording, reason=f"edit-{run_id}", include_asr=include_asr,
-                stage_spec=stage_spec,
-            )
             base_start = _base_start(recording, run_options) if is_rerun(locked) else None
-            if base_start is not None and start_stage < base_start:
+            rebase = base_start is not None and start_stage < base_start
+            if rebase or await _clears_anything(
+                session, recording, start_stage, to_clear=to_clear, removed=removed,
+            ):
+                # What the run has from the start stage on: cleared below, and
+                # nothing else holds the run's own results.
+                made.append(await snapshot_version(
+                    session, recording, reason=f"edit-{run_id}", include_asr=include_asr,
+                    stage_spec=stage_spec,
+                ))
+            if rebase:
                 # The base holds only what the run replaced from its own start;
                 # what it kept before that start (ASR included) is held by no
                 # version. Back to the base, and the new base taken from there.
@@ -1357,6 +1431,7 @@ async def apply_edit(
                     session, recording, reason="reprocess", include_asr=include_asr,
                     stage_spec=stage_spec,
                 )
+                made.append(edited["base_version"])
                 recording.source_task_id = run_id
                 recording.state = RecordingState.processing
             await _reset_steps(session, locked, edited, start_stage)
@@ -1372,34 +1447,40 @@ async def apply_edit(
         locked.options = edited
         locked.pending_edit = None
         locked.paused_for_edit = False
-        if was_status is not TaskStatus.queued:
+        if requeue and was_status is not TaskStatus.queued:
             async with unfinished_run_guard(session):
                 await repo.set_task_status(locked, TaskStatus.queued)
         await session.flush()
-        # Start means "run this as edited", so every pending request against
-        # the run is withdrawn, as Resume does (vts-gouq): a stale cancel flag
-        # would make `admit` cancel the edited run unseen, a pause flag park
-        # it again. Before the wakeup below.
-        await bus.clear_pause_request(run_id)
-        await bus.clear_cancel_request(run_id)
-        await bus.clear_restart_request(run_id)
         if lock_token is not None:
-            # Last: it commits, and wakes the worker for the queued run.
-            await edit_lock.release(session, bus, locked, lock_token, changed=True)
+            # Last: it commits. The wakeup waits for the flags below.
+            await edit_lock.release(session, bus, locked, lock_token, changed=True, notify=False)
         else:
             async with unfinished_run_guard(session):
                 await session.commit()
-            await bus.notify_queued()
     except BaseException:
         try:
             await session.rollback()
             await session.refresh(recording)
         except Exception:  # noqa: BLE001 - the files are put back regardless
             logger.exception("rolling back an edit of run %s", run_id)
-        _undo_edit_files(recording, parked_base=parked_base, edit_version=edit_version)
+        edit_version = made[0] if made else None
+        if _undo_edit_files(recording, parked_base=parked_base, edit_version=edit_version):
+            _remove_versions(recording, made)
         raise
-    if edit_version is not None:
+    if made:
         logger.info("edit of run %s restarts it from %s", run_id, start_stage.value)
+    if not requeue:
+        return
+    if lock_token is not None:
+        # The dialog's Start means "run this as edited": every request still
+        # pending against the run is withdrawn, as Resume does (vts-gouq). A
+        # stale cancel flag would make `admit` cancel the edited run unseen, a
+        # pause flag park it again. After the commit (a failed one keeps
+        # them), before the wakeup.
+        await bus.clear_pause_request(run_id)
+        await bus.clear_cancel_request(run_id)
+        await bus.clear_restart_request(run_id)
+    await bus.notify_queued()
     if was_status is TaskStatus.queued:
         return
     try:
@@ -1426,7 +1507,8 @@ async def submit_edit(
 ) -> bool:
     """The dialog's Start on an unfinished run. Returns True when the edit was
     applied (`apply_edit`), False when it was stored as `pending_edit` for
-    the worker holding the run, to apply at its next step boundary.
+    the worker holding the run, to apply at its next step boundary; a pause
+    asked for earlier is withdrawn then (Start overtakes it).
 
     Decided on the run's locked row. The token must be the run's lock
     (LockLost otherwise); a run being deleted or finished is refused as in
@@ -1438,18 +1520,9 @@ async def submit_edit(
     from vts.services import edit_lock
 
     repo = Repo(session)
-    locked = await repo.lock_task(run.id)
-    if locked is None:
-        raise edit_lock.RunGone()
-    if is_being_deleted(locked):
-        raise RunBeingDeleted()
-    if locked.status not in edit_lock.EDITABLE_STATUSES:
-        raise edit_lock.NotEditable()
-    if locked.edit_lock_token is None or locked.edit_lock_token != lock_token:
-        raise edit_lock.LockLost()
-    if not holds_edit_for_worker(
-        locked, pause_requested=await bus.is_pause_requested(locked.id),
-    ):
+    locked = await _editable_run(session, run.id, lock_token)
+    pause_requested = await bus.is_pause_requested(locked.id)
+    if not holds_edit_for_worker(locked, pause_requested=pause_requested):
         await apply_edit(
             session, bus, locked, options=options, start_stage=start_stage, resend=resend,
             lock_token=lock_token, settings=settings,
@@ -1467,5 +1540,12 @@ async def submit_edit(
     locked.edit_lock_token = None
     locked.edit_lock_until = None
     await session.commit()
+    if pause_requested:
+        # Start overtakes a pause asked for earlier: the worker finishes its
+        # step and applies the edit. The run keeps its `paused` status until
+        # then, and counts as held (`holds_edit_for_worker`, `defers_delete`)
+        # while the edit is pending. After the commit: a failed one keeps the
+        # pause.
+        await bus.clear_pause_request(locked.id)
     return False
 

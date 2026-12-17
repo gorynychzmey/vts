@@ -171,6 +171,7 @@ async def heartbeat(session: AsyncSession, task: Task, token: uuid.UUID, *, now:
 
 async def release(
     session: AsyncSession, bus: Any, task: Task, token: uuid.UUID, *, changed: bool,
+    notify: bool = True,
 ) -> None:
     """Clear the dialog's lock, and COMMIT.
 
@@ -186,6 +187,8 @@ async def release(
     It commits because the wakeup must follow the commit: before it, the
     worker's dequeue skips the still-locked row and the wakeup is lost. With
     `changed=True` nothing is announced; the edit queues the run itself.
+    `notify=False` leaves the wakeup to a caller with work to do after the
+    commit and before it (`reprocess.apply_edit`).
     """
     locked = await _locked(session, task)
     if not _holds(locked, token):
@@ -214,7 +217,7 @@ async def release(
         # park it again, but cleared before, a failed commit would leave the
         # run paused with its flag gone.
         await bus.clear_pause_request(run_id)
-    if queued:
+    if queued and notify:
         # A queued run the lock kept from the worker may be taken now.
         await bus.notify_queued()
     if not unpause:
