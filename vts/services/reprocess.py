@@ -196,16 +196,18 @@ async def base_run_options(repo: Repo, recording: Any) -> dict:
 
 
 def _prompts_to_compute(
-    recording: Any, options: dict, start_stage: Stage, first: Stage | None
+    order_options: Any, options: dict, start_stage: Stage, first: Stage | None
 ) -> tuple[set[str], set[str]]:
-    """`(to_clear, removed)` prompt refs for a run from `start_stage`.
+    """`(to_clear, removed)` prompt refs for a run from `start_stage`, the
+    settings compared with `order_options` (the recording's order for a new
+    run, the run's own options for an edit in place).
 
     From Prompts after a prompt change, only the added prompts are computed.
     From Prompts without one ("Start from: Prompts" to redo the results), every
     selected prompt is. A removed prompt's result is cleared either way: it is
     kept in the version.
     """
-    to_compute, removed = changed_prompt_refs(recording.options, options)
+    to_compute, removed = changed_prompt_refs(order_options, options)
     if start_stage == Stage.prompts and first != Stage.prompts:
         to_compute = {ref_key(r["source"], r["id"]) for r in selected_prompt_refs(options)}
     return to_compute | removed, removed
@@ -315,6 +317,49 @@ def _run_options(
     return run_options
 
 
+async def clear_results_from_stage(
+    session: AsyncSession, recording: Any, start_stage: Stage, *, planned: list[str],
+    to_clear: set[str], removed: set[str], hold: Path | None = None,
+) -> None:
+    """Clear what a run from `start_stage` computes again: rows, then files.
+
+    The one clearing for a new run (`start_reprocess`) and an edit in place
+    (`apply_edit`). `planned` are the files to clear, as `stage_output_files`
+    listed them when the caller versioned them; `to_clear` / `removed` are
+    the prompt refs from `_prompts_to_compute`. The rows: path columns of
+    cleared files, prompt-result entries that do not outlive the start, the
+    ASR segments from Transcription, the speaker bindings from Diarization,
+    the search chunks of a cleared transcript. Every row write is flushed
+    before a file is touched, so a refused write leaves the files alone.
+    With `hold`, the files are moved there rather than deleted. The caller
+    has versioned all of it first, and commits.
+    """
+    root = Path(recording.artifact_dir)
+    cleared = set(planned)
+    for column in _PATH_COLUMNS:
+        if _relpath(root, getattr(recording, column)) in cleared:
+            setattr(recording, column, None)
+    recording.prompt_results = [
+        dict(entry) for entry in (recording.prompt_results or [])
+        if isinstance(entry, dict)
+        and _keeps_result(entry, root, cleared, start_stage, to_clear, removed)
+    ]
+    if start_stage <= Stage.transcription:
+        await Repo(session).clear_asr_for_recording(recording.id)
+    if start_stage <= Stage.diarization:
+        # The bindings are in the version; matching makes new ones.
+        await session.execute(
+            delete(MatchDecision).where(MatchDecision.recording_id == recording.id)
+        )
+    if "outputs/transcript.json" in cleared:
+        # Search must not answer from a transcript the page no longer shows.
+        await session.execute(
+            delete(TranscriptChunk).where(TranscriptChunk.recording_id == recording.id)
+        )
+    await session.flush()
+    clear_from_stage(root, start_stage, prompts_to_compute=to_clear, hold=hold, planned=planned)
+
+
 def check_recording_state(recording: Any) -> None:
     """Refuse a recording that cannot be reprocessed whatever the settings:
     archived, or without media."""
@@ -388,7 +433,9 @@ async def start_reprocess(
     first, base_options = await check_start(
         repo, recording, user_id, options, start_stage, order_options
     )
-    to_clear, removed_prompts = _prompts_to_compute(recording, options, start_stage, first)
+    to_clear, removed_prompts = _prompts_to_compute(
+        recording.options, options, start_stage, first
+    )
     run_options = _run_options(recording, options, base_options, start_stage, resend)
 
     # The run goes in before the recording's row is locked: the insert may
@@ -419,7 +466,6 @@ async def start_reprocess(
     # the directory half-cleared. A crash leaves the manifest's `run_id` and
     # `moved_in` for the start-up recovery.
     planned = stage_output_files(root, start_stage, prompts_to_compute=to_clear)
-    cleared = set(planned)
     version_dirs: list[Path] = []
     committing = False
     try:
@@ -435,26 +481,6 @@ async def start_reprocess(
         version_dirs = [pending, root / VERSIONS_DIR / version_id]
         run.options = {**run_options, "base_version": version_id}
 
-        for column in _PATH_COLUMNS:
-            if _relpath(root, getattr(recording, column)) in cleared:
-                setattr(recording, column, None)
-        recording.prompt_results = [
-            dict(entry) for entry in (recording.prompt_results or [])
-            if isinstance(entry, dict)
-            and _keeps_result(entry, root, cleared, start_stage, to_clear, removed_prompts)
-        ]
-        if start_stage <= Stage.transcription:
-            await repo.clear_asr_for_recording(recording.id)
-        if start_stage <= Stage.diarization:
-            # The bindings are in the version; matching makes new ones.
-            await session.execute(
-                delete(MatchDecision).where(MatchDecision.recording_id == recording.id)
-            )
-        if "outputs/transcript.json" in cleared:
-            # Search must not answer from a transcript the page no longer shows.
-            await session.execute(
-                delete(TranscriptChunk).where(TranscriptChunk.recording_id == recording.id)
-            )
         now = utcnow()
         for name in build_dag_steps(run.options):
             if stage_of_step(name) < start_stage:
@@ -464,10 +490,9 @@ async def start_reprocess(
                 ))
         recording.source_task_id = run.id
         recording.state = RecordingState.processing
-        await session.flush()
-
-        clear_from_stage(
-            root, start_stage, prompts_to_compute=to_clear, hold=pending, planned=planned,
+        await clear_results_from_stage(
+            session, recording, start_stage, planned=planned, to_clear=to_clear,
+            removed=removed_prompts, hold=pending,
         )
         _publish_version(recording, version_id)
         committing = True
