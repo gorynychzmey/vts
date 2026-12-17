@@ -2,17 +2,18 @@
 // "Share" and a "⋮" menu whose entries follow the action matrix.
 //
 //  1. The matrix. A finished recording with a task offers Rename, Edit tags,
-//     Download media, Restart summary, Apply a prompt…, Archive and Delete; a
-//     running one Rename, Edit tags, Download media, Cancel processing and
-//     Delete; a detached one Rename, Edit tags, Download media, Archive and
-//     Delete (archive and delete are the recording's, vts-6ybt).
+//     Download media, Process again…, Archive and Delete; a running one
+//     Rename, Edit tags, Download media, Change settings…, Cancel processing
+//     and Delete; a detached one Rename, Edit tags, Download media, Process
+//     again…, Archive and Delete (archive and delete are the recording's,
+//     vts-6ybt). The reprocess entry always shows (reprocess-dialog-lock.mjs
+//     covers its label and when it is disabled).
 //  2. Share lists the page's result tabs (no log): Verbatim transcript,
 //     Subtitles right after it, Summary; "Copy link" copies /r/<recording id>
 //     without the query the page was opened with.
 //  3. Rename sends one PATCH {display_name} and the header shows the new name.
 //  4. Edit tags sends PUT {names} and the meta line shows the saved tag.
-//  5. Restart summary sends {mode: "full"}; Apply a prompt… opens the
-//     rebuild dialog.
+//  5. Process again… opens the reprocess dialog.
 //  6. Archive: one archive call for the recording; after the re-read
 //     (has_media false, archived_at set, task archived) the media element is
 //     gone, the transcript is still there, and the menu offers Rename, Edit
@@ -23,10 +24,9 @@
 //     canceled or awaits input is offered it (vts-6ybt; a canceled TASK was
 //     not archivable, vts-06ea). Download follows the page's own media rule
 //     (mediaAvailable): not for a canceled task.
-//  8. Restart and Apply follow the task's capabilities, as on the cards: a
-//     finished task whose capabilities say no offers neither (but still
-//     Archive). A rename the server refuses keeps the editor open and says
-//     why under it.
+//  8. A finished task whose capabilities say no restart still offers Process
+//     again… and Archive. A rename the server refuses keeps the editor open
+//     and says why under it.
 //  7. Delete confirmed on a tab opened directly: one DELETE of the recording
 //     (/api/recordings/<id>, which takes every run), then the list at "/".
 import { launch } from "../harness.mjs";
@@ -48,7 +48,7 @@ const WAIT_ID = "0e0e0e0e-3333-4222-8333-000000000006";
 const WAIT_TASK = "0e0e0e0e-3333-4222-8333-0000000000a6";
 const NO_RESTART = { can_restart_summary: false, can_restart_final_summary: false };
 
-const ALL = ["rename", "tags", "download", "restart", "apply", "archive", "delete"];
+const ALL = ["rename", "tags", "download", "reprocess", "archive", "delete"];
 
 function blocks() {
   return [0, 1, 2].map((b) => ({
@@ -312,20 +312,12 @@ export async function run() {
           }
         }
 
-        // 5. Restart summary, Apply a prompt…
-        if (await choose(page, "restart", "restart")) {
-          const path = `/api/tasks/${DONE_TASK}/restart_summary`;
-          await waitUntil(() => count("POST", path) === 1, 3000);
-          const sent = writes.filter((w) => w.path === path);
-          if (sent.length !== 1 || JSON.stringify(sent[0].body) !== '{"mode":"full"}') {
-            fail(`restart: expected one POST {mode:"full"}, got ${JSON.stringify(sent)}`);
-          }
-        }
-        if (await choose(page, "apply", "apply")) {
-          const dlg = await page.waitForFunction(() => document.getElementById("restart-final-dialog")?.open, null, { timeout: 3000 })
+        // 5. Process again…
+        if (await choose(page, "reprocess", "reprocess")) {
+          const dlg = await page.waitForFunction(() => document.getElementById("reprocess-dialog")?.open, null, { timeout: 3000 })
             .then(() => true, () => false);
-          if (!dlg) fail("apply: the rebuild dialog did not open");
-          await page.evaluate(() => document.getElementById("restart-final-dialog")?.close());
+          if (!dlg) fail("reprocess: the reprocess dialog did not open");
+          await page.evaluate(() => document.getElementById("reprocess-dialog")?.close());
         }
 
         // 6. Archive
@@ -343,7 +335,7 @@ export async function run() {
           if (count("POST", "/api/tasks/archive") !== 0) fail("archive: the page archived the task, not the recording");
           const transcript = await page.textContent("#record-panel-transcript");
           if (!transcript.includes("sentence 2")) fail("archive: the transcript is gone");
-          await checkMatrix(page, "archived", ["rename", "tags", "delete"]);
+          await checkMatrix(page, "archived", ["rename", "tags", "reprocess", "delete"]);
           if (await choose(page, "rename again", "rename")) {
             await page.fill("#record-name-input", "Archived review").catch(() => fail("rename again: no input"));
             await page.press("#record-name-input", "Enter", { timeout: 2000 }).catch(() => fail("rename again: could not press Enter"));
@@ -360,16 +352,16 @@ export async function run() {
 
     // ---- 1: running and detached ----
     for (const [id, label, want] of [
-      [RUN_ID, "running", ["rename", "tags", "download", "cancel", "delete"]],
-      [DET_ID, "detached", ["rename", "tags", "download", "archive", "delete"]],
-      [NOCAP_ID, "finished, no restart", ["rename", "tags", "download", "archive", "delete"]],
+      [RUN_ID, "running", ["rename", "tags", "download", "reprocess", "cancel", "delete"]],
+      [DET_ID, "detached", ["rename", "tags", "download", "reprocess", "archive", "delete"]],
+      [NOCAP_ID, "finished, no restart", ["rename", "tags", "download", "reprocess", "archive", "delete"]],
       // The server archives the recording unless a run is in progress, so a
       // canceled run and one awaiting input do not stop it (vts-6ybt). A
       // canceled task's page says its media is not available, so the menu
       // does not offer to download it (vts-w76h). A run awaiting input is
       // still in Processing: it can be cancelled.
-      [CANCEL_ID, "canceled", ["rename", "tags", "archive", "delete"]],
-      [WAIT_ID, "awaiting input", ["rename", "tags", "download", "cancel", "archive", "delete"]],
+      [CANCEL_ID, "canceled", ["rename", "tags", "reprocess", "archive", "delete"]],
+      [WAIT_ID, "awaiting input", ["rename", "tags", "download", "reprocess", "cancel", "archive", "delete"]],
     ]) {
       const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
       const { page, errors } = await newPage(context);

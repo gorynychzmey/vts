@@ -156,8 +156,12 @@ export async function waitUntil(cond, ms) {
 // `allowStatus(path, status)` returns true for one the scenario expects. A 404
 // from /api/recordings/by-task/<id> is always expected: the page asks it first
 // for every id, and a recording id is not a task id.
-export async function openRecordPage(browser, url, { viewport = { width: 1100, height: 700 }, allowStatus = () => false, init } = {}) {
-  const page = await browser.newPage({ viewport });
+// `clock: true` installs Playwright's page clock before the page loads (it
+// flows until the scenario pauses it). `context`: open the page in it rather
+// than in a context of its own (closing such a page closes its context).
+export async function openRecordPage(browser, url, { viewport = { width: 1100, height: 700 }, allowStatus = () => false, init, clock = false, context } = {}) {
+  const page = context ? await context.newPage() : await browser.newPage({ viewport });
+  if (clock) await page.clock.install();
   const errors = [];
   page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
   page.on("console", (m) => {

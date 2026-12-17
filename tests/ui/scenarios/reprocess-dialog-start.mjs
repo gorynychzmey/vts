@@ -17,9 +17,12 @@
 //  f. A 409 shows its message inline and the dialog stays open; the
 //     preview's refusal codes read as sentences and keep Start disabled.
 //     A 200 closes too; run_in_progress and lock_lost read inline, and after
-//     lock_lost Start stays disabled.
-//  g. A failed load of the form's data shows why and offers no Start; it is
-//     retried on the next open.
+//     lock_lost Start stays disabled and a change asks no preview. An
+//     unfinished run is opened under its edit lock (stubbed here), whose
+//     token the preview and the start carry; a running one asks first.
+//  g. A failed load of the form's data shows why and offers no Start; a
+//     settings change asks no preview and keeps the message; it is retried
+//     on the next open.
 //  h. Short viewports: the form's top, Start and every picker's rows are
 //     reachable at 375×375, 1100×450 and 1100×700.
 import { launch } from "../harness.mjs";
@@ -56,6 +59,11 @@ const COPY = {
   de: { start: "Starten", from: "Beginnen ab…", resend: "Erneut senden" },
 };
 const BEING_EDITED = "This task is being edited in another window.";
+const CONFIRM_RUNNING = {
+  en: "The task is already running; if you change the settings it will be restarted.",
+  ru: "Задача уже выполняется; если изменить настройки, она будет перезапущена.",
+  de: "Die Aufgabe läuft bereits; wenn Sie die Einstellungen ändern, wird sie neu gestartet.",
+};
 const RUN_IN_PROGRESS = "The recording is already being processed.";
 const LOCK_LOST = "The editing session expired";
 const FORM_DATA = "Couldn't load your prompts and destinations — close and try again";
@@ -217,6 +225,9 @@ export async function run() {
   let previewRefusal = null;
   let failPromptsOnce = false;
   let promptLoads = 0;
+  // The token the next acquire of the edit lock hands out (an unfinished
+  // run is edited under its lock; reprocess-dialog-lock.mjs tests the lock).
+  let nextToken = "tok-1";
   const routes = api();
   const stub = await startRecordServer({
     api: routes,
@@ -229,6 +240,16 @@ export async function run() {
           return true;
         }
         json(res, PROMPTS);
+        return true;
+      }
+      if (/^\/api\/tasks\/[^/]+\/edit-lock$/.test(path)) {
+        await readBody(req);
+        if (req.method === "POST") json(res, { token: nextToken, expires_at: "2026-12-17T10:02:00Z", mode: "queued" });
+        else if (req.method === "PUT") json(res, { expires_at: "2026-12-17T10:02:00Z" });
+        else {
+          res.statusCode = 204;
+          res.end();
+        }
         return true;
       }
       const m = /^\/api\/recordings\/([^/]+)\/reprocess(\/preview)?$/.exec(path);
@@ -358,7 +379,8 @@ export async function run() {
       if (!refreshed) fail(`d: the page re-read ${await page.evaluate(() => window.__refreshes)} times after a 201, expected 1`);
 
       // f: a 409 being_edited stays open with the message.
-      if (!(await openFor(page, rec(REC_DANGLING), { run: { id: "run-1", status: "queued", options: DANGLING_OPTIONS }, lockToken: "tok-1" }))) fail("f: the dialog did not open");
+      nextToken = "tok-1";
+      if (!(await openFor(page, rec(REC_DANGLING), { run: { id: "run-1", status: "queued", options: DANGLING_OPTIONS } }))) fail("f: the dialog did not open");
       await settledFooter(page, (s) => s.enabled.length === 7);
       if (previews.at(-1)?.body.lock_token !== "tok-1") fail(`f: the preview sent lock_token ${JSON.stringify(previews.at(-1)?.body.lock_token)}`);
       await page.selectOption("#reprocess-stage", "prompts");
@@ -390,16 +412,22 @@ export async function run() {
         if (code === "run_in_progress" && !r.start) fail("f: after run_in_progress Start is disabled");
         if (code === "lock_lost" && r.start) fail("f: after lock_lost Start is enabled");
       }
-      // A later change does not bring Start back.
+      // A later change does not bring Start back, asks no preview and keeps
+      // the message.
+      const lostPreviews = previews.length;
       await page.click("#diarize-pill");
-      const after = await settledFooter(page, (s) => s.value === "diarization");
+      await page.waitForTimeout(400);
+      const after = await footer(page);
       if (after.start) fail("f: after lock_lost a settings change enabled Start again");
+      if (previews.length !== lostPreviews) fail("f: after lock_lost a settings change asked for a preview");
+      if (after.error !== LOCK_LOST) fail(`f: after lock_lost and a change the message reads ${JSON.stringify(after.error)}`);
       await page.keyboard.press("Escape");
       await page.waitForFunction(() => !document.getElementById("task-form").closest("#reprocess-dialog"), null, { timeout: 2000 });
 
       // f: a 200 (an edit applied) closes and re-reads.
       const refreshesBefore = await page.evaluate(() => window.__refreshes);
-      if (!(await openFor(page, rec(REC_DANGLING), { run: { id: "run-1", status: "queued", options: DANGLING_OPTIONS }, lockToken: "tok-3" }))) fail("f: the dialog did not open for a 200");
+      nextToken = "tok-3";
+      if (!(await openFor(page, rec(REC_DANGLING), { run: { id: "run-1", status: "queued", options: DANGLING_OPTIONS } }))) fail("f: the dialog did not open for a 200");
       await settledFooter(page, (s) => s.enabled.length === 7);
       await page.selectOption("#reprocess-stage", "prompts");
       startAnswer = [200, { applied: true }];
@@ -422,7 +450,15 @@ export async function run() {
         init: `try { localStorage.setItem("vts_locale", "${locale}"); } catch {}`,
       });
       await page.waitForFunction(() => document.getElementById("record-header")?.hidden === false, null, { timeout: 8000 });
-      if (!(await openFor(page, rec(REC_DANGLING), { run: { id: "run-1", status: "running", options: DANGLING_OPTIONS }, lockToken: "tok-2" }))) fail(`e ${locale}: the dialog did not open`);
+      // A running run asks first.
+      const confirms = [];
+      page.on("dialog", (d) => {
+        confirms.push(d.message());
+        d.accept();
+      });
+      nextToken = "tok-2";
+      if (!(await openFor(page, rec(REC_DANGLING), { run: { id: "run-1", status: "running", options: DANGLING_OPTIONS } }))) fail(`e ${locale}: the dialog did not open`);
+      if (!same(confirms, [CONFIRM_RUNNING[locale]])) fail(`e ${locale}: confirms ${JSON.stringify(confirms)}`);
       const e = await settledFooter(page, (s) => s.enabled.length === 7);
       if (!same(e.labels, LABELS[locale])) fail(`e ${locale}: stage labels ${JSON.stringify(e.labels)}`);
       const copy = await page.evaluate(() => ({
@@ -462,6 +498,13 @@ export async function run() {
       if ((await footer(page)).start) fail("g: Start is enabled after a failed load");
       await page.waitForTimeout(400);
       if (previews.length !== previews0) fail("g: a dialog whose data failed to load asked for a preview");
+      // A settings change asks no preview either, and keeps the message.
+      await page.click("#diarize-pill");
+      await page.waitForTimeout(400);
+      if (previews.length !== previews0) fail("g: a settings change after a failed load asked for a preview");
+      const changed = await footer(page);
+      if (changed.error !== FORM_DATA) fail(`g: after a settings change the message reads ${JSON.stringify(changed.error)}`);
+      if (changed.start) fail("g: Start is enabled after a settings change following a failed load");
       await page.keyboard.press("Escape");
       await page.waitForFunction(() => !document.getElementById("task-form").closest("#reprocess-dialog"), null, { timeout: 2000 });
       if (!(await openFor(page, rec(REC_DANGLING)))) fail("g: the dialog did not open again");

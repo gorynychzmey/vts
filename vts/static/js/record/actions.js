@@ -1,14 +1,13 @@
 // record/actions.js — the recording page's actions: a visible "Share" and a
-// "⋮" menu (rename, edit tags, download media, edit voices, restart summary,
-// apply a prompt, cancel processing, archive, delete).
+// "⋮" menu (rename, edit tags, download media, edit voices, process again or
+// change settings, cancel processing, archive, delete).
 // ES module. It uses the classic scripts' globals: the by-id actions
 // (renameRecording, saveRecordingTags, downloadMediaFrom,
-// restartSummaryConfirmed, openRestartFinalDialog, archiveRecordingConfirmed,
-// deleteRecordingConfirmed, cancelRunConfirmed), the voice dialog
-// (openVoiceDialog), the share dialog (openShareDialog), the tag field
-// (createTagField, showCardTagsError, loadTags), closeAllMenus, statusPred,
-// api, apiErrorText, apiErrorDetail and t — all defined by the time a module
-// runs.
+// archiveRecordingConfirmed, deleteRecordingConfirmed, cancelRunConfirmed),
+// the voice dialog (openVoiceDialog), the share dialog (openShareDialog), the
+// tag field (createTagField, showCardTagsError, loadTags), closeAllMenus,
+// onServerEvent, statusPred, api, apiErrorText, apiErrorDetail and t — all
+// defined by the time a module runs.
 //
 // The markup is fixed in index.html inside #record-actions, a node
 // record/side.js moves between the side column and the title row; it is
@@ -19,17 +18,25 @@
 //   Download media           the page shows the media (mediaAvailable)
 //   Edit voices…             the current run may resolve speakers and is not
 //                            waiting for them (then the page's own "Resolve
-//                            voices" button is the way)
-//   Restart summary          the task's capabilities.can_restart_summary
-//   Apply a prompt…          the task's capabilities.can_restart_final_summary
-//   (these three only while the followed run is the one the content came
-//   from: a parked rerun's would act on results the page does not show)
+//                            voices" button is the way); only while the
+//                            followed run is the one the content came from:
+//                            a parked rerun's would act on results the page
+//                            does not show
+//   Change settings…         the followed run is unfinished (in Processing,
+//                            a failed rerun included): the reprocess dialog
+//                            edits it in place
+//   Process again…           otherwise: the reprocess dialog starts a new
+//                            run; disabled, saying why, without media
 //   Cancel processing        the newest run is in Processing; deletes it
 //   Archive                  not archived and no run in progress (the
 //                            server's rule; it stays the judge: a 409 shows)
 //   Delete                   always, a recording with no run too
+// A delete the worker finishes (the answer "deleting") shows "Deleting…" and
+// disables what acts on runs until the run's `deleted` event (or a re-read
+// without it).
 import { closeTab, recordingName, renderHeader } from "./header.js";
 import { mediaAvailable } from "./media.js";
+import { openReprocessDialog } from "./reprocess-dialog.js";
 import { resultTabs } from "./tabs.js";
 import { followsContentRun } from "./task-state.js";
 
@@ -90,6 +97,33 @@ function waitingForVoices(task) {
   return Boolean(task) && statusPred.needsInput(task.status) && task.awaiting_step === "match_speakers";
 }
 
+// A run whose delete is under way: the one this page's Cancel or Delete was
+// answered "deleting" for, or one the server marks (a reload, another tab).
+export function deletingRun(ctx) {
+  if (ctx.deletingRun) return ctx.deletingRun;
+  const runs = Array.isArray(ctx.runs) ? ctx.runs : [];
+  const marked = runs.find((run) => run && run.options && run.options.delete_requested);
+  return marked ? String(marked.id) : "";
+}
+
+// The reprocess entry for ctx = {recording, task}: which dialog it opens
+// (`run`: the unfinished run it edits, or null for a new run), its label and,
+// when it may not be used, the reason (an i18n key).
+export function reprocessEntry(ctx) {
+  const task = ctx.task;
+  if (task && statusPred.inProcessing(String(task.status || ""))) {
+    return { run: task, label: "record.action.change_settings", disabled: deletingRun(ctx) ? "record.deleting" : "" };
+  }
+  let disabled = "";
+  if (ctx.recording.archived_at) disabled = "record.reprocess_off.archived";
+  else if (!ctx.recording.has_media) disabled = "record.reprocess_off.no_media";
+  else if (deletingRun(ctx)) disabled = "record.deleting";
+  return { run: null, label: "record.action.process_again", disabled };
+}
+
+// The entries a delete under way disables.
+const DISABLED_WHILE_DELETING = new Set(["edit_voices", "reprocess", "cancel", "archive", "delete"]);
+
 // Which entries the menu shows for ctx = {recording, task, runs}.
 export function menuEntries(ctx) {
   const runs = Array.isArray(ctx.runs) ? ctx.runs : [];
@@ -104,8 +138,7 @@ export function menuEntries(ctx) {
     // available, so the menu does not offer to download it either.
     download: mediaAvailable(ctx),
     edit_voices: own && Boolean(ctx.task?.capabilities?.can_resolve_speakers) && !waitingForVoices(ctx.task),
-    restart: own && statusPred.canRestartSummary(ctx.task),
-    apply: own && statusPred.canRestartFinalSummary(ctx.task),
+    reprocess: true,
     cancel: Boolean(newest) && statusPred.inProcessing(String(newest.status || "")),
     archive: !ctx.recording.archived_at && !inProgress,
     delete: true,
@@ -132,14 +165,43 @@ export function mountActions(ctx, slotEl) {
   }
   const tagsHost = document.getElementById("record-tags-edit");
 
+  const reprocessItem = menu.querySelector('[data-action="reprocess"]');
+  const reprocessLabel = reprocessItem?.querySelector("[data-i18n]");
+  const deletingNote = document.getElementById("record-deleting");
+
+  // Disable (or enable) a menu entry, its reason as the tooltip.
+  function setDisabled(item, reasonKey) {
+    item.disabled = Boolean(reasonKey);
+    if (reasonKey) {
+      item.setAttribute("data-i18n-title", reasonKey);
+      item.title = t(reasonKey);
+    } else {
+      item.removeAttribute("data-i18n-title");
+      item.removeAttribute("title");
+    }
+  }
+
   function refresh() {
     // A deleted recording has nothing left to share or act on.
     slotEl.hidden = Boolean(ctx.deleted);
     if (ctx.deleted) menu.classList.remove("open");
+    // A delete under way ends with the run: a re-read without it ends it too
+    // (its `deleted` event may have been missed).
+    const runs = Array.isArray(ctx.runs) ? ctx.runs : [];
+    if (ctx.deletingRun && !runs.some((run) => String(run.id) === ctx.deletingRun)) ctx.deletingRun = "";
+    const deleting = Boolean(deletingRun(ctx)) && !ctx.deleted;
+    if (deletingNote) deletingNote.hidden = !deleting;
     const allowed = menuEntries(ctx);
     menu.querySelectorAll("[data-action]").forEach((item) => {
       item.hidden = !allowed[item.dataset.action];
+      if (item !== reprocessItem) setDisabled(item, deleting && DISABLED_WHILE_DELETING.has(item.dataset.action) ? "record.deleting" : "");
     });
+    if (reprocessItem) {
+      const entry = reprocessEntry(ctx);
+      reprocessLabel.setAttribute("data-i18n", entry.label);
+      reprocessLabel.textContent = t(entry.label);
+      setDisabled(reprocessItem, entry.disabled);
+    }
     // A separator only between two groups that both show something.
     const rows = [...menu.children];
     rows.forEach((row, i) => {
@@ -268,19 +330,21 @@ export function mountActions(ctx, slotEl) {
       const rid = encodeURIComponent(ctx.recording.id);
       await downloadMediaFrom(`/api/recordings/${rid}/media`, ctx.recording.id, recordingName(ctx.recording), item);
     },
-    async restart() {
-      if ((await restartSummaryConfirmed(ctx.task.id, "full")) !== null) await ctx.refresh();
-    },
-    async apply() {
-      await openRestartFinalDialog(ctx.task, { onDone: () => ctx.refresh() });
+    async reprocess() {
+      await openReprocessDialog(ctx, { run: reprocessEntry(ctx).run });
     },
     async edit_voices() {
       await openVoiceDialog(ctx.task.id, false, ctx.task);
     },
     async cancel() {
       // The run goes; the re-read shows what is left (the recording without
-      // it, or the deleted state when the run took the recording along).
-      if (await cancelRunConfirmed(ctx.runs[0].id)) await reread();
+      // it, or the deleted state when the run took the recording along). A
+      // run a worker holds goes when the worker lets go of it: "Deleting…"
+      // until then.
+      const runId = String(ctx.runs[0].id);
+      const outcome = await cancelRunConfirmed(runId);
+      if (outcome === "deleting") markDeleting(runId);
+      if (outcome === "deleted" || outcome === "deleting") await reread();
     },
     async archive() {
       // Every run of the recording is archived with it: the re-read brings
@@ -289,14 +353,40 @@ export function mountActions(ctx, slotEl) {
     },
     async delete() {
       // Deletes the recording and every run of it (vts-6ybt): close the tab
-      // (or go back to the list when the tab may not be closed).
-      if (await deleteRecordingConfirmed(ctx.recording.id)) closeTab();
+      // (or go back to the list when the tab may not be closed). A delete
+      // the worker finishes shows "Deleting…" until the re-read finds the
+      // recording gone.
+      const newest = ctx.runs && ctx.runs[0] ? String(ctx.runs[0].id) : "";
+      const outcome = await deleteRecordingConfirmed(ctx.recording.id);
+      if (outcome === "deleted") closeTab();
+      else if (outcome === "deleting") {
+        markDeleting(newest);
+        await reread();
+      }
     },
   };
 
+  // Run ids whose `deleted` event this page has seen: an answer "deleting"
+  // that arrives after the event must not show "Deleting…" for good.
+  const deletedRuns = new Set();
+  function markDeleting(runId) {
+    if (!runId || deletedRuns.has(runId)) return;
+    ctx.deletingRun = runId;
+    refresh();
+  }
+  onServerEvent("task_status", (payload) => {
+    const id = String((payload && payload.task_id) || "");
+    if (!id || String((payload.data && payload.data.status) || "") !== "deleted") return;
+    deletedRuns.add(id);
+    if (ctx.deletingRun === id) {
+      ctx.deletingRun = "";
+      refresh();
+    }
+  });
+
   async function act(name, item) {
     const action = ACTIONS[name];
-    if (!action || ctx.deleted || !menuEntries(ctx)[name]) return;
+    if (!action || ctx.deleted || !menuEntries(ctx)[name] || item?.disabled) return;
     try {
       await action(item);
     } catch (err) {

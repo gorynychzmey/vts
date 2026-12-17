@@ -1,10 +1,10 @@
 // Verifies: closed restart dialog is hidden (not leaking onto the page);
-// it opens from the recording page's ⋮ menu ("Apply a prompt…" — the task
-// card's restart sub-menu left the list with the cards, vts-6ybt); it closes
-// via the X button. This is the exact
+// it opens (through openRestartFinalDialog: the recording page's menu no
+// longer offers "Apply a prompt…", vts-6ybt Stage 3b, and the dialog goes
+// with its code); it closes via the X button. This is the exact
 // regression class that shipped (display:flex overrode closed <dialog> display:none).
 import { launch, isVisible, dialogOpen, clickReal, screenshot } from "../harness.mjs";
-import { startFinishedRecording, openFinished, openRecordMenu } from "../record-page-stub.mjs";
+import { startFinishedRecording, openFinished, TASK_ID } from "../record-page-stub.mjs";
 
 export const name = "restart-dialog";
 
@@ -33,53 +33,46 @@ export async function run() {
       failures.push("closed restart dialog is VISIBLE (should be display:none)");
     }
 
-    if (!(await openRecordMenu(page))) {
-      failures.push("the ⋮ menu did not open");
+    await page.evaluate((id) => {
+      void openRestartFinalDialog({ id, status: "completed", options: { transcript: true } }, {});
+    }, TASK_ID);
+    await page.waitForFunction(() => document.getElementById("restart-final-dialog")?.open, null, { timeout: 3000 })
+      .then(() => true, () => false);
+
+    if (!(await dialogOpen(page, "restart-final-dialog"))) {
+      failures.push("restart dialog did not open");
     } else {
-      const applyBtn = '#record-actions .btn-menu.open [data-action="apply"]';
-      if (!(await page.$(applyBtn))) {
-        failures.push('no "Apply a prompt…" entry in the ⋮ menu');
-      } else {
-        await clickReal(page, applyBtn);
-        await page.waitForFunction(() => document.getElementById("restart-final-dialog")?.open, null, { timeout: 3000 })
-          .then(() => true, () => false);
+      await screenshot(page, "restart-dialog-open");
 
-        if (!(await dialogOpen(page, "restart-final-dialog"))) {
-          failures.push("restart dialog did not open from the menu");
-        } else {
-          await screenshot(page, "restart-dialog-open");
+      // Preset dropdown present and neutral by default
+      const presetVal = await page.evaluate(() => {
+        const el = document.getElementById("restart-final-preset");
+        return el ? el.value : "__missing__";
+      });
+      if (presetVal !== "") failures.push(`restart preset dropdown not neutral on open (got ${JSON.stringify(presetVal)})`);
 
-          // Preset dropdown present and neutral by default
-          const presetVal = await page.evaluate(() => {
-            const el = document.getElementById("restart-final-preset");
-            return el ? el.value : "__missing__";
-          });
-          if (presetVal !== "") failures.push(`restart preset dropdown not neutral on open (got ${JSON.stringify(presetVal)})`);
+      // Selecting the user preset applies its prompts to the multiselect
+      const applied = await page.evaluate(() => {
+        const el = document.getElementById("restart-final-preset");
+        el.value = "user:p1";
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+        const checked = [...document.querySelectorAll('#restart-final-select input[type="checkbox"]:checked')]
+          .map((c) => `${c.dataset.source}:${c.dataset.id}`);
+        return checked;
+      });
+      if (!(applied.length === 1 && applied[0] === "user:u1")) {
+        failures.push(`preset apply did not set prompts to [user:u1] (got ${JSON.stringify(applied)})`);
+      }
 
-          // Selecting the user preset applies its prompts to the multiselect
-          const applied = await page.evaluate(() => {
-            const el = document.getElementById("restart-final-preset");
-            el.value = "user:p1";
-            el.dispatchEvent(new Event("change", { bubbles: true }));
-            const checked = [...document.querySelectorAll('#restart-final-select input[type="checkbox"]:checked')]
-              .map((c) => `${c.dataset.source}:${c.dataset.id}`);
-            return checked;
-          });
-          if (!(applied.length === 1 && applied[0] === "user:u1")) {
-            failures.push(`preset apply did not set prompts to [user:u1] (got ${JSON.stringify(applied)})`);
-          }
-
-          // CLOSE via the X button — must actually close.
-          await clickReal(page, "#restart-final-close-btn");
-          await page.waitForTimeout(200);
-          if (await dialogOpen(page, "restart-final-dialog")) {
-            failures.push("restart dialog did NOT close via the X button");
-          }
-          // And after closing, it must be hidden again.
-          if (await isVisible(page, "#restart-final-dialog")) {
-            failures.push("restart dialog visible after close");
-          }
-        }
+      // CLOSE via the X button — must actually close.
+      await clickReal(page, "#restart-final-close-btn");
+      await page.waitForTimeout(200);
+      if (await dialogOpen(page, "restart-final-dialog")) {
+        failures.push("restart dialog did NOT close via the X button");
+      }
+      // And after closing, it must be hidden again.
+      if (await isVisible(page, "#restart-final-dialog")) {
+        failures.push("restart dialog visible after close");
       }
     }
 

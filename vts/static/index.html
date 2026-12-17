@@ -807,6 +807,11 @@
           <p id="record-deleted" class="record-deleted" role="status" hidden>
             <span data-i18n="record.deleted">This recording was deleted.</span>
           </p>
+          <!-- A delete a worker finishes (record/actions.js): until the run's
+               `deleted` event the actions on runs are disabled. -->
+          <p id="record-deleting" class="record-deleted" role="status" hidden>
+            <span data-i18n="record.deleting">Deleting…</span>
+          </p>
           <!-- An archived recording (record/header.js): its media is gone,
                its text and results stay. -->
           <p id="record-archived" class="record-archived" role="status" hidden>
@@ -918,13 +923,11 @@
                       <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M17 8.5a3 3 0 0 1 0 5M19.5 6a6.5 6.5 0 0 1 0 10"/></svg>
                       <span data-i18n="record.action.edit_voices">Edit voices…</span>
                     </button>
-                    <button class="menu-item" type="button" data-action="restart">
+                    <!-- "Process again…" or "Change settings…": record/actions.js
+                         sets the label's key and, when disabled, the reason. -->
+                    <button class="menu-item" type="button" data-action="reprocess">
                       <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 2.64-6.36L3 8"/><path d="M3 3v5h5"/></svg>
-                      <span data-i18n="menu.restart_summary">Restart summary</span>
-                    </button>
-                    <button class="menu-item" type="button" data-action="apply">
-                      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 4h14v16H5z"/><path d="M9 9h6M9 13h6M9 17h3"/></svg>
-                      <span data-i18n="record.action.apply_prompt">Apply a prompt…</span>
+                      <span data-i18n="record.action.process_again">Process again…</span>
                     </button>
                     <div class="menu-sep"></div>
                     <button class="menu-item" type="button" data-action="cancel">

@@ -266,7 +266,7 @@ export async function run() {
     {
       const { context, page, errors, ok } = await openRecording(NORUN, "no run", { before: "/static/favicon.svg" });
       if (ok) {
-        await checkMatrix(page, "no run", ["rename", "tags", "download", "archive", "delete"]);
+        await checkMatrix(page, "no run", ["rename", "tags", "download", "reprocess", "archive", "delete"]);
         if (await choose(page, "no run", "delete")) {
           const arrived = await page.waitForURL((u) => u.pathname === "/", { timeout: 4000 }).then(() => true, () => false);
           if (!arrived) fail(`no run: after Delete expected the list at "/", at ${page.url()}`);
@@ -288,7 +288,7 @@ export async function run() {
     {
       const { context, page, errors, ok } = await openRecording(ARCH, "archive");
       if (ok) {
-        await checkMatrix(page, "archive before", ["rename", "tags", "download", "archive", "delete"]);
+        await checkMatrix(page, "archive before", ["rename", "tags", "download", "reprocess", "archive", "delete"]);
         if ((await archivedNote(page)) !== null) fail("archive: the archived note shows before archiving");
         const runsReads = () => stub.requests.filter((u) => u.split("?")[0] === `/api/recordings/${ARCH}/runs`).length;
         const readsBefore = runsReads();
@@ -307,7 +307,7 @@ export async function run() {
           if (!asked || asked.message !== wantAsk) fail(`archive: asked ${JSON.stringify(asked)}`);
           if (runsReads() <= readsBefore) fail("archive: the runs were not read again, so the run history shows them unarchived");
           if (!(await page.textContent("#record-panel-transcript")).includes("sentence 2")) fail("archive: the transcript is gone");
-          await checkMatrix(page, "archived", ["rename", "tags", "delete"]);
+          await checkMatrix(page, "archived", ["rename", "tags", "reprocess", "delete"]);
         }
       }
       if (errors.length) fail(`archive: ${errors.join("; ")}`);
@@ -323,7 +323,7 @@ export async function run() {
         if (writesTo("POST", `/api/recordings/${REFUSE}/archive`).length !== 1) fail("refused: expected one archive POST");
         if (!(await mediaShown(page))) fail("refused: the media went away although the archive was refused");
         if ((await archivedNote(page)) !== null) fail("refused: the archived note shows although the archive was refused");
-        await checkMatrix(page, "refused after", ["rename", "tags", "download", "archive", "delete"]);
+        await checkMatrix(page, "refused after", ["rename", "tags", "download", "reprocess", "archive", "delete"]);
       }
       // The alert is the expected outcome here.
       const rest = errors.filter((e) => e !== `alert: ${REFUSAL}`);
@@ -335,7 +335,7 @@ export async function run() {
     {
       const { context, page, errors, ok } = await openRecording(RUNNING, "running");
       if (ok) {
-        await checkMatrix(page, "running", ["rename", "tags", "download", "cancel", "delete"]);
+        await checkMatrix(page, "running", ["rename", "tags", "download", "reprocess", "cancel", "delete"]);
         const from = writes.length;
         if (await choose(page, "running", "cancel")) {
           const shown = await page.waitForFunction(() => !document.getElementById("record-deleted").hidden, null, { timeout: 4000 })
@@ -360,7 +360,7 @@ export async function run() {
     {
       const { context, page, errors, ok } = await openRecording(KEEP, "kept");
       if (ok) {
-        await checkMatrix(page, "kept", ["rename", "tags", "download", "cancel", "delete"]);
+        await checkMatrix(page, "kept", ["rename", "tags", "download", "reprocess", "cancel", "delete"]);
         const from = writes.length;
         if (await choose(page, "kept", "cancel")) {
           const chip = await page.waitForFunction(
@@ -376,7 +376,7 @@ export async function run() {
           if (!(await page.isVisible("#record-actions"))) fail("kept: the recording lost its actions");
           const text = await page.$eval("#record-panel-transcript", (el) => el.textContent);
           if (!text.includes("sentence 0")) fail("kept: the transcript is gone from the page");
-          await checkMatrix(page, "kept after", ["rename", "tags", "download", "archive", "delete"]);
+          await checkMatrix(page, "kept after", ["rename", "tags", "download", "reprocess", "archive", "delete"]);
         }
       }
       if (errors.length) fail(`kept: ${errors.join("; ")}`);
@@ -387,7 +387,7 @@ export async function run() {
     {
       const { context, page, errors, ok } = await openRecording(RETRY, "retried");
       if (ok) {
-        await checkMatrix(page, "retried", ["rename", "tags", "download", "cancel", "archive", "delete"]);
+        await checkMatrix(page, "retried", ["rename", "tags", "download", "reprocess", "cancel", "archive", "delete"]);
         const from = writes.length;
         if (await choose(page, "retried", "cancel")) {
           const chip = await page.waitForFunction(
@@ -401,7 +401,7 @@ export async function run() {
             fail(`retried: expected one DELETE /api/tasks {"task_ids":["${RETRY_FAILED_T}"]}, got ${JSON.stringify(del)}`);
           }
           if (!(await page.isHidden("#record-deleted"))) fail("retried: the page says the recording was deleted");
-          await checkMatrix(page, "retried after", ["rename", "tags", "download", "archive", "delete"]);
+          await checkMatrix(page, "retried after", ["rename", "tags", "download", "reprocess", "archive", "delete"]);
         }
       }
       if (errors.length) fail(`retried: ${errors.join("; ")}`);
@@ -412,7 +412,7 @@ export async function run() {
     {
       const { context, page, errors, ok } = await openRecording(VOICES, "voices");
       if (ok) {
-        await checkMatrix(page, "voices", ["rename", "tags", "download", "edit_voices", "archive", "delete"]);
+        await checkMatrix(page, "voices", ["rename", "tags", "download", "edit_voices", "reprocess", "archive", "delete"]);
         if (await choose(page, "voices", "edit_voices")) {
           const open = await page.waitForFunction(() => document.getElementById("voice-resolution-dialog")?.open, null, { timeout: 3000 })
             .then(() => true, () => false);
@@ -430,7 +430,7 @@ export async function run() {
       if (ok) {
         // Waiting for voice labels: the page's own button, not the menu entry.
         // The server archives a recording whose run awaits input.
-        await checkMatrix(page, "waiting", ["rename", "tags", "download", "cancel", "archive", "delete"]);
+        await checkMatrix(page, "waiting", ["rename", "tags", "download", "reprocess", "cancel", "archive", "delete"]);
         if (await page.isHidden("#record-resolve-voices")) fail("waiting: no Resolve voices button");
       }
       if (errors.length) fail(`waiting: ${errors.join("; ")}`);
@@ -441,7 +441,7 @@ export async function run() {
     {
       const { context, page, errors, ok } = await openRecording(DE, "de", { locale: "de" });
       if (ok) {
-        await checkMatrix(page, "de", ["rename", "tags", "download", "edit_voices", "cancel", "archive", "delete"]);
+        await checkMatrix(page, "de", ["rename", "tags", "download", "edit_voices", "reprocess", "cancel", "archive", "delete"]);
         if (await openMenu(page, "de labels")) {
           const labels = await page.evaluate(() => Object.fromEntries(
             [...document.querySelectorAll("#record-actions .btn-menu.open [data-action]")]

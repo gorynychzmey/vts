@@ -10,7 +10,7 @@
 //
 // The menu of actions was the task card's kebab; with the Processing list's
 // rows (vts-6ybt) it is the recording page's ⋮, and the dialog opened from it
-// is "Apply a prompt…". The header burger and the prompt picker are checked
+// is "Process again…". The header burger and the prompt picker are checked
 // on the list, as before.
 import { startStubServer, launch, openPage, settled } from "../harness.mjs";
 import { startFinishedRecording, openFinished } from "../record-page-stub.mjs";
@@ -47,14 +47,14 @@ export async function run() {
     // --- dialog opened from a menu entry: focus returns to the menu button ---
     await recPage.focus(menuBtn);
     await recPage.keyboard.press("Enter");
-    await recPage.waitForSelector('#record-actions .btn-menu.open [data-action="apply"]', { state: "visible" });
-    await recPage.click('#record-actions .btn-menu.open [data-action="apply"]');
-    await recPage.waitForFunction(() => document.getElementById("restart-final-dialog")?.open);
+    await recPage.waitForSelector('#record-actions .btn-menu.open [data-action="reprocess"]', { state: "visible" });
+    await recPage.click('#record-actions .btn-menu.open [data-action="reprocess"]');
+    await recPage.waitForFunction(() => document.getElementById("reprocess-dialog")?.open);
     await recPage.keyboard.press("Escape");
-    await recPage.waitForFunction(() => !document.getElementById("restart-final-dialog")?.open);
+    await recPage.waitForFunction(() => !document.getElementById("reprocess-dialog")?.open);
     await settled(recPage);
     const afterDialog = await focused(recPage);
-    if (!afterDialog.includes("record-menu-btn")) failures.push(`after closing "Apply a prompt…" focus is on ${afterDialog}, expected the ⋮ button`);
+    if (!afterDialog.includes("record-menu-btn")) failures.push(`after closing "Process again…" focus is on ${afterDialog}, expected the ⋮ button`);
     failures.push(...rec.errors);
 
     const { page, errors } = await openPage(browser, baseUrl);

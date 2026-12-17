@@ -34,33 +34,37 @@ async function archiveRecordingConfirmed(recordingId) {
   return true;
 }
 
-// Delete the recording with every run and result of it. True only when the
-// server answered "deleted"; a 404 (already gone) deleted nothing here.
+// Delete the recording with every run and result of it. Answers the
+// server's outcome: "deleted", or "deleting" when a worker holding a run
+// finishes the delete (it announces `deleted` once it lets go); "" when the
+// user declined or the recording was already gone (a 404 deleted nothing here).
 async function deleteRecordingConfirmed(recordingId) {
-  if (!window.confirm(t("confirm.delete_recording"))) return false;
+  if (!window.confirm(t("confirm.delete_recording"))) return "";
   try {
     const outcome = await api(`/api/recordings/${encodeURIComponent(recordingId)}`, { method: "DELETE" });
-    return outcome?.status === "deleted";
+    const status = String((outcome && outcome.status) || "");
+    return status === "deleted" || status === "deleting" ? status : "";
   } catch (err) {
-    if (apiStatus(err) === 404) return false;
+    if (apiStatus(err) === 404) return "";
     throw err;
   }
 }
 
 // Cancel a run that is still processing: the run is deleted (the server
 // cancels it first and settles the recording's state); what it already
-// produced stays with the recording. True when the run was deleted, or, for a
-// reprocessing run a worker holds, when its delete was accepted ("deleting"):
-// the worker deletes it and announces `deleted` once it lets go.
+// produced stays with the recording. Answers "deleted", or "deleting" for a
+// reprocessing run a worker holds: its delete was accepted, and the worker
+// deletes it and announces `deleted` once it lets go; "" when the user
+// declined or the run was not found.
 async function cancelRunConfirmed(taskId) {
-  if (!window.confirm(t("confirm.cancel_processing"))) return false;
+  if (!window.confirm(t("confirm.cancel_processing"))) return "";
   const outcome = await api("/api/tasks", {
     method: "DELETE",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ task_ids: [taskId] }),
   });
-  const result = outcome?.results?.[String(taskId)];
-  return result === "deleted" || result === "deleting";
+  const result = String(outcome?.results?.[String(taskId)] || "");
+  return result === "deleted" || result === "deleting" ? result : "";
 }
 
 // The owner has seen the recording: it stops being New. The server ignores
