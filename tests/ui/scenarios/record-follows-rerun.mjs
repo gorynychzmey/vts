@@ -28,7 +28,8 @@
 //     the progress strip shows.
 //  5. Run 2 completes while the page is open: its text shows and the
 //     recording is marked seen again — exactly once more.
-//  6. Run 3 is started elsewhere and fails: the restored version (run 2's
+//  6. Run 3 is started elsewhere (the first re-read cannot read the runs,
+//     and the page follows run 3 all the same) and fails: the restored version (run 2's
 //     text and prompt result) shows again, no "appears after", About
 //     processing shows run 3 failed as the newest, and the ⋮ menu offers no
 //     action of the failed run on the restored content.
@@ -194,7 +195,7 @@ export async function run() {
         .filter((b) => !b.hidden).map((b) => b.dataset.action),
     };
   });
-  const until = (pred, ms = 5000) => page.waitForFunction(pred, null, { timeout: ms }).then(() => true, () => false);
+  const until = (pred, ms = 5000, arg = null) => page.waitForFunction(pred, arg, { timeout: ms }).then(() => true, () => false);
   const openTab = (name) => page.click(`#record-tab-${name}`);
   const describe = async () => JSON.stringify(await view());
 
@@ -297,6 +298,21 @@ export async function run() {
     // 6
     s.runs = [makeRun(RUN3, "queued", "2026-12-12T10:00:00Z", { options: rerunOptions("v2", [OTHER_PROMPT]), capabilities: ALL_CAPS }), ...s.runs];
     s.rec = { ...s.rec, source_task_id: RUN3, has_transcript: false, prompt_results: [], state: "processing" };
+    {
+      // The first re-read cannot read the runs: the page leaves the finished
+      // run 2 for the recording's own run 3 all the same.
+      s.runsFail = true;
+      const before = runsReads();
+      await push(RUN3, "queued");
+      if (!(await waitUntil(() => runsReads() > before, 3000))) fail("6: run 3's event did not re-read the runs");
+      if (!(await until((note) => {
+        const el = document.querySelector("#record-panel-transcript .record-appears-after");
+        return el && !el.hidden && el.textContent.trim() === note;
+      }, 5000, TRANSCRIPT_NOTE))) {
+        fail(`6: after a failed runs read the page does not follow the started run 3: ${await describe()}`);
+      }
+      s.runsFail = false;
+    }
     await push(RUN3, "queued");
     if (!(await until(() => document.querySelector("#record-panel-processing details.record-run")?.dataset.taskId?.endsWith("a3")))) {
       fail(`6: run 3 started elsewhere was not picked up: ${await describe()}`);
