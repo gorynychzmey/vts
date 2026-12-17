@@ -301,10 +301,11 @@ async function drawPage(id, early) {
   });
   const ctx = makeContext(found);
   mountRecordPage(ctx);
-  // The task changed while the page was loading: read it again, through the
-  // same coalesced re-read the events use.
-  const earlyTasks = early.stop();
-  if (ctx.task && earlyTasks.has(String(ctx.task.id))) ctx.live.resync();
+  // A task changed while the page was loading — the followed one, another
+  // run, or a rerun started meanwhile that the page has not read: read it
+  // again, through the same coalesced re-read the events use. One read
+  // whichever tasks they were (another recording's included).
+  if (early.stop().size) ctx.live.resync();
   followLocale(ctx);
   // Events missed while the stream was down (a transcript that grew, media
   // that went away) are caught up by reading the recording again.

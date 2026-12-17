@@ -4,7 +4,6 @@
 // ES module. It uses the classic scripts' globals (api, apiStatus,
 // apiErrorText, t, selectedPromptRefs, isSystemPromptRef,
 // promptTabName, promptDisplayName, aboutResolvePromptName,
-// promptsCache, ensurePromptsCache,
 // bindTabsScrollHints, updateTabsScrollHints) and the shared VtsMarkdown,
 // which all exist by the time a module runs.
 //
@@ -88,12 +87,14 @@ function tabSpecs(ctx) {
   const addPrompt = (source, id, name) => {
     const ref = { source, id };
     // The vendor summary is the Summary tab, not a second tab beside it.
+    // A prompt without a result yet is told apart and named through the
+    // prompt list, which the page loads with the user context.
     if (isSystemPromptRef(ref)) return;
     const tabName = promptTabName(ref);
     if (seen.has(tabName) || (running && !runNames.has(tabName))) return;
     seen.add(tabName);
     const label = name ? promptDisplayName({ source, id, name }) : aboutResolvePromptName(source, id);
-    specs.push({ name: tabName, kind: "prompt", ref, label, unnamed: !name });
+    specs.push({ name: tabName, kind: "prompt", ref, label });
   };
   for (const entry of Array.isArray(rec.prompt_results) ? rec.prompt_results : []) {
     const source = String((entry && entry.source) || "");
@@ -159,14 +160,15 @@ export function mountTabs(ctx, stripEl, panelsEl) {
   const transcriptNote = transcriptPanel.querySelector(".record-appears-after");
   transcriptNote.setAttribute("data-i18n", APPEARS_AFTER_KEYS.transcript);
   transcriptNote.textContent = t(APPEARS_AFTER_KEYS.transcript);
-  // The run the result panels were read under: another run's panels are
-  // emptied, so its text is not shown, or streamed onto, under the new one.
-  let panelsRun = String((ctx.task && ctx.task.id) || "");
+  // What the result panels were read under: the run followed and the run the
+  // content came from. When either changes (a rerun starts, fails and shows
+  // the previous version, is retried), the panels are emptied, so text of
+  // one is not shown, or streamed onto, under the other.
+  const panelsKey = () => `${(ctx.task && ctx.task.id) || ""}\u0000${ctx.recording.source_task_id || ""}`;
+  let panelsRun = panelsKey();
   // name -> {spec, button, panel, loaded, generation, text}
   const tabs = new Map();
   let active = null;
-  // The prompt list has been asked for the names of prompts without results.
-  let promptsAsked = false;
 
   function makeButton(spec) {
     const button = document.createElement("button");
@@ -233,14 +235,6 @@ export function mountTabs(ctx, stripEl, panelsEl) {
     // Text that is streaming in says more than "appears once …".
     const streaming = Boolean(transcriptPanel.querySelector(".record-streaming"));
     transcriptNote.hidden = !(taskUnfinished(ctx) && !ctx.recording.has_transcript) || streaming;
-    // A prompt without a result yet is named from the prompt list, read
-    // once; its tab takes the name when the list is there.
-    if (!promptsAsked && !promptsCache.length && specs.some((spec) => spec.unnamed)) {
-      promptsAsked = true;
-      void ensurePromptsCache().then(() => {
-        if (promptsCache.length) sync();
-      });
-    }
     bindTabsScrollHints(stripEl);
     updateTabsScrollHints(stripEl);
   }
@@ -352,7 +346,7 @@ export function mountTabs(ctx, stripEl, panelsEl) {
     // grown): read it again when its tab is next open, and now for the open
     // one. Not when the recording is gone: there is nothing left to read.
     if (reload) for (const tab of tabs.values()) tab.loaded = false;
-    const run = String((ctx.task && ctx.task.id) || "");
+    const run = panelsKey();
     if (reload && run !== panelsRun) {
       panelsRun = run;
       for (const tab of tabs.values()) {

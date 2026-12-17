@@ -18,8 +18,10 @@
 //  3. Run 2 is started from another tab (an event for a run the page does not
 //     know): picked up without a reload. Run 1's transcript goes, the
 //     transcript says when it appears, the prompt the run will produce has
-//     its tab saying when it appears, and About processing's newest entry is
-//     run 2, queued.
+//     its tab (named from the prompt list) saying when it appears — the
+//     vendor summary prompt is the Summary tab, not a prompt tab — and About
+//     processing's newest entry is run 2, queued. A prompt tab read under
+//     run 1 no longer holds run 1's result.
 //  4. Run 2's events update About processing's newest entry (running) and
 //     the progress strip shows.
 //  5. Run 2 completes while the page is open: its text shows and the
@@ -30,6 +32,9 @@
 //     action of the failed run on the restored content.
 //  7. Run 3 is retried: the page follows it (running, the strip shows, the
 //     transcript says when it appears again).
+//  8. The retried run 3 is cancelled (deleted): the server restores run 2's
+//     version, and the page shows it again with nothing of run 3. Run 4,
+//     started elsewhere after that, is followed: its streamed text shows.
 import { launch } from "../harness.mjs";
 import { startRecordServer, openRecordPage, waitUntil } from "../record-stub.mjs";
 import { recording, recordApi, answerLookup } from "../record-media-fixture.mjs";
@@ -41,10 +46,13 @@ const REC = `${base}01`;
 const RUN1 = `${base}a1`;
 const RUN2 = `${base}a2`;
 const RUN3 = `${base}a3`;
+const RUN4 = `${base}a4`;
 const FOREIGN = `${base}f1`;
 const PROMPT = { source: "user", id: "u1" };
 // A prompt only run 3 asks for (its selection was changed: u1 out, u2 in).
 const OTHER_PROMPT = { source: "user", id: "u2" };
+// The vendor summary: an ordinary prompt row the prompt list marks as system.
+const SUMMARY_PROMPT = { source: "user", id: "s1" };
 const PROMPT_RESULT = { source: "user", id: "u1", name: "My memo", status: "completed" };
 
 const TRANSCRIPT_NOTE = "The transcript appears once the speech is recognised.";
@@ -99,6 +107,7 @@ export async function run() {
   api["/api/prompts"] = [
     { source: "user", id: "u1", name: "My memo", editable: true },
     { source: "user", id: "u2", name: "Action items", editable: true },
+    { source: "user", id: "s1", name: "Summary", editable: false, is_system: true },
   ];
   const count = (p) => stub.requests.filter((u) => u.split("?")[0] === p).length;
   const seenPosts = () => count(`/api/recordings/${REC}/seen`);
@@ -144,7 +153,8 @@ export async function run() {
     // server's readers do.
     allowStatus: (p, status) => status === 404 && (
       p === `/api/recordings/${REC}/entries` || p === `/api/recordings/${REC}/results/user/u1`
-      || p === `/api/recordings/${REC}/results/user/u2`
+      || p === `/api/recordings/${REC}/results/user/u2` || p === `/api/recordings/${REC}/text/summary`
+      || p === `/api/recordings/${REC}/text/redacted`
       || p === `/api/tasks/${FOREIGN}`),
   });
 
@@ -176,6 +186,10 @@ export async function run() {
     const up = await until(() => document.getElementById("record-panel-transcript")?.textContent.includes("run one text"), 8000);
     if (!up) throw new Error(`setup: the page never showed run 1's transcript: ${await describe()}`);
     if (!(await waitUntil(() => seenPosts() === 1, 3000))) fail(`1: run 1 complete and unseen: expected one POST /seen, got ${seenPosts()}`);
+    await openTab("prompt_user-u1");
+    if (!(await until(() => document.getElementById("record-panel-prompt_user-u1")?.textContent.trim() === "run one memo"))) {
+      fail(`1: the prompt tab does not show run 1's result: ${await describe()}`);
+    }
     await openTab("processing");
 
     // 2
@@ -193,7 +207,7 @@ export async function run() {
     }
 
     // 3
-    s.runs = [makeRun(RUN2, "queued", "2026-12-10T10:00:00Z", { options: rerunOptions("v1"), capabilities: ALL_CAPS }), ...s.runs];
+    s.runs = [makeRun(RUN2, "queued", "2026-12-10T10:00:00Z", { options: rerunOptions("v1", [PROMPT, SUMMARY_PROMPT]), capabilities: ALL_CAPS }), ...s.runs];
     s.rec = { ...s.rec, source_task_id: RUN2, has_transcript: false, prompt_results: [], state: "processing" };
     {
       const before = recReads();
@@ -210,7 +224,12 @@ export async function run() {
     {
       const v = await view();
       if (v.note !== TRANSCRIPT_NOTE) fail(`3: transcript note = ${JSON.stringify(v.note)}, expected ${JSON.stringify(TRANSCRIPT_NOTE)}`);
-      if (!v.tabs.includes("prompt_user-u1")) fail(`3: no tab for the prompt run 2 will produce: tabs ${JSON.stringify(v.tabs)}`);
+      const prompts = v.tabs.filter((tab) => tab.startsWith("prompt_"));
+      if (JSON.stringify(prompts) !== JSON.stringify(["prompt_user-u1"])) fail(`3: prompt tabs while run 2 runs = ${JSON.stringify(prompts)}, expected ["prompt_user-u1"]`);
+      if (!v.tabs.includes("summary")) fail(`3: no Summary tab for the summary run 2 will write: ${JSON.stringify(v.tabs)}`);
+      if (v.prompt !== null && v.prompt.includes("run one memo")) fail("3: the prompt tab still holds run 1's result while run 2 runs");
+      const label = await page.evaluate(() => document.getElementById("record-tab-prompt_user-u1")?.textContent);
+      if (label !== "My memo") fail(`3: the pending prompt tab is labelled ${JSON.stringify(label)}, expected "My memo"`);
       if (v.runs[0] !== `${RUN2}:task-status status-queued`) fail(`3: newest run = ${v.runs[0]}`);
     }
     if ((await view()).tabs.includes("prompt_user-u1")) {
@@ -310,6 +329,37 @@ export async function run() {
       const note = document.querySelector("#record-panel-transcript .record-appears-after");
       return note && !note.hidden && !document.getElementById("record-panel-transcript").textContent.includes("run two text");
     }))) fail(`7: the retried run's transcript does not say when it appears: ${await describe()}`);
+
+    // 8
+    s.runs = s.runs.filter((r) => r.id !== RUN3);
+    s.rec = { ...s.rec, source_task_id: RUN2, has_transcript: true, prompt_results: [PROMPT_RESULT], state: "complete" };
+    await push(RUN3, "deleted");
+    if (!(await until(() => document.getElementById("record-panel-transcript").textContent.includes("run two text")))) {
+      fail(`8: the restored transcript never showed after run 3 was cancelled: ${await describe()}`);
+    }
+    if (!(await until(() => document.querySelector("#record-panel-processing details.record-run")?.dataset.taskId?.endsWith("a2")))) {
+      fail(`8: About processing still shows the cancelled run 3: ${await describe()}`);
+    }
+    {
+      const v = await view();
+      const prompts = v.tabs.filter((tab) => tab.startsWith("prompt_"));
+      if (v.note !== null) fail(`8: "appears after" shows over the restored transcript: ${JSON.stringify(v.note)}`);
+      if (JSON.stringify(prompts) !== JSON.stringify(["prompt_user-u1"])) fail(`8: prompt tabs after the cancel = ${JSON.stringify(prompts)}, expected ["prompt_user-u1"]`);
+      if (v.strip) fail("8: the strip shows after the run was cancelled");
+      if (v.runs[0] !== `${RUN2}:task-status status-completed`) fail(`8: newest run = ${v.runs[0]}`);
+    }
+    s.runs = [makeRun(RUN4, "running", "2026-12-14T10:00:00Z", { options: rerunOptions("v3"), capabilities: ALL_CAPS }), ...s.runs];
+    s.rec = { ...s.rec, source_task_id: RUN4, has_transcript: false, prompt_results: [], state: "processing" };
+    await push(RUN4, "running");
+    if (!(await until(() => !document.getElementById("record-progress").hidden))) fail(`8: run 4, started after the cancel, was not followed: ${await describe()}`);
+    if (!(await until(() => !document.getElementById("record-panel-transcript").textContent.includes("run two text")))) {
+      fail(`8: run 2's transcript stayed while run 4 runs: ${await describe()}`);
+    }
+    // Only the followed run's text streams in.
+    await waitUntil(() => stub.push("transcript_segment_text", { task_id: RUN4, data: { text: "streamed four" } }), 5000);
+    if (!(await until(() => document.getElementById("record-panel-transcript").textContent.includes("streamed four")))) {
+      fail(`8: run 4's recognised text does not stream in: ${await describe()}`);
+    }
   } catch (err) {
     fail(String(err && err.message ? err.message : err));
   } finally {
