@@ -148,10 +148,18 @@ def _run_in_progress_text(run_id: uuid.UUID) -> str:
     )
 
 
-async def _effective_options(repo: Repo, user_id: uuid.UUID, recording: Recording,
-                             given: ReprocessOptionsIn | None, *, validate: bool = True) -> dict:
-    """The recording's own order overlaid with the settings given, in the shape
-    the web API's reprocess takes."""
+async def _effective_options(
+    repo: Repo, user_id: uuid.UUID, recording: Recording,
+    given: ReprocessOptionsIn | None, *, validate: bool = True,
+) -> tuple[dict, dict, list[str]]:
+    """`(effective, order, dropped)`: the recording's own order overlaid with
+    the settings given, in the shape the web API's reprocess takes.
+
+    Delivery given in the call is validated and refused when a target is gone.
+    Inherited delivery is filtered to the targets that still exist: the dead
+    ones are dropped and named in `dropped`, so an old order never blocks a
+    reprocess. `order` is `effective` with the inherited delivery as it was,
+    which is what changed settings are judged by."""
     from vts.api.schemas import TaskOptionsIn
     from vts.services.delivery_submit import DeliveryValidationError, validate_delivery_refs
     from vts.services.prompt_registry import parse_ref
@@ -177,17 +185,27 @@ async def _effective_options(repo: Repo, user_id: uuid.UUID, recording: Recordin
                 refs.append(ref)
         merged["prompts"] = refs
     effective = TaskOptionsIn.model_validate(merged).model_dump()
-    # Validated as REST does, given or inherited: a target deleted since the
-    # recording was processed is refused up front, and the stored shape has
-    # no empty keys.
-    if validate:
+    order = copy.deepcopy(effective)
+    dropped: list[str] = []
+    if not validate:
+        return effective, order, dropped
+    # Validated as REST does; the stored shape has no empty keys.
+    if changes.get("delivery") is not None:
         try:
             effective["delivery"] = await validate_delivery_refs(
                 repo, user_id, effective.get("delivery")
             )
         except DeliveryValidationError as exc:
             raise ToolError(str(exc)) from None
-    return effective
+        return effective, copy.deepcopy(effective), dropped
+    kept: list[dict] = []
+    for entry in effective.get("delivery") or []:
+        try:
+            kept.extend(await validate_delivery_refs(repo, user_id, [entry]))
+        except DeliveryValidationError:
+            dropped.append(str(entry.get("deliver_to")))
+    effective["delivery"] = kept
+    return effective, order, dropped
 
 
 def register(mcp: FastMCP) -> None:
@@ -436,6 +454,10 @@ def register(mcp: FastMCP) -> None:
         returns `first_changed`, `stages` (which can be started from), `error`
         and `would_start`, the stage a real call would start at (null when it
         would be refused, with the reason in `error`).
+
+        Delivery targets the recording had that no longer exist are left out
+        of the run and named in `dropped_delivery`; a target named in `options`
+        that does not exist is refused.
         """
         from vts.services.redis_bus import RedisBus
         from vts.services.redis_client import make_redis
@@ -469,15 +491,19 @@ def register(mcp: FastMCP) -> None:
 
             settings_error: str | None = None
             try:
-                effective = await _effective_options(repo, user_id, recording, options)
+                effective, order, dropped = await _effective_options(
+                    repo, user_id, recording, options
+                )
             except ToolError as exc:
                 if not dry_run:
                     raise
                 # A dry run reports it; the stages shown are those of the
                 # recording's own order.
                 settings_error = str(exc)
-                effective = await _effective_options(repo, user_id, recording, None, validate=False)
-            preview = preview_reprocess(recording, effective, await base_run_options(repo, recording))
+                effective, order, dropped = await _effective_options(
+                    repo, user_id, recording, None, validate=False
+                )
+            preview = preview_reprocess(recording, order, await base_run_options(repo, recording))
             start = start_stage or preview.first_changed
 
             refusal: str | None = state_refusal or settings_error
@@ -486,7 +512,7 @@ def register(mcp: FastMCP) -> None:
                     refusal = _NOTHING_CHANGED
                 else:
                     try:
-                        await check_start(repo, recording, user_id, effective, start)
+                        await check_start(repo, recording, user_id, effective, start, order)
                     except ReprocessRefused as exc:
                         refusal = _refusal_text(exc.reason)
                     else:
@@ -507,6 +533,7 @@ def register(mcp: FastMCP) -> None:
                         ],
                         "error": refusal or preview.error,
                         "would_start": None if refusal or start is None else start.value,
+                        "dropped_delivery": dropped,
                     },
                 )
             if refusal is not None:
@@ -517,7 +544,7 @@ def register(mcp: FastMCP) -> None:
                 run = await start_reprocess(
                     session, RedisBus(redis, settings), user_id=user_id,
                     recording_id=recording_id, options=effective, start_stage=start,
-                    resend=resend,
+                    resend=resend, order_options=order,
                 )
             except RunInProgress:
                 # Lost the race to another start: name the run that won.
@@ -538,6 +565,7 @@ def register(mcp: FastMCP) -> None:
             ),
             structured_content={
                 "task_id": str(run.id), "start_stage": start.value, "status": "queued",
+                "dropped_delivery": dropped,
             },
         )
 

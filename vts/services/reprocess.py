@@ -297,7 +297,8 @@ def check_recording_state(recording: Any) -> None:
 
 
 async def check_start(
-    repo: Repo, recording: Any, user_id: uuid.UUID, options: dict, start_stage: Stage
+    repo: Repo, recording: Any, user_id: uuid.UUID, options: dict, start_stage: Stage,
+    order_options: dict | None = None,
 ) -> tuple[Stage | None, dict]:
     """Every refusal a start can meet before it writes anything, in the order
     `start_reprocess` applies them. Returns `(first_changed, base_options)`.
@@ -309,7 +310,7 @@ async def check_start(
     error = _dependency_error(options)
     if error is not None:
         raise ReprocessRefused(422, error)
-    first = first_changed_stage(recording.options, options)
+    first = first_changed_stage(recording.options, order_options or options)
     if first is not None and start_stage > first:
         raise ReprocessRefused(422, "stage_after_change")
     unknown = await unknown_prompt_error(repo, user_id, selected_prompt_refs(options))
@@ -331,9 +332,14 @@ async def start_reprocess(
     options: dict,
     start_stage: Stage,
     resend: bool,
+    order_options: dict | None = None,
 ) -> Task:
     """Start a new run of a finished recording from `start_stage`.
 
+    `order_options`, when given, are what the settings are compared with the
+    recording's order by (default `options`): a caller that dropped inherited
+    delivery targets that no longer exist passes the settings as they were
+    before, so the drop does not count as a changed setting.
     `options` are the run's settings as they will be stored (delivery already
     validated). Raises ReprocessRefused: 404 for another user's recording, 409
     `archived` / `no_media`, 422 for a broken stage dependency or a start
@@ -350,7 +356,9 @@ async def start_reprocess(
     recording = await repo.get_recording_for_user(user_id, recording_id)
     if recording is None:
         raise ReprocessRefused(404, "Recording not found")
-    first, base_options = await check_start(repo, recording, user_id, options, start_stage)
+    first, base_options = await check_start(
+        repo, recording, user_id, options, start_stage, order_options
+    )
     to_clear, removed_prompts = _prompts_to_compute(recording, options, start_stage, first)
     run_options = _run_options(recording, options, base_options, start_stage, resend)
 

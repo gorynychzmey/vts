@@ -111,7 +111,8 @@ async def test_reprocess_tool_defaults_start_to_first_change(factory, client, tm
     result = await _call(client, {"recording_id": str(rec_id), "options": {"diarize": False}})
 
     data = result.structured_content
-    assert set(data) == {"task_id", "start_stage", "status"}
+    assert set(data) == {"task_id", "start_stage", "status", "dropped_delivery"}
+    assert data["dropped_delivery"] == []
     assert data["start_stage"] == "diarization"
     assert data["status"] == "queued"
     runs = await _runs(factory, rec_id)
@@ -186,6 +187,7 @@ async def test_reprocess_tool_dry_run_creates_nothing(factory, client, tmp_path)
         ],
         "error": None,
         "would_start": "diarization",
+        "dropped_delivery": [],
     }
     assert len(await _runs(factory, rec_id)) == 1
     async with factory() as s:
@@ -389,10 +391,10 @@ async def _target(factory) -> uuid.UUID:
     async with factory() as s:
         repo = Repo(s)
         cred = await repo.create_delivery_credential(
-            USER_ID, name="conn", adapter="rec", config={}, secrets_enc=b"",
+            USER_ID, name=f"conn-{uuid.uuid4().hex[:6]}", adapter="rec", config={}, secrets_enc=b"",
         )
         t = await repo.create_delivery_target(
-            USER_ID, name="out", adapter="rec", credential_id=cred.id, config={},
+            USER_ID, name=f"out-{uuid.uuid4().hex[:6]}", adapter="rec", credential_id=cred.id, config={},
         )
         await s.commit()
         return t.id
@@ -426,36 +428,66 @@ async def test_delivery_to_an_unknown_target_is_refused(factory, client, tmp_pat
     assert len(await _runs(factory, rec_id)) == 1
 
 
-async def test_an_inherited_target_deleted_since_is_refused_up_front(
-    factory, client, tmp_path, adapters,
-):
+async def _delete_target(factory, target) -> None:
     from vts.db.repo import Repo
 
-    _first, rec_id = await _seed(factory, tmp_path / "art")
-    target = await _target(factory)
+    async with factory() as s:
+        await Repo(s).delete_delivery_target(USER_ID, target)
+        await s.commit()
+
+
+async def _inherit(factory, rec_id, *targets) -> None:
     async with factory() as s:
         (await s.get(Recording, rec_id)).options = {
-            **BASE_OPTIONS, "delivery": [{"deliver_to": str(target), "variant": None}],
+            **BASE_OPTIONS, "delivery": [{"deliver_to": str(t), "variant": None} for t in targets],
         }
         await s.commit()
-    # While the target exists, the inherited delivery is stored in the validated shape.
-    ok = await _call(client, {"recording_id": str(rec_id), "start_stage": "prompts"})
-    assert (await _runs(factory, rec_id))[-1].options["delivery"] == [{"deliver_to": str(target)}]
-    assert ok.structured_content["start_stage"] == "prompts"
+
+
+async def test_an_inherited_dead_target_is_dropped_and_named(factory, client, tmp_path, adapters):
+    _first, rec_id = await _seed(factory, tmp_path / "art")
+    alive, dead = await _target(factory), await _target(factory)
+    await _inherit(factory, rec_id, alive, dead)
+    await _delete_target(factory, dead)
+
+    # The view's call: from prompts, nothing else given. Dropping is no change.
+    dry = (await _call(client, {
+        "recording_id": str(rec_id), "start_stage": "prompts", "dry_run": True,
+    })).structured_content
+    assert dry["would_start"] == "prompts" and dry["error"] is None
+    assert dry["first_changed"] is None
+    assert dry["dropped_delivery"] == [str(dead)]
+
+    result = await _call(client, {"recording_id": str(rec_id), "start_stage": "prompts"})
+
+    assert result.structured_content["dropped_delivery"] == [str(dead)]
+    new = (await _runs(factory, rec_id))[-1]
+    assert new.options["delivery"] == [{"deliver_to": str(alive)}]
+    assert new.options["start_stage"] == "prompts"
+    # Nothing else changed, so without a stage there is still nothing to do.
     async with factory() as s:
         for run in await _runs(factory, rec_id):
             (await s.get(Task, run.id)).status = TaskStatus.completed
         await s.commit()
-    async with factory() as s:
-        repo = Repo(s)
-        await repo.delete_delivery_target(USER_ID, target)
-        await s.commit()
+    again = await _call(client, {"recording_id": str(rec_id)}, raise_on_error=False)
+    assert again.is_error and "nothing_changed" in again.content[0].text
 
-    result = await _call(client, {"recording_id": str(rec_id), "start_stage": "prompts"},
-                         raise_on_error=False)
 
-    assert result.is_error and result.content[0].text.endswith(f"Unknown delivery target: {target}")
-    assert len(await _runs(factory, rec_id)) == 2
+async def test_a_given_dead_target_is_refused_even_when_others_are_inherited(
+    factory, client, tmp_path, adapters,
+):
+    _first, rec_id = await _seed(factory, tmp_path / "art")
+    alive, dead = await _target(factory), await _target(factory)
+    await _inherit(factory, rec_id, alive)
+    await _delete_target(factory, dead)
+
+    result = await _call(client, {
+        "recording_id": str(rec_id), "start_stage": "prompts",
+        "options": {"delivery": [{"deliver_to": str(dead)}]},
+    }, raise_on_error=False)
+
+    assert result.is_error and result.content[0].text.endswith(f"Unknown delivery target: {dead}")
+    assert len(await _runs(factory, rec_id)) == 1
 
 
 # --- the summary view's regenerate block ------------------------------------
@@ -485,6 +517,10 @@ async def test_summary_view_regenerate_state_from_recording(factory, client, tmp
         await s.flush()
         await s.delete(await s.get(Task, first))
         await s.commit()
+    assert (await _regenerate(client, rec_id))["available"] is True
+
+    # An old order naming a deleted delivery target does not block it either.
+    await _inherit(factory, rec_id, uuid.uuid4())
     assert (await _regenerate(client, rec_id))["available"] is True
 
     # An unfinished run.

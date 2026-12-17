@@ -292,15 +292,17 @@ refs, `delivery`); the rest stays as the recording has it. `start_stage`
 (`download`, `transcription`, `diarization`, `speaker_matching`, `clean_text`,
 `prompts`, `delivery`) defaults to the first stage a changed setting reaches
 and may not come after it; when nothing changed it is required. The result is
-`{task_id, start_stage, status: "queued"}`; follow the run with
+`{task_id, start_stage, status: "queued", dropped_delivery}`; follow the run with
 `wait_for_task`. `dry_run` checks everything a start checks and creates
-nothing: it returns `{first_changed, stages, error, would_start}`. Refusals are
+nothing: it returns `{first_changed, stages, error, would_start, dropped_delivery}`. Refusals are
 errors whose message starts with the code: `run_in_progress` (the message names
 the unfinished run, so a client can `wait_for_task` on it and retry),
 `archived`, `no_media`, `stage_after_change`, `language_unknown`,
 `nothing_changed`. The recording's own state (`archived`, `no_media`) is judged
-before `nothing_changed`. Delivery targets, given or inherited, are validated
-as the web API does. `regenerate_summary` no longer exists.
+before `nothing_changed`. Delivery targets named in the call are validated as
+the web API does and refused when missing; inherited ones that no longer exist
+are left out of the run and named in `dropped_delivery` (the result and the
+dry run). `regenerate_summary` no longer exists.
 
 `show_speakers(recording_id)` opens the `ui://vts/speakers` view: each voice of
 the recording with a short clip to listen to, bound to a person, a new
