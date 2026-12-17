@@ -271,12 +271,14 @@ def _run_options(
     recording: Any, options: dict, base_options: dict, start_stage: Stage, resend: bool
 ) -> dict:
     run_options = {**options, "start_stage": start_stage.value, "resend": bool(resend)}
-    # The same input as before: the base run's, or with no run left the copy
-    # the recording keeps.
-    source = base_options or (recording.options if isinstance(recording.options, dict) else {})
+    # The same input as before, key by key: the base run's, else the copy the
+    # recording keeps (no run left, or a run that predates the key).
+    kept = recording.options if isinstance(recording.options, dict) else {}
     for key in RUN_INPUT_KEYS:
-        if key in source:
-            run_options[key] = source[key]
+        if key in base_options:
+            run_options[key] = base_options[key]
+        elif key in kept:
+            run_options[key] = kept[key]
     run_options.pop("detected_language", None)
     run_options.pop("detected_language_confidence", None)
     if start_stage > Stage.transcription:

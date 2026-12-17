@@ -923,3 +923,29 @@ async def test_a_multi_file_rerun_with_every_run_deleted_keeps_its_input(authed_
         assert options["source_files"] == SOURCE_FILES
         assert options["source_files_order"] == "creation_time"
         assert options["source_files_kind"] == "audio"
+
+
+@pytest.mark.asyncio
+async def test_run_input_falls_back_per_key_to_the_recordings_copy(authed_app, tmp_path):
+    """The base run's options win key by key: a key the base run lacks comes
+    from the recording's copy rather than being dropped."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root, run_options={"source_files_order": "filename"})
+    async with factory() as session:
+        recording = await session.get(Recording, rec_id)
+        recording.options = {
+            **recording.options,
+            "source_files": SOURCE_FILES,
+            "source_files_order": "creation_time",
+            "source_files_kind": "audio",
+        }
+        await session.commit()
+
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("download"))
+    async with factory() as session:
+        options = (await session.get(Task, run.id)).options
+        assert options["source_files"] == SOURCE_FILES
+        # The base run has this key: its value wins over the recording's.
+        assert options["source_files_order"] == "filename"
+        assert options["source_files_kind"] == "audio"

@@ -26,6 +26,9 @@ class Stage(StrEnum):
     `<`, `<=`, `>`, `>=` and `sorted()` follow that order. A plain StrEnum
     would compare its values alphabetically ("delivery" < "prompts"), so the
     comparisons are overridden; equality and hashing stay those of the string.
+    A stage's value as a plain str compares in the same order; any other
+    string raises TypeError, since handing it back to `str` would order it
+    alphabetically. Other operands get `NotImplemented`.
     """
 
     download = "download"
@@ -36,26 +39,31 @@ class Stage(StrEnum):
     prompts = "prompts"
     delivery = "delivery"
 
-    def _rank(self, other: object) -> tuple[int, int]:
+    def _rank(self, other: object) -> tuple[int, int] | None:
+        if isinstance(other, str) and not isinstance(other, Stage):
+            try:
+                other = Stage(other)
+            except ValueError:
+                raise TypeError(f"cannot order Stage against {other!r}") from None
         if not isinstance(other, Stage):
-            raise TypeError(f"cannot order Stage against {type(other).__name__}")
+            return None
         return _ORDER[self], _ORDER[other]
 
     def __lt__(self, other: object) -> bool:
-        mine, theirs = self._rank(other)
-        return mine < theirs
+        ranks = self._rank(other)
+        return NotImplemented if ranks is None else ranks[0] < ranks[1]
 
     def __le__(self, other: object) -> bool:
-        mine, theirs = self._rank(other)
-        return mine <= theirs
+        ranks = self._rank(other)
+        return NotImplemented if ranks is None else ranks[0] <= ranks[1]
 
     def __gt__(self, other: object) -> bool:
-        mine, theirs = self._rank(other)
-        return mine > theirs
+        ranks = self._rank(other)
+        return NotImplemented if ranks is None else ranks[0] > ranks[1]
 
     def __ge__(self, other: object) -> bool:
-        mine, theirs = self._rank(other)
-        return mine >= theirs
+        ranks = self._rank(other)
+        return NotImplemented if ranks is None else ranks[0] >= ranks[1]
 
 
 _ORDER: dict[Stage, int] = {stage: index for index, stage in enumerate(Stage)}

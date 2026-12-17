@@ -494,6 +494,43 @@ async def test_a_failed_reindex_after_restore_empties_the_corpus(
 
 
 @pytest.mark.asyncio
+async def test_a_blank_transcript_restores_to_an_empty_corpus_without_a_warning(
+    factory, tmp_path, caplog
+):
+    """Entries whose text is all blank index to zero chunks: nothing to index,
+    not a failure, so no "re-indexing failed" warning."""
+    root = tmp_path / "art"
+    async with factory() as session:
+        _task, recording, _kept, _gone = await _seed(session, root)
+        blank = [
+            {"start": 0.0, "end": 5.0, "speaker": "SPEAKER_00", "text": "   "},
+            {"start": 5.0, "end": 9.0, "speaker": "SPEAKER_01", "text": ""},
+        ]
+        _write(root, "outputs/transcript.json", json.dumps({"entries": blank}))
+        version_id = await snapshot_version(session, recording, reason="r", include_asr=False)
+        session.add(TranscriptChunk(
+            recording_id=recording.id, user_id=_USER, chunk_index=0,
+            text="stale chunk", start_sec=0.0, end_sec=1.0, speakers=[],
+        ))
+        await session.commit()
+
+    async with factory() as session:
+        recording = await session.get(Recording, recording.id)
+        with caplog.at_level("WARNING", logger="vts.services.recording_versions"):
+            await restore_version(session, recording, version_id, settings=_SETTINGS)
+        await session.commit()
+
+    async with factory() as session:
+        chunks = (await session.scalars(
+            select(TranscriptChunk).where(TranscriptChunk.recording_id == recording.id)
+        )).all()
+        assert chunks == []
+    warnings = [r.getMessage() for r in caplog.records
+                if r.name == "vts.services.recording_versions" and r.levelname == "WARNING"]
+    assert warnings == []
+
+
+@pytest.mark.asyncio
 async def test_a_failed_database_restore_leaves_the_files_alone(factory, tmp_path, monkeypatch):
     root = tmp_path / "art"
     async with factory() as session:

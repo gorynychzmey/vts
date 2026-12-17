@@ -457,9 +457,10 @@ async def _reindex_restored(session: AsyncSession, recording: Any, settings: Any
         # Indexing is off: nothing indexes this recording, now or later.
         return
     count = await reindex_recording(session, recording, settings)
-    if count or not _load_transcript_entries(recording.artifact_dir):
-        # Indexed, or nothing to index (an empty transcript indexes to zero
-        # chunks, and index_recording already removed the old ones).
+    if count or not _has_text_to_index(recording):
+        # Indexed, or nothing to index: a transcript without text (no
+        # entries, or only blank ones) indexes to zero chunks, and
+        # index_recording already removed the old ones.
         return
     await session.execute(
         delete(TranscriptChunk).where(TranscriptChunk.recording_id == recording.id)
@@ -470,3 +471,14 @@ async def _reindex_restored(session: AsyncSession, recording: Any, settings: Any
         "its corpus is empty until the next index",
         recording.id,
     )
+
+
+def _has_text_to_index(recording: Any) -> bool:
+    """Whether the recording's transcript makes at least one chunk: the same
+    rule `index_recording` applies, so zero chunks from it means a failure."""
+    from vts.services.chunking import chunk_entries
+
+    try:
+        return bool(chunk_entries(_load_transcript_entries(recording.artifact_dir)))
+    except Exception:  # noqa: BLE001 - unreadable: treat as text whose index failed
+        return True

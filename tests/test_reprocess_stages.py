@@ -161,6 +161,32 @@ def test_stages_compare_in_pipeline_order_not_alphabetically():
     ]
 
 
+def test_a_stage_value_string_compares_in_pipeline_order():
+    # A plain str left to str's own comparison would answer alphabetically.
+    assert (Stage.delivery < "prompts") is False
+    assert (Stage.delivery > "prompts") is True
+    assert ("prompts" < Stage.delivery) is True
+    assert (Stage.transcription <= "speaker_matching") is True
+
+
+def test_an_unknown_string_cannot_be_ordered_against_a_stage():
+    with pytest.raises(TypeError):
+        Stage.prompts < "nonsense"  # noqa: B015
+
+
+def test_a_non_string_operand_gets_its_reflected_comparison():
+    """`NotImplemented`, not a TypeError of our own: the other operand's
+    reflected method is asked, and Python raises only when nobody answers."""
+
+    class _Other:
+        def __gt__(self, other):
+            return "reflected"
+
+    assert (Stage.prompts < _Other()) == "reflected"
+    with pytest.raises(TypeError):
+        Stage.prompts < 3  # noqa: B015
+
+
 def test_run_input_is_not_a_changed_setting():
     """The recording keeps its run input next to the order; it is not a
     setting, so it never moves the first changed stage."""
