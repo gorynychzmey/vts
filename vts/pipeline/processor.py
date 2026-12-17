@@ -9,6 +9,7 @@ import uuid
 import zoneinfo
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 from redis.asyncio import Redis
@@ -331,12 +332,16 @@ class TaskProcessor:
                 # Whole-task numbers only — per-segment detail stays in metrics.
                 _log_rtf(logger, _aggs)
             except TaskPaused:
-                logger.info("task paused: %s", task.id)
-                # The pause came after the dialog's Start (which withdrew any
-                # earlier one): it wins, and the edit is applied under it.
-                await self._settle_pending_edit_on_exit(
+                logger.info("task paused: %s", task_id)
+                # A pause with an edit pending came after the dialog's Start
+                # (Start is refused while a pause is pending): it wins, and
+                # the edit is applied under it.
+                if await self._settle_pending_edit_on_exit(
                     session, repo, task, logger, requeue=False,
-                )
+                ) is None:
+                    logger.info("task %s deleted mid-flight; exiting quietly", task_id)
+                    await self.bus.clear_pause_request(task_id)
+                    return
                 await self.bus.clear_pause_request(task.id)
                 await self._ctx.refresh_task(session, task)
                 if task.status != TaskStatus.paused:
@@ -355,7 +360,13 @@ class TaskProcessor:
                 # again, so the run is queued and the wait never begins: no
                 # label the user gives is thrown away. Starting later, the
                 # user labels voices under the new settings.
-                if await self._edit_restarts_the_wait(session, repo, task, logger, e.step):
+                restarted = await self._edit_restarts_the_wait(
+                    session, repo, task, logger, e.step,
+                )
+                if restarted is None:
+                    logger.info("task %s deleted mid-flight; exiting quietly", task_id)
+                    return
+                if restarted:
                     return
                 await self._ctx.refresh_task(session, task)
                 if task.status != TaskStatus.awaiting_input:
@@ -422,9 +433,11 @@ class TaskProcessor:
                 failure_code = classify_failure_code(raw_error)
                 # An edit pending as the run fails is applied, and the run
                 # stays failed with the new settings: Retry runs them.
-                await self._settle_pending_edit_on_exit(
+                if await self._settle_pending_edit_on_exit(
                     session, repo, task, logger, requeue=False,
-                )
+                ) is None:
+                    logger.info("task %s deleted mid-flight; exiting quietly", task_id)
+                    return
                 await repo.set_task_status(task, TaskStatus.failed, error_message=raw_error)
                 await session.commit()
                 # A failed rerun parks its results in a version and shows the
@@ -523,7 +536,7 @@ class TaskProcessor:
             raise _TaskGone()
         status = TaskStatus(locked.status)
         if locked.pending_edit and status in (
-            TaskStatus.running, TaskStatus.waiting, TaskStatus.paused,
+            TaskStatus.queued, TaskStatus.running, TaskStatus.waiting, TaskStatus.paused,
         ):
             user_pause = await self.bus.is_pause_requested(task.id)
             if not await self._apply_pending_edit(
@@ -569,29 +582,31 @@ class TaskProcessor:
         task: Any,
         logger: logging.Logger,
         waiting_step: str,
-    ) -> bool:
+    ) -> bool | None:
         """Apply an edit pending as the label wait begins. Returns True when
         it queued the run instead (its start at or before the waiting step's
-        stage)."""
+        stage), None when the run is gone. Decided on the edit read under the
+        same lock the apply holds."""
         from vts.services.reprocess_stages import Stage, stage_of_step
 
-        run_id = _row_id(task)
-        await session.rollback()
-        locked = await repo.lock_task(run_id)
-        if locked is None:
-            raise _TaskGone()
-        edit = locked.pending_edit
-        if not edit:
-            await session.commit()
-            return False
-        try:
-            requeue = Stage(edit["start_stage"]) <= stage_of_step(waiting_step)
-        except (KeyError, ValueError, TypeError):
-            requeue = False
+        def _restarts(edit: dict) -> bool:
+            try:
+                return Stage(edit["start_stage"]) <= stage_of_step(waiting_step)
+            except (KeyError, ValueError, TypeError):
+                return False
+
+        decided: list[bool] = []
+
+        def _requeue(edit: dict) -> bool:
+            decided.append(_restarts(edit))
+            return decided[-1]
+
         applied = await self._settle_pending_edit_on_exit(
-            session, repo, task, logger, requeue=requeue,
+            session, repo, task, logger, requeue=_requeue,
         )
-        return applied and requeue
+        if applied is None:
+            return None
+        return bool(applied and decided and decided[-1])
 
     async def _apply_pending_edit(
         self,
@@ -600,21 +615,26 @@ class TaskProcessor:
         task: Any,
         logger: logging.Logger,
         *,
-        requeue: bool,
+        requeue: bool | Callable[[dict], bool],
     ) -> bool:
-        """Apply the run's `pending_edit` (read under its lock). Returns
-        whether it was applied; False when there is none, or it was refused
-        (then dropped, logged and announced). Commits either way. Any other
-        failure drops it too, and is raised."""
+        """Apply the run's `pending_edit` (read under its lock). `requeue`
+        may be decided from the edit itself, under that lock. Returns whether
+        it was applied; False when there is none, or it was refused (then
+        dropped, logged and announced). Commits either way, so the row lock
+        is never left held. Any other failure drops it too, and is raised."""
         from vts.services.reprocess import ReprocessRefused, apply_edit
         from vts.services.reprocess_stages import Stage
 
-        locked = await repo.lock_task(task.id)
+        run_id = _row_id(task)
+        locked = await repo.lock_task(run_id)
         if locked is None:
             raise _TaskGone()
         edit = locked.pending_edit
         if not edit:
+            await session.commit()
             return False
+        if callable(requeue):
+            requeue = requeue(edit)
         try:
             await apply_edit(
                 session, self.bus, locked,
@@ -643,30 +663,13 @@ class TaskProcessor:
         *,
         refused: str | None,
     ) -> None:
-        """Clear the run's `pending_edit`, and commit. A refused one is
-        logged and announced: the dialog that sent it was told 202, and its
-        page must learn the edit did not happen (best-effort)."""
+        """Clear the run's `pending_edit` and commit; a refused one is
+        announced (`reprocess.drop_pending_edit`)."""
+        from vts.services.reprocess import drop_pending_edit
+
         run_id = _row_id(task)
         await session.rollback()
-        locked = await repo.lock_task(run_id)
-        if locked is None:
-            return
-        locked.pending_edit = None
-        run_id, owner_id, recording_id = locked.id, locked.user_id, locked.recording_id
-        status = TaskStatus(locked.status)
-        await session.commit()
-        if refused is None:
-            return
-        logger.warning("dropping the reprocess dialog's edit, refused: %s", refused)
-        try:
-            await self.bus.publish_event(
-                user_id=str(owner_id),
-                task_id=str(run_id),
-                event="task_status",
-                data=task_status_data(status.value, recording_id, edit_refused=refused),
-            )
-        except Exception:  # noqa: BLE001 - the event is a courtesy
-            logger.warning("could not announce the refused edit", exc_info=True)
+        await drop_pending_edit(session, self.bus, run_id, refused=refused)
 
     async def _pause_for_user(
         self, session: AsyncSession, repo: Repo, task: Any, logger: logging.Logger,
@@ -696,23 +699,22 @@ class TaskProcessor:
         task: Any,
         logger: logging.Logger,
         *,
-        requeue: bool,
-    ) -> bool:
+        requeue: bool | Callable[[dict], bool],
+    ) -> bool | None:
         """The worker lets go of the run (a pause from inside a step, the
         label wait, a failure): a pending edit is applied now rather than
         left for a later pickup. Best-effort: a failure here drops the edit
         and is logged, so it never replaces the outcome being recorded.
-        Returns whether the edit was applied."""
-        run_id = _row_id(task)
+        Returns whether the edit was applied, None when the run is gone. The
+        row lock is released either way."""
         try:
             await session.rollback()
-            if await repo.lock_task(run_id) is None:
-                raise _TaskGone()
             return await self._apply_pending_edit(
                 session, repo, task, logger, requeue=requeue,
             )
         except _TaskGone:
-            raise
+            await session.rollback()
+            return None
         except Exception:
             logger.exception("applying the reprocess dialog's edit as the run stopped")
             try:
@@ -795,11 +797,9 @@ class TaskProcessor:
         task_id: uuid.UUID,
         logger: logging.Logger,
     ) -> None:
-        # An edit pending when the pool interrupts the run is dropped, not
-        # applied: a cancel discards the run, and a forced pause came after
-        # the dialog's Start, so it wins. Applying it here would clear files
-        # under a cancellation (vts-6ybt).
-        await self._drop_pending_edit_quietly(session, task_id, logger)
+        # An edit pending here is left alone: the pool settles it once it has
+        # reaped the run (`reprocess.settle_pending_edit`), and a shutdown
+        # (every deploy cancels every run) must not lose it (vts-6ybt).
         if not await self.bus.is_pause_requested(task_id):
             logger.info("task canceled: %s", task_id)
             return
@@ -815,25 +815,6 @@ class TaskProcessor:
             event="task_status",
             data=task_status_data(TaskStatus.paused.value, task.recording_id),
         )
-
-    async def _drop_pending_edit_quietly(
-        self, session, task_id: uuid.UUID, logger: logging.Logger,
-    ) -> None:
-        from sqlalchemy import update
-
-        from vts.db.models import Task
-
-        try:
-            await session.rollback()
-            await session.execute(
-                update(Task)
-                .where(Task.id == task_id, Task.pending_edit.isnot(None))
-                .values(pending_edit=None, updated_at=Task.updated_at)
-                .execution_options(synchronize_session=False)
-            )
-            await session.commit()
-        except Exception:  # noqa: BLE001 - must not displace the cancellation
-            logger.warning("could not drop the pending edit of %s", task_id, exc_info=True)
 
     async def _try_donor_clone(
         self, session, repo: Repo, task: Task, task_id: uuid.UUID

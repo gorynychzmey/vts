@@ -26,6 +26,8 @@ from vts.services.reprocess import (
     RunInProgress,
     recover_failed_reruns,
     recover_interrupted_starts,
+    settle_paused_pending_edits,
+    settle_pending_edit,
 )
 from vts.services.summary_restart import WORKER_HELD_STATUSES, reset_task_for_summary_restart
 from vts.db.repo import Repo
@@ -65,7 +67,9 @@ _FAILABLE_UNDELETED = frozenset((*WORKER_HELD_STATUSES, TaskStatus.canceled))
 _START_UP_SWEEP_TIMEOUT_S = 600.0
 
 
-async def recover_pending_tasks(log: logging.Logger) -> list[uuid.UUID]:
+async def recover_pending_tasks(
+    log: logging.Logger, *, bus: Any = None, settings: Any = None,
+) -> list[uuid.UUID]:
     # Reruns deleted while a worker held them are finished first, before the
     # runs a dead worker left `running` are queued again: a marked run must
     # never be picked up (vts-6ybt). requeue_running_tasks skips marked runs
@@ -107,6 +111,20 @@ async def recover_pending_tasks(log: logging.Logger) -> list[uuid.UUID]:
             log.info("restored the previous version for failed reruns: %s", len(restored))
     except Exception:  # noqa: BLE001 - recovery must never break startup
         log.warning("restoring failed reruns failed", exc_info=True)
+    # Edits a dialog's Start left pending on runs that ended paused while no
+    # worker settled them (a worker that died after a forced pause): applied
+    # under the pause (vts-6ybt).
+    if bus is not None:
+        try:
+            async with SessionLocal() as session:
+                settled = await asyncio.wait_for(
+                    settle_paused_pending_edits(session, bus, settings=settings),
+                    timeout=_START_UP_SWEEP_TIMEOUT_S,
+                )
+            if settled:
+                log.info("applied pending edits on paused runs: %s", len(settled))
+        except Exception:  # noqa: BLE001 - recovery must never break startup
+            log.warning("settling pending edits failed", exc_info=True)
     return recovered_running
 
 
@@ -412,8 +430,33 @@ class WorkerPool:
                 self._active.pop(task_id, None)
                 self._cancel_sent.discard(task_id)
                 self._pause_deadline.pop(task_id, None)
+                # Before the restart and the delete: a delete drops the edit
+                # and says so, a forced pause applies it under the pause.
+                await self._settle_pending_edit(task_id)
                 await self._restart_if_requested(task_id)
                 await self._delete_if_requested(task_id)
+
+    async def _settle_pending_edit(self, task_id: uuid.UUID) -> None:
+        """Settle the edit a dialog's Start left pending on a run the pool
+        just let go of (`reprocess.settle_pending_edit`): dropped for a run
+        being deleted, applied under a pause, left for the requeue of a run
+        still `running` (a cancel at shutdown). A failure is logged."""
+        settings = getattr(self._processor, "settings", None)
+        try:
+            async with self._session_factory() as session:
+                # Unlocked and cheap: nearly every run has no edit pending.
+                pending = await session.scalar(
+                    select(Task.id).where(Task.id == task_id, Task.pending_edit.isnot(None))
+                )
+                if pending is None:
+                    return
+                outcome = await settle_pending_edit(
+                    session, self._bus, task_id, settings=settings,
+                )
+            if outcome:
+                self._log.info("pending edit of %s %s after the reap", task_id, outcome)
+        except Exception:
+            self._log.exception("settling the pending edit of %s failed", task_id)
 
     async def _delete_if_requested(self, task_id: uuid.UUID) -> bool:
         """Delete a rerun whose delete was requested while a worker held it.
@@ -559,7 +602,7 @@ async def worker_loop() -> None:
     )
 
     try:
-        await recover_pending_tasks(log)
+        await recover_pending_tasks(log, bus=bus, settings=settings)
         # Before subscribing to the work queue: the requeued tasks have not been
         # picked up yet, so any job the sidecar still holds is the pre-restart
         # one and safe to cancel. Doing this after subscription could race a
