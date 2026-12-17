@@ -695,6 +695,37 @@ async def on_rerun_failed(session: AsyncSession, run: Task, *, settings: Any = N
     await session.commit()
 
 
+async def settle_state_after_failed_hook(session: AsyncSession, run_id: uuid.UUID) -> None:
+    """`on_rerun_failed` raised: the recording must not stay "processing"
+    until the worker's next start finishes the restore. It takes the state
+    its base version had (`incomplete` when that version cannot be read).
+    Only for a run still failed, unparked and not being deleted, read under
+    its lock: a Retry that won keeps the recording processing. The caller
+    has rolled back; this commits."""
+    locked = await _lock_run(session, run_id)
+    if not (
+        locked is not None
+        and TaskStatus(locked.status) is TaskStatus.failed
+        and is_rerun(locked)
+        and not is_parked(locked)
+        and not locked.options.get("delete_requested")
+    ):
+        await session.commit()
+        return
+    recording = await _fresh_recording(session, run_id)
+    if recording is None or recording.state != RecordingState.processing:
+        await session.commit()
+        return
+    try:
+        state = RecordingState(
+            version_manifest(recording, locked.options["base_version"])["state"]
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        state = RecordingState.incomplete
+    recording.state = state
+    await session.commit()
+
+
 async def recover_failed_reruns(session: AsyncSession, *, settings: Any = None) -> list[uuid.UUID]:
     """Finish `on_rerun_failed` for every failed rerun it did not finish.
 

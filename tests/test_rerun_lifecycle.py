@@ -778,7 +778,9 @@ async def test_a_restore_that_fails_still_reports_the_failure(authed_app, tmp_pa
     assert [e["data"]["status"] for e in proc.bus.events if e["event"] == "task_status"] == [
         "running", "failed",
     ]
-    assert (await _recording_state(factory, rec_id))["state"] == RecordingState.processing
+    # Not left "processing" until the worker restarts: the state the base
+    # version had (vts-6ybt).
+    assert (await _recording_state(factory, rec_id))["state"] == RecordingState.complete
 
     monkeypatch.setattr(reprocess, "restore_version", real_restore)
     async with factory() as session:
@@ -2885,3 +2887,28 @@ async def test_a_start_whose_commit_raised_without_committing_is_undone(authed_a
         runs = (await session.scalars(select(Task.id).where(Task.recording_id == rec_id))).all()
         assert runs == [first]
         assert (await session.get(Recording, rec_id)).source_task_id == first
+
+
+@pytest.mark.asyncio
+async def test_a_failing_restore_with_an_unreadable_base_leaves_the_recording_incomplete(
+    authed_app, tmp_path, monkeypatch,
+):
+    from vts.services import reprocess
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    (root / "versions" / run.options["base_version"] / "manifest.json").write_text("{broken")
+    calls = _Calls()
+    _install_steps(monkeypatch, factory, root, rec_id, calls, ["summarize_final"])
+
+    async def _broken_restore(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(reprocess, "restore_version", _broken_restore)
+    proc = _processor(factory, tmp_path, monkeypatch)
+    await proc.process_task(run.id)
+
+    assert (await _run(factory, run.id)).status == TaskStatus.failed
+    assert (await _recording_state(factory, rec_id))["state"] == RecordingState.incomplete

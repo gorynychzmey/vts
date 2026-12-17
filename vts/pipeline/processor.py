@@ -30,7 +30,11 @@ from vts.services.indexing import reindex_task
 from vts.services.task_progress import selected_prompt_refs
 from vts.services.redis_bus import RedisBus, task_status_data
 from vts.services.recording_versions import VERSIONS_DIR
-from vts.services.reprocess import on_rerun_completed, on_rerun_failed
+from vts.services.reprocess import (
+    on_rerun_completed,
+    on_rerun_failed,
+    settle_state_after_failed_hook,
+)
 from vts.services.storage import cow_copy_dir, ensure_task_dirs, task_log_path
 from vts.services.summarizer import LLMClient
 from vts.services.transcription import WhisperBackend, create_whisper_backend
@@ -402,6 +406,12 @@ class TaskProcessor:
                     )
                     # The rollback expires the task, which the event below reads.
                     await session.rollback()
+                    await session.refresh(task)
+                    try:
+                        await settle_state_after_failed_hook(session, task.id)
+                    except Exception:
+                        logger.exception("settling the state of %s's recording", task_id)
+                        await session.rollback()
                     await session.refresh(task)
                 await self.bus.publish_event(
                     user_id=str(task.user_id),
