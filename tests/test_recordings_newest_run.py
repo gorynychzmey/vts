@@ -170,3 +170,21 @@ async def test_a_parked_failed_rerun_lists_the_restored_recording_with_the_faile
     assert item["newest_run"] == {"id": str(run_id), "status": "failed"}
     # A failed rerun does not make the recording New again.
     assert item["seen_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_processing_rows_carry_their_recording(authed_app, client):
+    """The Processing list keeps one row per recording by `recording_id`:
+    the list the page asks for and the single read it inserts from both carry
+    it."""
+    from tests.test_task_status_events import _CapturingRedis
+
+    app, factory = authed_app
+    app.state.redis = _CapturingRedis()
+    rec, [_first, second] = await _recording(factory, runs=["completed", "failed"])
+
+    listed = (await client.get("/api/tasks", params={"view": "processing"})).json()
+    single = (await client.get(f"/api/tasks/{second}")).json()
+
+    assert [(t["id"], t["recording_id"]) for t in listed] == [(str(second), str(rec))]
+    assert single["recording_id"] == str(rec)
