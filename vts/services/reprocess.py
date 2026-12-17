@@ -775,16 +775,27 @@ async def on_rerun_deleted(session: AsyncSession, run: Task, *, settings: Any = 
     return True
 
 
-def defers_delete(run: Any) -> bool:
+def defers_delete(run: Any, *, pause_requested: bool = False) -> bool:
     """Whether deleting `run` must wait for the worker that holds it.
 
     A rerun being processed is restored on delete, and the worker may still
     write the files the restore puts back; so the delete is only requested
     (`request_delete`) and finished once the worker has let go.
+
+    A paused rerun is still held while its pause is pending
+    (`pause_requested`, the bus's pause flag): the API sets `paused` at once,
+    and the worker lets go only when it honours the pause, which clears the
+    flag. A queued run is paused without the flag, so a paused run with the
+    flag is one a worker was running.
     """
     from vts.services.summary_restart import WORKER_HELD_STATUSES
 
-    return is_rerun(run) and TaskStatus(run.status) in WORKER_HELD_STATUSES
+    if not is_rerun(run):
+        return False
+    status = TaskStatus(run.status)
+    if status in WORKER_HELD_STATUSES:
+        return True
+    return status is TaskStatus.paused and pause_requested
 
 
 async def request_delete(session: AsyncSession, run: Task) -> None:

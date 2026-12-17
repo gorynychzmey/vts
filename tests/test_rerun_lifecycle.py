@@ -2565,3 +2565,114 @@ async def test_a_failure_inside_the_api_lifespan_cancels_the_running_sweep(monke
         assert suppressed is False
 
     assert cancelled.is_set()
+
+
+class _FlagRedis(_FakeRedis):
+    """Keeps the pause and cancel flags, so the API's decisions read them.
+    `drop_pause_after_reads`: the pause flag goes after that many reads, as
+    when the worker honours the pause meanwhile."""
+
+    def __init__(self, drop_pause_after_reads: int | None = None) -> None:
+        self.store: dict[str, object] = {}
+        self._drop_after = drop_pause_after_reads
+        self.pause_reads = 0
+
+    async def set(self, key, value, ex=None) -> None:
+        self.store[key] = value
+
+    async def delete(self, *keys) -> None:
+        for key in keys:
+            self.store.pop(key, None)
+
+    async def exists(self, key) -> int:
+        present = int(key in self.store)
+        if key.endswith(":pause"):
+            self.pause_reads += 1
+            if self._drop_after is not None and self.pause_reads >= self._drop_after:
+                self.store.pop(key, None)
+        return present
+
+    def pause_flag(self, run_id) -> bool:
+        return any(key.endswith(f"task:{run_id}:pause") for key in self.store)
+
+    def drop_pause(self, run_id) -> None:
+        for key in [k for k in self.store if k.endswith(f"task:{run_id}:pause")]:
+            del self.store[key]
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_rerun_paused_while_its_worker_holds_it_is_left_to_the_worker(
+    authed_app, client, tmp_path,
+):
+    app, factory = authed_app
+    redis = _FlagRedis()
+    app.state.redis = redis
+    root = tmp_path / "art"
+    _first, rec_id, before = await _seen_listed_seed(factory, root)
+    run_id = await _rerun_the_worker_holds(factory, root, rec_id)
+    paused = await client.post("/api/tasks/pause", json={"task_ids": [str(run_id)]})
+    assert paused.json()["results"] == {str(run_id): "paused"}
+    assert redis.pause_flag(run_id) is True
+    files_paused = _files(root)
+
+    resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+
+    assert resp.json()["results"] == {str(run_id): "deleting"}
+    assert _files(root) == files_paused
+    run = await _run(factory, run_id)
+    assert run.status == TaskStatus.paused
+    assert run.options["delete_requested"] is True
+    # The worker honours the pause (the flag goes) and lets go of the run.
+    redis.drop_pause(run_id)
+    await _reap(factory, run_id)
+    assert await _run(factory, run_id) is None
+    assert _files(root) == before["files"]
+    assert await _recording_state(factory, rec_id) == before["recording"]
+
+
+@pytest.mark.asyncio
+async def test_pausing_a_queued_rerun_leaves_no_pause_flag_and_its_delete_is_immediate(
+    authed_app, client, tmp_path,
+):
+    app, factory = authed_app
+    redis = _FlagRedis()
+    app.state.redis = redis
+    root = tmp_path / "art"
+    _first, rec_id, before = await _seen_listed_seed(factory, root)
+    run = await _start(factory, rec_id, options=dict(BASE_OPTIONS), start_stage=_stage("prompts"))
+
+    paused = await client.post("/api/tasks/pause", json={"task_ids": [str(run.id)]})
+
+    assert paused.json()["results"] == {str(run.id): "paused"}
+    assert (await _run(factory, run.id)).status == TaskStatus.paused
+    # No worker holds a queued run, so nothing would ever clear the flag.
+    assert redis.pause_flag(run.id) is False
+    resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run.id)]})
+    assert resp.json()["results"] == {str(run.id): "deleted"}
+    assert await _run(factory, run.id) is None
+    assert _files(root) == before["files"]
+
+
+@pytest.mark.asyncio
+async def test_a_paused_rerun_the_worker_lets_go_of_meanwhile_is_deleted_at_once(
+    authed_app, client, tmp_path,
+):
+    """The delete reads the pause flag, marks the run; the worker honours the
+    pause and reaps the run before the mark is committed, so the reap sees no
+    mark. The delete reads the flag again after its commit and finishes."""
+    app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id, before = await _seen_listed_seed(factory, root)
+    run_id = await _rerun_the_worker_holds(factory, root, rec_id)
+    redis = _FlagRedis()
+    app.state.redis = redis
+    await client.post("/api/tasks/pause", json={"task_ids": [str(run_id)]})
+    redis.pause_reads = 0
+    redis._drop_after = 1
+
+    resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+
+    assert resp.json()["results"] == {str(run_id): "deleted"}
+    assert await _run(factory, run_id) is None
+    assert _files(root) == before["files"]
+    assert await _recording_state(factory, rec_id) == before["recording"]

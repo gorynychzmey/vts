@@ -48,7 +48,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from vts import __version__
 from vts.api._helpers.artifact_store import _archive_task_artifacts, _reset_final_summary_artifacts, _reset_final_summary_step
 from vts.api._helpers.recording_content import recording_for_task_or_404, recording_result
-from vts.api._helpers.recordings import AnnouncedRun, announce_archived, announce_deleted, announce_paused, announce_queued, archive_blocking_run, archive_recording, cancel_and_delete_run, recording_runs, rename_recording_for_task
+from vts.api._helpers.recordings import AnnouncedRun, announce_archived, announce_deleted, announce_paused, announce_queued, archive_blocking_run, archive_recording, cancel_and_delete_run, finish_requested_delete, recording_runs, rename_recording_for_task
 from vts.api._helpers.serialization import can_pause_task, can_restart_final_summary_task, can_restart_summary_task, can_resume_task, load_recording_tags, serialize_task, serialize_task_compact, tag_outs
 from vts.api._helpers.task_input import _ALLOWED_UPLOAD_SUFFIXES, _enqueue_uploaded_task, _get_cached_queue_positions, _get_lane_positions, _normalize_delivery_json, _normalize_prompts_json, normalize_display_name, stage_dependencies_or_422, tag_filter_or_none, tag_names_from_form, tag_names_or_422
 from vts.api.deps import (
@@ -704,17 +704,29 @@ async def pause_tasks(
     task_map = {task.id: task for task in tasks}
     results: dict[str, str] = {}
     announced: list[AnnouncedRun] = []
-    for task_id in request.task_ids:
+    # Locked one at a time, in id order, as resume does.
+    for task_id in sorted(request.task_ids, key=str):
         tid = str(task_id)
         task = task_map.get(task_id)
         if task is None:
             results[tid] = "not_found"
             continue
+        # Decided on the row locked and read afresh: a queued run locked here
+        # cannot be dequeued (the worker skips locked rows), so it is paused
+        # without the bus's flag. Only a run a worker holds gets the flag,
+        # which the worker clears when it honours the pause; a flag on a run
+        # no worker holds would never be cleared, and a pending pause is what
+        # makes a delete wait for the worker (vts-6ybt).
+        if await repo.lock_task(task.id) is None:
+            results[tid] = "not_found"
+            continue
         if not can_pause_task(task.status):
             results[tid] = f"cannot_pause:{task.status.value}"
             continue
+        was_queued = task.status == TaskStatus.queued
         await repo.set_task_status(task, TaskStatus.paused)
-        await bus.request_pause(task_id)
+        if not was_queued:
+            await bus.request_pause(task_id)
         results[tid] = "paused"
         announced.append(AnnouncedRun(str(task.user_id), tid, task.recording_id))
     await session.commit()
@@ -795,6 +807,15 @@ async def resume_tasks(
     return BatchResultOut(results=results)
 
 
+async def _defers_delete(bus: RedisBus, run: Any) -> bool:
+    """`defers_delete`, with the pause flag read only for a paused rerun."""
+    pause_requested = (
+        run.status == TaskStatus.paused and _is_rerun_task(run)
+        and await bus.is_pause_requested(run.id)
+    )
+    return defers_delete(run, pause_requested=pause_requested)
+
+
 def _is_rerun_task(task: Any) -> bool:
     return isinstance(task.options, dict) and bool(task.options.get("base_version"))
 
@@ -850,7 +871,7 @@ async def delete_tasks(
         # worker can never let go of it before its mark is visible.
         for task in tasks_to_delete:
             locked = await lock_run_for_delete(session, task)
-            if locked is not None and defers_delete(locked):
+            if locked is not None and await _defers_delete(bus, locked):
                 await request_delete(session, task)
                 deferred.append(task)
         if deferred:
@@ -862,7 +883,7 @@ async def delete_tasks(
             if task in deferred:
                 continue
             locked = await lock_run_for_delete(session, task)
-            if locked is not None and defers_delete(locked):
+            if locked is not None and await _defers_delete(bus, locked):
                 await request_delete(session, task)
                 deferred.append(task)
                 continue
@@ -879,10 +900,22 @@ async def delete_tasks(
     # Read before the commit expires the deleted rows' attributes.
     deleted = [AnnouncedRun(str(t.user_id), str(t.id), t.recording_id) for t in tasks_to_delete]
     rerun_ids = [t.id for t in [*tasks_to_delete, *deferred] if _is_rerun_task(t)]
+    paused_deferred = [t.id for t in deferred if t.status == TaskStatus.paused]
     await session.commit()
     # Committed: a rerun's mark (or its deletion) is visible before the
     # worker is asked to let go of it.
     await asyncio.gather(*[bus.request_cancel(run_id) for run_id in rerun_ids])
+    # A paused run's worker may have honoured the pause and let go of it
+    # before the mark was committed, and found no mark then. Its flag is gone
+    # in that case: no worker holds the run, so the delete is finished here.
+    # Finishing twice is harmless: the second finds no marked run.
+    for run_id in paused_deferred:
+        if await bus.is_pause_requested(run_id):
+            continue
+        done = await finish_requested_delete(session, run_id, settings=settings)
+        if done is not None:
+            deleted.append(done)
+            results[str(run_id)] = "deleted"
     # The list in another tab (or the page that sent this) drops each row.
     await announce_deleted(bus, deleted)
     await asyncio.gather(
