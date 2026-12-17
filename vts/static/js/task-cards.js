@@ -353,12 +353,12 @@ function renderTaskRuntime(taskEl) {
 // The Processing list shows two-line rows (list-rows.js); the names stay, so
 // every caller that adds a run to the list keeps working.
 function appendTaskCard(task) {
-  if (findTaskEl(task.id)) return;
+  if (findTaskEl(task.id) || !makeRoomForRun(task)) return;
   taskList.appendChild(renderTaskRow(task));
 }
 
 function prependTaskCard(task) {
-  if (findTaskEl(task.id)) return;
+  if (findTaskEl(task.id) || !makeRoomForRun(task)) return;
   taskList.insertBefore(renderTaskRow(task), taskList.firstChild);
 }
 
@@ -465,6 +465,14 @@ async function maybeFlagNewerTask(taskId, status) {
   // and a filtered list only takes what its filters match.
   if (!statusPred.inProcessing(task.status) || !taskMatchesFilters(task)) return;
   if (epoch !== p.epoch) return;
+  // A new run of a recording already shown takes its row's place, wherever
+  // the order puts it: announcing it as new would leave two rows for one
+  // recording.
+  const recordingId = String(task.recording_id || "");
+  if (recordingId && taskList.querySelector(`.task[data-recording-id="${CSS.escape(recordingId)}"]`)) {
+    if (insertTaskRowInOrder(task)) void reconcileCreatedTask(task.id);
+    return;
+  }
   if (!p.head) {
     // Nothing on screen. With every page read, the list is simply empty and
     // the row goes straight in; otherwise the list is still loading and will

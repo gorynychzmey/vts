@@ -531,8 +531,9 @@ function connectEvents() {
       void maybeFlagNewerTask(payload.task_id, payload.data.status);
     }
     // The library listens too: a shown recording repaints its state, an
-    // unseen one may have just entered the library (vts-lzad).
-    scheduleLibraryLookup(payload.task_id);
+    // unseen one may have just entered the library (vts-lzad). The event
+    // names the run's recording, which is what the library lists (vts-6ybt).
+    scheduleLibraryLookup(payload.task_id, payload.data && payload.data.recording_id);
   });
   state.eventSource.addEventListener("step", (event) => {
     const payload = JSON.parse(event.data);

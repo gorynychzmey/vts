@@ -312,6 +312,7 @@ window.__VTS_I18N.ru = {
 "library.state_processing": "обрабатывается",
 "library.state_incomplete": "неполная",
 "library.state_archived": "в архиве",
+"library.state_rerun_failed": "повторная обработка не удалась",
 "library.new": "Новое",
 "library.only_new": "Только новые",
 "library.more_speakers": "+{n}",

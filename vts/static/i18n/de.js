@@ -312,6 +312,7 @@ window.__VTS_I18N.de = {
 "library.state_processing": "wird verarbeitet",
 "library.state_incomplete": "unvollständig",
 "library.state_archived": "archiviert",
+"library.state_rerun_failed": "Neuverarbeitung fehlgeschlagen",
 "library.new": "Neu",
 "library.only_new": "Nur neue",
 "library.more_speakers": "+{n}",

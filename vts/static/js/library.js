@@ -42,10 +42,11 @@ const libraryPaging = {
   // shifted as soon as a recording was inserted on top, and the next page then
   // repeated a row (vts-lzad). head = top card, tail = last card.
   head: null, tail: null,
-  // Task ids whose recording entered the library above the head while the tab
-  // was open: what the "New recordings (N)" banner counts.
-  newIds: new Set(),
-  // Task ids whose recording is listed but older than the head. Listed order
+  // Recordings that entered the library above the head while the tab was
+  // open, each with the lookup keys (run ids, its own id) that found it: the
+  // "New recordings (N)" banner counts recordings, not the runs that spoke.
+  newIds: new Map(),
+  // Lookup keys whose recording is listed but older than the head. Listed order
   // never changes (listed_at is set once), so such a task is never newer and
   // is not looked up again until the list restarts. Not-yet-listed tasks are
   // NOT cached: their first text can come with any later event.
@@ -134,9 +135,17 @@ function renderLibraryList(items) {
   updateLibraryCount(items);
 }
 
+// The row of a run: the one its content came from, or the recording's newest
+// run (a rerun in Processing, a failed one parked).
 function findLibraryCardForTask(taskId) {
   if (!libraryList || !taskId) return null;
-  return libraryList.querySelector(`[data-source-task-id="${CSS.escape(String(taskId))}"]`);
+  const id = CSS.escape(String(taskId));
+  return libraryList.querySelector(`[data-source-task-id="${id}"], [data-newest-run-id="${id}"]`);
+}
+
+function findLibraryCardForRecording(recordingId) {
+  if (!libraryList || !recordingId) return null;
+  return libraryList.querySelector(`[data-recording-id="${CSS.escape(String(recordingId))}"]`);
 }
 
 // Whether any Library filter narrows the list.
@@ -321,25 +330,42 @@ function showNewRecordingsBanner() {
 }
 
 // Task events come in bursts (a transcript segment every few seconds, several
-// status changes in a row), so the lookup is debounced per task and never runs
-// twice at once for the same task; an event that lands during a lookup earns
+// status changes in a row), so the lookup is debounced per key and never runs
+// twice at once for the same key; an event that lands during a lookup earns
 // one more lookup afterwards, so the last state wins.
+//
+// A lookup is keyed by what the event names. A task_status event names the
+// run's recording (vts-6ybt): the recording is looked up, so a run the row
+// does not carry (a new rerun) repaints that row, and a run that is gone (a
+// cancelled rerun) still finds it. Other events, and older payloads, name
+// only the run: the server finds the recording of any of its runs.
 const LIBRARY_LOOKUP_DEBOUNCE_MS = 500;
-const libraryLookups = new Map(); // taskId -> { timer, inFlight, again }
+const libraryLookups = new Map(); // key -> { timer, inFlight, again, byRecording }
 
-function scheduleLibraryLookup(taskId) {
+function libraryKeyAnnounced(key) {
+  for (const keys of libraryPaging.newIds.values()) if (keys.has(key)) return true;
+  return false;
+}
+
+function libraryCardForKey(key, byRecording) {
+  return byRecording ? findLibraryCardForRecording(key) : findLibraryCardForTask(key);
+}
+
+function scheduleLibraryLookup(taskId, recordingId = "") {
   // Never loaded: the first visit loads it fresh, nothing to announce against.
   // Restarting (filter change, refresh): page 1 will show whatever is there.
-  if (!libraryLoaded || !libraryPaging.firstPageLoaded || !taskId) return;
-  const id = String(taskId);
+  if (!libraryLoaded || !libraryPaging.firstPageLoaded) return;
+  const byRecording = Boolean(recordingId);
+  const id = String((byRecording ? recordingId : taskId) || "");
+  if (!id) return;
   // Already announced and waiting for a click: nothing new to learn.
-  if (libraryPaging.newIds.has(id)) return;
+  if (libraryKeyAnnounced(id)) return;
   // Known to be listed below the head, and not on screen (a card that paging
   // brought in since still takes its state updates).
-  if (libraryPaging.olderIds.has(id) && !findLibraryCardForTask(id)) return;
+  if (libraryPaging.olderIds.has(id) && !libraryCardForKey(id, byRecording)) return;
   let entry = libraryLookups.get(id);
   if (!entry) {
-    entry = { timer: null, inFlight: false, again: false };
+    entry = { timer: null, inFlight: false, again: false, byRecording };
     libraryLookups.set(id, entry);
   }
   if (entry.inFlight) {
@@ -350,18 +376,21 @@ function scheduleLibraryLookup(taskId) {
   entry.timer = setTimeout(() => void runLibraryLookup(id), LIBRARY_LOOKUP_DEBOUNCE_MS);
 }
 
-async function runLibraryLookup(taskId) {
-  const entry = libraryLookups.get(taskId);
+async function runLibraryLookup(key) {
+  const entry = libraryLookups.get(key);
   if (!entry) return;
   entry.timer = null;
   entry.inFlight = true;
   const p = libraryPaging;
   const myEpoch = p.epoch;
+  const byRecording = entry.byRecording;
   try {
-    const params = libraryFilterParams(new URLSearchParams({ task_id: taskId, limit: "1" }));
+    const params = libraryFilterParams(new URLSearchParams({
+      [byRecording ? "recording_id" : "task_id"]: key, limit: "1",
+    }));
     // A shown row is asked about without "Only new": a row opened since the
     // load stays until the next one, and its answer must not read as gone.
-    if (findLibraryCardForTask(taskId)) params.delete("only_new");
+    if (libraryCardForKey(key, byRecording)) params.delete("only_new");
     let payload;
     try {
       payload = await api(`/api/recordings?${params.toString()}`);
@@ -372,7 +401,10 @@ async function runLibraryLookup(taskId) {
     // the answer describes a list that is no longer on screen.
     if (myEpoch !== p.epoch || !libraryLoaded || !p.firstPageLoaded) return;
     const item = payload && Array.isArray(payload.items) ? payload.items[0] : null;
-    const card = findLibraryCardForTask(taskId);
+    // A run on neither of the row's attributes (an older run, a new rerun
+    // named by an older payload) still belongs to a shown recording: its row
+    // repaints, no second row is announced.
+    const card = libraryCardForKey(key, byRecording) || (item ? findLibraryCardForRecording(item.id) : null);
     if (!item) {
       // Not listed yet (no text) or outside the filters: nothing to show. For
       // a shown row it may also mean the recording was deleted elsewhere (its
@@ -387,18 +419,22 @@ async function runLibraryLookup(taskId) {
     }
     // Re-checked after the await, like maybeFlagNewerTask: the recording may
     // have been pulled in by the banner click while this was in flight.
-    if (p.newIds.has(taskId)) return;
-    if (isNewerThan(item.listed_at, item.id, p.head)) {
-      p.newIds.add(taskId);
+    if (libraryKeyAnnounced(key)) return;
+    const recordingId = String(item.id);
+    if (p.newIds.has(recordingId)) {
+      // Announced already, found again through another run.
+      p.newIds.get(recordingId).add(key);
+    } else if (isNewerThan(item.listed_at, item.id, p.head)) {
+      p.newIds.set(recordingId, new Set([key]));
       showNewRecordingsBanner();
     } else {
-      p.olderIds.add(taskId);
+      p.olderIds.add(key);
     }
   } finally {
     // While in flight, scheduling only sets `again`, so no timer is pending:
     // drop the entry, and start over if events arrived meanwhile.
-    libraryLookups.delete(taskId);
-    if (entry.again) scheduleLibraryLookup(taskId);
+    libraryLookups.delete(key);
+    if (entry.again) scheduleLibraryLookup(byRecording ? "" : key, byRecording ? key : "");
   }
 }
 
@@ -454,7 +490,7 @@ async function loadNewerRecordings() {
     const known = new Set(libraryItems.map((r) => String(r.id)));
     // Ascending from the server: each one goes on top of the previous.
     for (const item of fetched) {
-      p.newIds.delete(String(item.source_task_id || item.id));
+      p.newIds.delete(String(item.id));
       if (known.has(String(item.id))) continue;
       libraryItems.unshift(item);
       libraryList?.prepend(renderRecordingRow(item));

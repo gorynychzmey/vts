@@ -312,6 +312,7 @@ window.__VTS_I18N.en = {
 "library.state_processing": "processing",
 "library.state_incomplete": "incomplete",
 "library.state_archived": "archived",
+"library.state_rerun_failed": "reprocessing failed",
 "library.new": "New",
 "library.only_new": "Only new",
 "library.more_speakers": "+{n}",

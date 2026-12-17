@@ -178,6 +178,9 @@ function renderTaskRow(task) {
     progressFill: root.querySelector(".list-row-progress-fill"),
     progressText: root.querySelector(".list-row-progress-text"),
   };
+  // One row per recording: a run's row takes the place of another run's
+  // (makeRoomForRun).
+  if (task.recording_id) root.dataset.recordingId = String(task.recording_id);
   root._runtime = createRuntime(task);
   root._elements.actionBtn.addEventListener("click", (event) => {
     // The row is a link; the button sits above it and must not open the page.
@@ -189,10 +192,27 @@ function renderTaskRow(task) {
   return root;
 }
 
+// The Processing list shows one row per recording: the server lists only a
+// recording's one unfinished run, but a row shown earlier may be another run
+// of it whose removal was not heard (a failed run deleted, then a new run
+// started). A run's row is put in only after the recording's other rows go.
+// False when a newer run of the recording is already shown: that row stays,
+// and this run's does not go in.
+function makeRoomForRun(task) {
+  const recordingId = String((task && task.recording_id) || "");
+  if (!recordingId || !taskList) return true;
+  const others = Array.from(taskList.querySelectorAll(`.task[data-recording-id="${CSS.escape(recordingId)}"]`))
+    .filter((el) => el.dataset.taskId !== String(task.id));
+  if (others.some((el) => !isNewerThan(task.created_at, task.id, cursorOf(el)))) return false;
+  others.forEach((el) => el.remove());
+  return true;
+}
+
 // Put a row that just entered Processing where the list's order puts it:
-// newest first by (created_at, id). False when it is already shown.
+// newest first by (created_at, id). False when it is already shown (or a
+// newer run of its recording is).
 function insertTaskRowInOrder(task) {
-  if (!task || !task.id || findTaskEl(task.id)) return false;
+  if (!task || !task.id || findTaskEl(task.id) || !makeRoomForRun(task)) return false;
   const row = renderTaskRow(task);
   const rows = Array.from(taskList.querySelectorAll(".task"));
   const before = rows.find((el) => isNewerThan(task.created_at, task.id, cursorOf(el)));
@@ -291,8 +311,9 @@ function fitRowTags(box) {
 // A recording, not a run: no status dot and no action. Line 1 is the title
 // and "New" while the owner has not opened it; line 2 is what a library is
 // scanned by — date, duration, who speaks — plus one note when the recording
-// is not simply there (still processing, incomplete, archived), then tags.
-// The row carries no task id: task-list lookups key off data-task-id.
+// is not simply there (still processing, incomplete, archived, a rerun that
+// failed), then tags. The row carries no task id: task-list lookups key off
+// data-task-id.
 
 const ROW_SPEAKERS_SHOWN = 3;
 
@@ -304,11 +325,23 @@ function recordingRowSpeakers(names) {
   return more > 0 ? `${shown} ${t("library.more_speakers", { n: more })}` : shown;
 }
 
+// A rerun that failed is parked: the recording shows its previous version
+// again (its state is that version's) while the failed run waits in
+// Processing for Retry (vts-6ybt). The row keeps its content line and says
+// that the reprocessing failed.
+function hasParkedFailedRun(recording) {
+  const newest = recording.newest_run;
+  // specific status, not a group: only a failure parks a rerun.
+  return Boolean(newest) && newest.status === "failed"
+    && String(newest.id) !== String(recording.source_task_id || "");
+}
+
 // Archived first: an archived recording has lost its media whatever state its
 // last run left it in.
 function recordingRowNote(recording) {
   if (recording.archived_at) return t("library.state_archived");
   if (recording.state === "processing") return t("library.state_processing");
+  if (hasParkedFailedRun(recording)) return t("library.state_rerun_failed");
   if (recording.state === "incomplete") return t("library.state_incomplete");
   return "";
 }
@@ -353,6 +386,10 @@ function paintRecordingRow(root, recording) {
   root.dataset.recordingId = String(recording.id || "");
   if (recording.source_task_id) root.dataset.sourceTaskId = String(recording.source_task_id);
   else delete root.dataset.sourceTaskId;
+  // The newest run may be another: a rerun in Processing, or a failed one
+  // parked. Its events find the row by it (findLibraryCardForTask).
+  if (recording.newest_run && recording.newest_run.id) root.dataset.newestRunId = String(recording.newest_run.id);
+  else delete root.dataset.newestRunId;
   const link = root.querySelector(".list-row-link");
   root.querySelector(".list-row-title").textContent = displayNameFor(recording.title, recording.source_url);
   link.href = recordingPageHref(recording.id, { from: "library" });
@@ -367,10 +404,13 @@ function paintRecordingRow(root, recording) {
 // Opening the page is what marks a recording seen (the page tells the
 // server). The row follows at once rather than at the next load — except for
 // an admin acting as the user, which does not count as the owner opening it,
-// and a recording still processing, which the page does not mark.
+// and a recording still processing or whose newest run is in Processing (a
+// failed one waiting for Retry included), which the page does not mark.
 function noteRecordingRowOpened(root) {
   const recording = root._recording;
   if (!recording || state.actingAs || recording.state === "processing") return;
+  const newest = recording.newest_run;
+  if (newest && statusPred.inProcessing(String(newest.status || ""))) return;
   root._seenLocally = true;
   root.querySelector(".list-row-new").hidden = true;
 }
