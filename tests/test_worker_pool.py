@@ -589,3 +589,38 @@ async def test_a_run_requeued_by_its_own_coroutine_waits_for_the_reap(factory):
         if pool.active_count == 0:
             break
         await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_a_tick_that_reaps_a_requeued_run_admits_it_again(factory):
+    """A run that queued itself (an edit applied at a step boundary) is
+    admitted again in the same tick that reaps it, not after a 5 s idle wait
+    (vts-6ybt)."""
+    [run] = await _seed_queued(factory, 1)
+    entered: list[uuid.UUID] = []
+
+    class _Requeuing:
+        async def process_task(self, task_id):
+            entered.append(task_id)
+            if len(entered) == 1:
+                async with factory() as session:
+                    await Repo(session).set_task_status_by_id(task_id, TaskStatus.queued)
+                    await session.commit()
+                return
+            await asyncio.Event().wait()
+
+    pool = WorkerPool(session_factory=factory, bus=FakeBus(), processor=_Requeuing(), max_active=1)
+    assert await pool.admit() is True
+    for _ in range(50):
+        if pool._active[run].done():
+            break
+        await asyncio.sleep(0.01)
+
+    assert await pool.tick() is True
+    assert pool.active_count == 1
+    for _ in range(50):
+        if len(entered) == 2:
+            break
+        await asyncio.sleep(0.01)
+    assert entered == [run, run]
+    await pool.cancel_all()

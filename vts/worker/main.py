@@ -321,6 +321,20 @@ class WorkerPool:
 
         return admitted
 
+    async def tick(self) -> bool:
+        """One turn of the worker loop: admit, interrupt, reap. A reap that
+        freed a slot admits again at once: a run queued by its own coroutine
+        (an edit applied at a step boundary, vts-6ybt) is taken in this turn,
+        not after the loop's idle wait. Returns whether anything was
+        admitted."""
+        admitted = await self.admit()
+        await self.watch_cancels()
+        before = self.active_count
+        await self.reap()
+        if self.active_count < before:
+            admitted = await self.admit() or admitted
+        return admitted
+
     async def watch_cancels(self) -> None:
         """Interrupt any active task whose cancel or pause was requested.
 
@@ -576,9 +590,7 @@ async def worker_loop() -> None:
         )
 
         while True:
-            admitted = await pool.admit()
-            await pool.watch_cancels()
-            await pool.reap()
+            admitted = await pool.tick()
             if not admitted and pool.active_count == 0:
                 wakeup.clear()
                 with suppress(asyncio.TimeoutError):
