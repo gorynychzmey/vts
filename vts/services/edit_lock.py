@@ -26,7 +26,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 
 from vts.db.models import Task, TaskStatus, utcnow
 from vts.db.repo import Repo
@@ -154,9 +156,17 @@ async def heartbeat(session: AsyncSession, task: Task, token: uuid.UUID, *, now:
     locked = await _locked(session, task)
     if not _holds(locked, token) or locked.edit_lock_until is None or locked.edit_lock_until <= now:
         raise LockLost()
-    locked.edit_lock_until = now + EDIT_LOCK_TTL
-    await session.flush()
-    return locked.edit_lock_until
+    expires_at = now + EDIT_LOCK_TTL
+    # One UPDATE that sets `updated_at` to itself: the column's `onupdate`
+    # would otherwise stamp it every 30 s, and the task list sorts by it.
+    await session.execute(
+        update(Task)
+        .where(Task.id == locked.id)
+        .values(edit_lock_until=expires_at, updated_at=Task.updated_at)
+        .execution_options(synchronize_session=False)
+    )
+    set_committed_value(locked, "edit_lock_until", expires_at)
+    return expires_at
 
 
 async def release(
@@ -167,9 +177,11 @@ async def release(
     The token must be the run's lock (LockLost otherwise, and the lock stays);
     an own lock that has expired but that nobody took over is released all
     the same. `paused_for_edit` is cleared either way. With `changed=False`, a
-    run the worker paused for the dialog is queued again: the pause flag is
-    cleared, and after the commit the worker is woken and `queued` announced.
-    A run the user paused, or whose delete was requested, stays paused.
+    run the worker paused for the dialog is queued again: after the commit
+    the pause flag is cleared, the worker is woken and `queued` announced.
+    A run the user paused, or whose delete was requested, stays paused. A run
+    that is queued after the commit wakes the worker too: the lock kept it
+    from being dequeued.
 
     It commits because the wakeup must follow the commit: before it, the
     worker's dequeue skips the still-locked row and the wakeup is lost. With
@@ -190,17 +202,23 @@ async def release(
     locked.edit_lock_until = None
     locked.paused_for_edit = False
     if unpause:
-        # A pause flag left on the run would make the worker park it again.
-        await bus.clear_pause_request(run_id)
         # Paused is already unfinished, so this cannot add a second
         # unfinished run; guarded so a violation reads as 409, not 500.
         async with unfinished_run_guard(session):
             await Repo(session).set_task_status(locked, TaskStatus.queued)
+    queued = unpause or locked.status == TaskStatus.queued
     async with unfinished_run_guard(session):
         await session.commit()
+    if unpause:
+        # After the commit: a pause flag left on the run would make the worker
+        # park it again, but cleared before, a failed commit would leave the
+        # run paused with its flag gone.
+        await bus.clear_pause_request(run_id)
+    if queued:
+        # A queued run the lock kept from the worker may be taken now.
+        await bus.notify_queued()
     if not unpause:
         return
-    await bus.notify_queued()
     try:
         await bus.publish_event(
             user_id=str(owner_id),

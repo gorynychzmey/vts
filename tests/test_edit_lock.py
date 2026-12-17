@@ -610,3 +610,79 @@ async def test_late_release_of_an_own_expired_lock_still_unpauses(authed_app, cl
     assert stored.status.value == "queued"
     assert stored.paused_for_edit is False
     assert redis.queue_notifies() == 1
+
+
+# --- Task 1 review carries (vts-6ybt, Stage 3b Task 2) -----------------------
+
+
+@pytest.mark.asyncio
+async def test_release_of_a_queued_lock_wakes_the_worker(authed_app, client, redis, clock):
+    """A queued run is not dequeued while locked; once the dialog lets go the
+    worker must hear of it at once, not on its next idle poll."""
+    _app, factory = authed_app
+    run = await _run(factory)
+    held = (await client.post(f"/api/tasks/{run}/edit-lock")).json()
+
+    resp = await client.request(
+        "DELETE", f"/api/tasks/{run}/edit-lock", json={"token": held["token"]},
+    )
+    assert resp.status_code == 204
+    assert redis.queue_notifies() == 1
+    # Still queued: nothing changed, so nothing is announced.
+    assert redis.status_events() == []
+    assert (await _task(factory, run)).status.value == "queued"
+
+
+@pytest.mark.asyncio
+async def test_release_clears_the_pause_flag_only_after_its_commit(authed_app):
+    """Cleared before the commit, a worker could see neither the flag nor the
+    queued status, and a failed commit would leave the run paused with its
+    flag gone."""
+    from vts.services import edit_lock
+
+    _app, factory = authed_app
+    run = await _run(factory, status="paused", paused_for_edit=True)
+    held = await _acquire(factory, run, T0)
+    seen: list[str] = []
+
+    class _Bus:
+        async def clear_pause_request(self, task_id) -> None:
+            seen.append((await _task(factory, task_id)).status.value)
+
+        async def notify_queued(self) -> None:
+            return None
+
+        async def publish_event(self, **_kwargs) -> None:
+            return None
+
+    async with factory() as session:
+        task = await _task_in(session, run)
+        await edit_lock.release(session, _Bus(), task, held.token, changed=False)
+
+    assert seen == ["queued"]
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_does_not_move_updated_at(authed_app, client, redis, clock):
+    """`list_tasks` sorts by `updated_at`: a heartbeat every 30 s must not
+    float the run being edited to the top."""
+    from sqlalchemy import update
+
+    from vts.db.models import Task
+
+    _app, factory = authed_app
+    run = await _run(factory)
+    held = (await client.post(f"/api/tasks/{run}/edit-lock")).json()
+    stamp = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+    async with factory() as session:
+        await session.execute(
+            update(Task).where(Task.id == run).values(updated_at=stamp)
+        )
+        await session.commit()
+
+    clock["t"] = T0 + timedelta(seconds=30)
+    beat = await client.put(f"/api/tasks/{run}/edit-lock", json={"token": held["token"]})
+    assert beat.status_code == 200, beat.text
+    stored = await _task(factory, run)
+    assert stored.edit_lock_until == T0 + timedelta(seconds=150)
+    assert stored.updated_at == stamp
