@@ -2951,3 +2951,33 @@ async def test_deleting_a_parked_rerun_after_a_retry_whose_commit_failed_restore
     assert _files(root) == parked_files
     assert await _recording_state(factory, rec_id) == expected
     assert await _rows(factory, rec_id) == rows
+
+
+@pytest.mark.asyncio
+async def test_a_delete_batch_locks_its_runs_in_id_order(authed_app, client, tmp_path, monkeypatch):
+    """Two batches over the same runs in different orders must not deadlock:
+    each locks the runs in id order, whatever order the request names them."""
+    import vts.api.routers.tasks as tasks_router
+
+    _app, factory = authed_app
+    runs = []
+    for name in ("one", "two"):
+        _first, rec_id = await _seed(factory, tmp_path / name)
+        run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+        runs.append(run.id)
+    ordered = sorted(runs, key=str)
+    locked: list[uuid.UUID] = []
+    real_lock = tasks_router.lock_run_for_delete
+
+    async def _recording_lock(session, run):
+        locked.append(run.id)
+        return await real_lock(session, run)
+
+    monkeypatch.setattr(tasks_router, "lock_run_for_delete", _recording_lock)
+
+    resp = await client.request(
+        "DELETE", "/api/tasks", json={"task_ids": [str(r) for r in reversed(ordered)]},
+    )
+
+    assert resp.json()["results"] == {str(r): "deleted" for r in runs}
+    assert locked == ordered + ordered

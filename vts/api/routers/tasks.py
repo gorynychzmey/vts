@@ -846,6 +846,9 @@ async def delete_tasks(
             continue
         tasks_to_delete.append(task)
         results[tid] = "deleted"
+    # Locked in id order, whatever order the request names them, as resume
+    # does: two batches over the same runs cannot deadlock.
+    tasks_to_delete.sort(key=lambda t: str(t.id))
     if tasks_to_delete:
         # Audit, not debug output (vts-om71). Deleting drops the row AND
         # rmtree's the artifacts, so the access log's bare
