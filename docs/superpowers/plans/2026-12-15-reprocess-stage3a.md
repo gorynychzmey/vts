@@ -327,3 +327,7 @@ Victor, 2026-12-16: reprocessing must be available in MCP too. The old methods a
 - [ ] Run `make ui-inventory` if any i18n key changed.
 - [ ] Run the full pytest and the full UI suite, then append to the ledger.
 - [ ] Add the release-checklist line: the migration rehearsal covers 0039–0045.
+
+## Release checklist
+
+- [ ] The migration rehearsal covers 0039–0045 and 0045b.
