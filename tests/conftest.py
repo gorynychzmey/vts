@@ -62,6 +62,9 @@ def _no_api_recovery_sweep(request, monkeypatch):
         return None
 
     monkeypatch.setattr("vts.api.main._recover_interrupted_starts_in_background", _no_sweep)
+    # Importing the app reads the settings; a test that sets the environment
+    # afterwards (the migration chain) must not get that cached copy.
+    _cfg.get_settings.cache_clear()
 
 
 @pytest.fixture(autouse=True)
