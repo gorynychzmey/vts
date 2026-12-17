@@ -52,6 +52,21 @@ Stage 3a's constraints apply, plus the following.
 - **When disabled:** the entry is disabled and the reason shows as its title, "No media (archived)" or "No media".
 - **Preset pill:** shows the preset whose options equal the pre-filled ones (`optionsEqual`), otherwise "Custom" / «Свои настройки» / «Eigene Einstellungen». Nothing about presets is stored.
 
+## Carries from Stage 3a (binding; each names the task that owns it)
+
+Stage 3a's final review found these traps in the interfaces 3b consumes.
+
+1. **Task 2. Comparison base for an in-place edit.** `check_start` and `preview_reprocess` compare against `recording.options`. An edit of an unfinished run must compare against **the run's own options**, which is also what the dialog pre-fills from. Add a `base_options` parameter, or a separate preview, for the in-place case, and use it in REST and in the dialog.
+2. **Task 2. Restart earlier than the run's own start.** The run's base version holds ASR only when the run started at or before Transcription, and its manifest `stage` fixes which stage files it holds. If `apply_edit` restarts earlier than `options.start_stage`, it must first take a **new snapshot** covering the earlier stage (ASR included when ≤ Transcription). Never clear rows or files that no version holds.
+3. **Task 2. Shared clearing.** `clear_from_stage` clears files only. The database half is inline in `start_reprocess`: nulling path columns, pruning `prompt_results`, deleting ASR, decisions and chunks, inserting kept steps. Factor it into one function used by both `start_reprocess` and `apply_edit`. Do not re-implement it.
+4. **Task 2. Editing a parked or failed rerun.** Go through `on_rerun_retry` first, which restores its partial version and points `source_task_id` at the run, then apply the edit. Never edit on top of the restored base files.
+5. **Task 2. Stale pipeline options.** `persist_task_options` (`vts/pipeline/context.py`) merges the pipeline's whole options copy back, minus `RUN_MARKER_KEYS`. Make it merge only the keys the step computed (`source_files*`), and add `pending_edit` and any new lock or marker keys to `RUN_MARKER_KEYS` if they live in options. Otherwise an edit made while extract_audio runs is reverted.
+6. **Task 4. Refusals that are not in one place.** `check_start` omits the unfinished-run refusal (the index decides it), and the REST preview omits `archived`/`no_media`. The preview must answer every refusal a start would give, so the dialog never offers a stage it cannot start. Unknown prompt refs come back as a **code** (`unknown_prompt`) that the dialog translates, not as English text.
+7. **Task 1. Migration chain.** The 3b migration revises `0045b_recordings_run_input`, and its number is 0046.
+8. **Task 5. A "deleting" state.** `DELETE` of a worker-held run answers `deleting`. The page shows "Deleting…" / «Удаляется…» / «Wird gelöscht…» and disables actions until the `deleted` event arrives.
+9. **Task 3. Preset pill.** As planned: show the preset whose options equal the pre-filled ones, otherwise "Custom". Nothing is stored.
+10. **Task 7. Release note:** prompt tabs show "appears after" during a first run too.
+
 ## Review Focus
 
 1. **The browser tab closes while the dialog holds the lock on a queued task.** Within `EDIT_LOCK_TTL`, the worker picks the task up as if nothing happened. Owned by Task 1.
@@ -224,8 +239,13 @@ Stage 3a's constraints apply, plus the following.
   - `grep`-style tests: no `restart_summary` or `restartSummaryConfirmed` in `vts/static`, and no `request_restart` in `vts/`.
 - [ ] **Step 2: Remove the code. Run the full pytest and the full UI suite.** Commit.
 
+### Task 6b: Before-release fixes found in Stage 3a
+
+- **vts-uz3u.** `archive_tasks` locks per recording in request order, and strips media before the commit. Fix: lock every run of every named recording in id order, then the recordings in id order, then decide. Strip after the commit. Test a concurrent [A, B] / [B, A] pair: no deadlock, and no recording ends unarchived without its media.
+- **vts-efd0.** Cancel must kill a running ffmpeg and the run's own yt-dlp child. `subprocess` goes to `Popen` with a stop event (poll → terminate → kill), and `on_cancel` sets it. `download_video_and_audio` returns a per-call handle. `kill_active_downloads` must never kill another run's child. Tests: a cancelled extract ends within a second; cancelling run A leaves run B's download running.
+
 ### Task 7: Stage-end
 
 - [ ] `make ui-inventory`; the full pytest and UI suite; the ledger.
 - [ ] A real-browser check of the dialog with the stage-2 verify script, extended: open, change, Start from, Send again, the running confirm. 375 and 1100 px, light and dark, ru/en/de.
-- [ ] Release checklist: rehearse migrations 0039–0046.
+- [ ] Release checklist: rehearse migrations 0039–0046 (0045, 0045b, 0046 included); run 0045's duplicate query against prod read-only before the tag.
