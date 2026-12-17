@@ -154,10 +154,12 @@ def register(mcp: FastMCP) -> None:
                 remembered fragment of either finds the task.
             created_from / created_to: bound the creation time, inclusive.
             source_type: "file" for uploads, "url" for links.
-            diarized: True for tasks with identified voices, False for those
-                without.
-            person: a name (any part of it, case-insensitive) — tasks where
-                that person was identified by voice.
+            diarized: True for tasks whose recording has identified voices,
+                False for those without. Voices are identified per
+                recording, so every run of the recording matches, a rerun
+                included.
+            person: a name (any part of it, case-insensitive) — every run
+                of the recordings where that person was identified by voice.
             tags: tag names; tasks whose recording carries all of them
                 (`tag_match="all"`, the default) or at least one
                 (`tag_match="any"`). Case-insensitive; with "all" an unknown
@@ -165,8 +167,9 @@ def register(mcp: FastMCP) -> None:
         Keep filters identical across pages of one walk — changing a filter
         changes the set the cursor points into.
 
-        Each task carries `people`: the names identified in it, empty when
-        voices were never resolved. Use `list_people` to see who is known.
+        Each task carries `people`: the names identified in its recording
+        (the same for every run of it), empty when voices were never
+        resolved. Use `list_people` to see who is known.
         Each task also carries `tags`, the names on its recording.
         """
         session_factory = get_db_session_factory()

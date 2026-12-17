@@ -33,9 +33,11 @@ class TaskSummary(BaseModel):
     url: str
     created_at: datetime
     updated_at: datetime
-    # Named people identified in this task, empty when it was not diarised or
-    # no label was ever bound to a person. Names, not SPEAKER_NN tags: the tags
-    # are an implementation detail no client should have to decode.
+    # Named people identified in this task's recording, empty when it was not
+    # diarised or no label was ever bound to a person. Voices are identified
+    # per recording, so every run of it lists the same people. Names, not
+    # SPEAKER_NN tags: the tags are an implementation detail no client should
+    # have to decode.
     people: list[str] = Field(default_factory=list)
     # The tags of the task's recording: names, sorted by name (case-insensitive).
     tags: list[str] = Field(default_factory=list)
