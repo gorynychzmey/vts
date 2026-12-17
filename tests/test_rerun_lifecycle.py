@@ -20,7 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from tests.test_process_task_deleted_midflight import _make_processor
 from tests.test_reprocess_start import (  # noqa: F401 - _wire_redis is an autouse fixture
@@ -2806,3 +2806,82 @@ async def test_a_start_behind_an_archive_is_refused_and_leaves_nothing(
         runs = (await session.scalars(select(Task.id).where(Task.recording_id == rec_id))).all()
     assert runs == [first]
     assert _versions(root) == []
+
+
+async def _start_with_a_failing_commit(factory, rec_id, *, committed: bool):
+    """A start from Transcription whose commit raises, once: after the server
+    committed (`committed`), or before. Returns the raised error's message."""
+    from vts.services.reprocess import start_reprocess
+    from tests.test_reprocess_start import _Bus
+
+    async with factory() as session:
+        real_commit = session.commit
+        calls = {"n": 0}
+
+        async def failing_commit():
+            calls["n"] += 1
+            if calls["n"] == 1:
+                if committed:
+                    await real_commit()
+                raise ConnectionError("connection lost during commit")
+            await real_commit()
+
+        session.commit = failing_commit
+        with pytest.raises(ConnectionError) as raised:
+            await start_reprocess(
+                session, _Bus(), user_id=USER_ID, recording_id=rec_id,
+                options={**BASE_OPTIONS, "language": "de"},
+                start_stage=_stage("transcription"), resend=True,
+            )
+        return str(raised.value)
+
+
+@pytest.mark.asyncio
+async def test_a_start_whose_commit_raised_after_committing_keeps_its_version(
+    authed_app, tmp_path,
+):
+    """The run committed; only the answer was lost. Its base version holds
+    the only copy of what the start cleared (the ASR rows and bindings are in
+    no other place): it must stay, published and settled."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    before = _files(root)
+
+    assert await _start_with_a_failing_commit(factory, rec_id, committed=True) == (
+        "connection lost during commit"
+    )
+
+    async with factory() as session:
+        recording = await session.get(Recording, rec_id)
+        run = await session.get(Task, recording.source_task_id)
+        assert run.status == TaskStatus.queued
+        version_id = run.options["base_version"]
+        assert await session.scalar(
+            select(func.count()).select_from(AsrSegment).where(AsrSegment.recording_id == rec_id)
+        ) == 0
+    manifest = _manifest(root, version_id)
+    assert manifest["pending_move"] is False
+    assert [p.name for p in _versions(root)] == [version_id]
+    assert len(json.loads((root / "versions" / version_id / "asr.json").read_text())["rows"]) == 3
+    for rel in manifest["moved_in"]:
+        assert (root / "versions" / version_id / rel).read_bytes() == before[rel]
+        assert (root / rel).exists() is False
+
+
+@pytest.mark.asyncio
+async def test_a_start_whose_commit_raised_without_committing_is_undone(authed_app, tmp_path):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first, rec_id = await _seed(factory, root)
+    before = _files(root)
+
+    await _start_with_a_failing_commit(factory, rec_id, committed=False)
+
+    assert _files(root) == before
+    assert _versions(root) == []
+    assert [p.name for p in (root / "versions").iterdir()] == []
+    async with factory() as session:
+        runs = (await session.scalars(select(Task.id).where(Task.recording_id == rec_id))).all()
+        assert runs == [first]
+        assert (await session.get(Recording, rec_id)).source_task_id == first

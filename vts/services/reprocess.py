@@ -260,6 +260,28 @@ def _undo_start(root: Path, version_dirs: list[Path], planned: list[str]) -> Non
             )
 
 
+async def _settle_uncertain_start(
+    session: AsyncSession, recording_id: uuid.UUID, root: Path, version_dir: Path,
+) -> None:
+    """A start's commit raised: keep its version when the run committed,
+    undo the start when it did not, as `recover_interrupted_starts` would.
+    Best-effort: when the database cannot answer now, the version is left
+    pending for the start-up sweep, which decides the same way."""
+    try:
+        await session.rollback()
+        await _recover_interrupted_start(session, recording_id, root, version_dir)
+        await session.commit()
+    except Exception:  # noqa: BLE001 - the sweep finishes it
+        logger.exception(
+            "could not tell whether the start of %s committed; %s is left to the "
+            "start-up sweep", recording_id, version_dir.name,
+        )
+        try:
+            await session.rollback()
+        except Exception:  # noqa: BLE001 - logged above
+            pass
+
+
 def _relpath(root: Path, raw: str | None) -> str | None:
     if not raw:
         return None
@@ -355,7 +377,8 @@ async def start_reprocess(
     concurrent starts before anything is copied. Then the version, every
     database write, and only then the files are cleared, right before the
     commit. A failure after the snapshot rolls back, copies any cleared file
-    back from the version and removes the version.
+    back from the version and removes the version. A commit that raises may
+    have committed: then the run's existence decides (`_settle_uncertain_start`).
     """
     repo = Repo(session)
     recording = await repo.get_recording_for_user(user_id, recording_id)
@@ -397,6 +420,7 @@ async def start_reprocess(
     planned = stage_output_files(root, start_stage, prompts_to_compute=to_clear)
     cleared = set(planned)
     version_dirs: list[Path] = []
+    committing = False
     try:
         # Checked again on the locked row, inside the try so the run goes.
         check_recording_state(recording)
@@ -445,8 +469,16 @@ async def start_reprocess(
             root, start_stage, prompts_to_compute=to_clear, hold=pending, planned=planned,
         )
         _publish_version(recording, version_id)
+        committing = True
         await session.commit()
     except BaseException:
+        if committing:
+            # The commit itself raised: the server may have committed it
+            # all the same, and then the version holds the only copy of what
+            # the run replaced (its ASR rows and bindings are nowhere else).
+            # Whether the run exists decides, as the start-up sweep does.
+            await _settle_uncertain_start(session, recording.id, root, version_dirs[-1])
+            raise
         _undo_start(root, version_dirs, planned)
         await session.rollback()
         raise
