@@ -47,13 +47,20 @@ const TOAST = {
   ru: "Изменения применятся после текущего шага",
   de: "Änderungen gelten nach dem aktuellen Schritt",
 };
+const COPY = {
+  en: { start: "Start", from: "Start from…", resend: "Send again" },
+  ru: { start: "Начать", from: "Начать с…", resend: "Отправить заново" },
+  de: { start: "Starten", from: "Beginnen ab…", resend: "Erneut senden" },
+};
 const BEING_EDITED = "This task is being edited in another window.";
 const ARCHIVED = "The recording is archived: its media is gone.";
 
 const PROMPTS = [
   { source: "user", id: VENDOR, name: "Summary", is_system: true, editable: true },
   { source: "user", id: MEMO, name: "Memo", is_system: false, editable: true },
-  ...["Action items", "Decisions", "Questions", "Glossary", "Follow-ups", "Risks"].map((n, i) => (
+  // Long enough to reach the picker's max height.
+  ...["Action items", "Decisions", "Questions", "Glossary", "Follow-ups", "Risks",
+    "Open issues", "Quotes", "Numbers", "Names", "Timeline", "Next meeting"].map((n, i) => (
     { source: "user", id: `extra-${i}`, name: n, is_system: false, editable: true }
   )),
 ];
@@ -378,6 +385,16 @@ export async function run() {
       if (!(await openFor(page, rec(REC_DANGLING), { run: { id: "run-1", status: "running", options: DANGLING_OPTIONS }, lockToken: "tok-2" }))) fail(`e ${locale}: the dialog did not open`);
       const e = await settledFooter(page, (s) => s.enabled.length === 7);
       if (!same(e.labels, LABELS[locale])) fail(`e ${locale}: stage labels ${JSON.stringify(e.labels)}`);
+      const copy = await page.evaluate(() => ({
+        start: document.getElementById("reprocess-start-btn").textContent.trim(),
+        from: document.getElementById("reprocess-stage").options[0].textContent.trim(),
+        fromLabel: document.getElementById("reprocess-stage").getAttribute("aria-label"),
+        resend: document.getElementById("reprocess-resend-row").textContent.trim(),
+      }));
+      const want = COPY[locale];
+      if (!same(copy, { start: want.start, from: want.from, fromLabel: want.from, resend: want.resend })) {
+        fail(`e ${locale}: the footer reads ${JSON.stringify(copy)}`);
+      }
       await page.selectOption("#reprocess-stage", "clean_text");
       startAnswer = [202, { applied: false, pending: true }];
       await page.click("#reprocess-start-btn");
@@ -433,20 +450,26 @@ export async function run() {
         ["prompt picker", "#prompt-select .prompt-select-toggle", "#prompt-select .prompt-select-popover", ".prompt-row"],
         ["delivery picker", "#delivery-select .prompt-select-toggle", "#delivery-select .prompt-select-popover", "label, .menu-item"],
       ];
-      for (const [label, toggle, pop, rowSel] of pickers) {
-        await page.evaluate((s) => document.querySelector(s).scrollIntoView({ block: "nearest" }), toggle);
+      // Each picker opened with its toggle at the top and at the bottom of
+      // the dialog's visible box: below, a picker may open upwards.
+      for (const [label, toggle, pop, rowSel, block] of pickers.flatMap((p) => [[...p, "start"], [...p, "end"]])) {
+        await page.evaluate(([s, b]) => document.querySelector(s).scrollIntoView({ block: b }), [toggle, block]);
         await page.click(toggle);
-        const hits = await page.evaluate(([popSel, rs]) => {
+        const m = await page.evaluate(([popSel, rs]) => {
+          const d = document.getElementById("reprocess-dialog");
           const p = document.querySelector(popSel);
           const list = p ? Array.from(p.querySelectorAll(rs)) : [];
-          return [list[0], list[list.length - 1]].filter(Boolean).map((row) => {
+          const hits = [list[0], list[list.length - 1]].filter(Boolean).map((row) => {
             row.scrollIntoView({ block: "nearest" });
             const r = row.getBoundingClientRect();
             const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
             return Boolean(hit && p.contains(hit));
           });
+          return { hits, sideways: d.scrollWidth - d.clientWidth };
         }, [pop, rowSel]);
-        if (hits.length !== 2 || hits.includes(false)) fail(`${at}: the ${label}'s first or last row is clipped (${JSON.stringify(hits)})`);
+        const hits = m.hits;
+        if (hits.length !== 2 || hits.includes(false)) fail(`${at}: the ${label} (toggle at the ${block}) has its first or last row clipped (${JSON.stringify(hits)})`);
+        if (m.sideways > 0) fail(`${at}: with the ${label} open the dialog scrolls sideways by ${m.sideways}px`);
         await page.keyboard.press("Escape");
         if (!(await page.evaluate(() => document.getElementById("reprocess-dialog").open))) {
           fail(`${at}: Escape on the ${label} closed the dialog`);
