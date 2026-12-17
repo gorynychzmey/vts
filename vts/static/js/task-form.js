@@ -267,8 +267,10 @@ async function loadPrompts() {
   try {
     const prompts = await api("/api/prompts");
     renderPromptSelect(prompts);
+    return true;
   } catch (err) {
     console.error("Failed to load prompts", err);
+    return false;
   }
 }
 
@@ -462,6 +464,12 @@ function presetMatching(options) {
   return hit ? { source: hit.source, id: hit.id } : null;
 }
 
+// The reprocess dialog previews "Start from…" again on every settings change:
+// a control the user changed, or a preset picked from the menu.
+function announceReprocessChange() {
+  if (formInReprocessMode()) form.dispatchEvent(new Event("reprocess-settings-change"));
+}
+
 // In the dialog the pill follows the settings: the matching preset or Custom.
 function matchPresetToForm() {
   selectedPresetRef = presetMatching(currentFormOptions());
@@ -499,7 +507,8 @@ function restoreComposer(snapshot) {
 // list's boot loads them (refreshAll(), which then calls markFormDataLoaded());
 // the recording page does not run it, so the dialog asks here first. Once per
 // page; on the list it resolves at once, as loading the presets again would
-// re-apply the default preset over what the user has set.
+// re-apply the default preset over what the user has set. A load that failed
+// (each loader reports false) is not remembered: the next call tries again.
 let formDataReady = null;
 
 function markFormDataLoaded() {
@@ -511,10 +520,10 @@ function ensureFormData() {
     formDataReady = (async () => {
       // Delivery first: applying the default preset keeps only the
       // destinations that exist.
-      await Promise.all([loadDeliveryAdapters(), loadDeliveryEntities()]);
+      const loaded = await Promise.all([loadDeliveryAdapters(), loadDeliveryEntities()]);
       renderDeliverySelectors();
-      await loadPrompts();
-      await loadPresets();
+      loaded.push(await loadPrompts(), await loadPresets());
+      if (loaded.includes(false)) formDataReady = null;
     })();
   }
   return formDataReady;
@@ -561,6 +570,7 @@ let appliedPresetOptions = null;
 function recomputePresetDirty() {
   if (formInReprocessMode()) {
     matchPresetToForm();
+    announceReprocessChange();
     return;
   }
   const preset = findPreset(selectedPresetRef);
@@ -605,6 +615,7 @@ function applyPresetById(ref) {
   }
   presetDirty = false;
   updatePresetSaveBtn();
+  if (reprocess) announceReprocessChange();
 }
 
 function populatePresetSelect() {
@@ -702,8 +713,10 @@ async function loadPresets() {
     } else {
       updatePresetSaveBtn();
     }
+    return true;
   } catch (err) {
     console.error("Failed to load presets", err);
+    return false;
   }
 }
 

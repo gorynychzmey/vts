@@ -255,6 +255,7 @@ async function loadDeliveryAdapters() {
     // Offered by the core, not by any adapter (vts-6fya) — includes this
     // user's own prompts, so it cannot come from a plugin's static schema.
     deliveryState.variants = Array.isArray(body.variants) ? body.variants : [];
+    return true;
   } catch (err) {
     console.error("Failed to load delivery adapters", err);
     deliveryState.adapters = [];
@@ -264,6 +265,7 @@ async function loadDeliveryAdapters() {
     // Keeping it on failure showed the previous account's prompt names, and let
     // one be picked and saved into a destination (vts-n7fm).
     deliveryState.variants = [];
+    return false;
   }
 }
 
@@ -278,10 +280,12 @@ async function loadDeliveryEntities() {
     // then blow up in `for...of` / `.some()` at the call sites.
     deliveryState.credentials = Array.isArray(credentials) ? credentials : [];
     deliveryState.targets = Array.isArray(targets) ? targets : [];
+    return true;
   } catch (err) {
     console.error("Failed to load delivery settings", err);
     deliveryState.credentials = [];
     deliveryState.targets = [];
+    return false;
   }
 }
 

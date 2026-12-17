@@ -6321,7 +6321,7 @@ dialog:not([open]) {
   gap: 0.2rem;
   min-width: 0;
   padding: 0.55rem 0.8rem 0.6rem;
-  border-radius: var(--r-xl, 12px);
+  border-radius: var(--r-xl);
   box-shadow: none;
 }
 
@@ -6567,3 +6567,87 @@ dialog:not([open]) {
 }
 
 
+
+/* The reprocess dialog's footer (record/reprocess-dialog.js): "Send again"
+   on the left, "Start from…" attached to Start on the right. Wraps on a
+   phone rather than pushing Start past the edge. */
+.reprocess-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.reprocess-footer[hidden],
+.reprocess-resend[hidden] {
+  display: none;
+}
+
+.reprocess-resend {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-right: auto;
+  font-size: 0.9rem;
+}
+
+.reprocess-start {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.reprocess-stage {
+  min-width: 0;
+  max-width: 14rem;
+}
+
+.reprocess-error {
+  margin: 0.5rem 0 0;
+  color: var(--danger-ink);
+  font-size: 0.9rem;
+}
+
+.reprocess-error[hidden] {
+  display: none;
+}
+
+/* "Changes will apply after the current step": a short note over the page
+   after the dialog closed. */
+.reprocess-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 1.25rem;
+  transform: translateX(-50%);
+  z-index: 60;
+  max-width: calc(100vw - 2rem);
+  margin: 0;
+  padding: 0.65rem 1rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-xl);
+  background: var(--bg-card);
+  color: var(--ink);
+  box-shadow: var(--sh-modal);
+  font-size: 0.9rem;
+}
+
+.reprocess-toast[hidden] {
+  display: none;
+}
+
+/* A viewport too short for the dialog (a phone in landscape, a small window):
+   the dialog scrolls, header and footer included, rather than cutting off
+   Start. A picker opened in it extends the scrolled content, so its rows are
+   reached by scrolling the dialog. Narrow screens stack the options row, so
+   the dialog needs about 480px there and about 280px when wide. Taller
+   viewports keep the `overflow: visible` above: the pickers hang out of the
+   dialog, unclipped. */
+@media (max-width: 40rem) and (max-height: 600px), (max-height: 380px) {
+  #reprocess-dialog[open] {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}

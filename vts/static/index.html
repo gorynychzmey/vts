@@ -1422,7 +1422,33 @@
         </button>
       </div>
       <div class="reprocess-form-slot" id="reprocess-form-slot"></div>
+      <!-- Outside the borrowed form: these never submit it. -->
+      <p class="reprocess-error" id="reprocess-error" role="alert" hidden></p>
+      <div class="reprocess-footer">
+        <label class="reprocess-resend" id="reprocess-resend-row" hidden>
+          <input type="checkbox" id="reprocess-resend" checked>
+          <span data-i18n="reprocess.resend">Send again</span>
+        </label>
+        <div class="reprocess-start">
+          <select id="reprocess-stage" class="reprocess-stage"
+                  data-i18n-aria-label="reprocess.start_from" aria-label="Start from…">
+            <option value="" data-i18n="reprocess.start_from">Start from…</option>
+            <option value="download" data-i18n="reprocess.stage.download">Download</option>
+            <option value="transcription" data-i18n="reprocess.stage.transcription">Transcription</option>
+            <option value="diarization" data-i18n="reprocess.stage.diarization">Speakers</option>
+            <option value="speaker_matching" data-i18n="reprocess.stage.speaker_matching">Voice matching</option>
+            <option value="clean_text" data-i18n="reprocess.stage.clean_text">Clean text</option>
+            <option value="prompts" data-i18n="reprocess.stage.prompts">Prompts</option>
+            <option value="delivery" data-i18n="reprocess.stage.delivery">Delivery</option>
+          </select>
+          <button type="button" id="reprocess-start-btn" class="btn-text primary" disabled
+                  data-i18n="reprocess.start">Start</button>
+        </div>
+      </div>
     </dialog>
+    <!-- "Changes will apply after the current step": a Start the worker
+         applies at its next step boundary (record/reprocess-dialog.js). -->
+    <p id="reprocess-toast" class="reprocess-toast" role="status" hidden></p>
 
     <!-- One run's About block on the recording page ("About processing",
          record/runs.js): the files it was built from, one flat key/value
