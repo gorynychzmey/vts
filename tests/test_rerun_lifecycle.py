@@ -2676,3 +2676,133 @@ async def test_a_paused_rerun_the_worker_lets_go_of_meanwhile_is_deleted_at_once
     assert await _run(factory, run_id) is None
     assert _files(root) == before["files"]
     assert await _recording_state(factory, rec_id) == before["recording"]
+
+
+# --- final fix wave: archive against start and Retry ---------------------------
+
+
+async def _archive(factory, rec_id, *, commit_after=None):
+    """`archive_recording` in its own session; commits after `commit_after`
+    (an awaitable) when given. Returns the outcome's status."""
+    from vts.api._helpers.recordings import archive_recording
+
+    async with factory() as session:
+        recording = await session.get(Recording, rec_id)
+        outcome = await archive_recording(session, Repo(session), recording)
+        if commit_after is not None:
+            await commit_after
+        await session.commit()
+        return outcome.status
+
+
+@pytest.mark.asyncio
+async def test_an_archive_behind_a_retry_waits_and_finds_the_run_queued(
+    authed_app, tmp_path, monkeypatch,
+):
+    """Retry holds the parked run (task first, then the recording). An archive
+    arriving meanwhile must wait for it, then see the run queued and refuse;
+    it must neither deadlock with it nor archive the recording under it."""
+    import asyncio
+
+    from vts.services.reprocess import on_rerun_retry
+
+    factory, root, rec_id, run_id, _before, _calls, _proc = await _fail_a_rerun_from_transcription(
+        authed_app, tmp_path, monkeypatch,
+    )
+    retry = factory()
+    try:
+        locked = await Repo(retry).lock_task(run_id)
+        archive = asyncio.ensure_future(_archive(factory, rec_id))
+        await _wait_until_blocked(factory)
+        await on_rerun_retry(retry, locked)
+        await Repo(retry).set_task_status(locked, TaskStatus.queued)
+        await asyncio.wait_for(retry.commit(), timeout=10)
+    finally:
+        await retry.close()
+
+    assert await asyncio.wait_for(archive, timeout=10) == "in_progress"
+    assert (await _run(factory, run_id)).status == TaskStatus.queued
+    async with factory() as session:
+        assert (await session.get(Recording, rec_id)).archived_at is None
+    assert (root / "media/video.mkv").exists()
+
+
+@pytest.mark.asyncio
+async def test_an_archive_during_a_start_waits_and_finds_the_run(authed_app, tmp_path, monkeypatch):
+    """A start is building its base version; an archive arriving meanwhile
+    must not strip the directory under it: it waits and refuses."""
+    import asyncio
+
+    import vts.services.reprocess as reprocess
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    in_snapshot = asyncio.Event()
+    go = asyncio.Event()
+    real_snapshot = reprocess.snapshot_version
+
+    async def _held_snapshot(*args, **kwargs):
+        in_snapshot.set()
+        await go.wait()
+        return await real_snapshot(*args, **kwargs)
+
+    monkeypatch.setattr(reprocess, "snapshot_version", _held_snapshot)
+    start = asyncio.ensure_future(
+        _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    )
+    await asyncio.wait_for(in_snapshot.wait(), timeout=10)
+    archive = asyncio.ensure_future(_archive(factory, rec_id))
+    await asyncio.wait({archive}, timeout=1)
+    go.set()
+    run = await asyncio.wait_for(start, timeout=10)
+
+    assert await asyncio.wait_for(archive, timeout=10) == "in_progress"
+    assert (await _run(factory, run.id)).status == TaskStatus.queued
+    async with factory() as session:
+        assert (await session.get(Recording, rec_id)).archived_at is None
+    assert (root / "media/video.mkv").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_start_behind_an_archive_is_refused_and_leaves_nothing(
+    authed_app, tmp_path, monkeypatch,
+):
+    """A start has passed its checks; an archive commits before the start
+    holds the recording. The start must see the recording archived and undo
+    itself: no run, no version."""
+    import asyncio
+
+    from vts.db.repo import Repo as RepoClass
+    from vts.services.reprocess import ReprocessRefused
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first, rec_id = await _seed(factory, root)
+    checked = asyncio.Event()
+    archived = asyncio.Event()
+    real_create = RepoClass.create_task_for_recording
+
+    async def _create_after_the_archive(self, *args, **kwargs):
+        checked.set()
+        await archived.wait()
+        return await real_create(self, *args, **kwargs)
+
+    monkeypatch.setattr(RepoClass, "create_task_for_recording", _create_after_the_archive)
+    start = asyncio.ensure_future(
+        _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    )
+    await asyncio.wait_for(checked.wait(), timeout=10)
+    async def _commit_once_the_start_waits():
+        archived.set()
+        await _wait_until_blocked(factory)
+
+    assert await _archive(factory, rec_id, commit_after=_commit_once_the_start_waits()) == "archived"
+
+    with pytest.raises(ReprocessRefused) as refused:
+        await asyncio.wait_for(start, timeout=10)
+    assert (refused.value.status_code, refused.value.reason) == (409, "archived")
+    async with factory() as session:
+        runs = (await session.scalars(select(Task.id).where(Task.recording_id == rec_id))).all()
+    assert runs == [first]
+    assert _versions(root) == []

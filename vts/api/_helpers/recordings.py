@@ -419,7 +419,11 @@ async def recording_runs(session: AsyncSession, recording: Recording) -> list[Ta
     clauses = [Task.recording_id == recording.id]
     if recording.source_task_id is not None:
         clauses.append(Task.id == recording.source_task_id)
-    stmt = select(Task).where(or_(*clauses)).order_by(Task.created_at.desc(), Task.id.desc())
+    stmt = (
+        select(Task).where(or_(*clauses)).order_by(Task.created_at.desc(), Task.id.desc())
+        # Statuses as they are now, over whatever the session holds.
+        .execution_options(populate_existing=True)
+    )
     return list((await session.scalars(stmt)).all())
 
 
@@ -483,6 +487,18 @@ async def archive_recording(
     from vts.api._helpers.artifact_store import archive_artifact_dir
     from vts.db.models import utcnow
 
+    # Locks in the order every writer takes them: the runs first (a Retry,
+    # a worker finishing a run, a delete hold the run and then write the
+    # recording), in id order, then the recording. The runs are read again
+    # under the recording's lock: a start inserts its run before it locks
+    # the recording, so one that committed meanwhile is seen, and one still
+    # in flight waits behind this lock and then finds the recording archived.
+    for run in sorted(await recording_runs(session, recording), key=lambda r: str(r.id)):
+        await repo.lock_task(run.id)
+    await session.execute(
+        select(Recording).where(Recording.id == recording.id).with_for_update()
+        .execution_options(populate_existing=True)
+    )
     runs = await recording_runs(session, recording)
     if archive_blocking_run(runs) is not None:
         return ArchiveOutcome("in_progress", [])

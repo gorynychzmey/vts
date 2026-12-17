@@ -378,8 +378,11 @@ async def start_reprocess(
     # version directory exists: the start-up recovery
     # (`recover_interrupted_starts`) skips a recording whose start is in
     # flight, rather than mistake its moved files for a crash's.
+    # Read afresh with the lock: an archive that committed while this start
+    # waited (behind it, on the insert's key lock) is seen below.
     await session.execute(
-        select(Recording.id).where(Recording.id == recording.id).with_for_update()
+        select(Recording).where(Recording.id == recording.id).with_for_update()
+        .execution_options(populate_existing=True)
     )
 
     root = Path(recording.artifact_dir)
@@ -395,6 +398,8 @@ async def start_reprocess(
     cleared = set(planned)
     version_dirs: list[Path] = []
     try:
+        # Checked again on the locked row, inside the try so the run goes.
+        check_recording_state(recording)
         version_id = await snapshot_version(
             session, recording, reason="reprocess",
             include_asr=start_stage <= Stage.transcription,
