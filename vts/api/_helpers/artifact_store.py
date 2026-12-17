@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -142,13 +143,16 @@ def prompt_output_relpaths(ref: str) -> tuple[str, ...]:
 
 
 def stage_output_files(
-    recording_dir: Path, stage: Stage, *, prompts_to_compute: set[str]
+    recording_dir: Path, stage: Stage, *, prompts_to_compute: set[str],
+    keep_prompts: Iterable[str] = (),
 ) -> list[str]:
     """The existing files a run starting at `stage` replaces, as relpaths.
 
     The files of `stage` and of every later one. From Prompts only the
     results of `prompts_to_compute` (the caller adds the removed prompts to
-    it); from an earlier stage every prompt result.
+    it); from an earlier stage every prompt result but those of
+    `keep_prompts` ("source:id" refs: prompts deleted from the library,
+    whose results outlive a rerun, vts-6ybt Ruling Q).
     """
     root = Path(recording_dir)
     if not root.is_dir():
@@ -164,22 +168,28 @@ def stage_output_files(
     elif stage == Stage.prompts:
         for ref in sorted(prompts_to_compute):
             patterns.extend(prompt_output_relpaths(ref))
+    kept = {rel for ref in keep_prompts for rel in prompt_output_relpaths(ref)}
     found: set[str] = set()
     for pattern in patterns:
         for path in root.glob(pattern):
             if path.is_file() and _is_path_within(root_resolved, path):
-                found.add(path.resolve().relative_to(root_resolved).as_posix())
+                rel = path.resolve().relative_to(root_resolved).as_posix()
+                if rel not in kept:
+                    found.add(rel)
     return sorted(found)
 
 
 def stage_version_files(
-    recording_dir: Path, stage: Stage, *, prompts_to_compute: set[str]
+    recording_dir: Path, stage: Stage, *, prompts_to_compute: set[str],
+    keep_prompts: Iterable[str] = (),
 ) -> list[str]:
     """The existing files a version made for a run from `stage` holds besides
     the recording's own: every file `clear_from_stage` removes, and the files
     the run rewrites in place (`VERSIONED_STAGE_GLOBS`). Relpaths."""
     root = Path(recording_dir)
-    found = set(stage_output_files(root, stage, prompts_to_compute=prompts_to_compute))
+    found = set(stage_output_files(
+        root, stage, prompts_to_compute=prompts_to_compute, keep_prompts=keep_prompts,
+    ))
     if not root.is_dir():
         return sorted(found)
     root_resolved = root.resolve()
@@ -196,6 +206,7 @@ def stage_version_files(
 def clear_from_stage(
     recording_dir: Path, stage: Stage, *, prompts_to_compute: set[str],
     hold: Path | None = None, planned: list[str] | None = None,
+    keep_prompts: Iterable[str] = (),
 ) -> list[str]:
     """Remove the files a run starting at `stage` replaces; return their relpaths.
 
@@ -207,7 +218,9 @@ def clear_from_stage(
     root = Path(recording_dir)
     removed = (
         list(planned) if planned is not None
-        else stage_output_files(root, stage, prompts_to_compute=prompts_to_compute)
+        else stage_output_files(
+            root, stage, prompts_to_compute=prompts_to_compute, keep_prompts=keep_prompts,
+        )
     )
     for rel in removed:
         if hold is None:

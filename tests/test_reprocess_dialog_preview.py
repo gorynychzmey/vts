@@ -15,12 +15,14 @@ dialog translates, so the dialog never offers a stage it cannot start.
 """
 from __future__ import annotations
 
+import json
 import uuid
 from pathlib import Path
 
 import pytest
 from sqlalchemy import select
 
+from tests.test_edit_apply import _no_embeddings, redis  # noqa: F401 - fixtures
 from tests.test_reprocess_start import (  # noqa: F401 - _wire_redis is an autouse fixture
     BASE_OPTIONS,
     MEMO,
@@ -350,3 +352,82 @@ async def test_preview_of_a_run_being_deleted_says_being_deleted(authed_app, cli
 
     body = await _preview(client, rec_id, FORM_SEEDED, lock_token=held["token"])
     assert body["error"] == "being_deleted"
+
+
+# --- Ruling Q: a prompt deleted from the library keeps its result ------------
+
+GHOST_RESULT = f"summary/results/user__{GHOST_PROMPT}.md"
+
+
+async def _with_a_deleted_prompts_result(factory, root: Path) -> uuid.UUID:
+    """The seeded recording, whose order and results also name a prompt the
+    user has deleted since (its row is gone, its result is not)."""
+    rec_id = await _seeded(factory, root)
+    (root / GHOST_RESULT).write_text("ghost result", encoding="utf-8")
+    async with factory() as session:
+        recording = await session.get(Recording, rec_id)
+        recording.options = {
+            **BASE_OPTIONS,
+            "prompts": [*BASE_OPTIONS["prompts"], {"source": "user", "id": GHOST_PROMPT}],
+        }
+        recording.prompt_results = [
+            *recording.prompt_results,
+            {"source": "user", "id": GHOST_PROMPT, "name": "Ghost",
+             "path": str(root / GHOST_RESULT), "status": "completed"},
+        ]
+        await session.commit()
+    return rec_id
+
+
+async def _assert_ghost_kept(factory, root: Path, rec_id) -> None:
+    async with factory() as session:
+        recording = await session.get(Recording, rec_id)
+        entries = [(e["source"], e["id"], e.get("path")) for e in recording.prompt_results]
+    assert ("user", GHOST_PROMPT, str(root / GHOST_RESULT)) in entries
+    assert (root / GHOST_RESULT).read_text(encoding="utf-8") == "ghost result"
+    # Not moved into a version: every version that lists files moved in
+    # leaves it out (a version may still hold a copy, which a restore needs).
+    for version in _versions(root):
+        manifest = json.loads((version / "manifest.json").read_text(encoding="utf-8"))
+        assert GHOST_RESULT not in (manifest.get("moved_in") or []), version.name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start_stage", ["delivery", "prompts", "transcription"])
+async def test_a_deleted_prompts_result_outlives_a_new_run(
+    authed_app, client, tmp_path, start_stage,
+):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id = await _with_a_deleted_prompts_result(factory, root)
+
+    resp = await client.post(f"/api/recordings/{rec_id}/reprocess", json={
+        "options": FORM_SEEDED, "start_stage": start_stage,
+    })
+    assert resp.status_code == 201, resp.text
+    await _assert_ghost_kept(factory, root, rec_id)
+    if start_stage == "transcription":
+        # The other results did go: the run computes them again.
+        assert not (root / f"summary/results/user__{MEMO}.md").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_prompts_result_outlives_an_edit_in_place(
+    authed_app, client, redis, tmp_path,
+):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id = await _with_a_deleted_prompts_result(factory, root)
+    started = await client.post(f"/api/recordings/{rec_id}/reprocess", json={
+        "options": FORM_SEEDED, "start_stage": "prompts",
+    })
+    assert started.status_code == 201, started.text
+    run_id = started.json()["id"]
+    held = (await client.post(f"/api/tasks/{run_id}/edit-lock")).json()
+
+    edited = await client.post(f"/api/recordings/{rec_id}/reprocess", json={
+        "options": FORM_SEEDED, "start_stage": "transcription", "lock_token": held["token"],
+    })
+    assert edited.status_code == 200, edited.text
+    await _assert_ghost_kept(factory, root, rec_id)
+    assert not (root / f"summary/results/user__{MEMO}.md").exists()

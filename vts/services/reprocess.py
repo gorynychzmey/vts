@@ -387,7 +387,8 @@ def _prompt_keys(options: Any) -> set[str]:
 
 
 def _prompts_to_compute(
-    order_options: Any, options: dict, start_stage: Stage, first: Stage | None
+    order_options: Any, options: dict, start_stage: Stage, first: Stage | None,
+    gone: set[str] = frozenset(),
 ) -> tuple[set[str], set[str]]:
     """`(to_clear, removed)` prompt refs for a run from `start_stage`, the
     settings compared with `order_options` (the recording's order for a new
@@ -396,24 +397,56 @@ def _prompts_to_compute(
     From Prompts after a prompt change, only the added prompts are computed.
     From Prompts without one ("Start from: Prompts" to redo the results), every
     selected prompt is. A removed prompt's result is cleared either way: it is
-    kept in the version.
+    kept in the version. "Removed" means removed in the dialog: a prompt
+    deleted from the library (`gone`, `_gone_prompts`) is neither computed
+    nor removed, and its result stays (Ruling Q).
     """
     to_compute, removed = changed_prompt_refs(order_options, options)
     if start_stage == Stage.prompts and first != Stage.prompts:
         to_compute = {ref_key(r["source"], r["id"]) for r in selected_prompt_refs(options)}
-    return to_compute | removed, removed
+    removed = removed - gone
+    return (to_compute | removed) - gone, removed
+
+
+def _stage_spec(start_stage: Stage, to_clear: set[str], keep: set[str]) -> dict:
+    """A version's `stage`: which files a run from `start_stage` replaces."""
+    spec: dict = {"start_stage": start_stage.value, "prompts": sorted(to_clear)}
+    if keep:
+        spec["keep_prompts"] = sorted(keep)
+    return spec
+
+
+async def _gone_prompts(repo: Repo, user_id: uuid.UUID, recording: Any, order: Any) -> set[str]:
+    """The prompts, as "source:id", that the order or the recording's results
+    name and the user's library no longer has (deleted since). Their results
+    outlive a rerun: nothing could compute them again (Ruling Q)."""
+    refs = list(selected_prompt_refs(order if isinstance(order, dict) else {}))
+    refs += [
+        {"source": str(entry.get("source")), "id": str(entry.get("id"))}
+        for entry in (recording.prompt_results or []) if isinstance(entry, dict)
+    ]
+    gone: set[str] = set()
+    for ref in refs:
+        key = ref_key(ref["source"], ref["id"])
+        if key not in gone and await unknown_prompt_error(repo, user_id, [ref]) is not None:
+            gone.add(key)
+    return gone
 
 
 def _keeps_result(
     entry: dict, root: Path, cleared: set[str], start_stage: Stage,
-    to_clear: set[str], removed: set[str],
+    to_clear: set[str], removed: set[str], keep: set[str] = frozenset(),
 ) -> bool:
     """Whether a prompt-result entry outlives the start of a run.
 
-    Gone: entries whose file is cleared, removed prompts, and entries with no
-    file (a failed or pending result) of a prompt the run computes again.
+    Kept always: the results of prompts in `keep` (deleted from the library,
+    Ruling Q). Gone: entries whose file is cleared, removed prompts, and
+    entries with no file (a failed or pending result) of a prompt the run
+    computes again.
     """
     ref = ref_key(str(entry.get("source")), str(entry.get("id")))
+    if ref in keep:
+        return True
     if ref in removed or _relpath(root, entry.get("path")) in cleared:
         return False
     if not entry.get("path") and (start_stage < Stage.prompts or ref in to_clear):
@@ -511,6 +544,7 @@ def _run_options(
 async def clear_results_from_stage(
     session: AsyncSession, recording: Any, start_stage: Stage, *, planned: list[str],
     to_clear: set[str], removed: set[str], hold: Path | None = None,
+    keep: set[str] = frozenset(),
 ) -> None:
     """Clear what a run from `start_stage` computes again: rows, then files.
 
@@ -533,7 +567,7 @@ async def clear_results_from_stage(
     recording.prompt_results = [
         dict(entry) for entry in (recording.prompt_results or [])
         if isinstance(entry, dict)
-        and _keeps_result(entry, root, cleared, start_stage, to_clear, removed)
+        and _keeps_result(entry, root, cleared, start_stage, to_clear, removed, keep)
     ]
     if start_stage <= Stage.transcription:
         await Repo(session).clear_asr_for_recording(recording.id)
@@ -548,7 +582,10 @@ async def clear_results_from_stage(
             delete(TranscriptChunk).where(TranscriptChunk.recording_id == recording.id)
         )
     await session.flush()
-    clear_from_stage(root, start_stage, prompts_to_compute=to_clear, hold=hold, planned=planned)
+    clear_from_stage(
+        root, start_stage, prompts_to_compute=to_clear, hold=hold, planned=planned,
+        keep_prompts=keep,
+    )
 
 
 def check_recording_state(recording: Any) -> None:
@@ -627,8 +664,9 @@ async def start_reprocess(
     first, base_options = await check_start(
         repo, recording, user_id, options, start_stage, order_options
     )
+    gone = await _gone_prompts(repo, user_id, recording, recording.options)
     to_clear, removed_prompts = _prompts_to_compute(
-        recording.options, options, start_stage, first
+        recording.options, options, start_stage, first, gone,
     )
     run_options = _run_options(recording, options, base_options, start_stage, resend)
 
@@ -659,7 +697,9 @@ async def start_reprocess(
     # holds the run's and the recording's rows, so no second start can see
     # the directory half-cleared. A crash leaves the manifest's `run_id` and
     # `moved_in` for the start-up recovery.
-    planned = stage_output_files(root, start_stage, prompts_to_compute=to_clear)
+    planned = stage_output_files(
+        root, start_stage, prompts_to_compute=to_clear, keep_prompts=gone,
+    )
     version_dirs: list[Path] = []
     committing = False
     try:
@@ -668,7 +708,7 @@ async def start_reprocess(
         version_id = await snapshot_version(
             session, recording, reason="reprocess",
             include_asr=start_stage <= Stage.transcription,
-            stage_spec={"start_stage": start_stage.value, "prompts": sorted(to_clear)},
+            stage_spec=_stage_spec(start_stage, to_clear, gone),
             moved_in=frozenset(planned), run_id=run.id, publish=False,
         )
         pending = pending_version_dir(recording, version_id)
@@ -686,7 +726,7 @@ async def start_reprocess(
         recording.state = RecordingState.processing
         await clear_results_from_stage(
             session, recording, start_stage, planned=planned, to_clear=to_clear,
-            removed=removed_prompts, hold=pending,
+            removed=removed_prompts, hold=pending, keep=gone,
         )
         _publish_version(recording, version_id)
         committing = True
@@ -1474,18 +1514,18 @@ def _remove_versions(recording: Any, version_ids: list[str]) -> None:
 
 async def _clears_anything(
     session: AsyncSession, recording: Any, start_stage: Stage, *,
-    to_clear: set[str], removed: set[str],
+    to_clear: set[str], removed: set[str], keep: set[str] = frozenset(),
 ) -> bool:
     """Whether a restart from `start_stage` clears or rewrites anything the
     recording has: files, prompt results, ASR segments or speaker bindings.
     A Delivery-only change of a run that has done every step clears nothing,
     and gets no version."""
     root = Path(recording.artifact_dir)
-    if stage_version_files(root, start_stage, prompts_to_compute=to_clear):
+    if stage_version_files(root, start_stage, prompts_to_compute=to_clear, keep_prompts=keep):
         return True
     for entry in recording.prompt_results or []:
         if isinstance(entry, dict) and not _keeps_result(
-            entry, root, set(), start_stage, to_clear, removed,
+            entry, root, set(), start_stage, to_clear, removed, keep,
         ):
             return True
     if start_stage <= Stage.transcription and await session.scalar(
@@ -1591,13 +1631,16 @@ async def apply_edit(
         restart = position is None or start_stage <= position
         edited = _edited_options(run_options, options, start_stage, resend, restart=restart)
         if restart:
-            to_clear, removed = _prompts_to_compute(run_options, options, start_stage, first)
-            stage_spec = {"start_stage": start_stage.value, "prompts": sorted(to_clear)}
+            gone = await _gone_prompts(repo, owner_id, recording, run_options)
+            to_clear, removed = _prompts_to_compute(
+                run_options, options, start_stage, first, gone,
+            )
+            stage_spec = _stage_spec(start_stage, to_clear, gone)
             include_asr = start_stage <= Stage.transcription
             base_start = _base_start(recording, run_options) if is_rerun(locked) else None
             rebase = base_start is not None and start_stage < base_start
             if rebase or await _clears_anything(
-                session, recording, start_stage, to_clear=to_clear, removed=removed,
+                session, recording, start_stage, to_clear=to_clear, removed=removed, keep=gone,
             ):
                 # What the run has from the start stage on: cleared below, and
                 # nothing else holds the run's own results.
@@ -1622,10 +1665,11 @@ async def apply_edit(
             await _reset_steps(session, locked, edited, start_stage)
             planned = stage_output_files(
                 Path(recording.artifact_dir), start_stage, prompts_to_compute=to_clear,
+                keep_prompts=gone,
             )
             await clear_results_from_stage(
                 session, recording, start_stage, planned=planned, to_clear=to_clear,
-                removed=removed,
+                removed=removed, keep=gone,
             )
         else:
             await _reset_steps(session, locked, edited, None)

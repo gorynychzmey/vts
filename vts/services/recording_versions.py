@@ -185,6 +185,7 @@ def _stage_files(recording: Any, stage_spec: dict | None) -> list[str]:
         Path(recording.artifact_dir),
         Stage(stage_spec["start_stage"]),
         prompts_to_compute=set(stage_spec.get("prompts") or []),
+        keep_prompts=set(stage_spec.get("keep_prompts") or []),
     )
 
 
