@@ -151,7 +151,7 @@ function showToast(text) {
 function updateStart() {
   const s = session;
   const ready = Boolean(
-    s && !s.pending && s.preview && !s.preview.error && !s.starting && !s.lockLost
+    s && !s.dataFailed && !s.pending && s.preview && !s.preview.error && !s.starting && !s.lockLost
     && stageSelect.value
     && !stageSelect.selectedOptions[0]?.disabled,
   );
@@ -302,7 +302,9 @@ export async function openReprocessDialog(ctx, { run = null, lockToken = null } 
   if (!dialog || !slot || opening || borrowed) return;
   opening = true;
   try {
-    await ensureFormData();
+    // Without its prompts and destinations the form would show (and a start
+    // would send) settings that drop them: no Start then, only the reason.
+    const dataLoaded = (await ensureFormData()) !== false;
     borrowForm();
     const options = startingOptions(ctx, run);
     offerLanguage(options.language);
@@ -311,10 +313,16 @@ export async function openReprocessDialog(ctx, { run = null, lockToken = null } 
     session = {
       ctx, run, lockToken, seq: 0, timer: null, pending: false, preview: null,
       previewed: null, userPick: null, starting: false, lockLost: false, consumed: false,
+      dataFailed: !dataLoaded,
     };
     resetFooter();
     dialog.showModal();
-    schedulePreview();
+    if (dataLoaded) {
+      schedulePreview();
+    } else {
+      showError(t("reprocess.error.form_data"));
+      updateStart();
+    }
   } catch (err) {
     session = null;
     returnForm();

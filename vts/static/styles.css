@@ -6321,7 +6321,7 @@ dialog:not([open]) {
   gap: 0.2rem;
   min-width: 0;
   padding: 0.55rem 0.8rem 0.6rem;
-  border-radius: var(--r-xl);
+  border-radius: var(--r-xl, 12px);
   box-shadow: none;
 }
 
@@ -6642,10 +6642,11 @@ dialog:not([open]) {
    the dialog scrolls, header and footer included, rather than cutting off
    Start. A picker opened in it extends the scrolled content, so its rows are
    reached by scrolling the dialog. Narrow screens stack the options row, so
-   the dialog needs about 480px there and about 280px when wide. Taller
-   viewports keep the `overflow: visible` above: the pickers hang out of the
-   dialog, unclipped. */
-@media (max-width: 40rem) and (max-height: 600px), (max-height: 380px) {
+   the dialog needs about 480px there; when wide it fits in about 280px, but
+   a picker hanging out of it (up to 18rem under its pill) does not fit a
+   short window either. Taller viewports keep the `overflow: visible` above:
+   the pickers hang out of the dialog, unclipped. */
+@media (max-height: 600px) {
   #reprocess-dialog[open] {
     overflow-y: auto;
     overscroll-behavior: contain;

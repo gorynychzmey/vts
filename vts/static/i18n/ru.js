@@ -78,6 +78,7 @@ window.__VTS_I18N.ru = {
 "reprocess.error.stage_after_change": "Начните с этапа первого изменённого параметра или раньше.",
 "reprocess.error.language_unknown": "Язык записи неизвестен: начните с транскрипции или выберите язык.",
 "reprocess.error.failed": "Не удалось запустить: {message}",
+"reprocess.error.form_data": "Не удалось загрузить промпты и адреса доставки — закройте и попробуйте снова",
 "preset.save_as_tooltip": "Сохранить текущие настройки задачи как новый шаблон",
 "preset.save_changes": "Сохранить изменения",
 "preset.name_prompt": "Название шаблона",

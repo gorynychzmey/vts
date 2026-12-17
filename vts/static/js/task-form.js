@@ -507,12 +507,13 @@ function restoreComposer(snapshot) {
 // list's boot loads them (refreshAll(), which then calls markFormDataLoaded());
 // the recording page does not run it, so the dialog asks here first. Once per
 // page; on the list it resolves at once, as loading the presets again would
-// re-apply the default preset over what the user has set. A load that failed
-// (each loader reports false) is not remembered: the next call tries again.
+// re-apply the default preset over what the user has set. Resolves to false
+// when a load failed (each loader reports false); that is not remembered, so
+// the next call tries again.
 let formDataReady = null;
 
 function markFormDataLoaded() {
-  formDataReady = Promise.resolve();
+  formDataReady = Promise.resolve(true);
 }
 
 function ensureFormData() {
@@ -523,7 +524,9 @@ function ensureFormData() {
       const loaded = await Promise.all([loadDeliveryAdapters(), loadDeliveryEntities()]);
       renderDeliverySelectors();
       loaded.push(await loadPrompts(), await loadPresets());
-      if (loaded.includes(false)) formDataReady = null;
+      if (!loaded.includes(false)) return true;
+      formDataReady = null;
+      return false;
     })();
   }
   return formDataReady;

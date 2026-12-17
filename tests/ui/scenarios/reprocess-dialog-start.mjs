@@ -16,9 +16,12 @@
 //  e. A 202 closes with the toast, in en/ru/de.
 //  f. A 409 shows its message inline and the dialog stays open; the
 //     preview's refusal codes read as sentences and keep Start disabled.
-//  g. A failed load of the form's data is retried on the next open.
+//     A 200 closes too; run_in_progress and lock_lost read inline, and after
+//     lock_lost Start stays disabled.
+//  g. A failed load of the form's data shows why and offers no Start; it is
+//     retried on the next open.
 //  h. Short viewports: the form's top, Start and every picker's rows are
-//     reachable at 375×375 and 1100×700.
+//     reachable at 375×375, 1100×450 and 1100×700.
 import { launch } from "../harness.mjs";
 import { startRecordServer, openRecordPage } from "../record-stub.mjs";
 import { recording, recordApi, answerLookup } from "../record-media-fixture.mjs";
@@ -53,6 +56,9 @@ const COPY = {
   de: { start: "Starten", from: "Beginnen ab…", resend: "Erneut senden" },
 };
 const BEING_EDITED = "This task is being edited in another window.";
+const RUN_IN_PROGRESS = "The recording is already being processed.";
+const LOCK_LOST = "The editing session expired";
+const FORM_DATA = "Couldn't load your prompts and destinations — close and try again";
 const ARCHIVED = "The recording is archived: its media is gone.";
 
 const PROMPTS = [
@@ -370,8 +376,42 @@ export async function run() {
       if (fr.error !== ARCHIVED) fail(`f: the preview's "archived" reads ${JSON.stringify(fr.error)}`);
       if (fr.start) fail("f: Start is enabled under a refusal");
       previewRefusal = null;
+      await page.click("#diarize-pill");
+      await settledFooter(page, (s) => s.error === "" && s.enabled.length === 7);
+
+      // f: run_in_progress inline; then lock_lost, after which Start stays off.
+      await page.selectOption("#reprocess-stage", "prompts");
+      for (const [code, text] of [["run_in_progress", RUN_IN_PROGRESS], ["lock_lost", LOCK_LOST]]) {
+        startAnswer = [409, { detail: code }];
+        await page.click("#reprocess-start-btn");
+        const r = await settledFooter(page, (s) => s.error === text);
+        if (r.error !== text) fail(`f: a 409 ${code} reads ${JSON.stringify(r.error)}`);
+        if (!r.open) fail(`f: a 409 ${code} closed the dialog`);
+        if (code === "run_in_progress" && !r.start) fail("f: after run_in_progress Start is disabled");
+        if (code === "lock_lost" && r.start) fail("f: after lock_lost Start is enabled");
+      }
+      // A later change does not bring Start back.
+      await page.click("#diarize-pill");
+      const after = await settledFooter(page, (s) => s.value === "diarization");
+      if (after.start) fail("f: after lock_lost a settings change enabled Start again");
       await page.keyboard.press("Escape");
       await page.waitForFunction(() => !document.getElementById("task-form").closest("#reprocess-dialog"), null, { timeout: 2000 });
+
+      // f: a 200 (an edit applied) closes and re-reads.
+      const refreshesBefore = await page.evaluate(() => window.__refreshes);
+      if (!(await openFor(page, rec(REC_DANGLING), { run: { id: "run-1", status: "queued", options: DANGLING_OPTIONS }, lockToken: "tok-3" }))) fail("f: the dialog did not open for a 200");
+      await settledFooter(page, (s) => s.enabled.length === 7);
+      await page.selectOption("#reprocess-stage", "prompts");
+      startAnswer = [200, { applied: true }];
+      await page.click("#reprocess-start-btn");
+      const closed200 = await page.waitForFunction(
+        () => !document.getElementById("reprocess-dialog").open && !document.getElementById("task-form").closest("#reprocess-dialog"),
+        null, { timeout: 3000 },
+      ).then(() => true, () => false);
+      if (!closed200) fail("f: a 200 did not close the dialog");
+      const reread200 = await page.waitForFunction((n) => window.__refreshes === n + 1, refreshesBefore, { timeout: 2000 }).then(() => true, () => false);
+      if (!reread200) fail("f: a 200 did not re-read the page once");
+      if (await page.evaluate(() => !document.getElementById("reprocess-toast").hidden)) fail("f: a 200 showed the pending toast");
       if (errors.length) fail(`en: ${errors.join("; ")}`);
       await page.close();
     }
@@ -413,21 +453,30 @@ export async function run() {
       const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${REC_DANGLING}`, { allowStatus: expected });
       await page.waitForFunction(() => document.getElementById("record-header")?.hidden === false, null, { timeout: 8000 });
       const loads0 = promptLoads;
+      const previews0 = previews.length;
       failPromptsOnce = true;
-      await openFor(page, rec(REC_DANGLING));
+      if (!(await openFor(page, rec(REC_DANGLING)))) fail("g: the dialog did not open after a failed load");
+      const failed = await settledFooter(page, (s) => s.error !== "");
+      if (failed.error !== FORM_DATA) fail(`g: a failed load reads ${JSON.stringify(failed.error)}`);
+      await page.selectOption("#reprocess-stage", "prompts").catch(() => {});
+      if ((await footer(page)).start) fail("g: Start is enabled after a failed load");
+      await page.waitForTimeout(400);
+      if (previews.length !== previews0) fail("g: a dialog whose data failed to load asked for a preview");
       await page.keyboard.press("Escape");
       await page.waitForFunction(() => !document.getElementById("task-form").closest("#reprocess-dialog"), null, { timeout: 2000 });
       if (!(await openFor(page, rec(REC_DANGLING)))) fail("g: the dialog did not open again");
       const rows = await page.evaluate(() => document.querySelectorAll("#prompt-select .prompt-row").length);
       if (promptLoads - loads0 !== 2) fail(`g: the prompts were asked for ${promptLoads - loads0} times over two opens, expected 2`);
       if (rows !== PROMPTS.length) fail(`g: after the retry the picker has ${rows} prompts, expected ${PROMPTS.length}`);
+      const retried = await settledFooter(page, (s) => s.enabled.length === 7);
+      if (retried.error !== "") fail(`g: after the retry the dialog says ${JSON.stringify(retried.error)}`);
       const real = errors.filter((e) => !e.includes("Failed to load prompts"));
       if (real.length) fail(`g: ${real.join("; ")}`);
       await page.close();
     }
 
     // ---- h: short viewports ----
-    for (const viewport of [{ width: 375, height: 375 }, { width: 1100, height: 700 }]) {
+    for (const viewport of [{ width: 375, height: 375 }, { width: 1100, height: 450 }, { width: 1100, height: 700 }]) {
       const at = `${viewport.width}x${viewport.height}`;
       const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${REC_DELIVERED}`, { viewport });
       await page.waitForFunction(() => document.getElementById("record-header")?.hidden === false, null, { timeout: 8000 });

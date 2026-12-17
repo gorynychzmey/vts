@@ -78,6 +78,7 @@ window.__VTS_I18N.en = {
 "reprocess.error.stage_after_change": "Start at the first changed setting or earlier.",
 "reprocess.error.language_unknown": "The recording's language is unknown: start from Transcription or pick a language.",
 "reprocess.error.failed": "Could not start: {message}",
+"reprocess.error.form_data": "Couldn't load your prompts and destinations — close and try again",
 "preset.save_as_tooltip": "Save the current task settings as a new preset",
 "preset.save_changes": "Save changes",
 "preset.name_prompt": "Preset name",
