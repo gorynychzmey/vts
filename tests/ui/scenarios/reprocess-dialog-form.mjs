@@ -203,9 +203,12 @@ export async function run() {
 
       // The form's state before the dialog: loaded, so the Default preset is
       // applied; a hand-typed tag on top.
+      // A destination picked on top too, so the restore has something to
+      // restore (the Default preset names none).
       await page.evaluate(async () => {
         await ensureFormData();
         formTagField.setNames(["handmade"]);
+        renderDeliveryMultiselect(deliverySelect, [{ deliver_to: "d2" }]);
       });
       const before = await formState(page);
       const wantBefore = { ...DEFAULT_FORM, prompts: [`user:${VENDOR}`], delivery: [] };
@@ -214,6 +217,8 @@ export async function run() {
       }
       if (JSON.stringify(before.prompts) !== JSON.stringify(wantBefore.prompts)) fail(`before: prompts ${JSON.stringify(before.prompts)}`);
       if (before.pill !== "Default") fail(`before: the pill reads ${JSON.stringify(before.pill)}, expected "Default"`);
+      const deliveryOf = () => page.evaluate(() => selectedDeliveryRefs(deliverySelect).map((r) => r.deliver_to));
+      if (JSON.stringify(await deliveryOf()) !== JSON.stringify(["d2"])) fail(`before: delivery ${JSON.stringify(await deliveryOf())}, expected ["d2"]`);
       if (!before.hidden) fail("before: the list's form shows on the recording page");
 
       // a
@@ -310,6 +315,8 @@ export async function run() {
       }
       if (JSON.stringify(after.prompts) !== JSON.stringify(before.prompts)) fail(`c: prompts ${JSON.stringify(after.prompts)} after closing`);
       if (JSON.stringify(after.tags) !== JSON.stringify(["handmade"])) fail(`c: tags ${JSON.stringify(after.tags)} after closing`);
+      // The dialog showed ["d1"]; the list's form had ["d2"].
+      if (JSON.stringify(await deliveryOf()) !== JSON.stringify(["d2"])) fail(`c: delivery ${JSON.stringify(await deliveryOf())} after closing, expected ["d2"]`);
       const presetState = await page.evaluate(() => ({ ref: presetRefStr(selectedPresetRef), dirty: presetDirty, select: presetSelect.value }));
       if (JSON.stringify(presetState) !== JSON.stringify({ ref: "system:default", dirty: false, select: "system:default" })) {
         fail(`c: the preset state after closing is ${JSON.stringify(presetState)}`);
@@ -343,7 +350,7 @@ export async function run() {
       if (!(await formBack(page))) fail("run: Escape did not give the form back");
 
       // c: "← Library" in the same tab.
-      await Promise.all([page.waitForURL(`${stub.baseUrl}/`, { timeout: 5000 }).catch(() => {}), page.click("#record-back")]);
+      await Promise.all([page.waitForURL(`${stub.baseUrl}/`, { timeout: 5000 }), page.click("#record-back")]);
       const listUp = await page.waitForFunction(
         () => document.getElementById("preset-pill-label")?.textContent.trim() === "Default", null, { timeout: 8000 },
       ).then(() => true, () => false);
