@@ -92,6 +92,16 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(serveShareInbox());
     return;
   }
+  // A keepalive request is meant to outlive its page (the reprocess dialog
+  // gives its edit lock back on pagehide). Left to the default, a request a
+  // controlled page sends on pagehide while it navigates away was mostly
+  // lost in Chromium (delivered 0 of 6 times going to about:blank, 1 of 6 to
+  // a page of the app); closing the tab delivered it. Sent from here, it was
+  // delivered every time in all three cases.
+  if (req.keepalive) {
+    event.respondWith(fetch(req));
+    return;
+  }
   // Answer navigations, which is what makes the app INSTALLABLE in Edge.
   // Chrome dropped the offline requirement in 2021 and installs without it;
   // Edge still enforces it, and an app that fails the check is added as a
