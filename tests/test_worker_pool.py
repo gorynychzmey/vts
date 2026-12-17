@@ -551,3 +551,41 @@ async def test_restart_flag_is_cleared_once_the_reset_succeeds(factory):
 
     assert await bus.is_restart_requested(ids[0]) is False
     assert await _status(factory, ids[0]) == TaskStatus.queued
+
+
+@pytest.mark.asyncio
+async def test_a_run_requeued_by_its_own_coroutine_waits_for_the_reap(factory):
+    """An edit applied at a step boundary queues the run from inside its own
+    process_task (vts-6ybt), which still has bookkeeping to do before it
+    returns. Admitting it again meanwhile would replace the live coroutine in
+    the pool, whose `finally` would then close the new run's logger."""
+    [run] = await _seed_queued(factory, 1)
+    bus = FakeBus()
+    proc = FakeProcessor()
+    pool = WorkerPool(session_factory=factory, bus=bus, processor=proc, max_active=2)
+    assert await pool.admit() is True
+    first = pool._active[run]
+    async with factory() as session:
+        await Repo(session).set_task_status_by_id(run, TaskStatus.queued)
+        await session.commit()
+
+    assert await pool.admit() is False
+    assert pool._active[run] is first
+    assert await _status(factory, run) == TaskStatus.queued
+
+    proc.release(run)
+    for _ in range(50):
+        await pool.reap()
+        if pool.active_count == 0:
+            break
+        await asyncio.sleep(0.01)
+    proc._release.pop(run)
+    assert await pool.admit() is True
+    assert pool._active[run] is not first
+    assert await _status(factory, run) == TaskStatus.running
+    proc.release(run)
+    for _ in range(50):
+        await pool.reap()
+        if pool.active_count == 0:
+            break
+        await asyncio.sleep(0.01)

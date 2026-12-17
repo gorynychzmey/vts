@@ -272,7 +272,10 @@ class WorkerPool:
         while len(self._active) < self._max_active:
             async with self._session_factory() as session:
                 repo = Repo(session)
-                task_id = await repo.dequeue_task()
+                # Not one whose coroutine is still here: an edit applied at a
+                # step boundary queues the run from inside it (vts-6ybt). It is
+                # admitted again once reaped.
+                task_id = await repo.dequeue_task(exclude=self._active.keys())
                 await session.commit()
 
             if task_id is None:
