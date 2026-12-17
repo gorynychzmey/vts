@@ -1397,6 +1397,7 @@ async def apply_edit(
     run_id, owner_id, recording_id = locked.id, locked.user_id, recording.id
     parked_base = locked.options.get("base_version") if is_parked(locked) else None
     made: list[str] = []
+    committing = False
     try:
         if was_status is TaskStatus.failed:
             await on_rerun_retry(session, locked, settings=settings)
@@ -1451,6 +1452,7 @@ async def apply_edit(
             async with unfinished_run_guard(session):
                 await repo.set_task_status(locked, TaskStatus.queued)
         await session.flush()
+        committing = True
         if lock_token is not None:
             # Last: it commits. The wakeup waits for the flags below.
             await edit_lock.release(session, bus, locked, lock_token, changed=True, notify=False)
@@ -1464,7 +1466,12 @@ async def apply_edit(
         except Exception:  # noqa: BLE001 - the files are put back regardless
             logger.exception("rolling back an edit of run %s", run_id)
         edit_version = made[0] if made else None
-        if _undo_edit_files(recording, parked_base=parked_base, edit_version=edit_version):
+        # A commit that raised may have committed all the same: then the
+        # versions hold the only copy of what was cleared, and stay.
+        if (
+            _undo_edit_files(recording, parked_base=parked_base, edit_version=edit_version)
+            and not committing
+        ):
             _remove_versions(recording, made)
         raise
     if made:
