@@ -184,12 +184,14 @@ async def release(
         and locked.status == TaskStatus.paused
         and not is_being_deleted(locked)
     )
+    # Read before the commit, which may expire the row.
+    run_id, owner_id, recording_id = locked.id, locked.user_id, locked.recording_id
     locked.edit_lock_token = None
     locked.edit_lock_until = None
     locked.paused_for_edit = False
     if unpause:
         # A pause flag left on the run would make the worker park it again.
-        await bus.clear_pause_request(locked.id)
+        await bus.clear_pause_request(run_id)
         # Paused is already unfinished, so this cannot add a second
         # unfinished run; guarded so a violation reads as 409, not 500.
         async with unfinished_run_guard(session):
@@ -201,10 +203,10 @@ async def release(
     await bus.notify_queued()
     try:
         await bus.publish_event(
-            user_id=str(locked.user_id),
-            task_id=str(locked.id),
+            user_id=str(owner_id),
+            task_id=str(run_id),
             event="task_status",
-            data=task_status_data(TaskStatus.queued.value, locked.recording_id),
+            data=task_status_data(TaskStatus.queued.value, recording_id),
         )
     except Exception:  # noqa: BLE001 - the event is a courtesy to other tabs
-        logger.warning("edit lock release could not announce task_id=%s", locked.id, exc_info=True)
+        logger.warning("edit lock release could not announce task_id=%s", run_id, exc_info=True)

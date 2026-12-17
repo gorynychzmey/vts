@@ -566,3 +566,47 @@ def test_upgrade_downgrade_0046(monkeypatch):
         }
     finally:
         _reset_schema()
+
+
+@pytest.mark.asyncio
+async def test_release_announces_from_a_session_that_expires_on_commit(authed_app):
+    """The announcement follows the commit; a session that expires its rows on
+    commit must not make it read the run again."""
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from vts.db.models import Task
+    from vts.services import edit_lock
+
+    _app, factory = authed_app
+    run = await _run(factory, status="paused", paused_for_edit=True)
+    rec_id = str((await _task(factory, run)).recording_id)
+    held = await _acquire(factory, run, T0)
+    fake = _CapturingRedis()
+
+    expiring = async_sessionmaker(bind=factory.kw["bind"], class_=AsyncSession)
+    async with expiring() as session:
+        task = await session.get(Task, run)
+        await edit_lock.release(session, _bus(fake), task, held.token, changed=False)
+
+    assert fake.status_events() == [(str(run), {"status": "queued", "recording_id": rec_id})]
+    assert fake.queue_notifies() == 1
+    assert (await _task(factory, run)).status.value == "queued"
+
+
+@pytest.mark.asyncio
+async def test_late_release_of_an_own_expired_lock_still_unpauses(authed_app, client, redis, clock):
+    """The run stayed paused when the lock expired; the dialog's own close,
+    arriving late and with nobody else holding the run, still queues it."""
+    _app, factory = authed_app
+    run = await _run(factory, status="paused", paused_for_edit=True)
+    held = (await client.post(f"/api/tasks/{run}/edit-lock")).json()
+
+    clock["t"] = T0 + timedelta(seconds=300)
+    resp = await client.request(
+        "DELETE", f"/api/tasks/{run}/edit-lock", json={"token": held["token"]},
+    )
+    assert resp.status_code == 204
+    stored = await _task(factory, run)
+    assert stored.status.value == "queued"
+    assert stored.paused_for_edit is False
+    assert redis.queue_notifies() == 1
