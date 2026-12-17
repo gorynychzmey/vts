@@ -443,6 +443,17 @@ class ReprocessRequest(BaseModel):
     # Deliver again to every target. Off: only targets the recording was not
     # delivered to before get the result.
     resend: bool = True
+    # The dialog's edit lock on the recording's unfinished run: required when
+    # there is one, which is then edited in place rather than run anew.
+    lock_token: UUID | None = None
+
+
+class ReprocessEditOut(BaseModel):
+    """An edit of an unfinished run: applied now, or pending until the
+    running step finishes."""
+
+    applied: bool
+    pending: bool = False
 
 
 class ReprocessPreviewRequest(BaseModel):

@@ -333,7 +333,7 @@ async def test_reprocess_refused_while_a_run_is_unfinished(authed_app, client, t
         "options": BASE_OPTIONS, "start_stage": "prompts",
     })
     assert resp.status_code == 409
-    assert resp.json()["detail"] == "run_in_progress"
+    assert resp.json()["detail"] == "lock_required"
     assert _versions(root) == []
 
 

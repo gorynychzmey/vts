@@ -1,0 +1,869 @@
+"""Editing an unfinished run in place (vts-6ybt, Stage 3b Task 2).
+
+The reprocess dialog on a recording whose run is not finished edits that run
+rather than starting a new one. It holds the run's edit lock; the worker turns
+a lock on a running run into a pause between steps, and a Start pressed while
+a step runs is stored as `pending_edit` and applied at the next boundary. The
+current step is never interrupted.
+
+Applying an edit: when the start stage is earlier than the run's position (the
+stage of its first step not yet done), what the run computed from there on is
+kept in a version and cleared, and those steps run again; otherwise the new
+settings simply apply to the steps still to come.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import uuid
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select, text
+
+from tests.test_edit_lock import _CapturingRedis
+from tests.test_process_task_deleted_midflight import _make_processor
+from tests.test_reprocess_start import (  # noqa: F401 - _wire_redis is an autouse fixture
+    BASE_OPTIONS,
+    MEMO,
+    NOTE,
+    USER_ID,
+    _seed,
+    _stage,
+    _start,
+    _versions,
+    _wire_redis,
+    _write,
+)
+from tests.test_rerun_lifecycle import (
+    _fail_a_rerun_from_transcription,
+    _files,
+    _rows,
+)
+from vts.db.models import (
+    AsrSegment,
+    Prompt,
+    Recording,
+    Step,
+    StepStatus,
+    Task,
+    TaskStatus,
+    User,
+    utcnow,
+)
+from vts.db.repo import Repo
+from vts.pipeline.processor import TaskProcessor
+
+WITH_NOTE = [
+    {"source": "system", "id": "summary"},
+    {"source": "user", "id": MEMO},
+    {"source": "user", "id": NOTE},
+]
+
+
+@pytest.fixture(autouse=True)
+def _no_embeddings(monkeypatch):
+    """Restoring a version re-indexes; no embedding service in tests."""
+    monkeypatch.setattr("vts.services.indexing._embedding_model", lambda settings: "")
+
+
+@pytest.fixture
+def redis(authed_app):
+    """Overrides the plain fake `_wire_redis` installs: this one keeps flags
+    and publishes, so pause flags and queue wakeups can be asserted."""
+    app, _factory = authed_app
+    fake = _CapturingRedis()
+    app.state.redis = fake
+    return fake
+
+
+class _Bus:
+    """The worker's bus: pause flags, events, queue wakeups, in memory."""
+
+    def __init__(self) -> None:
+        self.events: list[dict] = []
+        self.queued = 0
+        self.paused: set[uuid.UUID] = set()
+
+    async def publish_event(self, **kwargs) -> None:
+        self.events.append(kwargs)
+
+    async def is_pause_requested(self, task_id) -> bool:
+        return task_id in self.paused
+
+    async def clear_pause_request(self, task_id) -> None:
+        self.paused.discard(task_id)
+
+    async def clear_cancel_request(self, task_id) -> None:
+        return None
+
+    async def clear_restart_request(self, task_id) -> None:
+        return None
+
+    async def notify_queued(self) -> None:
+        self.queued += 1
+
+    def statuses(self) -> list[str]:
+        return [e["data"]["status"] for e in self.events if e["event"] == "task_status"]
+
+
+def _processor(factory, tmp_path, monkeypatch, bus: _Bus) -> TaskProcessor:
+    proc = _make_processor(factory, bus, tmp_path)
+    proc.settings.delivery_max_attempts = 3
+    proc.lanes = type("L", (), {"slot": staticmethod(lambda *a, **k: contextlib.nullcontext())})()
+
+    async def _no_push(session, user_id, payload) -> None:
+        return None
+
+    async def _passthrough_clone(self, session, repo, task, task_id):
+        return task
+
+    monkeypatch.setattr(proc._ctx, "send_push_safe", _no_push)
+    monkeypatch.setattr(TaskProcessor, "_try_donor_clone", _passthrough_clone)
+    return proc
+
+
+# What the fake steps write: the real steps' outputs, so a clearing sees them.
+STEP_OUTPUT = {
+    "transcribe_segments": "asr/segments_raw.json",
+    "merge_transcript": "outputs/transcript.txt",
+}
+
+
+def _fake_steps(
+    monkeypatch, names: list[str], during: dict[str, Callable[[], Awaitable[None]]],
+    root: Path | None = None,
+) -> list[str]:
+    """The processor walks `names`. Each step is marked running, runs its
+    `during` hook (the user acting while the step works), writes its output
+    (`STEP_OUTPUT`) when `root` is given, and completes. A completed step is
+    skipped, as the real `_run_step` skips one whose output is there. Returns
+    the names of the steps that ran to the end, in order."""
+    monkeypatch.setattr("vts.pipeline.processor.build_dag_steps", lambda opts: list(names))
+    finished: list[str] = []
+
+    async def _run_step(
+        self, session, repo, task_id, user_id, step_name, dirs, logger, task_options, **kw,
+    ):
+        step = await repo.upsert_step(task_id, step_name)
+        if step.status == StepStatus.completed:
+            return
+        await repo.set_step_status(step, StepStatus.running)
+        await session.commit()
+        if step_name in during:
+            await during[step_name]()
+        if root is not None and step_name in STEP_OUTPUT:
+            _write(root, STEP_OUTPUT[step_name], f"by {step_name}")
+        finished.append(step_name)
+        await repo.set_step_status(step, StepStatus.completed)
+        await session.commit()
+
+    monkeypatch.setattr(TaskProcessor, "_run_step", _run_step)
+    return finished
+
+
+async def _run(factory, run_id) -> Task:
+    async with factory() as session:
+        return await session.scalar(
+            select(Task).where(Task.id == run_id).execution_options(populate_existing=True)
+        )
+
+
+async def _steps(factory, run_id) -> dict[str, str]:
+    async with factory() as session:
+        rows = (await session.scalars(select(Step).where(Step.task_id == run_id))).all()
+        return {row.name: row.status.value for row in rows}
+
+
+async def _pending_edit_is_sql_null(factory, run_id) -> bool:
+    async with factory() as session:
+        return await session.scalar(
+            text("SELECT pending_edit IS NULL FROM tasks WHERE id = :id"), {"id": run_id}
+        )
+
+
+async def _set(factory, run_id, *, status=None, steps: dict[str, StepStatus] | None = None, **cols):
+    async with factory() as session:
+        run = await session.get(Task, run_id)
+        if status is not None:
+            run.status = TaskStatus(status)
+        for name, value in cols.items():
+            setattr(run, name, value)
+        for name, step_status in (steps or {}).items():
+            step = await Repo(session).upsert_step(run_id, name)
+            step.status = step_status
+        await session.commit()
+
+
+async def _lock(client, run_id) -> dict:
+    resp = await client.post(f"/api/tasks/{run_id}/edit-lock")
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+async def _edit(client, rec_id, *, token, options, start_stage, resend=True):
+    return await client.post(f"/api/recordings/{rec_id}/reprocess", json={
+        "options": options, "start_stage": start_stage, "resend": resend,
+        "lock_token": token,
+    })
+
+
+async def _dequeue(factory):
+    async with factory() as session:
+        got = await Repo(session).dequeue_task()
+        await session.commit()
+        return got
+
+
+async def _queued_first_run(factory, root: Path) -> tuple[uuid.UUID, uuid.UUID]:
+    """A recording's first run, queued, nothing done yet."""
+    _write(root, "media/audio.original.m4a", b"audio")
+    async with factory() as session:
+        if await session.get(User, USER_ID) is None:
+            session.add(User(id=USER_ID, username=f"u-{USER_ID.hex[:6]}"))
+            await session.flush()
+        for prompt_id, name in ((MEMO, "Memo"), (NOTE, "Note")):
+            if await session.get(Prompt, uuid.UUID(prompt_id)) is None:
+                session.add(Prompt(
+                    id=uuid.UUID(prompt_id), user_id=USER_ID, name=name, system_prompt=name,
+                ))
+        await session.flush()
+        task = await Repo(session).create_task(
+            user_id=USER_ID, source_url="https://example.com/talk",
+            options=dict(BASE_OPTIONS), artifact_dir=str(root),
+        )
+        await session.commit()
+        return task.id, task.recording_id
+
+
+TRANSCRIPTION_DONE = {
+    "detect_language": StepStatus.completed,
+    "transcribe_segments": StepStatus.completed,
+    "diarize": StepStatus.completed,
+    "merge_transcript": StepStatus.completed,
+}
+
+
+async def _paused_rerun_from_transcription(factory, root, *, status="paused"):
+    """A rerun from Transcription that transcribed and merged, then stopped.
+    Returns (rec_id, run_id)."""
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("transcription"))
+    _write(root, "asr/segments_raw.json", json.dumps({"segments": ["rerun"]}))
+    _write(root, "outputs/transcript.json", json.dumps({"entries": [{"text": "rerun words"}]}))
+    _write(root, "outputs/transcript.txt", "rerun words")
+    _write(root, "outputs/diarization.json", json.dumps({"segments": ["rerun"]}))
+    async with factory() as session:
+        session.add(AsrSegment(
+            recording_id=rec_id, task_id=run.id, segment_index=0, start_sec=0.0,
+            end_sec=10.0, text="rerun", raw_json={}, payload=None,
+        ))
+        recording = await session.get(Recording, rec_id)
+        recording.transcript_path = str(root / "outputs/transcript.txt")
+        await session.commit()
+    await _set(factory, run.id, status=status, steps=TRANSCRIPTION_DONE)
+    return rec_id, run.id
+
+
+# --- the worker honours the lock ----------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_lock_on_running_task_pauses_at_the_step_boundary(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    _app, factory = authed_app
+    run_id, _rec = await _queued_first_run(factory, tmp_path / "art")
+    bus = _Bus()
+    held: dict = {}
+
+    async def _take_lock() -> None:
+        held.update(await _lock(client, run_id))
+        assert held["mode"] == "running"
+
+    finished = _fake_steps(
+        monkeypatch, ["transcribe_segments", "merge_transcript"],
+        {"transcribe_segments": _take_lock},
+    )
+
+    await _processor(factory, tmp_path, monkeypatch, bus).process_task(run_id)
+
+    assert finished == ["transcribe_segments"]
+    assert await _steps(factory, run_id) == {"transcribe_segments": "completed"}
+    run = await _run(factory, run_id)
+    assert run.status == TaskStatus.paused
+    assert run.paused_for_edit is True
+    # The dialog still holds its lock.
+    assert run.edit_lock_token == uuid.UUID(held["token"])
+    assert bus.statuses() == ["running", "paused"]
+
+
+@pytest.mark.asyncio
+async def test_user_pause_and_edit_lock_together_the_user_pause_wins(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """Both at one boundary: the run pauses, but not for the dialog, so
+    closing the dialog unchanged leaves it paused, as the user asked."""
+    _app, factory = authed_app
+    run_id, _rec = await _queued_first_run(factory, tmp_path / "art")
+    bus = _Bus()
+
+    async def _lock_and_pause() -> None:
+        await _lock(client, run_id)
+        bus.paused.add(run_id)
+
+    _fake_steps(
+        monkeypatch, ["transcribe_segments", "merge_transcript"],
+        {"transcribe_segments": _lock_and_pause},
+    )
+
+    await _processor(factory, tmp_path, monkeypatch, bus).process_task(run_id)
+
+    run = await _run(factory, run_id)
+    assert run.status == TaskStatus.paused
+    assert run.paused_for_edit is False
+    assert bus.paused == set()
+
+
+@pytest.mark.asyncio
+async def test_an_expired_lock_does_not_pause(authed_app, tmp_path, monkeypatch):
+    from datetime import timedelta
+
+    _app, factory = authed_app
+    run_id, _rec = await _queued_first_run(factory, tmp_path / "art")
+    await _set(
+        factory, run_id, edit_lock_token=uuid.uuid4(),
+        edit_lock_until=utcnow() - timedelta(seconds=1),
+    )
+    bus = _Bus()
+    finished = _fake_steps(monkeypatch, ["transcribe_segments", "merge_transcript"], {})
+
+    await _processor(factory, tmp_path, monkeypatch, bus).process_task(run_id)
+
+    assert finished == ["transcribe_segments", "merge_transcript"]
+    assert (await _run(factory, run_id)).status == TaskStatus.completed
+
+
+# --- Start on a running run: pending, applied at the boundary -----------------
+
+
+@pytest.mark.asyncio
+async def test_pending_edit_on_running_task_applies_at_boundary_without_interrupting(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """Review Focus 2, start EARLIER than the step running: the step finishes,
+    then the run restarts from the start stage. What it computed is kept in
+    a version, not thrown away."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("transcription"))
+    bus = _Bus()
+    answers: list = []
+
+    async def _edit_while_merging() -> None:
+        held = await _lock(client, run.id)
+        resp = await _edit(
+            client, rec_id, token=held["token"],
+            options={**BASE_OPTIONS, "language": "en"}, start_stage="transcription",
+        )
+        answers.append((resp.status_code, resp.json()))
+        stored = await _run(factory, run.id)
+        # Stored only: the step keeps running, nothing is cleared yet.
+        assert stored.status == TaskStatus.running
+        assert stored.pending_edit == {
+            "options": {**BASE_OPTIONS, "language": "en"},
+            "start_stage": "transcription", "resend": True,
+        }
+        assert stored.options["language"] is None
+
+    finished = _fake_steps(
+        monkeypatch,
+        ["detect_language", "transcribe_segments", "merge_transcript", "summarize_final"],
+        {"merge_transcript": _edit_while_merging},
+        root=root,
+    )
+
+    await _processor(factory, tmp_path, monkeypatch, bus).process_task(run.id)
+
+    assert answers == [(202, {"applied": False, "pending": True})]
+    # merge_transcript was not interrupted: it ran to its end.
+    assert finished == ["detect_language", "transcribe_segments", "merge_transcript"]
+    stored = await _run(factory, run.id)
+    assert stored.status == TaskStatus.queued
+    assert stored.options["language"] == "en"
+    assert await _pending_edit_is_sql_null(factory, run.id)
+    steps = await _steps(factory, run.id)
+    assert steps["detect_language"] == "pending"
+    assert steps["transcribe_segments"] == "pending"
+    assert steps["merge_transcript"] == "pending"
+    assert steps["download"] == "completed"
+    # Cleared from Transcription on, and kept in the edit's version.
+    assert not (root / "outputs/transcript.txt").exists()
+    assert not (root / "asr/segments_raw.json").exists()
+    edit_version = _versions(root)[-1]
+    manifest = json.loads((edit_version / "manifest.json").read_text())
+    assert manifest["reason"] == f"edit-{run.id}"
+    assert (edit_version / "outputs/transcript.txt").read_text() == "by merge_transcript"
+    assert (edit_version / "asr/segments_raw.json").read_text() == "by transcribe_segments"
+    assert bus.statuses() == ["running", "queued"]
+    assert bus.queued == 1
+    # Not held back by a lock: the worker takes it at once.
+    assert await _dequeue(factory) == run.id
+
+
+@pytest.mark.asyncio
+async def test_pending_edit_starting_later_than_the_step_continues(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """Review Focus 2, start LATER: the transcription that was running is kept
+    and the run goes on with the new settings."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("transcription"))
+    bus = _Bus()
+    answers: list = []
+
+    async def _edit_while_transcribing() -> None:
+        held = await _lock(client, run.id)
+        resp = await _edit(
+            client, rec_id, token=held["token"],
+            options={**BASE_OPTIONS, "prompts": WITH_NOTE}, start_stage="prompts",
+        )
+        answers.append((resp.status_code, resp.json()))
+
+    finished = _fake_steps(
+        monkeypatch,
+        ["transcribe_segments", "merge_transcript", "summarize_final"],
+        {"transcribe_segments": _edit_while_transcribing},
+        root=root,
+    )
+
+    await _processor(factory, tmp_path, monkeypatch, bus).process_task(run.id)
+
+    assert answers == [(202, {"applied": False, "pending": True})]
+    assert finished == ["transcribe_segments"]
+    stored = await _run(factory, run.id)
+    assert stored.status == TaskStatus.queued
+    assert stored.options["prompts"] == WITH_NOTE
+    assert stored.options["start_stage"] == "transcription"
+    assert await _pending_edit_is_sql_null(factory, run.id)
+    steps = await _steps(factory, run.id)
+    assert steps["transcribe_segments"] == "completed"
+    assert (root / "asr/segments_raw.json").read_text() == "by transcribe_segments"
+    # No version beyond the run's base: nothing was cleared.
+    assert [v.name for v in _versions(root)] == [run.options["base_version"]]
+
+    # The worker picks it up again and finishes with the new settings.
+    finished.clear()
+    await _processor(factory, tmp_path, monkeypatch, bus).process_task(run.id)
+    assert finished == ["merge_transcript", "summarize_final"]
+    assert (await _run(factory, run.id)).status == TaskStatus.completed
+
+
+@pytest.mark.asyncio
+async def test_pending_edit_during_the_last_step_is_applied_not_lost(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """A 202 given while the last step runs: the run must not complete over
+    it."""
+    _app, factory = authed_app
+    run_id, rec_id = await _queued_first_run(factory, tmp_path / "art")
+    bus = _Bus()
+
+    async def _edit_during_last() -> None:
+        held = await _lock(client, run_id)
+        resp = await _edit(
+            client, rec_id, token=held["token"],
+            options={**BASE_OPTIONS, "prompts": WITH_NOTE}, start_stage="prompts",
+        )
+        assert resp.status_code == 202, resp.text
+
+    _fake_steps(monkeypatch, ["transcribe_segments"], {"transcribe_segments": _edit_during_last})
+
+    await _processor(factory, tmp_path, monkeypatch, bus).process_task(run_id)
+
+    stored = await _run(factory, run_id)
+    assert stored.status == TaskStatus.queued
+    assert stored.options["prompts"] == WITH_NOTE
+    assert await _pending_edit_is_sql_null(factory, run_id)
+
+
+# --- edits applied at once -----------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_edit_paused_run_earlier_stage_restarts_from_it(
+    authed_app, client, redis, tmp_path,
+):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _paused_rerun_from_transcription(factory, root)
+    base = (await _run(factory, run_id)).options["base_version"]
+    held = await _lock(client, run_id)
+    assert held["mode"] == "paused"
+
+    resp = await _edit(
+        client, rec_id, token=held["token"],
+        options={**BASE_OPTIONS, "language": "en"}, start_stage="transcription",
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"applied": True}
+    run = await _run(factory, run_id)
+    assert run.status == TaskStatus.queued
+    assert run.options["language"] == "en"
+    assert run.options["base_version"] == base
+    assert run.options["start_stage"] == "transcription"
+    assert run.edit_lock_token is None
+    assert run.edit_lock_until is None
+    assert run.paused_for_edit is False
+    steps = await _steps(factory, run_id)
+    for name in TRANSCRIPTION_DONE:
+        assert steps[name] == "pending", name
+    assert steps["download"] == "completed"
+    assert not (root / "asr/segments_raw.json").exists()
+    assert not (root / "outputs/transcript.json").exists()
+    asr, _decisions = await _rows(factory, rec_id)
+    assert asr == []
+    [_base, edit_version] = _versions(root)
+    assert _base.name == base
+    manifest = json.loads((edit_version / "manifest.json").read_text())
+    assert manifest["reason"] == f"edit-{run_id}"
+    assert manifest["has_asr"] is True
+    assert (edit_version / "outputs/transcript.txt").read_text() == "rerun words"
+    assert redis.queue_notifies() == 1
+    assert await _dequeue(factory) == run_id
+
+
+@pytest.mark.asyncio
+async def test_edit_paused_run_later_stage_continues(authed_app, client, redis, tmp_path):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _paused_rerun_from_transcription(factory, root)
+    before = _files(root)
+    held = await _lock(client, run_id)
+
+    resp = await _edit(
+        client, rec_id, token=held["token"],
+        options={**BASE_OPTIONS, "prompts": WITH_NOTE}, start_stage="prompts", resend=False,
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"applied": True}
+    run = await _run(factory, run_id)
+    assert run.status == TaskStatus.queued
+    assert run.options["prompts"] == WITH_NOTE
+    assert run.options["resend"] is False
+    assert run.options["start_stage"] == "transcription"
+    steps = await _steps(factory, run_id)
+    for name in TRANSCRIPTION_DONE:
+        assert steps[name] == "completed", name
+    assert _files(root) == before
+    asr, _decisions = await _rows(factory, rec_id)
+    assert [(index, text) for index, text, _p, _t in asr] == [(0, "rerun")]
+    assert len(_versions(root)) == 1
+    assert await _dequeue(factory) == run_id
+
+
+@pytest.mark.asyncio
+async def test_edit_failed_rerun_restores_partial_then_applies(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """Retry continues: the transcription the run did before it failed is
+    kept when the edit starts from Prompts."""
+    factory, root, rec_id, run_id, _before, _calls, _proc = await _fail_a_rerun_from_transcription(
+        authed_app, tmp_path, monkeypatch,
+    )
+    parked = await _run(factory, run_id)
+    assert parked.options["base_restored"] is True
+    held = await _lock(client, run_id)
+    assert held["mode"] == "paused"
+
+    resp = await _edit(
+        client, rec_id, token=held["token"],
+        options={**BASE_OPTIONS, "language": "de", "prompts": WITH_NOTE}, start_stage="prompts",
+    )
+
+    assert resp.status_code == 200, resp.text
+    run = await _run(factory, run_id)
+    assert run.status == TaskStatus.queued
+    assert "partial_version" not in run.options
+    assert "base_restored" not in run.options
+    assert run.options["prompts"] == WITH_NOTE
+    asr, _decisions = await _rows(factory, rec_id)
+    assert [text for _i, text, _p, _t in asr] == ["new0", "new1"]
+    assert (root / "outputs/transcript.txt").read_text() == "new words"
+    async with factory() as session:
+        recording = await session.get(Recording, rec_id)
+        assert recording.source_task_id == run_id
+    steps = await _steps(factory, run_id)
+    assert steps["transcribe_segments"] == "completed"
+    assert steps["merge_transcript"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_awaiting_input_is_edited_like_paused(authed_app, client, redis, tmp_path):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _paused_rerun_from_transcription(factory, root, status="awaiting_input")
+    await _set(factory, run_id, awaiting_step="match_speakers")
+    held = await _lock(client, run_id)
+    assert held["mode"] == "paused"
+
+    resp = await _edit(
+        client, rec_id, token=held["token"],
+        options={**BASE_OPTIONS, "language": "en"}, start_stage="transcription",
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"applied": True}
+    run = await _run(factory, run_id)
+    assert run.status == TaskStatus.queued
+    assert run.awaiting_step is None
+    assert run.options["language"] == "en"
+    assert (await _steps(factory, run_id))["transcribe_segments"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_edit_queued_run_releases_its_lock_and_wakes_the_worker(
+    authed_app, client, redis, tmp_path,
+):
+    _app, factory = authed_app
+    run_id, rec_id = await _queued_first_run(factory, tmp_path / "art")
+    held = await _lock(client, run_id)
+    assert held["mode"] == "queued"
+    assert await _dequeue(factory) is None
+
+    resp = await _edit(
+        client, rec_id, token=held["token"],
+        options={**BASE_OPTIONS, "diarize": False}, start_stage="download",
+    )
+
+    assert resp.status_code == 200, resp.text
+    run = await _run(factory, run_id)
+    assert run.status == TaskStatus.queued
+    assert run.options["diarize"] is False
+    assert "start_stage" not in run.options
+    assert run.edit_lock_token is None
+    assert redis.queue_notifies() == 1
+    assert await _dequeue(factory) == run_id
+
+
+# --- refusals -------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_in_place_edit_without_lock_is_409(authed_app, client, redis, tmp_path):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _paused_rerun_from_transcription(factory, root)
+    before = _files(root)
+    options = {**BASE_OPTIONS, "language": "en"}
+
+    missing = await client.post(f"/api/recordings/{rec_id}/reprocess", json={
+        "options": options, "start_stage": "transcription",
+    })
+    assert missing.status_code == 409
+    assert missing.json()["detail"] == "lock_required"
+
+    held = await _lock(client, run_id)
+    wrong = await _edit(
+        client, rec_id, token=str(uuid.uuid4()), options=options, start_stage="transcription",
+    )
+    assert wrong.status_code == 409
+    assert wrong.json()["detail"] == "lock_lost"
+
+    run = await _run(factory, run_id)
+    assert run.status == TaskStatus.paused
+    assert run.options["language"] is None
+    assert run.edit_lock_token == uuid.UUID(held["token"])
+    assert _files(root) == before
+    async with factory() as session:
+        runs = (await session.scalars(select(Task).where(Task.recording_id == rec_id))).all()
+        assert len(runs) == 2
+
+
+@pytest.mark.asyncio
+async def test_lock_token_without_an_unfinished_run_is_not_editable(
+    authed_app, client, redis, tmp_path,
+):
+    """Never a silent new run: the dialog thought it was editing one."""
+    _app, factory = authed_app
+    _first, rec_id = await _seed(factory, tmp_path / "art")
+
+    resp = await _edit(
+        client, rec_id, token=str(uuid.uuid4()), options=BASE_OPTIONS, start_stage="prompts",
+    )
+
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == "not_editable"
+    async with factory() as session:
+        runs = (await session.scalars(select(Task).where(Task.recording_id == rec_id))).all()
+        assert len(runs) == 1
+
+
+@pytest.mark.asyncio
+async def test_edit_of_a_run_marked_for_deletion_is_being_deleted(
+    authed_app, client, redis, tmp_path,
+):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _paused_rerun_from_transcription(factory, root)
+    held = await _lock(client, run_id)
+    run = await _run(factory, run_id)
+    await _set(factory, run_id, options={**run.options, "delete_requested": True})
+    before = _files(root)
+
+    resp = await _edit(
+        client, rec_id, token=held["token"],
+        options={**BASE_OPTIONS, "language": "en"}, start_stage="transcription",
+    )
+
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == "being_deleted"
+    assert (await _run(factory, run_id)).status == TaskStatus.paused
+    assert _files(root) == before
+
+
+@pytest.mark.asyncio
+async def test_edit_start_after_the_first_change_is_refused_against_the_runs_options(
+    authed_app, client, redis, tmp_path,
+):
+    """The run's own options are the comparison base: the run already asks for
+    German, so asking for German again is not a change, and asking for
+    English is one at Transcription."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _paused_rerun_from_transcription(factory, root)
+    run = await _run(factory, run_id)
+    await _set(factory, run_id, options={**run.options, "language": "de"})
+    held = await _lock(client, run_id)
+
+    late = await _edit(
+        client, rec_id, token=held["token"],
+        options={**BASE_OPTIONS, "language": "en"}, start_stage="prompts",
+    )
+    assert late.status_code == 422
+    assert late.json()["detail"] == "stage_after_change"
+
+    same = await _edit(
+        client, rec_id, token=held["token"],
+        options={**BASE_OPTIONS, "language": "de", "prompts": WITH_NOTE}, start_stage="prompts",
+    )
+    assert same.status_code == 200, same.text
+
+
+@pytest.mark.asyncio
+async def test_preview_compares_with_the_unfinished_runs_options(
+    authed_app, client, redis, tmp_path,
+):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _paused_rerun_from_transcription(factory, root)
+    run = await _run(factory, run_id)
+    await _set(factory, run_id, options={**run.options, "language": "de"})
+
+    resp = await client.post(f"/api/recordings/{rec_id}/reprocess/preview", json={
+        "options": {**BASE_OPTIONS, "language": "de"},
+    })
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["first_changed"] is None
+
+
+# --- restarting earlier than the run's own start (carry 2) -------------------
+
+
+@pytest.mark.asyncio
+async def test_restart_earlier_than_the_runs_start_rebases_so_a_failure_restores_the_original(
+    authed_app, client, redis, tmp_path,
+):
+    """A rerun from Prompts holds no ASR in its base version. Edited to start
+    from Transcription, it must first keep the original transcription in a
+    new base; a failure after that shows the original again in full."""
+    from vts.services.reprocess import on_rerun_failed
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    original_files = _files(root)
+    original_rows = await _rows(factory, rec_id)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    old_base = run.options["base_version"]
+    await _set(factory, run.id, status="paused")
+    held = await _lock(client, run.id)
+
+    resp = await _edit(
+        client, rec_id, token=held["token"],
+        options={**BASE_OPTIONS, "language": "de"}, start_stage="transcription",
+    )
+    assert resp.status_code == 200, resp.text
+
+    edited = await _run(factory, run.id)
+    new_base = edited.options["base_version"]
+    assert new_base != old_base
+    assert edited.options["start_stage"] == "transcription"
+    manifest = json.loads((root / "versions" / new_base / "manifest.json").read_text())
+    assert manifest["stage"]["start_stage"] == "transcription"
+    assert manifest["has_asr"] is True
+    asr_rows = json.loads((root / "versions" / new_base / "asr.json").read_text())["rows"]
+    assert len(asr_rows) == 3
+    async with factory() as session:
+        recording = await session.get(Recording, rec_id)
+        assert recording.source_task_id == run.id
+    assert (await _rows(factory, rec_id))[0] == []
+    # The old base stays: versions are never removed.
+    assert (root / "versions" / old_base / "manifest.json").is_file()
+
+    # The run transcribes something new, then fails.
+    _write(root, "outputs/transcript.txt", "half new")
+    async with factory() as session:
+        session.add(AsrSegment(
+            recording_id=rec_id, task_id=run.id, segment_index=0, start_sec=0.0,
+            end_sec=1.0, text="half", raw_json={}, payload=None,
+        ))
+        failed = await session.get(Task, run.id)
+        failed.status = TaskStatus.failed
+        await session.commit()
+    async with factory() as session:
+        await on_rerun_failed(session, await session.get(Task, run.id))
+
+    assert await _rows(factory, rec_id) == original_rows
+    restored = _files(root)
+    for rel, content in original_files.items():
+        if rel.startswith("logs/"):
+            continue
+        assert restored.get(rel) == content, rel
+
+
+# --- the pipeline's options write (carry 5) ------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_pipeline_options_write_keeps_an_edit_made_while_the_step_ran(authed_app, tmp_path):
+    """extract_audio writes back the source files' offsets from the options
+    copy it started with; an edit applied meanwhile must survive."""
+    from vts.pipeline.context import PipelineContext
+
+    _app, factory = authed_app
+    run_id, _rec = await _queued_first_run(factory, tmp_path / "art")
+    started_with = dict((await _run(factory, run_id)).options)
+    await _set(factory, run_id, options={**started_with, "prompts": WITH_NOTE, "diarize": False})
+    ctx = PipelineContext.__new__(PipelineContext)
+    ctx.session_factory = factory
+
+    await ctx.persist_task_options(run_id, {
+        **started_with,
+        "source_files": [{"name": "a.m4a", "offset_sec": 0.0}],
+        "source_files_kind": "audio",
+    })
+
+    stored = (await _run(factory, run_id)).options
+    assert stored["prompts"] == WITH_NOTE
+    assert stored["diarize"] is False
+    assert stored["source_files"] == [{"name": "a.m4a", "offset_sec": 0.0}]
+    assert stored["source_files_kind"] == "audio"
+

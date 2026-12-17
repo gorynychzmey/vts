@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
-from fastapi.responses import FileResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from redis.asyncio import Redis
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -43,6 +43,7 @@ from vts.api.deps import get_current_user, get_redis, get_session_dep, get_setti
 from vts.api.schemas import (
     RecordingListOut,
     ReprocessPreview,
+    ReprocessEditOut,
     ReprocessPreviewRequest,
     ReprocessRequest,
     NewestRunOut,
@@ -271,6 +272,10 @@ async def get_recording_runs(
 
 @router.post(
     "/api/recordings/{recording_id}/reprocess", response_model=TaskOut, status_code=201,
+    responses={
+        200: {"model": ReprocessEditOut, "description": "The edit was applied."},
+        202: {"model": ReprocessEditOut, "description": "Applied after the running step."},
+    },
 )
 async def reprocess_recording_endpoint(
     recording_id: uuid.UUID,
@@ -280,15 +285,16 @@ async def reprocess_recording_endpoint(
     redis: Redis = Depends(get_redis),
     settings: Settings = Depends(get_settings_dep),
 ) -> TaskOut:
-    """Process a finished recording again as a new run from `start_stage`.
-    The current results are kept as a version first. 409 `run_in_progress`,
-    `archived` or `no_media`; 422 for a start after the first changed setting;
-    404 for another user's recording.
+    """Process a recording again from `start_stage`: a new run (201), or with
+    `lock_token` an edit of its unfinished run (200 applied, 202 pending the
+    running step). 409 `lock_required`, `lock_lost`, `archived`, `no_media`;
+    422 for a start after the first change.
     """
     # vts-6ybt. The docstring is the OpenAPI description, capped at 300
     # characters for ChatGPT Actions.
     from vts.services.delivery_submit import DeliveryValidationError, validate_delivery_refs
-    from vts.services.reprocess import start_reprocess
+    from vts.services.edit_lock import NotEditable
+    from vts.services.reprocess import ReprocessRefused, start_reprocess, submit_edit
 
     repo = Repo(session)
     user_id = uuid.UUID(user.id)
@@ -298,8 +304,27 @@ async def reprocess_recording_endpoint(
         options["delivery"] = await validate_delivery_refs(repo, user_id, options.get("delivery"))
     except DeliveryValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    bus = RedisBus(redis, settings)
+    unfinished = await repo.unfinished_run_for_recording(user_id, recording_id)
+    if unfinished is not None:
+        # The dialog edits the run in place, under its lock (Stage 3b).
+        if payload.lock_token is None:
+            raise ReprocessRefused(409, "lock_required")
+        applied = await submit_edit(
+            session, bus, unfinished, lock_token=payload.lock_token, options=options,
+            start_stage=payload.start_stage, resend=payload.resend, settings=settings,
+        )
+        out = ReprocessEditOut(applied=applied, pending=not applied)
+        return JSONResponse(
+            status_code=200 if applied else 202,
+            content=out.model_dump(exclude_defaults=applied),
+        )
+    if payload.lock_token is not None:
+        # The dialog thought it was editing a run that has finished meanwhile:
+        # never a silent new run.
+        raise NotEditable()
     run = await start_reprocess(
-        session, RedisBus(redis, settings), user_id=user_id, recording_id=recording_id,
+        session, bus, user_id=user_id, recording_id=recording_id,
         options=options, start_stage=payload.start_stage, resend=payload.resend,
     )
     await session.refresh(run, attribute_names=["steps"])
@@ -324,7 +349,16 @@ async def preview_reprocess_endpoint(
     from vts.services.reprocess import base_run_options, preview_reprocess
 
     repo = Repo(session)
-    recording = await recording_for_user_or_404(repo, uuid.UUID(user.id), recording_id)
+    user_id = uuid.UUID(user.id)
+    recording = await recording_for_user_or_404(repo, user_id, recording_id)
+    # An unfinished run is edited in place: its own options are what the
+    # dialog shows and what a change is measured against (vts-6ybt).
+    unfinished = await repo.unfinished_run_for_recording(user_id, recording_id)
+    if unfinished is not None:
+        run_options = dict(unfinished.options or {})
+        return preview_reprocess(
+            recording, payload.options.model_dump(), run_options, order_options=run_options,
+        )
     return preview_reprocess(
         recording, payload.options.model_dump(), await base_run_options(repo, recording),
     )

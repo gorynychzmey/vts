@@ -234,6 +234,10 @@ class TaskProcessor:
 
             try:
                 for step_name in build_dag_steps(task_options):
+                    # The reprocess dialog's turn, between steps (vts-6ybt):
+                    # its pending edit, or a pause for its lock.
+                    if await self._edit_boundary(session, repo, task, logger, idle_commit=True):
+                        return
                     await self._ctx.check_paused(task.id)
                     await self._ctx.refresh_task(session, task)
                     if task.status == TaskStatus.canceled:
@@ -263,6 +267,11 @@ class TaskProcessor:
                 # rerun hook and delete takes, so they wait for each other
                 # rather than deadlock (vts-6ybt).
                 await repo.lock_task(task.id)
+                # The boundary after the last step, on the row the completion
+                # holds: an edit stored while the last step ran is applied,
+                # not completed over (vts-6ybt).
+                if await self._edit_boundary(session, repo, task, logger, idle_commit=False):
+                    return
                 try:
                     await repo.upsert_recording_for_task(task)
                 except Exception:
@@ -449,6 +458,100 @@ class TaskProcessor:
                 # logging's manager, so the fd would leak for the life of the
                 # worker otherwise (vts-e5l).
                 self._close_task_logger(task_id)
+
+    async def _edit_boundary(
+        self,
+        session: AsyncSession,
+        repo: Repo,
+        task: Any,
+        logger: logging.Logger,
+        *,
+        idle_commit: bool,
+    ) -> bool:
+        """The reprocess dialog's turn at a step boundary (vts-6ybt). Returns
+        whether the run left this worker, so the caller returns.
+
+        Decided on the run's row read afresh under its lock, so a dialog
+        acting at the same moment waits for the decision:
+
+        - a `pending_edit` (the dialog's Start while a step ran) is applied
+          (`apply_edit`), which queues the run: the worker picks it up again
+          with the new settings. One the edit can no longer apply (the run
+          is being deleted, a prompt was deleted) is dropped and logged, and
+          the run goes on as it was;
+        - otherwise, a live edit lock on a running run pauses it for the
+          dialog (`paused_for_edit`), which closing it unchanged undoes. A
+          pause the user requested at the same time wins: the run pauses as
+          the user's, and the dialog's close leaves it paused.
+
+        `idle_commit` ends the transaction when nothing happens, so the row
+        lock is not held into the next step (a lane wait would deadlock with
+        `mark_waiting`); the completion passes False and keeps it.
+        """
+        from vts.services import edit_lock
+        from vts.services.reprocess import ReprocessRefused, apply_edit
+        from vts.services.reprocess_stages import Stage
+
+        locked = await repo.lock_task(task.id)
+        if locked is None:
+            raise _TaskGone()
+        status = TaskStatus(locked.status)
+        edit = locked.pending_edit
+        if edit and status in (TaskStatus.running, TaskStatus.waiting, TaskStatus.paused):
+            try:
+                await apply_edit(
+                    session, self.bus, locked,
+                    options=dict(edit["options"]),
+                    start_stage=Stage(edit["start_stage"]),
+                    resend=bool(edit.get("resend", True)),
+                    settings=self.settings,
+                )
+                logger.info("applied the reprocess dialog's edit at a step boundary")
+                return True
+            except ReprocessRefused as exc:
+                logger.warning(
+                    "dropping the reprocess dialog's edit, refused at a step boundary: %s",
+                    exc.reason,
+                )
+                dropped = await repo.lock_task(task.id)
+                if dropped is None:
+                    raise _TaskGone() from exc
+                dropped.pending_edit = None
+                await session.commit()
+                return False
+            except Exception:
+                # Not left to be applied again by a Retry of the failed run.
+                await session.rollback()
+                dropped = await repo.lock_task(task.id)
+                if dropped is not None:
+                    dropped.pending_edit = None
+                    await session.commit()
+                raise
+        until = locked.edit_lock_until
+        if (
+            status in (TaskStatus.running, TaskStatus.waiting)
+            and until is not None
+            and until > edit_lock.current_time()
+        ):
+            # Read before the commit, which may expire the row.
+            run_id, owner_id, recording_id = locked.id, locked.user_id, locked.recording_id
+            user_pause = await self.bus.is_pause_requested(run_id)
+            locked.paused_for_edit = not user_pause
+            await repo.set_task_status(locked, TaskStatus.paused)
+            await session.commit()
+            if user_pause:
+                await self.bus.clear_pause_request(run_id)
+            logger.info("paused between steps for the reprocess dialog")
+            await self.bus.publish_event(
+                user_id=str(owner_id),
+                task_id=str(run_id),
+                event="task_status",
+                data=task_status_data(TaskStatus.paused.value, recording_id),
+            )
+            return True
+        if idle_commit:
+            await session.commit()
+        return False
 
     async def _handle_cancellation(
         self,
