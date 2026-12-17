@@ -947,11 +947,7 @@ def defers_delete(run: Any, *, pause_requested: bool = False) -> bool:
     status = TaskStatus(run.status)
     if status in WORKER_HELD_STATUSES:
         return True
-    # A paused run with an edit pending is held too: the edit's Start
-    # withdrew the pause flag while the worker was still in its step.
-    return status is TaskStatus.paused and (
-        pause_requested or bool(getattr(run, "pending_edit", None))
-    )
+    return status is TaskStatus.paused and pause_requested
 
 
 async def request_delete(session: AsyncSession, run: Task) -> None:
@@ -1160,13 +1156,12 @@ def holds_edit_for_worker(run: Any, *, pause_requested: bool) -> bool:
 
     Running and waiting runs are the worker's. So is a paused one whose pause
     is still pending (`pause_requested`, the bus's flag): the API sets
-    `paused` at once, while the worker finishes its step. And a paused one
-    with an edit pending: the edit was stored for a worker in its step, and
-    withdrew that pause's flag (`submit_edit`)."""
+    `paused` at once, while the worker finishes its step. `submit_edit`
+    refuses that one (Ruling P: 409 `pausing`) rather than store an edit."""
     status = TaskStatus(run.status)
     if status in _WORKER_HELD:
         return True
-    return status is TaskStatus.paused and (pause_requested or bool(run.pending_edit))
+    return status is TaskStatus.paused and pause_requested
 
 
 def run_position(run: Task) -> Stage | None:
@@ -1514,8 +1509,8 @@ async def submit_edit(
 ) -> bool:
     """The dialog's Start on an unfinished run. Returns True when the edit was
     applied (`apply_edit`), False when it was stored as `pending_edit` for
-    the worker holding the run, to apply at its next step boundary; a pause
-    asked for earlier is withdrawn then (Start overtakes it).
+    the worker holding the run, to apply at its next step boundary. While a
+    pause is pending (its flag up) it refuses with 409 `pausing` (Ruling P).
 
     Decided on the run's locked row. The token must be the run's lock
     (LockLost otherwise); a run being deleted or finished is refused as in
@@ -1529,7 +1524,12 @@ async def submit_edit(
     repo = Repo(session)
     locked = await _editable_run(session, run.id, lock_token)
     pause_requested = await bus.is_pause_requested(locked.id)
-    if not holds_edit_for_worker(locked, pause_requested=pause_requested):
+    if pause_requested:
+        # Ruling P: a pause is pending, the worker is finishing its step
+        # (for at most the pause grace). Neither applying under it nor
+        # storing over it is right; the dialog tries again in a moment.
+        raise ReprocessRefused(409, "pausing")
+    if not holds_edit_for_worker(locked, pause_requested=False):
         await apply_edit(
             session, bus, locked, options=options, start_stage=start_stage, resend=resend,
             lock_token=lock_token, settings=settings,
@@ -1547,12 +1547,95 @@ async def submit_edit(
     locked.edit_lock_token = None
     locked.edit_lock_until = None
     await session.commit()
-    if pause_requested:
-        # Start overtakes a pause asked for earlier: the worker finishes its
-        # step and applies the edit. The run keeps its `paused` status until
-        # then, and counts as held (`holds_edit_for_worker`, `defers_delete`)
-        # while the edit is pending. After the commit: a failed one keeps the
-        # pause.
-        await bus.clear_pause_request(locked.id)
     return False
+
+
+async def drop_pending_edit(
+    session: AsyncSession, bus: Any, run_id: uuid.UUID, *, refused: str | None,
+) -> None:
+    """Clear the run's `pending_edit`, and commit. A refused one is logged
+    and announced (`task_status` with `edit_refused`): the dialog that sent
+    it was told 202, and its page must learn the edit did not happen.
+    Best-effort announcement."""
+    locked = await Repo(session).lock_task(run_id)
+    if locked is None:
+        await session.commit()
+        return
+    locked.pending_edit = None
+    owner_id, recording_id, status = locked.user_id, locked.recording_id, TaskStatus(locked.status)
+    await session.commit()
+    if refused is None:
+        return
+    logger.warning("dropping the reprocess dialog's edit of %s, refused: %s", run_id, refused)
+    try:
+        await bus.publish_event(
+            user_id=str(owner_id),
+            task_id=str(run_id),
+            event="task_status",
+            data=task_status_data(status.value, recording_id, edit_refused=refused),
+        )
+    except Exception:  # noqa: BLE001 - the event is a courtesy
+        logger.warning("could not announce the refused edit of %s", run_id, exc_info=True)
+
+
+async def settle_pending_edit(
+    session: AsyncSession, bus: Any, run_id: uuid.UUID, *, settings: Any = None,
+) -> str | None:
+    """A worker let go of the run (reaped, or found at start-up): settle the
+    edit it left pending. Commits. Returns "applied", "dropped" or None.
+
+    - Marked for deletion: dropped and announced (`edit_refused`).
+    - Paused (a user's pause after the Start, honoured by force when the
+      step outlived the grace): applied under the pause (`requeue=False`).
+    - Anything else (a plain cancel or a shutdown leaves it `running`):
+      left, for the start-up requeue and the run's first boundary.
+    """
+    locked = await Repo(session).lock_task(run_id)
+    if locked is None or not locked.pending_edit:
+        await session.commit()
+        return None
+    if is_being_deleted(locked):
+        await drop_pending_edit(session, bus, run_id, refused=RunBeingDeleted().reason)
+        return "dropped"
+    if TaskStatus(locked.status) is not TaskStatus.paused:
+        await session.commit()
+        return None
+    edit = locked.pending_edit
+    try:
+        await apply_edit(
+            session, bus, locked,
+            options=dict(edit["options"]),
+            start_stage=Stage(edit["start_stage"]),
+            resend=bool(edit.get("resend", True)),
+            settings=settings,
+            requeue=False,
+        )
+    except ReprocessRefused as exc:
+        await session.rollback()
+        await drop_pending_edit(session, bus, run_id, refused=exc.reason)
+        return "dropped"
+    except Exception:  # noqa: BLE001 - one run must not stop the others
+        logger.exception("applying the pending edit of %s failed; dropped", run_id)
+        await session.rollback()
+        await drop_pending_edit(session, bus, run_id, refused=None)
+        return "dropped"
+    return "applied"
+
+
+async def settle_paused_pending_edits(
+    session: AsyncSession, bus: Any, *, settings: Any = None,
+) -> list[uuid.UUID]:
+    """At the worker's start: settle the edits left on paused runs that no
+    worker holds (`settle_pending_edit`). Returns the ids of those applied."""
+    candidates = (await session.scalars(
+        select(Task.id)
+        .where(Task.status == TaskStatus.paused, Task.pending_edit.isnot(None))
+        .order_by(Task.created_at)
+    )).all()
+    await session.commit()
+    applied: list[uuid.UUID] = []
+    for run_id in candidates:
+        if await settle_pending_edit(session, bus, run_id, settings=settings) == "applied":
+            applied.append(run_id)
+    return applied
 
