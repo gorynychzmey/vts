@@ -570,6 +570,32 @@ async def test_edit_paused_run_later_stage_continues(authed_app, client, redis, 
 
 
 @pytest.mark.asyncio
+async def test_edit_starting_at_the_runs_position_continues(authed_app, client, redis, tmp_path):
+    """Pins the rule as written: a start AT the run's position (not earlier)
+    continues, even when that stage is partly done. Here detect_language is
+    done and transcribe_segments is not; an edit from Transcription keeps
+    the detection."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("transcription"))
+    await _set(factory, run.id, status="paused", steps={"detect_language": StepStatus.completed})
+    held = await _lock(client, run.id)
+
+    resp = await _edit(
+        client, rec_id, token=held["token"],
+        options={**BASE_OPTIONS, "language": "en"}, start_stage="transcription",
+    )
+
+    assert resp.status_code == 200, resp.text
+    steps = await _steps(factory, run.id)
+    assert steps["detect_language"] == "completed"
+    stored = await _run(factory, run.id)
+    assert stored.options["language"] == "en"
+    assert len(_versions(root)) == 1
+
+
+@pytest.mark.asyncio
 async def test_edit_failed_rerun_restores_partial_then_applies(
     authed_app, client, redis, tmp_path, monkeypatch,
 ):
