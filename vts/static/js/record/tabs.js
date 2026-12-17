@@ -35,7 +35,6 @@ const LABEL_KEYS = {
 // follows is not finished (spec decision 19: a rerun shows only what it has
 // produced so far, never the previous version's text).
 const APPEARS_AFTER_KEYS = {
-  transcript: "record.appears_after.transcript",
   redacted: "record.appears_after.redacted",
   summary: "record.appears_after.summary",
   prompt: "record.appears_after.prompt",
@@ -157,9 +156,8 @@ function place(parent, node, prev) {
 //   appendStreaming(name, text)  add text a running task streams to a tab
 export function mountTabs(ctx, stripEl, panelsEl) {
   const transcriptPanel = panelsEl.querySelector('.record-panel[data-tab="transcript"]');
+  // Its text and key are index.html's (data-i18n); only shown or hidden here.
   const transcriptNote = transcriptPanel.querySelector(".record-appears-after");
-  transcriptNote.setAttribute("data-i18n", APPEARS_AFTER_KEYS.transcript);
-  transcriptNote.textContent = t(APPEARS_AFTER_KEYS.transcript);
   // What the result panels were read under: the run followed and the run the
   // content came from. When either changes (a rerun starts, fails and shows
   // the previous version, is retried), the panels are emptied, so text of
@@ -350,7 +348,7 @@ export function mountTabs(ctx, stripEl, panelsEl) {
     if (reload && run !== panelsRun) {
       panelsRun = run;
       for (const tab of tabs.values()) {
-        if (!APPEARS_AFTER_KEYS[tab.spec.kind] || tab.spec.kind === "transcript") continue;
+        if (!APPEARS_AFTER_KEYS[tab.spec.kind]) continue;
         tab.panel.replaceChildren();
         tab.text = null;
       }

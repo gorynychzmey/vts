@@ -52,13 +52,20 @@ async function withTask(recording) {
 // followedRunId): `found.task` when that is it — the recording's own run,
 // read with it — otherwise that run read now (a rerun that failed and was
 // parked: the recording points at the previous run again). Without the runs
-// (their read failed), the recording's own run.
-export async function followedTask(found, runs) {
-  if (!Array.isArray(runs)) return found.task;
-  const want = followedRunId(found.recording, runs);
+// (their read failed), the run followed so far (`previousId`), read again
+// so its status is current; the recording's own run when there was none or
+// it is gone. A failed read must not move the page off a parked rerun.
+export async function followedTask(found, runs, previousId = "") {
+  const own = String(found.recording.source_task_id || "");
+  const want = Array.isArray(runs) ? followedRunId(found.recording, runs) : String(previousId || own);
   // The recording's own run was read with it (null: it is gone).
-  if (want === String(found.recording.source_task_id || "")) return found.task;
-  return want ? readTask(want) : null;
+  if (want === own) return found.task;
+  if (!want) return null;
+  const task = await readTask(want);
+  // Gone: with the runs known that is the answer; without them, the
+  // recording's own run is the best guess until the next re-read.
+  if (!task && !Array.isArray(runs)) return found.task;
+  return task;
 }
 
 // `id` is a task id or a recording id, resolved as the old player resolved

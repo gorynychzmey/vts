@@ -32,6 +32,8 @@
 //     text and prompt result) shows again, no "appears after", About
 //     processing shows run 3 failed as the newest, and the ⋮ menu offers no
 //     action of the failed run on the restored content.
+//     A re-read whose read of the runs fails keeps following run 3: the
+//     header still says failed and the menu still offers nothing of it.
 //  7. Run 3 is retried: the page follows it (running, the strip shows, the
 //     transcript says when it appears again).
 //  8. The retried run 3 is cancelled (deleted): the server restores run 2's
@@ -130,7 +132,11 @@ export async function run() {
       }
       if (req.method !== "GET") return false;
       if (path === `/api/recordings/${REC}`) { json(res, s.rec); return true; }
-      if (path === `/api/recordings/${REC}/runs`) { json(res, s.runs); return true; }
+      if (path === `/api/recordings/${REC}/runs`) {
+        if (s.runsFail) json(res, { detail: "runs read failed" }, 500);
+        else json(res, s.runs);
+        return true;
+      }
       if (path === `/api/recordings/${REC}/entries`) {
         if (s.rec.has_transcript) json(res, { blocks: blocks(s.transcript) });
         else json(res, { detail: "Transcript not found" }, 404);
@@ -165,7 +171,8 @@ export async function run() {
       p === `/api/recordings/${REC}/entries` || p === `/api/recordings/${REC}/results/user/u1`
       || p === `/api/recordings/${REC}/results/user/u2` || p === `/api/recordings/${REC}/text/summary`
       || p === `/api/recordings/${REC}/text/redacted`
-      || p === `/api/tasks/${FOREIGN}`),
+      || p === `/api/tasks/${FOREIGN}`)
+      || (status === 500 && p === `/api/recordings/${REC}/runs`),
   });
 
   // What the page shows: the transcript panel's text and note, the tabs, the
@@ -337,6 +344,26 @@ export async function run() {
       await openTab("processing");
     }
     if (seenPosts() !== 2) fail(`6: expected two POST /seen in all after run 3 failed, got ${seenPosts()}`);
+    {
+      // The re-read's /runs read fails: the page keeps following run 3, not
+      // the recording's own run 2. The new title says the re-read happened.
+      s.runsFail = true;
+      s.rec = { ...s.rec, title: "Renamed meanwhile" };
+      const before = runsReads();
+      await push(RUN3, "failed");
+      if (!(await until(() => document.getElementById("record-title")?.textContent === "Renamed meanwhile"))) {
+        fail(`6: the page was not re-read after run 3's event: ${await describe()}`);
+      }
+      if (runsReads() <= before) fail("6: the re-read did not read the runs");
+      s.runsFail = false;
+      const v = await view();
+      const chip = await page.evaluate(() => document.querySelector(".record-status")?.textContent.trim() || null);
+      if (chip !== "failed") fail(`6: after a failed runs read the header chip reads ${JSON.stringify(chip)}, expected "failed"`);
+      for (const action of ["restart", "apply", "edit_voices"]) {
+        if (v.menu.includes(action)) fail(`6: after a failed runs read the menu offers "${action}": ${JSON.stringify(v.menu)}`);
+      }
+      if (v.runs[0] !== `${RUN3}:task-status status-failed`) fail(`6: after a failed runs read the newest run = ${v.runs[0]}`);
+    }
 
     // 7
     s.runs = [{ ...s.runs[0], status: "running", error_message: null }, ...s.runs.slice(1)];

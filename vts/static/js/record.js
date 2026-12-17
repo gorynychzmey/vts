@@ -200,8 +200,9 @@ function makeContext(found) {
         return;
       }
       // The run to follow: known once the runs are (a parked rerun is not
-      // the recording's own run).
-      const task = await followedTask(fresh, runs);
+      // the recording's own run); the one followed so far when they could
+      // not be read.
+      const task = await followedTask(fresh, runs, ctx.task ? ctx.task.id : "");
       if (mine !== ctx.generation) return;
       ctx.recording = fresh.recording;
       ctx.task = task;
