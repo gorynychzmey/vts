@@ -59,6 +59,10 @@ from vts.api.deps import (
 )
 from vts.api.schemas import (
     BatchResultOut,
+    EditLockOut,
+    EditLockReleaseIn,
+    EditLockRenewedOut,
+    EditLockTokenIn,
     MessageOut,
     RestartSummaryRequest,
     TagNamesIn,
@@ -72,6 +76,7 @@ from vts.api.schemas import (
 from vts.core.config import Settings
 from vts.db.models import Task, TaskStatus
 from vts.db.repo import Repo
+from vts.services import edit_lock
 from vts.services import task_status as _ts
 from vts.services.auth import AuthenticatedUser
 from vts.services.redis_bus import RedisBus, task_status_data
@@ -794,6 +799,8 @@ async def resume_tasks(
         # violation could only ever read as 409, never as a 500.
         async with unfinished_run_guard(session):
             await repo.set_task_status(task, TaskStatus.queued)
+        # Resumed by the user: no dialog's release may unpause it later.
+        task.paused_for_edit = False
         results[tid] = "queued"
         announced.append(AnnouncedRun(str(task.user_id), tid, task.recording_id))
     async with unfinished_run_guard(session):
@@ -805,6 +812,75 @@ async def resume_tasks(
     # reprocessing failed until a worker picks the run up (vts-6ybt).
     await announce_queued(bus, announced)
     return BatchResultOut(results=results)
+
+
+async def _task_or_404(repo: Repo, user: AuthenticatedUser, task_id: uuid.UUID) -> Task:
+    task = await repo.get_task_for_user(uuid.UUID(user.id), task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return task
+
+
+@router.post("/api/tasks/{task_id}/edit-lock", response_model=EditLockOut)
+async def acquire_edit_lock(
+    task_id: uuid.UUID,
+    user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session_dep),
+    redis: Redis = Depends(get_redis),
+    settings: Settings = Depends(get_settings_dep),
+) -> EditLockOut:
+    """Lock an unfinished run for the reprocess dialog (vts-6ybt). 409
+    `being_edited` while another dialog holds it, `not_editable` for a
+    finished run, `being_deleted` for a run whose delete was requested."""
+    task = await _task_or_404(Repo(session), user, task_id)
+    try:
+        lock = await edit_lock.acquire(
+            session, RedisBus(redis, settings), task, now=edit_lock.current_time(),
+        )
+    except ReprocessRefused as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.reason) from exc
+    await session.commit()
+    return EditLockOut(token=lock.token, expires_at=lock.expires_at, mode=lock.mode)
+
+
+@router.put("/api/tasks/{task_id}/edit-lock", response_model=EditLockRenewedOut)
+async def renew_edit_lock(
+    task_id: uuid.UUID,
+    payload: EditLockTokenIn,
+    user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session_dep),
+) -> EditLockRenewedOut:
+    """The dialog's heartbeat. 409 `lock_lost` for a wrong or expired token."""
+    task = await _task_or_404(Repo(session), user, task_id)
+    try:
+        expires_at = await edit_lock.heartbeat(
+            session, task, payload.token, now=edit_lock.current_time(),
+        )
+    except ReprocessRefused as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.reason) from exc
+    await session.commit()
+    return EditLockRenewedOut(expires_at=expires_at)
+
+
+@router.delete("/api/tasks/{task_id}/edit-lock", status_code=204)
+async def release_edit_lock(
+    task_id: uuid.UUID,
+    payload: EditLockReleaseIn,
+    user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session_dep),
+    redis: Redis = Depends(get_redis),
+    settings: Settings = Depends(get_settings_dep),
+) -> Response:
+    """The dialog closes. Without changes, a run paused for the dialog is
+    queued again. 409 `lock_lost` when the token is not the run's lock."""
+    task = await _task_or_404(Repo(session), user, task_id)
+    try:
+        await edit_lock.release(
+            session, RedisBus(redis, settings), task, payload.token, changed=payload.changed,
+        )
+    except ReprocessRefused as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.reason) from exc
+    return Response(status_code=204)
 
 
 async def _defers_delete(bus: RedisBus, run: Any) -> bool:

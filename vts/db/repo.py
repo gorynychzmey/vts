@@ -632,11 +632,21 @@ class Repo:
         queued_ids = list(result.all())
         return {task_id: index for index, task_id in enumerate(queued_ids, start=1)}
 
-    async def dequeue_task(self) -> uuid.UUID | None:
-        """Atomically claim the oldest queued task. Returns its id or None."""
+    async def dequeue_task(self, *, now: datetime | None = None) -> uuid.UUID | None:
+        """Atomically claim the oldest queued task. Returns its id or None.
+
+        A task whose edit lock has not expired at `now` (default: the current
+        time) is skipped: a reprocess dialog is editing it (vts-6ybt). The
+        lock is written with the application's clock, so it is judged by the
+        same clock rather than the database's `now()`.
+        """
+        now = now or utcnow()
         stmt = (
             select(Task.id)
-            .where(Task.status == TaskStatus.queued)
+            .where(
+                Task.status == TaskStatus.queued,
+                or_(Task.edit_lock_until.is_(None), Task.edit_lock_until < now),
+            )
             .order_by(Task.created_at.asc(), Task.id.asc())
             .limit(1)
             .with_for_update(skip_locked=True)

@@ -587,6 +587,28 @@ class TaskIdsRequest(BaseModel):
     task_ids: list[UUID] = Field(min_length=1, max_length=100)
 
 
+class EditLockOut(BaseModel):
+    """The reprocess dialog's lock on an unfinished run (vts-6ybt). The token
+    is returned to its holder only, here."""
+
+    token: UUID
+    expires_at: datetime
+    mode: Literal["queued", "paused", "running"]
+
+
+class EditLockTokenIn(BaseModel):
+    token: UUID
+
+
+class EditLockReleaseIn(BaseModel):
+    token: UUID
+    changed: bool = False
+
+
+class EditLockRenewedOut(BaseModel):
+    expires_at: datetime
+
+
 class RestartSummaryRequest(BaseModel):
     mode: Literal["full", "final_only"] = "full"
     prompts: list[PromptRef] | None = None

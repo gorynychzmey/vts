@@ -123,6 +123,16 @@ class Task(Base):
         ),
         nullable=True,
     )
+    # The edit lock of the reprocess dialog (vts-6ybt, Stage 3b; see
+    # vts/services/edit_lock.py). The token is returned to the lock's holder
+    # only. `paused_for_edit` marks a run the worker paused for the dialog,
+    # and `pending_edit` holds a change to apply at the next step boundary.
+    edit_lock_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    edit_lock_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    paused_for_edit: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    pending_edit: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
