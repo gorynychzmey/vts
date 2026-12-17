@@ -473,6 +473,20 @@ async def test_an_inherited_dead_target_is_dropped_and_named(factory, client, tm
     assert again.is_error and "nothing_changed" in again.content[0].text
 
 
+async def test_an_inherited_target_with_an_unloaded_adapter_is_kept(factory, client, tmp_path):
+    """No adapters fixture: the adapter is not loaded. That is temporary, so the
+    target stays in the order and its delivery parks in waiting_adapter."""
+    _first, rec_id = await _seed(factory, tmp_path / "art")
+    parked, dead = await _target(factory), await _target(factory)
+    await _inherit(factory, rec_id, parked, dead)
+    await _delete_target(factory, dead)
+
+    result = await _call(client, {"recording_id": str(rec_id), "start_stage": "prompts"})
+
+    assert result.structured_content["dropped_delivery"] == [str(dead)]
+    assert (await _runs(factory, rec_id))[-1].options["delivery"] == [{"deliver_to": str(parked)}]
+
+
 async def test_a_given_dead_target_is_refused_even_when_others_are_inherited(
     factory, client, tmp_path, adapters,
 ):

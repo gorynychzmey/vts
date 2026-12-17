@@ -67,7 +67,8 @@ window.__start = function(config) {
         reply({ jsonrpc: "2.0", id: msg.id, result: { isError: true, content: [{ type: "text", text: config.regenError }] } });
       } else {
         reply({ jsonrpc: "2.0", id: msg.id, result: { content: [], structuredContent: {
-          task_id: "t-1", start_stage: msg.params.arguments.start_stage, status: "queued" } } });
+          task_id: "t-1", start_stage: msg.params.arguments.start_stage, status: "queued",
+          dropped_delivery: config.dropped || [] } } });
       }
     } else if (msg.method === "tools/call" && msg.params.name === "get_status") {
       var st = config.statuses.shift() || config.finalStatus || "completed";
@@ -319,6 +320,28 @@ export async function run() {
       if (JSON.stringify(back) !== JSON.stringify({ md: "Old summary", regenHidden: false, regenText: "Regenerate…", panelHidden: true })) {
         fail(`after a refused re-run the summary and the control must be back: ${JSON.stringify(back)}`);
       }
+      await page.close();
+    }
+
+    // --- Skipped delivery targets are said, in the user's language, and stay after the run ---
+    for (const [locale, want] of [
+      ["en", "Deleted delivery targets were skipped: d-1, d-2"],
+      ["ru", "Удалённые адреса доставки пропущены: d-1, d-2"],
+      ["de", "Gelöschte Zustellziele wurden übersprungen: d-1, d-2"],
+    ]) {
+      const { page, frame } = await start({
+        result: result("system:summary", "Old summary", results, regenOk),
+        results: {}, prompts, statuses: ["running"], dropped: ["d-1", "d-2"],
+        after: { recording_id: REC, title: "Weekly call", ref: "system:summary", markdown: "New text",
+          results: results.slice(0, 2), regenerate: regenOk },
+        hostContext: { locale },
+      });
+      await frame.click("[data-regen]");
+      await frame.waitForFunction(() => document.querySelectorAll("[data-regen-prompts] input").length === 3, null, { timeout: 3000 });
+      await frame.click("[data-regen-run]", { timeout: 3000 }).catch(() => fail("the run button could not be clicked"));
+      await frame.waitForFunction(() => document.querySelector("[data-markdown]").textContent === "New text", null, { timeout: 5000 }).catch(() => {});
+      const shown = await frame.evaluate(() => document.querySelector("[data-status]").textContent);
+      if (shown !== want) fail(`dropped delivery (${locale}): ${JSON.stringify(shown)}`);
       await page.close();
     }
 

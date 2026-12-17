@@ -198,12 +198,23 @@ async def _effective_options(
         except DeliveryValidationError as exc:
             raise ToolError(str(exc)) from None
         return effective, copy.deepcopy(effective), dropped
+    # Only a target that no longer exists is dropped. One whose adapter is
+    # not loaded right now stays: its delivery parks in `waiting_adapter`
+    # until the plugin is back, as for any delivery that was not given.
     kept: list[dict] = []
     for entry in effective.get("delivery") or []:
+        target = None
         try:
-            kept.extend(await validate_delivery_refs(repo, user_id, [entry]))
-        except DeliveryValidationError:
+            target = await repo.get_delivery_target(user_id, uuid.UUID(str(entry.get("deliver_to"))))
+        except ValueError:
+            pass
+        if target is None:
             dropped.append(str(entry.get("deliver_to")))
+            continue
+        kept_entry = {"deliver_to": str(target.id)}
+        if entry.get("variant"):
+            kept_entry["variant"] = str(entry["variant"])
+        kept.append(kept_entry)
     effective["delivery"] = kept
     return effective, order, dropped
 

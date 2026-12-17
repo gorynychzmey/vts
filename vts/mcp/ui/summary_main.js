@@ -10,6 +10,7 @@
       warningChanged: "Added prompts will be computed; removed results are kept in the history; the others stay. This takes a few minutes.",
       running: "Computing the prompts… new results appear here when they are ready.",
       regenFailed: "Computing the prompts failed.",
+      dropped: "Deleted delivery targets were skipped: ",
       refusals: {
         run_in_progress: "This recording is still being processed. Try again when it has finished.",
         archived: "The recording is archived and cannot be processed again.",
@@ -25,6 +26,7 @@
       warningChanged: "Будут вычислены добавленные промпты; результаты убранных сохранятся в истории; остальные останутся. Это займёт несколько минут.",
       running: "Промпты вычисляются… новые результаты появятся здесь, когда будут готовы.",
       regenFailed: "Не удалось вычислить промпты.",
+      dropped: "Удалённые адреса доставки пропущены: ",
       refusals: {
         run_in_progress: "Эта запись ещё обрабатывается. Повторите, когда обработка завершится.",
         archived: "Запись в архиве, её нельзя обработать заново.",
@@ -40,6 +42,7 @@
       warningChanged: "Hinzugefügte Prompts werden berechnet; entfernte Ergebnisse bleiben im Verlauf erhalten; die übrigen bleiben bestehen. Das dauert einige Minuten.",
       running: "Die Prompts werden berechnet… neue Ergebnisse erscheinen hier, sobald sie fertig sind.",
       regenFailed: "Die Prompts konnten nicht berechnet werden.",
+      dropped: "Gelöschte Zustellziele wurden übersprungen: ",
       refusals: {
         run_in_progress: "Diese Aufnahme wird noch verarbeitet. Versuchen Sie es nach Abschluss erneut.",
         archived: "Die Aufnahme ist archiviert und kann nicht erneut verarbeitet werden.",
@@ -244,7 +247,9 @@
     $("data-regen-panel").hidden = true;
     $("data-switcher").hidden = true;
     $("data-markdown").innerHTML = "";
-    setStatus(msgs.running);
+    var dropped = (started.dropped_delivery || []);
+    var note = dropped.length ? msgs.dropped + dropped.join(", ") : "";
+    setStatus(msgs.running + (note ? " " + note : ""));
     var all = sameSet(refs, currentRefs());
     bridge.updateModelContext(RERUN + " for recording " + data.recording_id + " (task " + started.task_id
       + "): " + (all ? "all prompt results are computed again (" + refs.join(", ") + ")"
@@ -274,6 +279,7 @@
     try {
       var res = await bridge.callTool("show_summary", { recording_id: data.recording_id });
       show(res.structuredContent || {});
+      setStatus(note);
     } catch (e) {
       setStatus(msgs.failed);
     }
