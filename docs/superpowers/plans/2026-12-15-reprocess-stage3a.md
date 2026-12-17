@@ -331,3 +331,6 @@ Victor, 2026-12-16: reprocessing must be available in MCP too. The old methods a
 ## Release checklist
 
 - [ ] The migration rehearsal covers 0039–0045 and 0045b.
+- [ ] Before the tag, run 0045's duplicate-unfinished-run query read-only against the production database; it must return no rows, or 0045 refuses to upgrade:
+  `SELECT recording_id, count(*) FROM tasks WHERE recording_id IS NOT NULL AND status IN ('queued', 'running', 'waiting', 'paused', 'awaiting_input', 'failed') GROUP BY recording_id HAVING count(*) > 1;`
+- [ ] Release note: during a recording's first run, the prompt tabs show "appears after" until the prompts' step has run.
