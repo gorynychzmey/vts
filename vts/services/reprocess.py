@@ -1524,10 +1524,11 @@ async def submit_edit(
     repo = Repo(session)
     locked = await _editable_run(session, run.id, lock_token)
     pause_requested = await bus.is_pause_requested(locked.id)
-    if pause_requested:
+    if pause_requested and TaskStatus(locked.status) is TaskStatus.paused:
         # Ruling P: a pause is pending, the worker is finishing its step
         # (for at most the pause grace). Neither applying under it nor
-        # storing over it is right; the dialog tries again in a moment.
+        # storing over it is right; the dialog tries again in a moment. Only
+        # a paused run: a flag left on any other is stale.
         raise ReprocessRefused(409, "pausing")
     if not holds_edit_for_worker(locked, pause_requested=False):
         await apply_edit(
@@ -1548,6 +1549,11 @@ async def submit_edit(
     locked.edit_lock_until = None
     await session.commit()
     return False
+
+
+# The statuses a run a worker let go of keeps while its pending edit is
+# applied (`settle_pending_edit`).
+_SETTLED_ON_RELEASE = (TaskStatus.paused, TaskStatus.failed, TaskStatus.awaiting_input)
 
 
 async def drop_pending_edit(
@@ -1586,7 +1592,11 @@ async def settle_pending_edit(
 
     - Marked for deletion: dropped and announced (`edit_refused`).
     - Paused (a user's pause after the Start, honoured by force when the
-      step outlived the grace): applied under the pause (`requeue=False`).
+      step outlived the grace), failed or awaiting input (an edit stored in
+      the gap before the worker wrote that status): applied, the status kept
+      (`requeue=False`). A failed rerun is parked again afterwards: the
+      apply brought its own results back (Retry continues), and while it is
+      failed the recording shows its previous version.
     - Anything else (a plain cancel or a shutdown leaves it `running`):
       left, for the start-up requeue and the run's first boundary.
     """
@@ -1597,7 +1607,8 @@ async def settle_pending_edit(
     if is_being_deleted(locked):
         await drop_pending_edit(session, bus, run_id, refused=RunBeingDeleted().reason)
         return "dropped"
-    if TaskStatus(locked.status) is not TaskStatus.paused:
+    status = TaskStatus(locked.status)
+    if status not in _SETTLED_ON_RELEASE:
         await session.commit()
         return None
     edit = locked.pending_edit
@@ -1619,17 +1630,21 @@ async def settle_pending_edit(
         await session.rollback()
         await drop_pending_edit(session, bus, run_id, refused=None)
         return "dropped"
+    if status is TaskStatus.failed:
+        run = await session.get(Task, run_id)
+        if run is not None and is_rerun(run):
+            await on_rerun_failed(session, run, settings=settings)
     return "applied"
 
 
 async def settle_paused_pending_edits(
     session: AsyncSession, bus: Any, *, settings: Any = None,
 ) -> list[uuid.UUID]:
-    """At the worker's start: settle the edits left on paused runs that no
-    worker holds (`settle_pending_edit`). Returns the ids of those applied."""
+    """At the worker's start: settle the edits left on paused, failed or
+    awaiting-input runs that no worker holds (`settle_pending_edit`). Returns the ids of those applied."""
     candidates = (await session.scalars(
         select(Task.id)
-        .where(Task.status == TaskStatus.paused, Task.pending_edit.isnot(None))
+        .where(Task.status.in_(_SETTLED_ON_RELEASE), Task.pending_edit.isnot(None))
         .order_by(Task.created_at)
     )).all()
     await session.commit()

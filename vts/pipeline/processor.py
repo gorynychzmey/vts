@@ -372,6 +372,9 @@ class TaskProcessor:
                 if task.status != TaskStatus.awaiting_input:
                     await repo.set_awaiting_input(task, e.step)
                     await session.commit()
+                # A pause asked for during the step is moot: the run waits for
+                # the user anyway. Left up, it would refuse the dialog's Start.
+                await self.bus.clear_pause_request(task_id)
                 await self.bus.publish_event(
                     user_id=str(task.user_id),
                     task_id=str(task.id),
@@ -440,6 +443,9 @@ class TaskProcessor:
                     return
                 await repo.set_task_status(task, TaskStatus.failed, error_message=raw_error)
                 await session.commit()
+                # A pause asked for during the failed step is moot; left up,
+                # it would refuse the dialog's Start (vts-6ybt).
+                await self.bus.clear_pause_request(task_id)
                 # A failed rerun parks its results in a version and shows the
                 # recording's previous version again (vts-6ybt), before anyone
                 # is told: a page that reloads on the event must read the
@@ -515,8 +521,9 @@ class TaskProcessor:
         - a `pending_edit` (the dialog's Start while a step ran) is applied
           (`apply_edit`), which queues the run: the worker picks it up again
           with the new settings. A user's command after the Start wins: with
-          the pause flag up the edit is applied and the run stays paused (the
-          Start withdrew any earlier pause's flag, so this one came after);
+          the pause flag up the edit is applied and the run stays paused
+          (Start is refused while a pause is pending, so this one came
+          after);
           a delete marks the run, and the edit is refused. A refused edit is
           dropped, logged and announced (`edit_refused`), and the run goes on
           as it was;
@@ -839,7 +846,9 @@ class TaskProcessor:
         # result is not a version of it. A reprocess run is one even when the
         # recording's earlier runs were deleted.
         reprocess = isinstance(task.options, dict) and bool(task.options.get("base_version"))
-        if self.settings.features_donor_clone and not reprocess:
+        # A run with an edit pending runs under other settings than the
+        # donor's result was made with: its first boundary applies the edit.
+        if self.settings.features_donor_clone and not reprocess and not task.pending_edit:
             try:
                 if await repo.has_other_run(task):
                     return task

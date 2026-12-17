@@ -1648,3 +1648,153 @@ async def test_pipeline_options_write_keeps_an_edit_made_while_the_step_ran(auth
     assert stored["source_files"] == [{"name": "a.m4a", "offset_sec": 0.0}]
     assert stored["source_files_kind"] == "audio"
 
+
+
+# --- fix round 3 -----------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_kind", ["failed", "awaiting_input"])
+async def test_a_pause_left_by_a_failure_or_label_wait_does_not_block_start(
+    authed_app, client, redis, tmp_path, monkeypatch, exit_kind,
+):
+    """Pause during a step that then fails, or enters the label wait: the
+    worker lets go, and a later Start is applied in place, not 409
+    `pausing`."""
+    from vts.pipeline.processor import TaskAwaitingInput
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("transcription"))
+
+    async def _pause_then_stop() -> None:
+        resp = await client.post("/api/tasks/pause", json={"task_ids": [str(run.id)]})
+        assert resp.json()["results"] == {str(run.id): "paused"}
+        if exit_kind == "failed":
+            raise RuntimeError("whisper down")
+        raise TaskAwaitingInput("match_speakers")
+
+    _fake_steps(
+        monkeypatch, ["detect_language", "transcribe_segments"],
+        {"transcribe_segments": _pause_then_stop},
+    )
+    await _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)).process_task(run.id)
+    assert (await _run(factory, run.id)).status == TaskStatus(exit_kind)
+    assert _flags(redis, run.id) == set()
+
+    held = await _lock(client, run.id)
+    resp = await _edit(
+        client, rec_id, token=held["token"],
+        options={**BASE_OPTIONS, "prompts": WITH_NOTE}, start_stage="prompts",
+    )
+
+    assert (resp.status_code, resp.json()) == (200, {"applied": True})
+    stored = await _run(factory, run.id)
+    assert stored.status == TaskStatus.queued
+    assert stored.options["prompts"] == WITH_NOTE
+
+
+@pytest.mark.asyncio
+async def test_start_on_an_unpaused_run_with_a_stale_pause_flag_is_applied(
+    authed_app, client, redis, tmp_path,
+):
+    """Whatever left the flag up, only a paused run is "pausing"."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _paused_rerun_from_transcription(factory, root, status="awaiting_input")
+    redis.store[f"{_flag_prefix()}task:{run_id}:pause"] = b"1"
+    held = await _lock(client, run_id)
+
+    resp = await _edit(
+        client, rec_id, token=held["token"],
+        options={**BASE_OPTIONS, "prompts": WITH_NOTE}, start_stage="prompts",
+    )
+
+    assert (resp.status_code, resp.json()) == (200, {"applied": True})
+
+
+@pytest.mark.asyncio
+async def test_settle_applies_an_edit_left_on_a_failed_rerun_and_parks_it_again(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """An edit stored in the gap before the failure was written: settled
+    when the pool lets go. Applied over the run's own results (Retry
+    continues), then the run is parked again, still failed."""
+    from vts.services.reprocess import settle_pending_edit
+
+    factory, root, rec_id, run_id, before, _calls, _proc = await _fail_a_rerun_from_transcription(
+        authed_app, tmp_path, monkeypatch,
+    )
+    await _set(factory, run_id, pending_edit={
+        "options": {**BASE_OPTIONS, "language": "de", "prompts": WITH_NOTE},
+        "start_stage": "prompts", "resend": True,
+    })
+
+    async with factory() as session:
+        assert await settle_pending_edit(session, _redis_bus(redis), run_id) == "applied"
+
+    stored = await _run(factory, run_id)
+    assert stored.status == TaskStatus.failed
+    assert stored.options["prompts"] == WITH_NOTE
+    assert stored.options["base_restored"] is True
+    assert stored.options["partial_version"]
+    assert await _pending_edit_is_sql_null(factory, run_id)
+    # The recording shows its previous version while the run is failed.
+    assert await _rows(factory, rec_id) == before["rows"]
+
+
+@pytest.mark.asyncio
+async def test_settle_applies_an_edit_left_on_a_label_wait(authed_app, redis, tmp_path):
+    from vts.services.reprocess import settle_paused_pending_edits
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _rec, run_id = await _paused_rerun_from_transcription(factory, root, status="awaiting_input")
+    await _set(factory, run_id, awaiting_step="match_speakers", pending_edit={
+        "options": {**BASE_OPTIONS, "prompts": WITH_NOTE}, "start_stage": "prompts",
+        "resend": True,
+    })
+
+    async with factory() as session:
+        assert await settle_paused_pending_edits(session, _redis_bus(redis)) == [run_id]
+
+    stored = await _run(factory, run_id)
+    assert stored.status == TaskStatus.awaiting_input
+    assert stored.awaiting_step == "match_speakers"
+    assert stored.options["prompts"] == WITH_NOTE
+    assert await _pending_edit_is_sql_null(factory, run_id)
+
+
+@pytest.mark.asyncio
+async def test_a_first_run_with_an_edit_pending_is_not_cloned_from_a_donor(
+    authed_app, tmp_path, monkeypatch,
+):
+    """The donor's result is for the old settings."""
+    _app, factory = authed_app
+    run_id, _rec = await _queued_first_run(factory, tmp_path / "art")
+    await _set(factory, run_id, pending_edit={
+        "options": {**BASE_OPTIONS, "prompts": WITH_NOTE}, "start_stage": "prompts",
+        "resend": True,
+    })
+    asked: list[str] = []
+
+    async def _no_other_run(self, task) -> bool:
+        asked.append("has_other_run")
+        return False
+
+    async def _no_donor(self, **kwargs):
+        asked.append("find_completed_donor")
+        return None
+
+    monkeypatch.setattr(Repo, "has_other_run", _no_other_run)
+    monkeypatch.setattr(Repo, "find_completed_donor", _no_donor)
+    proc = _make_processor(factory, _Bus(), tmp_path)
+    proc.settings.features_donor_clone = True
+
+    async with factory() as session:
+        repo = Repo(session)
+        task = await repo.get_task_by_id(run_id)
+        assert await proc._try_donor_clone(session, repo, task, run_id) is task
+
+    assert asked == []
