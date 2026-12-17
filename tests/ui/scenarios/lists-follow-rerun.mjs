@@ -11,7 +11,10 @@
 //     the row repaints from the recording the event names, although the run
 //     itself can no longer be looked up.
 //  a3. A rerun that fails is parked: the content is the previous version, the
-//     note says the reprocessing failed — not "incomplete".
+//     note says the reprocessing failed — not "incomplete". Retry from its
+//     Processing row: the server announces the run queued at once (the
+//     worker has not picked it up), and the Library row says "processing"
+//     again without waiting for the worker.
 //  a4. An event without recording_id, for a run on neither of the row's
 //     attributes (an older run): the lookup by run repaints that row.
 // Processing (one row per recording):
@@ -92,6 +95,12 @@ async function startServer(s) {
     onRequest(req, res, { path, query }) {
       const q = new URLSearchParams(query);
       const json = (body) => { res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(body)); return true; };
+      if (req.method === "POST" && path === "/api/tasks/resume" && s.onResume) {
+        let body = "";
+        req.on("data", (chunk) => { body += chunk; });
+        req.on("end", () => json(s.onResume(JSON.parse(body || "{}").task_ids || [], stub)));
+        return true;
+      }
       if (req.method !== "GET") return false;
       if (path === "/api/recordings") {
         const taskIds = q.getAll("task_id");
@@ -259,15 +268,39 @@ export async function run() {
 
     // a3. A rerun of A fails and is parked.
     s.runsOf[RA].push(RUN(4));
+    s.tasks = [task(RUN(4), RA, 40, "queued")];
     setA({ source_task_id: RUN(4), state: "processing", newest_run: { id: RUN(4), status: "queued" } });
     await status(RUN(4), "queued", RA);
     if (!(await noteIs(RA, "processing"))) fail(`a3: the row does not say "processing" for the rerun: ${await describe(RA)}`);
+    s.tasks = [task(RUN(4), RA, 40, "failed")];
     setA({ source_task_id: RUN(2), state: "complete", newest_run: { id: RUN(4), status: "failed" } });
     await status(RUN(4), "failed", RA);
     if (!(await noteIs(RA, FAILED_NOTE))) fail(`a3: the parked rerun's row reads ${await describe(RA)}, expected the note ${JSON.stringify(FAILED_NOTE)}`);
     {
       const a = await rowState(RA);
       if (a.source !== RUN(2) || a.newest !== RUN(4)) fail(`a3: source/newest = ${a.source}/${a.newest}, expected ${RUN(2)}/${RUN(4)}`);
+    }
+    // Retry, from the parked run's Processing row in this tab. The server
+    // (POST /api/tasks/resume) puts the partial version back, points the
+    // recording at the run and announces it queued; no worker event follows.
+    s.onResume = (ids, stub) => {
+      s.tasks = [task(RUN(4), RA, 40, "queued")];
+      setA({ source_task_id: RUN(4), state: "processing", newest_run: { id: RUN(4), status: "queued" } });
+      stub.push("task_status", { task_id: RUN(4), data: { status: "queued", recording_id: RA } });
+      return { results: Object.fromEntries(ids.map((i) => [i, "queued"])) };
+    };
+    await page.click("#main-tab-tasks");
+    const retry = `#task-list [data-task-id="${RUN(4)}"] .list-row-action`;
+    if (!(await page.waitForSelector(retry, { state: "visible", timeout: 5000 }).then(() => true, () => false))) {
+      fail(`a3: the parked run has no Retry in Processing: ${JSON.stringify(await page.$$eval("#task-list > .task", (els) => els.map((e) => e.dataset.taskId)))}`);
+    } else {
+      await page.click(retry);
+    }
+    await page.click("#main-tab-library");
+    if (!(await noteIs(RA, "processing"))) fail(`a3: after Retry the row still reads ${await describe(RA)}, expected "processing"`);
+    {
+      const a = await rowState(RA);
+      if (a.source !== RUN(4) || a.newest !== RUN(4) || a.count !== 1 || a.marker !== "kept") fail(`a3: after Retry: ${JSON.stringify(a)}`);
     }
 
     // a4. An older payload (no recording_id) for run 1 of A, which is on

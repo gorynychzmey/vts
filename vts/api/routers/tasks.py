@@ -48,7 +48,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from vts import __version__
 from vts.api._helpers.artifact_store import _archive_task_artifacts, _reset_final_summary_artifacts, _reset_final_summary_step
 from vts.api._helpers.recording_content import recording_for_task_or_404, recording_result
-from vts.api._helpers.recordings import AnnouncedRun, announce_archived, announce_deleted, archive_blocking_run, archive_recording, cancel_and_delete_run, recording_runs, rename_recording_for_task
+from vts.api._helpers.recordings import AnnouncedRun, announce_archived, announce_deleted, announce_paused, announce_queued, archive_blocking_run, archive_recording, cancel_and_delete_run, recording_runs, rename_recording_for_task
 from vts.api._helpers.serialization import can_pause_task, can_restart_final_summary_task, can_restart_summary_task, can_resume_task, load_recording_tags, serialize_task, serialize_task_compact, tag_outs
 from vts.api._helpers.task_input import _ALLOWED_UPLOAD_SUFFIXES, _enqueue_uploaded_task, _get_cached_queue_positions, _get_lane_positions, _normalize_delivery_json, _normalize_prompts_json, normalize_display_name, stage_dependencies_or_422, tag_filter_or_none, tag_names_from_form, tag_names_or_422
 from vts.api.deps import (
@@ -703,6 +703,7 @@ async def pause_tasks(
     tasks = await repo.get_tasks_for_user(uuid.UUID(user.id), request.task_ids)
     task_map = {task.id: task for task in tasks}
     results: dict[str, str] = {}
+    announced: list[AnnouncedRun] = []
     for task_id in request.task_ids:
         tid = str(task_id)
         task = task_map.get(task_id)
@@ -715,7 +716,11 @@ async def pause_tasks(
         await repo.set_task_status(task, TaskStatus.paused)
         await bus.request_pause(task_id)
         results[tid] = "paused"
+        announced.append(AnnouncedRun(str(task.user_id), tid, task.recording_id))
     await session.commit()
+    # A list or page open elsewhere learns it at once, not when the worker
+    # honours the pause (vts-6ybt).
+    await announce_paused(bus, announced)
     return BatchResultOut(results=results)
 
 
@@ -731,6 +736,7 @@ async def resume_tasks(
     tasks = await repo.get_tasks_for_user(uuid.UUID(user.id), request.task_ids)
     task_map = {task.id: task for task in tasks}
     results: dict[str, str] = {}
+    announced: list[AnnouncedRun] = []
     bus = RedisBus(redis, settings)
     # Runs are locked one at a time, in id order, so two concurrent resumes
     # of overlapping sets cannot deadlock.
@@ -777,10 +783,15 @@ async def resume_tasks(
         async with unfinished_run_guard(session):
             await repo.set_task_status(task, TaskStatus.queued)
         results[tid] = "queued"
+        announced.append(AnnouncedRun(str(task.user_id), tid, task.recording_id))
     async with unfinished_run_guard(session):
         await session.commit()
     if any(v == "queued" for v in results.values()):
         await bus.notify_queued()
+    # Announced at once: a Retry of a parked rerun has just put the run's
+    # partial results back, and the Library row must not keep saying the
+    # reprocessing failed until a worker picks the run up (vts-6ybt).
+    await announce_queued(bus, announced)
     return BatchResultOut(results=results)
 
 

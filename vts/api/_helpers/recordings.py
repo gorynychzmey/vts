@@ -532,6 +532,18 @@ async def announce_archived(bus: Any, moved: list[AnnouncedRun]) -> None:
     await _announce_status(bus, moved, TaskStatus.archived.value, "archive")
 
 
+async def announce_paused(bus: Any, paused: list[AnnouncedRun]) -> None:
+    """Say that each run was paused. Call it after the commit; best-effort,
+    as `announce_archived`."""
+    await _announce_status(bus, paused, TaskStatus.paused.value, "pause")
+
+
+async def announce_queued(bus: Any, queued: list[AnnouncedRun]) -> None:
+    """Say that each run was queued again (resume, Retry). Call it after the
+    commit; best-effort, as `announce_archived`."""
+    await _announce_status(bus, queued, TaskStatus.queued.value, "resume")
+
+
 # Not a TaskStatus: no row carries it. It says the run itself is gone. A
 # recording page detaches from the run and keeps the recording's media
 # (`canceled` would mean the media is gone); a list drops the row, since it

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 import uuid
 from collections import defaultdict
@@ -10,6 +11,8 @@ from typing import Any
 from redis.asyncio import Redis
 
 from vts.core.config import Settings
+
+logger = logging.getLogger(__name__)
 
 
 # Only scan for stale throttle entries once the map is big enough that walking
@@ -147,8 +150,13 @@ class RedisBus:
         throttle_key: str | None = None,
     ) -> None:
         if event == "task_status" and "recording_id" not in data:
-            # Loud rather than an event the clients cannot place.
-            raise ValueError("a task_status event needs data.recording_id (use task_status_data)")
+            # Never raise here: a publish follows a commit, and an exception
+            # would turn a finished run into a failed one. Clients treat null
+            # as "not named"; the source scan in the tests is the loud gate.
+            logger.error(
+                "task_status event for task %s has no recording_id; published with null", task_id,
+            )
+            data = {**data, "recording_id": None}
         if throttle_key:
             async with self._lock:
                 now = time.monotonic()
