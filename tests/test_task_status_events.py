@@ -400,6 +400,39 @@ async def test_resume_announces_queued_with_the_recording(wired, client):
     ]
 
 
+class _EventsDownRedis(_CapturingRedis):
+    """Redis whose event channel fails: the pause and queue keys still work."""
+
+    async def publish(self, channel, message) -> int:
+        if str(channel).endswith("events"):
+            raise ConnectionError("redis events channel down")
+        return await super().publish(channel, message)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("action", "before", "after"), [
+    ("pause", "queued", "paused"),
+    ("resume", "paused", "queued"),
+])
+async def test_a_failing_announce_leaves_pause_and_resume_done(
+    authed_app, client, action, before, after,
+):
+    """The announce follows the commit and is a courtesy: an event channel
+    that raises leaves the operation answered 200 and the status changed."""
+    from vts.db.models import Task, TaskStatus
+
+    app, factory = authed_app
+    app.state.redis = _EventsDownRedis()
+    task_id, _rec = await _run_of_recording(factory, before)
+
+    r = await client.post(f"/api/tasks/{action}", json={"task_ids": [str(task_id)]})
+
+    assert r.status_code == 200, r.text
+    assert r.json()["results"] == {str(task_id): after}
+    async with factory() as session:
+        assert (await session.get(Task, task_id)).status == TaskStatus(after)
+
+
 @pytest.mark.asyncio
 async def test_retry_of_a_parked_rerun_announces_queued(authed_app, client, tmp_path, monkeypatch):
     """Retry restores the run's partial version: the Library row must learn
