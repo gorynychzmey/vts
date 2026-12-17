@@ -25,6 +25,18 @@ _THROTTLE_STALE_INTERVALS = 20
 _THROTTLE_MAP_MAX_ENTRIES = 1024
 
 
+def task_status_data(status: str, recording_id: Any, **extra: Any) -> dict[str, Any]:
+    """The `data` of a `task_status` event: the run's status, the recording
+    the run belongs to (null for a legacy task without one) and whatever the
+    status needs (`queue`, `error`, `awaiting_step`, ...).
+
+    A recording has several runs (vts-6ybt), so a run id alone does not tell a
+    list or a recording page which recording an event is about; the recording
+    id does, without a read. Every task_status publisher builds its data here.
+    """
+    return {"status": status, "recording_id": str(recording_id) if recording_id else None, **extra}
+
+
 class RedisBus:
     def __init__(self, redis: Redis, settings: Settings) -> None:
         self.redis = redis
@@ -134,6 +146,9 @@ class RedisBus:
         data: dict[str, Any],
         throttle_key: str | None = None,
     ) -> None:
+        if event == "task_status" and "recording_id" not in data:
+            # Loud rather than an event the clients cannot place.
+            raise ValueError("a task_status event needs data.recording_id (use task_status_data)")
         if throttle_key:
             async with self._lock:
                 now = time.monotonic()

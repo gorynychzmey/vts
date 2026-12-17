@@ -18,7 +18,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from vts.api._helpers.serialization import load_recording_tags, serialize_task
 from vts.api.schemas import TaskOut, stage_dependency_error
 from vts.db.repo import Repo
-from vts.services.redis_bus import RedisBus
+from vts.services.redis_bus import RedisBus, task_status_data
 from vts.services.tags import MAX_TAGS_PER_REQUEST, TagNameError, dedupe_names
 from vts.services.task_progress import summary_progress_for_task
 
@@ -179,7 +179,7 @@ async def _enqueue_uploaded_task(task, repo, redis, settings) -> "TaskOut":
         user_id=str(task.user_id),
         task_id=str(task.id),
         event="task_status",
-        data={"status": task.status.value},
+        data=task_status_data(task.status.value, task.recording_id),
     )
     set_committed_value(task, "steps", [])
     queue_positions = await _get_cached_queue_positions(redis, repo, settings.redis_prefix)

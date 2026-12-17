@@ -29,6 +29,7 @@ from vts.mcp.schemas import (
     WaitResult,
 )
 from vts.services import task_status
+from vts.services.redis_bus import task_status_data
 from vts.services.delivery_submit import DeliveryValidationError, validate_delivery_refs
 from vts.services.preset_expand import expand_preset_options, resolve_preset
 from vts.services.preset_registry import (
@@ -270,7 +271,7 @@ async def submit_video(
         user_id=str(task.user_id),
         task_id=str(task.id),
         event="task_status",
-        data={"status": str(task.status)},
+        data=task_status_data(str(task.status), task.recording_id),
     )
     return SubmitVideoResult(task_id=task.id, status=task.status, created_at=task.created_at)
 

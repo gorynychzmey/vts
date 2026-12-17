@@ -50,6 +50,9 @@ class _StubRepo:
     async def transition_task_status(self, task_id, from_statuses, to_status) -> bool:
         return True
 
+    async def recording_id_of_task(self, task_id):
+        return None
+
 
 def _make_processor(lanes: LaneManager, bus: _CapturingBus, monkeypatch) -> TaskProcessor:
     proc = TaskProcessor.__new__(TaskProcessor)

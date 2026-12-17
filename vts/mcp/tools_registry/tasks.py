@@ -16,6 +16,7 @@ from vts.services.redis_client import make_redis
 
 from vts.core.config import get_settings
 from vts.api._helpers.recordings import (
+    AnnouncedRun,
     announce_deleted,
     delete_recording_and_files,
     cancel_and_delete_run,
@@ -248,7 +249,7 @@ def register(mcp: FastMCP) -> None:
                 # rows do, while the claims are still visible: another
                 # recording may point at this same directory, and the tool
                 # must not be the cheaper way to lose data.
-                deleted = [(str(task.user_id), str(task.id))]
+                deleted = [AnnouncedRun(str(task.user_id), str(task.id), task.recording_id)]
                 artifact = await cancel_and_delete_run(session, repo, task, settings=settings)
                 await session.commit()
                 # A list open in a browser tab drops the row.

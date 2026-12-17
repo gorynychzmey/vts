@@ -16,6 +16,7 @@ from vts.pipeline.token_budget import TokenBudgetConfig
 from vts.services.llm_backends import discover_n_ctx
 from vts.services.prompt_results import upsert_result_entry
 from vts.services.push import notify_user as push_notify_user
+from vts.services.redis_bus import task_status_data
 from vts.services.recording_meta import recording_display_name
 
 
@@ -64,11 +65,12 @@ class PipelineContext:
             changed = await repo.transition_task_status(
                 task_id, [TaskStatus.running], TaskStatus.waiting
             )
+            recording_id = await repo.recording_id_of_task(task_id) if changed else None
             await session.commit()
         if changed:
             await self.bus.publish_event(
-                user_id=user_id, task_id=str(task_id),
-                event="task_status", data={"status": TaskStatus.waiting.value, "queue": queue},
+                user_id=user_id, task_id=str(task_id), event="task_status",
+                data=task_status_data(TaskStatus.waiting.value, recording_id, queue=queue),
             )
 
     async def mark_running(self, task_id: uuid.UUID, user_id: str) -> None:
@@ -78,11 +80,12 @@ class PipelineContext:
             changed = await repo.transition_task_status(
                 task_id, [TaskStatus.waiting], TaskStatus.running
             )
+            recording_id = await repo.recording_id_of_task(task_id) if changed else None
             await session.commit()
         if changed:
             await self.bus.publish_event(
-                user_id=user_id, task_id=str(task_id),
-                event="task_status", data={"status": TaskStatus.running.value},
+                user_id=user_id, task_id=str(task_id), event="task_status",
+                data=task_status_data(TaskStatus.running.value, recording_id),
             )
 
     def gpu_slot(self, task_id: uuid.UUID, user_id: str, cls: str):

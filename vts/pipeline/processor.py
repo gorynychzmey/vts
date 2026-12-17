@@ -27,7 +27,7 @@ from vts.pipeline.types import build_dag_steps
 from vts.worker.lanes import LaneManager
 from vts.services.indexing import reindex_task
 from vts.services.task_progress import selected_prompt_refs
-from vts.services.redis_bus import RedisBus
+from vts.services.redis_bus import RedisBus, task_status_data
 from vts.services.reprocess import on_rerun_completed, on_rerun_failed
 from vts.services.storage import cow_copy_dir, ensure_task_dirs, task_log_path
 from vts.services.summarizer import LLMClient
@@ -190,7 +190,7 @@ class TaskProcessor:
                 user_id=str(task.user_id),
                 task_id=str(task.id),
                 event="task_status",
-                data={"status": task.status.value},
+                data=task_status_data(task.status.value, task.recording_id),
             )
 
             task_root = Path(task.artifact_dir)
@@ -259,7 +259,7 @@ class TaskProcessor:
                     user_id=str(task.user_id),
                     task_id=str(task.id),
                     event="task_status",
-                    data={"status": task.status.value},
+                    data=task_status_data(task.status.value, task.recording_id),
                 )
                 await self._ctx.send_push_safe(
                     session,
@@ -307,7 +307,7 @@ class TaskProcessor:
                     user_id=str(task.user_id),
                     task_id=str(task.id),
                     event="task_status",
-                    data={"status": "paused"},
+                    data=task_status_data(TaskStatus.paused.value, task.recording_id),
                 )
             except TaskAwaitingInput as e:
                 logger.info("task awaiting input: %s (step=%s)", task.id, e.step)
@@ -319,7 +319,9 @@ class TaskProcessor:
                     user_id=str(task.user_id),
                     task_id=str(task.id),
                     event="task_status",
-                    data={"status": "awaiting_input", "awaiting_step": e.step},
+                    data=task_status_data(
+                        TaskStatus.awaiting_input.value, task.recording_id, awaiting_step=e.step,
+                    ),
                 )
             except _TaskGone:
                 # Row deleted/canceled mid-flight by the API. The user already
@@ -392,7 +394,10 @@ class TaskProcessor:
                     user_id=str(task.user_id),
                     task_id=str(task.id),
                     event="task_status",
-                    data={"status": TaskStatus.failed.value, "error": raw_error, "failure_code": failure_code},
+                    data=task_status_data(
+                        TaskStatus.failed.value, task.recording_id,
+                        error=raw_error, failure_code=failure_code,
+                    ),
                 )
                 await self._ctx.send_push_safe(
                     session,
@@ -507,7 +512,7 @@ class TaskProcessor:
             user_id=str(task.user_id),
             task_id=str(task.id),
             event="task_status",
-            data={"status": "paused"},
+            data=task_status_data(TaskStatus.paused.value, task.recording_id),
         )
 
     async def _try_donor_clone(
@@ -556,7 +561,7 @@ class TaskProcessor:
                 user_id=str(task.user_id),
                 task_id=str(task.id),
                 event="task_status",
-                data={"status": TaskStatus.completed.value},
+                data=task_status_data(TaskStatus.completed.value, task.recording_id),
             )
             return None
         except Exception as exc:

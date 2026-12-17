@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vts.db.models import AsrSegment, Recording, Task, TaskStatus
 from vts.db.repo import Repo
 from vts.services import task_status
+from vts.services.redis_bus import task_status_data
 from vts.services.recording_state import (
     archived_is_complete,
     is_parked_rerun_options,
@@ -136,6 +137,7 @@ async def delete_recording_and_files(
         )
     ).all()
     run_ids = [run_id for run_id, _owner in runs]
+    recording_id = recording.id
     for run_id in run_ids:
         # One by one: a failure for one run must not skip the others.
         try:
@@ -162,7 +164,9 @@ async def delete_recording_and_files(
     artifact = await delete_recording(session, recording)
     await session.commit()
     # A list or page open in another tab learns that every run is gone.
-    await announce_deleted(bus, [(str(owner), str(run_id)) for run_id, owner in runs])
+    await announce_deleted(
+        bus, [AnnouncedRun(str(owner), str(run_id), recording_id) for run_id, owner in runs]
+    )
     if artifact is not None:
         await asyncio.to_thread(shutil.rmtree, artifact, True)
     return [str(r) for r in run_ids]
@@ -291,15 +295,14 @@ async def cancel_and_delete_run(
 
 async def finish_requested_delete(
     session: AsyncSession, run_id: Any, *, settings: Any = None,
-) -> tuple[str, str] | None:
+) -> "AnnouncedRun | None":
     """Delete a run whose delete was requested while a worker held it.
 
     The worker calls this once it has let go of the run (and the start-up
     sweep for runs left over), so restoring the recording's previous version
     races nobody. Locks the run, deletes it as `cancel_and_delete_run` does,
-    commits once, and removes a directory that may go. Returns (owner id,
-    run id) for the `deleted` announcement, or None when there was nothing to
-    delete.
+    commits once, and removes a directory that may go. Returns the run for
+    the `deleted` announcement, or None when there was nothing to delete.
     """
     import asyncio
     import shutil
@@ -313,7 +316,7 @@ async def finish_requested_delete(
     if task is None or not (task.options or {}).get("delete_requested"):
         await session.commit()
         return None
-    deleted = (str(task.user_id), str(task.id))
+    deleted = AnnouncedRun(str(task.user_id), str(task.id), task.recording_id)
     artifact = await cancel_and_delete_run(session, Repo(session), task, settings=settings)
     await session.commit()
     if artifact is not None:
@@ -321,7 +324,9 @@ async def finish_requested_delete(
     return deleted
 
 
-async def finish_requested_deletes(session: AsyncSession, *, settings: Any = None) -> list[tuple[str, str]]:
+async def finish_requested_deletes(
+    session: AsyncSession, *, settings: Any = None,
+) -> "list[AnnouncedRun]":
     """`finish_requested_delete` for every run still marked, for the worker's
     start: a worker that died before letting go never deleted them."""
     from sqlalchemy import select
@@ -330,7 +335,7 @@ async def finish_requested_deletes(session: AsyncSession, *, settings: Any = Non
         select(Task.id).where(Task.options["delete_requested"].as_string().isnot(None))
     )).all()
     await session.commit()
-    deleted: list[tuple[str, str]] = []
+    deleted: list[AnnouncedRun] = []
     for run_id in run_ids:
         try:
             done = await finish_requested_delete(session, run_id, settings=settings)
@@ -439,12 +444,22 @@ def archive_blocking_run(runs: list[Task]) -> Task | None:
     return next((run for run in runs if _blocks_archive(run)), None)
 
 
+class AnnouncedRun(NamedTuple):
+    """A run whose status change is announced as a `task_status` event after
+    the commit: its owner, its id and its recording (None for a legacy task
+    without one). Read before a delete expires the row."""
+
+    owner_id: str
+    run_id: str
+    recording_id: Any
+
+
 class ArchiveOutcome(NamedTuple):
     """What `archive_recording` did: "archived", "in_progress" or "shared",
-    and the runs it moved to `archived` as (owner id, run id) pairs."""
+    and the runs it moved to `archived`."""
 
     status: str
-    moved: list[tuple[str, str]]
+    moved: list[AnnouncedRun]
 
 
 async def archive_recording(
@@ -485,32 +500,32 @@ async def archive_recording(
     await asyncio.to_thread(archive_artifact_dir, recording.artifact_dir, kept)
     if recording.archived_at is None:
         recording.archived_at = utcnow()
-    moved: list[tuple[str, str]] = []
+    moved: list[AnnouncedRun] = []
     for run in runs:
         if TaskStatus(run.status) in _ARCHIVED_FROM_STATUSES:
             await repo.set_task_status(run, TaskStatus.archived)
-            moved.append((str(run.user_id), str(run.id)))
+            moved.append(AnnouncedRun(str(run.user_id), str(run.id), recording.id))
     repo.ensure_listed(recording)
     await session.flush()
     return ArchiveOutcome("archived", moved)
 
 
 async def _announce_status(
-    bus: Any, moved: list[tuple[str, str]], status: str, action: str,
+    bus: Any, moved: list[AnnouncedRun], status: str, action: str,
 ) -> None:
-    for owner_id, run_id in moved:
+    for owner_id, run_id, recording_id in moved:
         try:
             await bus.publish_event(
                 user_id=owner_id,
                 task_id=run_id,
                 event="task_status",
-                data={"status": status},
+                data=task_status_data(status, recording_id),
             )
         except Exception:  # noqa: BLE001 - the event is a courtesy to other tabs
             logger.warning("%s could not announce task_id=%s", action, run_id, exc_info=True)
 
 
-async def announce_archived(bus: Any, moved: list[tuple[str, str]]) -> None:
+async def announce_archived(bus: Any, moved: list[AnnouncedRun]) -> None:
     """Say that each run moved to `archived`, so a list open in another tab
     drops or repaints it. Call it after the commit. Best-effort: the archive
     is committed, and an unreachable Redis must not turn it into an error."""
@@ -524,7 +539,7 @@ async def announce_archived(bus: Any, moved: list[tuple[str, str]]) -> None:
 RUN_DELETED_STATUS = "deleted"
 
 
-async def announce_deleted(bus: Any, deleted: list[tuple[str, str]]) -> None:
-    """Say that each (owner_id, run_id) is gone, as status `deleted`. Call it
-    after the commit; best-effort, as `announce_archived`."""
+async def announce_deleted(bus: Any, deleted: list[AnnouncedRun]) -> None:
+    """Say that each run is gone, as status `deleted`. Call it after the
+    commit; best-effort, as `announce_archived`."""
     await _announce_status(bus, deleted, RUN_DELETED_STATUS, "delete")

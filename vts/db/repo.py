@@ -725,6 +725,11 @@ class Repo:
         await self.session.flush()
         return bool(result.rowcount)
 
+    async def recording_id_of_task(self, task_id: uuid.UUID) -> uuid.UUID | None:
+        """The recording a run belongs to; None for a legacy task without one
+        (or a task that is gone)."""
+        return await self.session.scalar(select(Task.recording_id).where(Task.id == task_id))
+
     async def lock_task(self, task_id: uuid.UUID) -> Task | None:
         """The task's row, locked until this session's next commit
         (`SELECT … FOR UPDATE`), its columns read afresh over whatever the

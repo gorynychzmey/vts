@@ -31,7 +31,10 @@ async def test_submit_video_creates_task_notifies_and_publishes(tmp_path: Path) 
     assert len(bus.published) == 1
     evt = bus.published[0]
     assert evt["event"] == "task_status"
-    assert evt["data"] == {"status": "queued"}
+    assert evt["data"] == {
+        "status": "queued", "recording_id": str(repo.tasks[result.task_id].recording_id),
+    }
+    assert repo.tasks[result.task_id].recording_id is not None
     assert evt["user_id"] == str(user_id)
     assert evt["task_id"] == str(result.task_id)
     # artifact_dir was created on disk

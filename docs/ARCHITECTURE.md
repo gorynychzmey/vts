@@ -848,7 +848,7 @@ Server-Sent Events stream of per-task updates, filtered to the requesting user. 
 |---------|--------------|-----------------------|
 | `server_version` | First message on connect | `version` |
 | `ping` | Keep-alive (≈ every 30 s) | — |
-| `task_status` | Task lifecycle transitions | `status` (queued/running/paused/completed/failed/canceled) |
+| `task_status` | Task lifecycle transitions | `status` (queued/running/waiting/paused/awaiting_input/completed/failed/canceled/archived, or `deleted` for a run that is gone), `recording_id` (the recording the run belongs to; null for a legacy task without one) |
 | `step` | DAG stage start/end | `name`, `status`, optional `message` |
 | `phase` | Sub-phases inside `download` / `extract_audio` | `phase`, `status` |
 | `media_progress` | yt-dlp download progress (throttled at `event_throttle_hz`) | `downloaded`, `total`, `percent` |

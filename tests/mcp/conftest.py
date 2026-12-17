@@ -121,6 +121,8 @@ class FakeRepo:
             source_url=source_url,
             artifact_dir=artifact_dir,
             options=options or {},
+            # The real repo creates the recording with its first run.
+            recording_id=uuid.uuid4(),
         )
         self.tasks[task.id] = task
         return task

@@ -48,6 +48,7 @@ from vts.pipeline.steps.transcription import normalize_language
 from vts.services.prompt_registry import ref_key, unknown_prompt_error
 from vts.services.recording_meta import RUN_INPUT_KEYS
 from vts.services.recording_state import is_parked_rerun_options, is_rerun_options
+from vts.services.redis_bus import task_status_data
 from vts.services import task_status
 from vts.services.recording_versions import (
     VERSIONS_DIR,
@@ -451,7 +452,7 @@ async def start_reprocess(
         user_id=str(recording.user_id),
         task_id=str(run.id),
         event="task_status",
-        data={"status": TaskStatus.queued.value},
+        data=task_status_data(TaskStatus.queued.value, recording.id),
     )
     return run
 

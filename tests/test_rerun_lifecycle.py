@@ -893,7 +893,7 @@ async def test_the_worker_finishes_a_requested_delete_exactly(authed_app, client
     assert await _recording_state(factory, rec_id) == before["recording"]
     assert await _rows(factory, rec_id) == before["rows"]
     assert [(e["task_id"], e["data"]) for e in bus.events] == [
-        (str(run_id), {"status": "deleted"}),
+        (str(run_id), {"status": "deleted", "recording_id": str(rec_id)}),
     ]
     # What the run had transcribed is kept.
     kept = _version_manifests(root)[f"deleted-{run_id}"]
@@ -911,7 +911,7 @@ async def test_the_start_up_sweep_finishes_a_requested_delete(authed_app, client
     await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
 
     async with factory() as session:
-        assert await finish_requested_deletes(session) == [(str(USER_ID), str(run_id))]
+        assert await finish_requested_deletes(session) == [(str(USER_ID), str(run_id), rec_id)]
     async with factory() as session:
         assert await finish_requested_deletes(session) == []
 
@@ -1496,7 +1496,9 @@ async def test_admission_does_not_start_a_run_being_deleted(authed_app, tmp_path
     assert processor.started == []
     assert await _run(factory, run.id) is None
     assert _files(root) == before["files"]
-    assert [(e["task_id"], e["data"]) for e in bus.events] == [(str(run.id), {"status": "deleted"})]
+    assert [(e["task_id"], e["data"]) for e in bus.events] == [
+        (str(run.id), {"status": "deleted", "recording_id": str(rec_id)}),
+    ]
 
 
 @pytest.mark.asyncio

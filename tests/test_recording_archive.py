@@ -527,7 +527,9 @@ async def test_archive_recording_announces_each_run_it_archived(authed_app, clie
 
     events = [msg for _channel, msg in redis.published if msg.get("event") == "task_status"]
     assert sorted(msg["task_id"] for msg in events) == sorted(moved)
-    assert all(msg["data"] == {"status": "archived"} for msg in events)
+    assert [msg["data"] for msg in events] == [
+        {"status": "archived", "recording_id": str(recording.id)},
+    ] * 2
     assert all(msg["user_id"] == str(USER_ID) for msg in events)
 
 
@@ -575,7 +577,9 @@ async def test_task_archive_announces_each_run_it_archived(authed_app, client, t
     assert r.status_code == 200, r.text
     events = [msg for _channel, msg in redis.published if msg.get("event") == "task_status"]
     assert sorted(msg["task_id"] for msg in events) == sorted(moved)
-    assert all(msg["data"] == {"status": "archived"} for msg in events)
+    assert [msg["data"] for msg in events] == [
+        {"status": "archived", "recording_id": str(recording.id)},
+    ] * 2
     assert all(msg["user_id"] == str(USER_ID) for msg in events)
 
 
@@ -600,7 +604,9 @@ async def test_task_archive_of_a_task_without_recording_announces_it(
 
     assert r.json()["results"] == {task_id: "archived"}
     events = [msg for _channel, msg in redis.published if msg.get("event") == "task_status"]
-    assert [(m["task_id"], m["data"]) for m in events] == [(task_id, {"status": "archived"})]
+    assert [(m["task_id"], m["data"]) for m in events] == [
+        (task_id, {"status": "archived", "recording_id": None}),
+    ]
 
 
 @pytest.mark.asyncio

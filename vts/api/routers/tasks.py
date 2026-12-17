@@ -48,7 +48,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from vts import __version__
 from vts.api._helpers.artifact_store import _archive_task_artifacts, _reset_final_summary_artifacts, _reset_final_summary_step
 from vts.api._helpers.recording_content import recording_for_task_or_404, recording_result
-from vts.api._helpers.recordings import announce_archived, announce_deleted, archive_blocking_run, archive_recording, cancel_and_delete_run, recording_runs, rename_recording_for_task
+from vts.api._helpers.recordings import AnnouncedRun, announce_archived, announce_deleted, archive_blocking_run, archive_recording, cancel_and_delete_run, recording_runs, rename_recording_for_task
 from vts.api._helpers.serialization import can_pause_task, can_restart_final_summary_task, can_restart_summary_task, can_resume_task, load_recording_tags, serialize_task, serialize_task_compact, tag_outs
 from vts.api._helpers.task_input import _ALLOWED_UPLOAD_SUFFIXES, _enqueue_uploaded_task, _get_cached_queue_positions, _get_lane_positions, _normalize_delivery_json, _normalize_prompts_json, normalize_display_name, stage_dependencies_or_422, tag_filter_or_none, tag_names_from_form, tag_names_or_422
 from vts.api.deps import (
@@ -74,7 +74,7 @@ from vts.db.models import Task, TaskStatus
 from vts.db.repo import Repo
 from vts.services import task_status as _ts
 from vts.services.auth import AuthenticatedUser
-from vts.services.redis_bus import RedisBus
+from vts.services.redis_bus import RedisBus, task_status_data
 from vts.services.speaker_resolution import unresolved_voices_by_task
 from vts.services.storage import task_dir
 from vts.services.reprocess import (
@@ -215,7 +215,7 @@ async def create_task(
         user_id=str(task.user_id),
         task_id=str(task.id),
         event="task_status",
-        data={"status": task.status.value},
+        data=task_status_data(task.status.value, task.recording_id),
     )
     set_committed_value(task, "steps", [])
     queue_positions = await _get_cached_queue_positions(redis, repo, settings.redis_prefix)
@@ -866,7 +866,7 @@ async def delete_tasks(
             results[str(task.id)] = "deleting"
         tasks_to_delete = [t for t in tasks_to_delete if t not in deferred]
     # Read before the commit expires the deleted rows' attributes.
-    deleted = [(str(t.user_id), str(t.id)) for t in tasks_to_delete]
+    deleted = [AnnouncedRun(str(t.user_id), str(t.id), t.recording_id) for t in tasks_to_delete]
     rerun_ids = [t.id for t in [*tasks_to_delete, *deferred] if _is_rerun_task(t)]
     await session.commit()
     # Committed: a rerun's mark (or its deletion) is visible before the
@@ -892,7 +892,7 @@ async def archive_tasks(
     # Every run moved to `archived`, announced once after the commit as the
     # recording route does: two runs of one recording in the batch archive it
     # once.
-    moved: dict[str, str] = {}
+    moved: dict[str, AnnouncedRun] = {}
     tasks = await repo.get_tasks_for_user(uuid.UUID(user.id), request.task_ids)
     task_map = {task.id: task for task in tasks}
     results: dict[str, str] = {}
@@ -912,7 +912,7 @@ async def archive_tasks(
         if recording is None:
             await asyncio.to_thread(_archive_task_artifacts, task, None)
             await repo.set_task_status(task, TaskStatus.archived)
-            moved[tid] = str(task.user_id)
+            moved[tid] = AnnouncedRun(str(task.user_id), tid, None)
             results[tid] = "archived"
             continue
         outcome = await archive_recording(session, repo, recording)
@@ -924,12 +924,10 @@ async def archive_tasks(
         if outcome.status == "shared":
             results[tid] = "cannot_archive:shared"
             continue
-        moved.update((run_id, owner_id) for owner_id, run_id in outcome.moved)
+        moved.update((run.run_id, run) for run in outcome.moved)
         results[tid] = "archived"
     await session.commit()
-    await announce_archived(
-        RedisBus(redis, settings), [(owner_id, run_id) for run_id, owner_id in moved.items()]
-    )
+    await announce_archived(RedisBus(redis, settings), list(moved.values()))
     return BatchResultOut(results=results)
 
 
