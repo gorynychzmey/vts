@@ -10,7 +10,9 @@
       warningChanged: "Added prompts will be computed; removed results are kept in the history; the others stay. This takes a few minutes.",
       running: "Computing the prompts… new results appear here when they are ready.",
       regenFailed: "Computing the prompts failed.",
-      dropped: "Deleted delivery targets were skipped: ",
+      // By plural category (Intl.PluralRules); {n} is the count.
+      dropped: { one: "{n} deleted delivery target was skipped.",
+        other: "{n} deleted delivery targets were skipped." },
       refusals: {
         run_in_progress: "This recording is still being processed. Try again when it has finished.",
         archived: "The recording is archived and cannot be processed again.",
@@ -26,7 +28,10 @@
       warningChanged: "Будут вычислены добавленные промпты; результаты убранных сохранятся в истории; остальные останутся. Это займёт несколько минут.",
       running: "Промпты вычисляются… новые результаты появятся здесь, когда будут готовы.",
       regenFailed: "Не удалось вычислить промпты.",
-      dropped: "Удалённые адреса доставки пропущены: ",
+      dropped: { one: "{n} удалённый адрес доставки пропущен.",
+        few: "{n} удалённых адреса доставки пропущены.",
+        many: "{n} удалённых адресов доставки пропущены.",
+        other: "{n} удалённого адреса доставки пропущены." },
       refusals: {
         run_in_progress: "Эта запись ещё обрабатывается. Повторите, когда обработка завершится.",
         archived: "Запись в архиве, её нельзя обработать заново.",
@@ -42,7 +47,8 @@
       warningChanged: "Hinzugefügte Prompts werden berechnet; entfernte Ergebnisse bleiben im Verlauf erhalten; die übrigen bleiben bestehen. Das dauert einige Minuten.",
       running: "Die Prompts werden berechnet… neue Ergebnisse erscheinen hier, sobald sie fertig sind.",
       regenFailed: "Die Prompts konnten nicht berechnet werden.",
-      dropped: "Gelöschte Zustellziele wurden übersprungen: ",
+      dropped: { one: "{n} gelöschtes Zustellziel wurde übersprungen.",
+        other: "{n} gelöschte Zustellziele wurden übersprungen." },
       refusals: {
         run_in_progress: "Diese Aufnahme wird noch verarbeitet. Versuchen Sie es nach Abschluss erneut.",
         archived: "Die Aufnahme ist archiviert und kann nicht erneut verarbeitet werden.",
@@ -70,11 +76,22 @@
     }
     return message || msgs.regenFailed;
   }
+  function droppedText(count) {
+    var forms = msgs.dropped;
+    var category = "other";
+    try {
+      category = new Intl.PluralRules(msgsLang).select(count);
+    } catch (e) {
+      category = count === 1 ? "one" : "other";
+    }
+    return (forms[category] || forms.other).replace("{n}", String(count));
+  }
   // Task statuses after which there is nothing more to wait for.
   var FINISHED = { completed: true, failed: true, canceled: true, archived: true, deleted: true };
 
   var bridge = VtsAppBridge.connect({ name: "vts-summary", version: "1" });
   var msgs = MSGS.en;
+  var msgsLang = "en";
   var data = null;
   var showing = null;
   var request = 0; // which switch is current; a slow earlier answer is dropped
@@ -85,6 +102,7 @@
   function applyHostContext() {
     var lang = VtsHostContext.apply(bridge.hostContext);
     msgs = MSGS[lang] || MSGS.en;
+    msgsLang = MSGS[lang] ? lang : "en";
     $("data-regen").textContent = msgs.regen;
     $("data-regen-run").textContent = msgs.run;
     $("data-regen-cancel").textContent = msgs.cancel;
@@ -247,8 +265,10 @@
     $("data-regen-panel").hidden = true;
     $("data-switcher").hidden = true;
     $("data-markdown").innerHTML = "";
+    // A count, not the ids: they mean nothing to the user. The ids stay in
+    // the tool result (dropped_delivery) for the model.
     var dropped = (started.dropped_delivery || []);
-    var note = dropped.length ? msgs.dropped + dropped.join(", ") : "";
+    var note = dropped.length ? droppedText(dropped.length) : "";
     setStatus(msgs.running + (note ? " " + note : ""));
     var all = sameSet(refs, currentRefs());
     bridge.updateModelContext(RERUN + " for recording " + data.recording_id + " (task " + started.task_id

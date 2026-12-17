@@ -323,15 +323,21 @@ export async function run() {
       await page.close();
     }
 
-    // --- Skipped delivery targets are said, in the user's language, and stay after the run ---
-    for (const [locale, want] of [
-      ["en", "Deleted delivery targets were skipped: d-1, d-2"],
-      ["ru", "Удалённые адреса доставки пропущены: d-1, d-2"],
-      ["de", "Gelöschte Zustellziele wurden übersprungen: d-1, d-2"],
+    // --- Skipped delivery targets are counted (not listed by id), in the
+    // user's language with its plural forms, and the note stays after the run ---
+    const ids = (n) => Array.from({ length: n }, (_, i) => `d-${i + 1}`);
+    for (const [locale, count, want] of [
+      ["en", 1, "1 deleted delivery target was skipped."],
+      ["en", 2, "2 deleted delivery targets were skipped."],
+      ["ru", 1, "1 удалённый адрес доставки пропущен."],
+      ["ru", 2, "2 удалённых адреса доставки пропущены."],
+      ["ru", 5, "5 удалённых адресов доставки пропущены."],
+      ["de", 1, "1 gelöschtes Zustellziel wurde übersprungen."],
+      ["de", 2, "2 gelöschte Zustellziele wurden übersprungen."],
     ]) {
       const { page, frame } = await start({
         result: result("system:summary", "Old summary", results, regenOk),
-        results: {}, prompts, statuses: ["running"], dropped: ["d-1", "d-2"],
+        results: {}, prompts, statuses: ["running"], dropped: ids(count),
         after: { recording_id: REC, title: "Weekly call", ref: "system:summary", markdown: "New text",
           results: results.slice(0, 2), regenerate: regenOk },
         hostContext: { locale },
@@ -341,7 +347,7 @@ export async function run() {
       await frame.click("[data-regen-run]", { timeout: 3000 }).catch(() => fail("the run button could not be clicked"));
       await frame.waitForFunction(() => document.querySelector("[data-markdown]").textContent === "New text", null, { timeout: 5000 }).catch(() => {});
       const shown = await frame.evaluate(() => document.querySelector("[data-status]").textContent);
-      if (shown !== want) fail(`dropped delivery (${locale}): ${JSON.stringify(shown)}`);
+      if (shown !== want) fail(`dropped delivery (${locale}, ${count}): ${JSON.stringify(shown)}`);
       await page.close();
     }
 
