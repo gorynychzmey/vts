@@ -14,7 +14,9 @@
 //  1. Run 1 is complete and unseen: the page shows its transcript and its
 //     prompt result, and marks it seen once.
 //  2. Events of a task that is not this recording's (another recording's
-//     run): one re-read finds that out; its next event reads nothing.
+//     run). An event that names its recording (data.recording_id) is
+//     ignored without a read. An older payload without it: one re-read finds
+//     that out; its next event reads nothing.
 //  3. Run 2 is started from another tab (an event for a run the page does not
 //     know): picked up without a reload. Run 1's transcript goes, the
 //     transcript says when it appears, the prompt the run will produce has
@@ -48,6 +50,9 @@ const RUN2 = `${base}a2`;
 const RUN3 = `${base}a3`;
 const RUN4 = `${base}a4`;
 const FOREIGN = `${base}f1`;
+// A run of another recording whose events name that recording.
+const FOREIGN_NAMED = `${base}f2`;
+const OTHER_REC = `${base}02`;
 const PROMPT = { source: "user", id: "u1" };
 // A prompt only run 3 asks for (its selection was changed: u1 out, u2 in).
 const OTHER_PROMPT = { source: "user", id: "u2" };
@@ -144,8 +149,13 @@ export async function run() {
     },
   });
   const browser = await launch();
-  const push = (taskId, status) => waitUntil(
-    () => stub.eventConnections() > 0 && stub.push("task_status", { task_id: taskId, data: { status } }), 5000,
+  // As the server sends them: every task_status names the run's recording.
+  // `recordingId: null` sends an older payload without the field.
+  const push = (taskId, status, recordingId = REC) => waitUntil(
+    () => stub.eventConnections() > 0 && stub.push("task_status", {
+      task_id: taskId,
+      data: recordingId === null ? { status } : { status, recording_id: recordingId },
+    }), 5000,
   );
 
   const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${REC}`, {
@@ -194,12 +204,24 @@ export async function run() {
 
     // 2
     {
+      // Another recording's run, named: nothing is read. The bounded wait is
+      // longer than the re-read's coalescing (300 ms).
+      const runs = runsReads();
+      const recs = recReads();
+      await push(FOREIGN_NAMED, "queued", OTHER_REC);
+      await push(FOREIGN_NAMED, "running", OTHER_REC);
+      if (await waitUntil(() => runsReads() > runs || recReads() > recs, 1200)) {
+        fail(`2: an event naming another recording re-read the page (${runsReads() - runs} runs reads, ${recReads() - recs} recording reads)`);
+      }
+    }
+    {
+      // An older payload without recording_id: read once to find out.
       const before = runsReads();
-      await push(FOREIGN, "queued");
+      await push(FOREIGN, "queued", null);
       if (!(await waitUntil(() => runsReads() === before + 1, 3000))) {
         fail(`2: an event for a run the page does not know did not re-read the runs once (${runsReads() - before} reads)`);
       }
-      await push(FOREIGN, "running");
+      await push(FOREIGN, "running", null);
       // Nothing to wait on but the absence of a read: bounded.
       if (await waitUntil(() => runsReads() > before + 1, 1200)) {
         fail(`2: a task found foreign was re-read again on its next event (${runsReads() - before} reads)`);
@@ -300,6 +322,9 @@ export async function run() {
       if (JSON.stringify(prompts) !== JSON.stringify(["prompt_user-u1"])) fail(`6: prompt tabs after run 3 failed = ${JSON.stringify(prompts)}, expected ["prompt_user-u1"]`);
       if (v.runs[0] !== `${RUN3}:task-status status-failed`) fail(`6: newest run = ${v.runs[0]}`);
       if (v.strip) fail("6: the strip shows for a failed run");
+      // The header says what the Library row says: the newest run failed.
+      const chip = await page.evaluate(() => document.querySelector(".record-status")?.textContent.trim() || null);
+      if (chip !== "failed") fail(`6: the header chip reads ${JSON.stringify(chip)}, expected "failed"`);
       for (const action of ["restart", "apply", "edit_voices"]) {
         if (v.menu.includes(action)) fail(`6: the menu offers "${action}" of the failed run over the restored content: ${JSON.stringify(v.menu)}`);
       }

@@ -12,9 +12,11 @@
 // content came from. Each re-read decides it again, so a rerun is followed
 // from its first event, and a failed rerun stays followed until Retry.
 // An event about another run of this recording (an older one, a new one
-// started from another tab or by MCP) re-reads the page; an event about a
-// task the page does not know re-reads it once, to find out whether it is a
-// new run of this recording — then it is followed — or another recording's.
+// started from another tab or by MCP) re-reads the page. A task_status event
+// names its run's recording (data.recording_id): another recording's is
+// ignored without a read. An older payload without it, about a task the page
+// does not know, re-reads the page once, to find out whether it is a new run
+// of this recording — then it is followed — or another recording's.
 //
 // What the events do (each only for the run the page follows):
 //   media_progress, transcribe_progress, …  patch the strip's runtime through
@@ -277,17 +279,24 @@ export function mountLive(ctx) {
   }
 
   // An event about a run the page does not follow: another run of this
-  // recording re-reads the page (the re-read follows a new one); a task the
-  // page has never heard of is read for once.
+  // recording re-reads the page (the re-read follows a new one). Without the
+  // event's recording id (an older payload), a task the page has never heard
+  // of is read for once.
   function otherRun(payload) {
     const id = eventTask(payload);
     if (!id || recordingGone || id === taskId || goneTasks.has(id)) return;
+    const data = payload.data || {};
+    const named = data.recording_id ? String(data.recording_id) : "";
+    const ours = ctx.recording ? String(ctx.recording.id) : "";
+    if (named && ours && named !== ours) return;
     const known = Array.isArray(ctx.runs) && ctx.runs.some((run) => String(run.id) === id);
     if (!known) {
       // A task deleted before the page heard of it adds no run.
-      if (String((payload.data && payload.data.status) || "") === "deleted") return;
-      if (askedAbout.has(id)) return;
-      askedAbout.add(id);
+      if (String(data.status || "") === "deleted") return;
+      if (!named || !ours) {
+        if (askedAbout.has(id)) return;
+        askedAbout.add(id);
+      }
     }
     scheduleRefresh();
   }
