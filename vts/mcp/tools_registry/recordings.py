@@ -137,7 +137,12 @@ _REFUSALS = {
 }
 
 
-def _refusal_text(reason: str) -> str:
+def _refusal_text(exc: Exception) -> str:
+    """A ReprocessRefused as the tools say it. An unknown prompt is named."""
+    text = getattr(exc, "text", None)
+    if text:
+        return text
+    reason = getattr(exc, "reason", str(exc))
     return _REFUSALS.get(reason, reason)
 
 
@@ -499,7 +504,7 @@ def register(mcp: FastMCP) -> None:
             try:
                 check_recording_state(recording)
             except ReprocessRefused as exc:
-                state_refusal = _refusal_text(exc.reason)
+                state_refusal = _refusal_text(exc)
             if state_refusal is not None and not dry_run:
                 raise ToolError(state_refusal)
 
@@ -528,7 +533,7 @@ def register(mcp: FastMCP) -> None:
                     try:
                         await check_start(repo, recording, user_id, effective, start, order)
                     except ReprocessRefused as exc:
-                        refusal = _refusal_text(exc.reason)
+                        refusal = _refusal_text(exc)
                     else:
                         unfinished = await repo.unfinished_run_for_recording(user_id, recording.id)
                         if unfinished is not None:
@@ -569,7 +574,7 @@ def register(mcp: FastMCP) -> None:
             except ReprocessRefused as exc:
                 if exc.status_code == 404:
                     raise HTTPException(status_code=404, detail=exc.reason) from None
-                raise ToolError(_refusal_text(exc.reason)) from None
+                raise ToolError(_refusal_text(exc)) from None
             finally:
                 await redis.aclose()
         return ToolResult(

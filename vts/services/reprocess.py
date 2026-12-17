@@ -33,6 +33,7 @@ from vts.api._helpers.artifact_store import (
 from vts.api._helpers.base import _find_media_file, _is_path_within
 from vts.api.schemas import ReprocessPreview, ReprocessStageOut, stage_dependency_error
 from vts.db.models import (
+    Prompt,
     Recording,
     AsrSegment,
     MatchDecision,
@@ -89,6 +90,16 @@ class ReprocessRefused(Exception):
         super().__init__(reason)
         self.status_code = status_code
         self.reason = reason
+
+
+class UnknownPrompt(ReprocessRefused):
+    """The settings name a prompt the user cannot run. The API's `detail` is
+    the code `unknown_prompt`, which the dialog translates; `text` names the
+    prompt, for the MCP tools."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(422, "unknown_prompt")
+        self.text = text
 
 
 class RunInProgress(ReprocessRefused):
@@ -167,15 +178,18 @@ def _language_limit(recording: Any, options: dict, base_options: dict) -> Stage 
 
 def preview_reprocess(
     recording: Any, options: dict, base_options: dict | None = None,
-    order_options: dict | None = None,
+    order_options: dict | None = None, *, in_place: bool | None = None,
 ) -> ReprocessPreview:
     """What "Start from…" offers for `options` against the recording's order,
-    or against `order_options` when given (an unfinished run's own options,
-    for an edit in place).
+    or against `order_options` when given.
 
+    `in_place` marks an edit of an unfinished run (`order_options` are then
+    the run's own options); by default, any `order_options` mean one.
     `base_options` are the options of the run the recording's results came
     from (`base_run_options`).
     """
+    if in_place is None:
+        in_place = order_options is not None
     order = order_options if order_options is not None else recording.options
     first = first_changed_stage(order, options)
     selectable = set(selectable_stages(first))
@@ -183,7 +197,7 @@ def preview_reprocess(
     # stage is out of reach for want of a language (`check_edit` agrees).
     limit = (
         _language_limit(recording, options, base_options or {})
-        if order_options is None else None
+        if not in_place else None
     )
     if limit is not None:
         selectable = {stage for stage in selectable if stage <= limit}
@@ -192,6 +206,63 @@ def preview_reprocess(
         stages=[ReprocessStageOut(stage=s, selectable=s in selectable) for s in Stage],
         error=_dependency_error(options),
     )
+
+
+async def preview_for_dialog(
+    repo: Repo, recording: Any, user_id: uuid.UUID, options: dict, *,
+    run: Task | None, lock_token: uuid.UUID | None,
+) -> ReprocessPreview:
+    """The reprocess dialog's preview: what "Start from…" offers, and in
+    `error` the first refusal a start with these settings would meet, as the
+    start's own code (`archived`, `no_media`, `unknown_prompt`,
+    `lock_required`, `lock_lost`, `being_deleted`, `not_editable`, or a
+    broken setting dependency as POST /api/tasks words it).
+
+    `run` is the recording's unfinished run, which the dialog edits in place
+    (compared with its own options); without one the dialog starts a new run.
+    `options` are aligned with the order already (`align_options`). Checked
+    as a start from the first stage would be, so no stage limit refuses; the
+    stages a language limit keeps out are shown unselectable instead. A
+    pending pause (409 `pausing`) is not reported: it lifts on its own,
+    within seconds, and the preview is not asked again until the form
+    changes.
+    """
+    refusal: str | None = None
+    if run is None:
+        order = await comparable_order(repo, user_id, recording.options)
+        preview = preview_reprocess(
+            recording, options, await base_run_options(repo, recording),
+            order_options=order, in_place=False,
+        )
+        if lock_token is not None:
+            # The dialog thought it was editing a run that has finished.
+            refusal = "not_editable"
+        else:
+            try:
+                await check_start(repo, recording, user_id, options, Stage.download)
+            except ReprocessRefused as exc:
+                refusal = exc.reason
+    else:
+        from vts.services import edit_lock
+
+        order = await comparable_order(repo, user_id, run.options)
+        preview = preview_reprocess(recording, options, order_options=order, in_place=True)
+        if lock_token is None:
+            refusal = "lock_required"
+        elif is_being_deleted(run):
+            refusal = "being_deleted"
+        elif run.status not in edit_lock.EDITABLE_STATUSES:
+            refusal = "not_editable"
+        elif run.edit_lock_token is None or run.edit_lock_token != lock_token:
+            refusal = "lock_lost"
+        else:
+            try:
+                await check_edit(repo, recording, run, user_id, options, Stage.download)
+            except ReprocessRefused as exc:
+                refusal = exc.reason
+    if refusal is None:
+        return preview
+    return preview.model_copy(update={"error": refusal})
 
 
 async def base_run_options(repo: Repo, recording: Any) -> dict:
@@ -204,6 +275,95 @@ async def base_run_options(repo: Repo, recording: Any) -> dict:
         run = await repo.latest_task_for_recording(recording.user_id, recording.id)
     options = run.options if run is not None else None
     return dict(options) if isinstance(options, dict) else {}
+
+
+async def _delivery_target_exists(repo: Repo, user_id: uuid.UUID, ref: Any) -> bool:
+    try:
+        target_id = uuid.UUID(str(ref))
+    except ValueError:
+        return False
+    return await repo.get_delivery_target(user_id, target_id) is not None
+
+
+async def comparable_order(repo: Repo, user_id: uuid.UUID, order: Any) -> Any:
+    """`order` as the dialog can show it, for judging what changed: refs to
+    prompts and delivery targets that no longer exist are left out. The
+    dialog cannot show them, so their absence from its settings is not a
+    change. A missing order stays missing (it reads as the defaults)."""
+    if not isinstance(order, dict):
+        return order
+    out = dict(order)
+    refs = selected_prompt_refs(order)
+    kept = [ref for ref in refs if await unknown_prompt_error(repo, user_id, [ref]) is None]
+    if len(kept) != len(refs):
+        out["prompts"] = kept
+    delivery = order.get("delivery")
+    if isinstance(delivery, list):
+        out["delivery"] = [
+            entry for entry in delivery
+            if isinstance(entry, dict)
+            and await _delivery_target_exists(repo, user_id, entry.get("deliver_to"))
+        ]
+    return out
+
+
+_HISTORICAL_SUMMARY = ref_key("system", "summary")
+
+
+async def align_options(repo: Repo, user_id: uuid.UUID, order: Any, options: dict) -> dict:
+    """`options` spelt the way `order` spells the same things.
+
+    The vendor prompt has two refs: the historical {system, summary} (every
+    preset, older orders, the legacy default) and its row's own uuid with
+    `is_system` (what the form ticks). Both run the same prompt, but the step
+    and the stored result are keyed by the ref, so a run must name it as the
+    order it continues does. A delivery entry without a variant keeps the
+    variant the order gave that target (the form shows targets only).
+    Returns a new dict; `options` is not changed.
+    """
+    out = dict(options)
+    vendor = await repo.session.scalar(
+        select(Prompt.id).where(Prompt.user_id == user_id, Prompt.is_system)
+    )
+    prompts = options.get("prompts")
+    if vendor is not None and isinstance(prompts, list):
+        row = ref_key("user", str(vendor))
+        named = _prompt_keys(order)
+        swap: dict[str, dict] = {}
+        if _HISTORICAL_SUMMARY in named and row not in named:
+            swap[row] = {"source": "system", "id": "summary"}
+        elif row in named and _HISTORICAL_SUMMARY not in named:
+            swap[_HISTORICAL_SUMMARY] = {"source": "user", "id": str(vendor)}
+        aligned: list[dict] = []
+        for ref in prompts:
+            if not isinstance(ref, dict):
+                aligned.append(ref)
+                continue
+            ref = dict(swap.get(ref_key(str(ref.get("source")), str(ref.get("id"))), ref))
+            if ref not in aligned:
+                aligned.append(ref)
+        out["prompts"] = aligned
+    delivery = options.get("delivery")
+    order_delivery = order.get("delivery") if isinstance(order, dict) else None
+    if isinstance(delivery, list) and isinstance(order_delivery, list):
+        variants = {
+            str(entry.get("deliver_to")): entry["variant"]
+            for entry in order_delivery
+            if isinstance(entry, dict) and entry.get("variant")
+        }
+        out["delivery"] = [
+            {**entry, "variant": variants[str(entry.get("deliver_to"))]}
+            if isinstance(entry, dict) and not entry.get("variant")
+            and str(entry.get("deliver_to")) in variants
+            else entry
+            for entry in delivery
+        ]
+    return out
+
+
+def _prompt_keys(options: Any) -> set[str]:
+    refs = selected_prompt_refs(options if isinstance(options, dict) else {})
+    return {ref_key(ref["source"], ref["id"]) for ref in refs}
 
 
 def _prompts_to_compute(
@@ -394,12 +554,13 @@ async def check_start(
     error = _dependency_error(options)
     if error is not None:
         raise ReprocessRefused(422, error)
-    first = first_changed_stage(recording.options, order_options or options)
+    order = await comparable_order(repo, user_id, recording.options)
+    first = first_changed_stage(order, order_options or options)
     if first is not None and start_stage > first:
         raise ReprocessRefused(422, "stage_after_change")
     unknown = await unknown_prompt_error(repo, user_id, selected_prompt_refs(options))
     if unknown is not None:
-        raise ReprocessRefused(422, unknown)
+        raise UnknownPrompt(unknown)
     base_options = await base_run_options(repo, recording)
     limit = _language_limit(recording, options, base_options)
     if limit is not None and start_stage > limit:
@@ -1188,12 +1349,12 @@ async def check_edit(
     error = _dependency_error(options)
     if error is not None:
         raise ReprocessRefused(422, error)
-    first = first_changed_stage(run.options, options)
+    first = first_changed_stage(await comparable_order(repo, user_id, run.options), options)
     if first is not None and start_stage > first:
         raise ReprocessRefused(422, "stage_after_change")
     unknown = await unknown_prompt_error(repo, user_id, selected_prompt_refs(options))
     if unknown is not None:
-        raise ReprocessRefused(422, unknown)
+        raise UnknownPrompt(unknown)
     return first
 
 
@@ -1397,7 +1558,7 @@ async def apply_edit(
         if was_status is TaskStatus.failed:
             await on_rerun_retry(session, locked, settings=settings)
         run_options = dict(locked.options)
-        first = first_changed_stage(run_options, options)
+        first = first_changed_stage(await comparable_order(repo, owner_id, run_options), options)
         position = run_position(locked)
         restart = position is None or start_stage <= position
         edited = _edited_options(run_options, options, start_stage, resend, restart=restart)

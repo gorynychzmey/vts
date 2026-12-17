@@ -1,0 +1,296 @@
+"""What the reprocess dialog's preview answers (vts-6ybt, Stage 3b Task 4).
+
+The dialog sends the form's own options to the preview on every change, and
+the server decides what changed. Opened and left untouched, the form can
+differ from the stored options without the user changing anything: refs to
+deleted prompts and destinations are dropped, the vendor prompt is ticked
+under its row's uuid while the order may name it the historical way, and a
+recording without an options snapshot shows the new-task defaults. None of
+that is a change. The bodies below are what the form sends in those states,
+written out (tests/ui/scenarios/reprocess-dialog-start.mjs asserts the same
+bodies leave the browser).
+
+The preview also answers every refusal a start would give, as a code the
+dialog translates, so the dialog never offers a stage it cannot start.
+"""
+from __future__ import annotations
+
+import uuid
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select
+
+from tests.test_reprocess_start import (  # noqa: F401 - _wire_redis is an autouse fixture
+    BASE_OPTIONS,
+    MEMO,
+    USER_ID,
+    _seed,
+    _steps,
+    _versions,
+    _wire_redis,
+)
+from vts.db.models import Prompt, Recording, Task, TaskStatus, utcnow
+from vts.db.repo import Repo
+
+VENDOR = "6f1d2c3b-0000-4000-8000-0000000000aa"
+GHOST_PROMPT = "6f1d2c3b-0000-4000-8000-0000000000ff"
+GHOST_TARGET = "7a1d2c3b-0000-4000-8000-0000000000ff"
+ALL_STAGES = [
+    "download", "transcription", "diarization", "speaker_matching",
+    "clean_text", "prompts", "delivery",
+]
+EVERY_STAGE = [{"stage": s, "selectable": True} for s in ALL_STAGES]
+
+# What the form sends, untouched, for the seeded recording (BASE_OPTIONS:
+# diarized, the summary and Memo): the vendor prompt is ticked under its row.
+FORM_SEEDED = {
+    "language": "", "audio_only": False, "transcript": True, "diarize": True,
+    "speaker_no_manual_stop": False,
+    "prompts": [{"source": "user", "id": VENDOR}, {"source": "user", "id": MEMO}],
+    "delivery": [],
+}
+# ...for a recording with no options snapshot: the new-task defaults.
+FORM_NO_SNAPSHOT = {
+    "language": "", "audio_only": False, "transcript": True, "diarize": False,
+    "speaker_no_manual_stop": False,
+    "prompts": [{"source": "user", "id": VENDOR}],
+    "delivery": [],
+}
+
+
+async def _with_vendor_row(factory) -> None:
+    """The user's copy of the vendor prompt, as /api/prompts materialises it."""
+    async with factory() as session:
+        if await session.get(Prompt, uuid.UUID(VENDOR)) is None:
+            session.add(Prompt(
+                id=uuid.UUID(VENDOR), user_id=USER_ID, name="Summary",
+                system_prompt="Summarise.", is_system=True,
+            ))
+        await session.commit()
+
+
+async def _seeded(factory, root: Path, **recording_cols) -> uuid.UUID:
+    _first, rec_id = await _seed(factory, root)
+    await _with_vendor_row(factory)
+    if recording_cols:
+        async with factory() as session:
+            recording = await session.get(Recording, rec_id)
+            for key, value in recording_cols.items():
+                setattr(recording, key, value)
+            await session.commit()
+    return rec_id
+
+
+async def _preview(client, rec_id, options, **extra) -> dict:
+    resp = await client.post(
+        f"/api/recordings/{rec_id}/reprocess/preview", json={"options": options, **extra},
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+UNTOUCHED = {"first_changed": None, "stages": EVERY_STAGE, "error": None}
+
+
+# --- an untouched dialog changes nothing ------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_untouched_form_over_the_historical_summary_ref_changes_nothing(
+    authed_app, client, tmp_path,
+):
+    _app, factory = authed_app
+    rec_id = await _seeded(factory, tmp_path / "art")
+
+    assert await _preview(client, rec_id, FORM_SEEDED) == UNTOUCHED
+
+
+@pytest.mark.asyncio
+async def test_untouched_form_over_dangling_refs_changes_nothing(authed_app, client, tmp_path):
+    _app, factory = authed_app
+    rec_id = await _seeded(factory, tmp_path / "art", options={
+        **BASE_OPTIONS,
+        "prompts": [
+            {"source": "system", "id": "summary"},
+            {"source": "user", "id": MEMO},
+            {"source": "user", "id": GHOST_PROMPT},
+        ],
+        "delivery": [{"deliver_to": GHOST_TARGET}],
+    })
+
+    assert await _preview(client, rec_id, FORM_SEEDED) == UNTOUCHED
+
+
+@pytest.mark.asyncio
+async def test_untouched_form_without_an_options_snapshot_changes_nothing(
+    authed_app, client, tmp_path,
+):
+    _app, factory = authed_app
+    rec_id = await _seeded(factory, tmp_path / "art", options=None)
+
+    assert await _preview(client, rec_id, FORM_NO_SNAPSHOT) == UNTOUCHED
+
+
+@pytest.mark.asyncio
+async def test_an_order_naming_the_vendor_row_matches_the_historical_ref(
+    authed_app, client, tmp_path,
+):
+    """The other spelling round: the order names the row, the form sends the
+    historical ref (an older payload)."""
+    _app, factory = authed_app
+    rec_id = await _seeded(factory, tmp_path / "art", options={
+        **BASE_OPTIONS,
+        "prompts": [{"source": "user", "id": VENDOR}, {"source": "user", "id": MEMO}],
+    })
+
+    assert await _preview(client, rec_id, BASE_OPTIONS) == UNTOUCHED
+
+
+@pytest.mark.asyncio
+async def test_a_real_change_still_counts(authed_app, client, tmp_path):
+    _app, factory = authed_app
+    rec_id = await _seeded(factory, tmp_path / "art")
+
+    body = await _preview(client, rec_id, {**FORM_SEEDED, "diarize": False})
+    assert body["first_changed"] == "diarization"
+    assert [s["selectable"] for s in body["stages"]] == [True, True, True, False, False, False, False]
+    dropped_memo = await _preview(client, rec_id, {
+        **FORM_SEEDED, "prompts": [{"source": "user", "id": VENDOR}],
+    })
+    assert dropped_memo["first_changed"] == "prompts"
+
+
+@pytest.mark.asyncio
+async def test_untouched_start_from_prompts_keeps_the_summary_under_its_ref(
+    authed_app, client, tmp_path,
+):
+    """Start agrees with the preview: the form's spelling of the vendor prompt
+    is stored as the order spells it, so the run recomputes the summary under
+    its own step and result, not as a new prompt next to it."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id = await _seeded(factory, root)
+
+    resp = await client.post(f"/api/recordings/{rec_id}/reprocess", json={
+        "options": FORM_SEEDED, "start_stage": "delivery",
+    })
+    assert resp.status_code == 201, resp.text
+    run_id = uuid.UUID(resp.json()["id"])
+    async with factory() as session:
+        run = await session.get(Task, run_id)
+        assert run.options["prompts"] == [
+            {"source": "system", "id": "summary"}, {"source": "user", "id": MEMO},
+        ]
+        recording = await session.get(Recording, rec_id)
+        assert [(e["source"], e["id"]) for e in recording.prompt_results] == [
+            ("system", "summary"), ("user", MEMO),
+        ]
+    assert (root / "summary/final.md").read_text(encoding="utf-8") == "# summary"
+    assert "finalize:user:" + VENDOR not in await _steps(factory, run_id)
+
+
+# --- the preview answers what a start would refuse ---------------------------
+
+
+@pytest.mark.asyncio
+async def test_preview_of_an_archived_recording_says_archived(authed_app, client, tmp_path):
+    _app, factory = authed_app
+    rec_id = await _seeded(factory, tmp_path / "art", archived_at=utcnow())
+
+    assert (await _preview(client, rec_id, FORM_SEEDED))["error"] == "archived"
+
+
+@pytest.mark.asyncio
+async def test_preview_without_media_says_no_media(authed_app, client, tmp_path):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id = await _seeded(factory, root)
+    for name in ("video.mkv", "audio.original.m4a"):
+        (root / "media" / name).unlink()
+
+    assert (await _preview(client, rec_id, FORM_SEEDED))["error"] == "no_media"
+
+
+@pytest.mark.asyncio
+async def test_unknown_prompt_is_a_code_in_the_preview_and_the_start(authed_app, client, tmp_path):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id = await _seeded(factory, root)
+    options = {**FORM_SEEDED, "prompts": [
+        {"source": "user", "id": VENDOR}, {"source": "user", "id": GHOST_PROMPT},
+    ]}
+
+    assert (await _preview(client, rec_id, options))["error"] == "unknown_prompt"
+    resp = await client.post(f"/api/recordings/{rec_id}/reprocess", json={
+        "options": options, "start_stage": "prompts",
+    })
+    assert resp.status_code == 422
+    assert resp.json() == {"detail": "unknown_prompt"}
+    assert _versions(root) == []
+
+
+@pytest.mark.asyncio
+async def test_preview_with_a_lock_token_and_no_unfinished_run_says_not_editable(
+    authed_app, client, tmp_path,
+):
+    _app, factory = authed_app
+    rec_id = await _seeded(factory, tmp_path / "art")
+
+    body = await _preview(client, rec_id, FORM_SEEDED, lock_token=str(uuid.uuid4()))
+    assert body["error"] == "not_editable"
+
+
+async def _queued_rerun(factory, rec_id) -> uuid.UUID:
+    """An unfinished run of the seeded recording, queued, with the recording's
+    order as its own options."""
+    async with factory() as session:
+        recording = await session.get(Recording, rec_id)
+        run = await Repo(session).create_task_for_recording(
+            recording, {**(recording.options or {}), "start_stage": "prompts"}, user_id=USER_ID,
+        )
+        run.status = TaskStatus.queued
+        await session.commit()
+        return run.id
+
+
+@pytest.mark.asyncio
+async def test_preview_of_an_unfinished_run_without_its_lock_says_lock_required(
+    authed_app, client, tmp_path,
+):
+    _app, factory = authed_app
+    rec_id = await _seeded(factory, tmp_path / "art")
+    await _queued_rerun(factory, rec_id)
+
+    body = await _preview(client, rec_id, FORM_SEEDED)
+    assert body == {**UNTOUCHED, "error": "lock_required"}
+
+
+@pytest.mark.asyncio
+async def test_preview_of_an_unfinished_run_with_a_stale_token_says_lock_lost(
+    authed_app, client, tmp_path,
+):
+    _app, factory = authed_app
+    rec_id = await _seeded(factory, tmp_path / "art")
+    run_id = await _queued_rerun(factory, rec_id)
+    held = (await client.post(f"/api/tasks/{run_id}/edit-lock")).json()
+
+    stale = await _preview(client, rec_id, FORM_SEEDED, lock_token=str(uuid.uuid4()))
+    assert stale["error"] == "lock_lost"
+    mine = await _preview(client, rec_id, FORM_SEEDED, lock_token=held["token"])
+    assert mine == UNTOUCHED
+
+
+@pytest.mark.asyncio
+async def test_preview_of_a_run_being_deleted_says_being_deleted(authed_app, client, tmp_path):
+    _app, factory = authed_app
+    rec_id = await _seeded(factory, tmp_path / "art")
+    run_id = await _queued_rerun(factory, rec_id)
+    held = (await client.post(f"/api/tasks/{run_id}/edit-lock")).json()
+    async with factory() as session:
+        run = (await session.scalars(select(Task).where(Task.id == run_id))).one()
+        run.options = {**run.options, "delete_requested": True}
+        await session.commit()
+
+    body = await _preview(client, rec_id, FORM_SEEDED, lock_token=held["token"])
+    assert body["error"] == "being_deleted"

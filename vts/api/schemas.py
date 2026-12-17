@@ -458,6 +458,9 @@ class ReprocessEditOut(BaseModel):
 
 class ReprocessPreviewRequest(BaseModel):
     options: TaskOptionsIn
+    # The dialog's edit lock on the recording's unfinished run, as the start
+    # will send it: the preview then answers what that start would.
+    lock_token: UUID | None = None
 
 
 class ReprocessStageOut(BaseModel):
@@ -470,7 +473,10 @@ class ReprocessPreview(BaseModel):
 
     first_changed: Stage | None
     stages: list[ReprocessStageOut]
-    # The broken stage dependency of the options, as POST /api/tasks words it.
+    # Why a start with these settings would be refused: the start's own code
+    # (`archived`, `no_media`, `unknown_prompt`, `lock_required`, `lock_lost`,
+    # `being_deleted`, `not_editable`), or a broken stage dependency as POST
+    # /api/tasks words it.
     error: str | None = None
 
 

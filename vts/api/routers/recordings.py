@@ -294,11 +294,16 @@ async def reprocess_recording_endpoint(
     # characters for ChatGPT Actions.
     from vts.services.delivery_submit import DeliveryValidationError, validate_delivery_refs
     from vts.services.edit_lock import NotEditable
-    from vts.services.reprocess import ReprocessRefused, start_reprocess, submit_edit
+    from vts.services.reprocess import (
+        ReprocessRefused,
+        align_options,
+        start_reprocess,
+        submit_edit,
+    )
 
     repo = Repo(session)
     user_id = uuid.UUID(user.id)
-    await recording_for_user_or_404(repo, user_id, recording_id)
+    recording = await recording_for_user_or_404(repo, user_id, recording_id)
     options = payload.options.model_dump()
     try:
         options["delivery"] = await validate_delivery_refs(repo, user_id, options.get("delivery"))
@@ -306,6 +311,12 @@ async def reprocess_recording_endpoint(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     bus = RedisBus(redis, settings)
     unfinished = await repo.unfinished_run_for_recording(user_id, recording_id)
+    # Spelt as the order this start continues spells it (the vendor prompt
+    # has two refs), so its results stay keyed as they are.
+    options = await align_options(
+        repo, user_id, unfinished.options if unfinished is not None else recording.options,
+        options,
+    )
     if unfinished is not None:
         # The dialog edits the run in place, under its lock (Stage 3b).
         if payload.lock_token is None:
@@ -343,24 +354,22 @@ async def preview_reprocess_endpoint(
 ) -> ReprocessPreview:
     """Which stages a reprocess with these settings may start from: the
     first changed stage and those before it, or every stage when nothing
-    changed. `error` names a broken setting dependency. 404 for another
-    user's recording.
+    changed. `error` names what a start would refuse. 404 for another user's
+    recording.
     """
-    from vts.services.reprocess import base_run_options, preview_reprocess
+    # vts-6ybt. The docstring is the OpenAPI description (300 characters).
+    from vts.services.reprocess import align_options, preview_for_dialog
 
     repo = Repo(session)
     user_id = uuid.UUID(user.id)
     recording = await recording_for_user_or_404(repo, user_id, recording_id)
     # An unfinished run is edited in place: its own options are what the
-    # dialog shows and what a change is measured against (vts-6ybt).
+    # dialog shows and what a change is measured against.
     unfinished = await repo.unfinished_run_for_recording(user_id, recording_id)
-    if unfinished is not None:
-        run_options = dict(unfinished.options or {})
-        return preview_reprocess(
-            recording, payload.options.model_dump(), run_options, order_options=run_options,
-        )
-    return preview_reprocess(
-        recording, payload.options.model_dump(), await base_run_options(repo, recording),
+    order = unfinished.options if unfinished is not None else recording.options
+    options = await align_options(repo, user_id, order, payload.options.model_dump())
+    return await preview_for_dialog(
+        repo, recording, user_id, options, run=unfinished, lock_token=payload.lock_token,
     )
 
 

@@ -825,13 +825,13 @@ async def test_a_rerun_without_runs_keeps_the_recordings_title(authed_app, tmp_p
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ref, detail", [
-    ({"source": "user", "id": "6f1d2c3b-0000-4000-8000-0000000000ff"},
-     "unknown prompt: user:6f1d2c3b-0000-4000-8000-0000000000ff"),
-    ({"source": "user", "id": "not-a-uuid"}, "invalid prompt id: not-a-uuid"),
-    ({"source": "system", "id": "nope"}, "unknown system prompt: nope"),
+@pytest.mark.parametrize("ref", [
+    {"source": "user", "id": "6f1d2c3b-0000-4000-8000-0000000000ff"},
+    {"source": "user", "id": "not-a-uuid"},
+    {"source": "system", "id": "nope"},
 ])
-async def test_unknown_prompt_is_422(authed_app, client, tmp_path, ref, detail):
+async def test_unknown_prompt_is_422(authed_app, client, tmp_path, ref):
+    # A code the dialog translates (vts-6ybt); the MCP tools name the prompt.
     _app, factory = authed_app
     root = tmp_path / "art"
     _first, rec_id = await _seed(factory, root)
@@ -841,7 +841,7 @@ async def test_unknown_prompt_is_422(authed_app, client, tmp_path, ref, detail):
         "start_stage": "prompts",
     })
     assert resp.status_code == 422
-    assert resp.json()["detail"] == detail
+    assert resp.json()["detail"] == "unknown_prompt"
     assert _versions(root) == []
 
 
