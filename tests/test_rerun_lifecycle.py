@@ -2266,8 +2266,8 @@ async def test_the_sweep_removes_only_abandoned_temporary_versions(authed_app, t
     (recent / "outputs/transcript.txt").write_text("being copied", encoding="utf-8")
     _age(recent, 10 * 60)
 
-    # Moved files of a start whose run exists: the existing recovery keeps
-    # them, and so does the clean-up.
+    # Moved files of a start whose run exists: its run committed, so the
+    # sweep publishes it (see the run_id test below).
     run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
     holds_moved = versions / ".tmp-008-20261201T000000"
     (holds_moved / "summary").mkdir(parents=True)
@@ -2278,13 +2278,13 @@ async def test_the_sweep_removes_only_abandoned_temporary_versions(authed_app, t
     }), encoding="utf-8")
     _age(holds_moved, 2 * 3600)
 
-    # Its manifest no longer says pending, but it lists files moved in that
-    # are still there: kept all the same.
+    # Its manifest no longer says pending and names no run that exists, but
+    # it lists files moved in that are still there: kept all the same.
     settled_moved = versions / ".tmp-009-20261201T000000"
     (settled_moved / "outputs").mkdir(parents=True)
     (settled_moved / "outputs/audio_16k.wav").write_bytes(b"RIFF")
     (settled_moved / "manifest.json").write_text(json.dumps({
-        "reason": "reprocess", "run_id": str(run.id),
+        "reason": "reprocess", "run_id": str(uuid.uuid4()),
         "moved_in": ["outputs/audio_16k.wav"], "pending_move": False,
     }), encoding="utf-8")
     _age(settled_moved, 2 * 3600)
@@ -2294,10 +2294,13 @@ async def test_the_sweep_removes_only_abandoned_temporary_versions(authed_app, t
 
     left = sorted(p.name for p in versions.iterdir())
     assert left == sorted([
-        run.options["base_version"], ".tmp-007-20261201T000000", ".tmp-008-20261201T000000",
+        run.options["base_version"], ".tmp-007-20261201T000000", "008-20261201T000000",
         ".tmp-009-20261201T000000",
     ])
-    assert (holds_moved / "summary/moved.md").read_text(encoding="utf-8") == "moved in"
+    published = versions / "008-20261201T000000"
+    assert (published / "summary/moved.md").read_text(encoding="utf-8") == "moved in"
+    assert json.loads((published / "manifest.json").read_text(encoding="utf-8"))["pending_move"] is False
+    assert (settled_moved / "outputs/audio_16k.wav").read_bytes() == b"RIFF"
     assert (recent / "outputs/transcript.txt").read_text(encoding="utf-8") == "being copied"
 
 
@@ -2444,3 +2447,121 @@ async def test_a_failed_api_start_leaves_no_recovery_sweep_running(monkeypatch):
     await asyncio.sleep(0.2)
 
     assert not started.is_set() or stopped.is_set()
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_publishes_a_temporary_version_whose_run_committed(authed_app, tmp_path):
+    """A crash between a start's commit and its publish leaves `.tmp-*` with
+    the only copy of the cleared rows (asr.json, decisions.json). Its run
+    exists, so it is the run's base version: the sweep finishes the publish,
+    never removes it, however old and whatever `moved_in` says."""
+    from vts.services.reprocess import recover_interrupted_starts
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    versions = root / "versions"
+    stranded = versions / ".tmp-005-20261201T000000"
+    stranded.mkdir(parents=True)
+    (stranded / "asr.json").write_text('{"fields": [], "rows": [[1]]}', encoding="utf-8")
+    (stranded / "decisions.json").write_text('[{"speaker_label": "SPEAKER_00"}]', encoding="utf-8")
+    (stranded / "manifest.json").write_text(json.dumps({
+        "reason": "reprocess", "run_id": str(run.id), "moved_in": [], "pending_move": False,
+    }), encoding="utf-8")
+    _age(stranded, 2 * 3600)
+
+    async with factory() as session:
+        assert await recover_interrupted_starts(session) == 0
+
+    published = versions / "005-20261201T000000"
+    assert not stranded.exists()
+    assert (published / "asr.json").read_text(encoding="utf-8") == '{"fields": [], "rows": [[1]]}'
+    assert (published / "decisions.json").read_text(encoding="utf-8") == '[{"speaker_label": "SPEAKER_00"}]'
+    assert json.loads((published / "manifest.json").read_text(encoding="utf-8"))["run_id"] == str(run.id)
+
+
+@pytest.mark.asyncio
+async def test_a_failing_commit_does_not_stop_the_sweep(authed_app, tmp_path, monkeypatch):
+    """The commit after one version fails: it is rolled back, not counted,
+    and the sweep goes on to the next version."""
+    from vts.services import reprocess
+    from vts.services.reprocess import recover_interrupted_starts
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    await _seed(factory, root)
+    (root / "versions" / "001-a").mkdir(parents=True)
+    (root / "versions" / "002-b").mkdir(parents=True)
+    seen: list[str] = []
+
+    async def _one(session, recording_id, root_dir, directory):
+        seen.append(directory.name)
+        return 1
+
+    monkeypatch.setattr(reprocess, "_recover_interrupted_start", _one)
+    async with factory() as session:
+        real_commit, real_rollback = session.commit, session.rollback
+        calls: list[str] = []
+
+        async def _commit():
+            calls.append("commit")
+            # The sweep's own first commit precedes the loop; the next one is
+            # 001-a's.
+            if calls.count("commit") == 2:
+                raise RuntimeError("commit lost")
+            return await real_commit()
+
+        async def _rollback():
+            calls.append("rollback")
+            return await real_rollback()
+
+        monkeypatch.setattr(session, "commit", _commit)
+        monkeypatch.setattr(session, "rollback", _rollback)
+        assert await recover_interrupted_starts(session) == 1
+
+    assert seen == ["001-a", "002-b"]
+    assert calls == ["commit", "commit", "rollback", "commit"]
+
+
+@pytest.mark.asyncio
+async def test_a_failure_inside_the_api_lifespan_cancels_the_running_sweep(monkeypatch):
+    """The sweep has started; then the app fails while serving, inside the
+    lifespan's try: its finally cancels the sweep and the failure goes on."""
+    import asyncio
+
+    from vts.api.main import create_app
+
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def _hangs(session) -> int:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return 0
+
+    monkeypatch.setattr("vts.services.reprocess.recover_interrupted_starts", _hangs)
+    app = create_app()
+    lifespan = app.router.lifespan_context(app)
+    await asyncio.wait_for(lifespan.__aenter__(), timeout=5)
+    await asyncio.wait_for(started.wait(), timeout=5)
+
+    failure = RuntimeError("serving failed")
+    # The failure is not swallowed: returned as not suppressed, or raised
+    # again (wrapped in a group by the MCP sub-app's task group).
+    try:
+        suppressed = await asyncio.wait_for(
+            lifespan.__aexit__(RuntimeError, failure, None), timeout=5,
+        )
+    except BaseExceptionGroup as group:
+        assert group.subgroup(lambda e: e is failure) is not None
+    except RuntimeError as raised:
+        assert raised is failure
+    else:
+        assert suppressed is False
+
+    assert cancelled.is_set()

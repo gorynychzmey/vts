@@ -53,6 +53,7 @@ from vts.services import task_status
 from vts.services.recording_versions import (
     VERSIONS_DIR,
     is_unpublished_version_dir,
+    publish_version_dir,
     pending_version_dir,
     publish_version,
     restore_version,
@@ -826,8 +827,9 @@ async def recover_interrupted_starts(session: AsyncSession) -> int:
             # manifest, a database error) must not stop the others; nor
             # must a rollback or commit that fails after it.
             try:
-                undone += await _recover_interrupted_start(session, recording_id, root, directory)
+                result = await _recover_interrupted_start(session, recording_id, root, directory)
                 await session.commit()
+                undone += result
             except Exception:  # noqa: BLE001 - logged, the sweep goes on
                 logger.exception(
                     "could not check %s of recording %s for an interrupted start",
@@ -887,6 +889,14 @@ def _is_abandoned_tmp(directory: Path, manifest: dict | None) -> bool:
         return False
 
 
+def _manifest_run_id(manifest: dict | None) -> uuid.UUID | None:
+    """The run a version was made for, when its manifest names one. A
+    run_id that is not a UUID raises: a broken manifest is left alone, never
+    read as "no run" and undone."""
+    raw = manifest.get("run_id") if isinstance(manifest, dict) else None
+    return uuid.UUID(str(raw)) if raw else None
+
+
 def _is_pending_start(manifest: dict | None) -> bool:
     return (
         isinstance(manifest, dict)
@@ -901,7 +911,8 @@ async def _recover_interrupted_start(
     """`recover_interrupted_starts` for one version directory. Returns 1 when
     it undid a start. The caller commits or rolls back."""
     manifest = _read_manifest(directory)
-    if not _is_pending_start(manifest) and not _is_abandoned_tmp(directory, manifest):
+    names_run = is_unpublished_version_dir(directory) and _manifest_run_id(manifest) is not None
+    if not (_is_pending_start(manifest) or _is_abandoned_tmp(directory, manifest) or names_run):
         return 0
     held = await session.scalar(
         select(Recording.id).where(Recording.id == recording_id)
@@ -912,6 +923,22 @@ async def _recover_interrupted_start(
     # Read again under the lock: a start that was in flight may have settled
     # its version meanwhile.
     manifest = _read_manifest(directory)
+    run_id = _manifest_run_id(manifest)
+    run_exists = run_id is not None and await session.scalar(
+        select(Task.id).where(Task.id == run_id)
+    ) is not None
+    if run_exists and is_unpublished_version_dir(directory):
+        # The run committed but the process died before the version was
+        # renamed into place: it is the run's base version, holding the only
+        # copy of what the start cleared (rows included). Finish the publish.
+        published = publish_version_dir(directory)
+        if published is not None:
+            settle_version_dir(published)
+            logger.warning(
+                "published %s of recording %s, left unpublished by a start that committed",
+                published.name, recording_id,
+            )
+        return 0
     if _is_abandoned_tmp(directory, manifest):
         shutil.rmtree(directory, ignore_errors=True)
         logger.warning(
@@ -921,13 +948,8 @@ async def _recover_interrupted_start(
         return 0
     if not _is_pending_start(manifest):
         return 0
-    raw_run = manifest.get("run_id")
-    run_exists = raw_run is not None and await session.scalar(
-        select(Task.id).where(Task.id == uuid.UUID(raw_run))
-    ) is not None
     if run_exists:
-        if not directory.name.startswith("."):
-            settle_version_dir(directory)
+        settle_version_dir(directory)
         return 0
     moved = [rel for rel in manifest.get("moved_in") or [] if isinstance(rel, str)]
     if _move_back(root, directory, moved):

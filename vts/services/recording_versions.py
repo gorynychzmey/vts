@@ -242,6 +242,16 @@ def is_unpublished_version_dir(directory: Path) -> bool:
     return directory.name.startswith(_TMP_PREFIX)
 
 
+def publish_version_dir(directory: Path) -> Path | None:
+    """Rename an unpublished version directory into place. None when a
+    version of that id already exists: the directory is then left as is."""
+    final = directory.with_name(directory.name[len(_TMP_PREFIX):])
+    if final.exists():
+        return None
+    directory.rename(final)
+    return final
+
+
 def publish_version(recording: Any, version_id: str) -> Path:
     """Rename a version built with `publish=False` into place."""
     final = _versions_root(recording) / version_id
