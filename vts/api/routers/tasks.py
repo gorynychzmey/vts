@@ -687,6 +687,8 @@ async def restart_summary_task(
         return MessageOut(status="queued")
     await repo.set_task_content(task, summary_path=None)
     await repo.set_task_summary_progress(task, 0, 0)
+    # The restart is the user's latest word over an edit left pending.
+    task.pending_edit = None
     async with unfinished_run_guard(session):
         await repo.set_task_status(task, TaskStatus.queued)
     await asyncio.gather(*(reset() for reset in artifact_resets))

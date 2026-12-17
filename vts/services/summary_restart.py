@@ -79,6 +79,9 @@ async def reset_task_for_summary_restart(repo: Repo, task: Task) -> None:
     """
     # A failed rerun gets its own results back first, as on Retry (vts-6ybt).
     await on_rerun_retry(repo.session, task)
+    # The restart is the user's latest word: an edit the dialog left pending
+    # for a worker no longer applies (vts-6ybt).
+    task.pending_edit = None
     _reset_summary_steps(task)
     recording = await repo.recording_for_task(task.id)
     if recording is not None:
@@ -130,6 +133,7 @@ async def restart_final_with_prompts(
     # A failed rerun gets its own results back first, as on Retry (vts-6ybt).
     await on_rerun_retry(repo.session, task)
     artifact_dir = task.artifact_dir
+    task.pending_edit = None
     await repo.set_task_prompt_results(task, [])
     new_options = dict(task.options or {})
     new_options["prompts"] = new_refs
