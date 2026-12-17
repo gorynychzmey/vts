@@ -3175,6 +3175,14 @@ dialog:not([open]) {
   display: none;
 }
 
+/* The dialog is little more than one options row, so the preset menu and the
+   prompt and delivery pickers are taller than the room under their pills. A
+   dialog scrolls (UA overflow: auto) and clipped them; let them hang out of
+   it, as they hang out of the new-task card on the list. */
+#reprocess-dialog[open] {
+  overflow: visible;
+}
+
 .tokens-help {
   color: var(--ink-soft);
   font-size: 0.85rem;

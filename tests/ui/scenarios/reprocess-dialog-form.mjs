@@ -32,6 +32,10 @@ const PROMPTS = [
   { source: "user", id: VENDOR, name: "Summary", is_system: true, editable: true },
   { source: "user", id: "memo", name: "Memo", is_system: false, editable: true },
   { source: "user", id: "notes", name: "Notes", is_system: false, editable: true },
+  // A realistic list, so the pickers are taller than the room under them.
+  ...["Action items", "Decisions", "Questions", "Glossary", "Follow-ups"].map((n, i) => (
+    { source: "user", id: `extra-${i}`, name: n, is_system: false, editable: true }
+  )),
 ];
 
 const PRESETS = [
@@ -47,6 +51,18 @@ const PRESETS = [
       prompts: [{ source: "user", id: "memo" }], delivery: [{ deliver_to: "d1" }], tags: [],
     },
   },
+  {
+    // Carries a tag: picked inside the dialog, it must leave the tag field be.
+    source: "user", id: "p-tagged", name: "Tagged", editable: true,
+    options: {
+      language: "en", audio_only: false, transcript: true, diarize: false, speaker_no_manual_stop: false,
+      prompts: [{ source: "user", id: "notes" }], delivery: [], tags: ["t1"],
+    },
+  },
+  ...["Lecture", "Podcast"].map((n, i) => ({
+    source: "user", id: `p-extra-${i}`, name: n, editable: true,
+    options: { language: "en", transcript: true, prompts: [{ source: "user", id: `extra-${i}` }] },
+  })),
 ];
 
 const A_OPTIONS = {
@@ -85,7 +101,9 @@ function api() {
       incompatible: {},
       variants: [{ value: "summary", label: "delivery.variant.summary" }],
     },
-    "/api/delivery-targets": [{ id: "d1", name: "Nextcloud", adapter: "webdav", credential_id: "c1", config: {} }],
+    "/api/delivery-targets": ["Nextcloud", "Archive", "Team share", "Backup", "Inbox"].map((n, i) => (
+      { id: `d${i + 1}`, name: n, adapter: "webdav", credential_id: "c1", config: {} }
+    )),
     "/api/delivery-credentials": [{ id: "c1", name: "nc", adapter: "webdav", config: {} }],
     "/api/tags": [{ id: "t1", name: "work" }],
     "/api/recordings": { items: [], total: 0, next_cursor: null },
@@ -245,6 +263,18 @@ export async function run() {
       if (back.pill !== "Meeting") fail(`b: toggled back, the pill reads ${JSON.stringify(back.pill)}, expected "Meeting"`);
       await page.click("#diarize-pill");
 
+      // b: a preset picked inside the dialog fills the settings only.
+      await page.click("#preset-pill");
+      await page.click('#preset-menu-list .pick-row:has-text("Tagged")').catch(() => fail('b: no "Tagged" row in the preset menu'));
+      const picked = await formState(page);
+      const wantPicked = { language: "en", diarize: false, pill: "Tagged", dirty: false, dialogOpen: true };
+      for (const [k, v] of Object.entries(wantPicked)) {
+        if (picked[k] !== v) fail(`b: after picking Tagged, ${k} is ${JSON.stringify(picked[k])}, expected ${JSON.stringify(v)}`);
+      }
+      if (JSON.stringify(picked.prompts) !== JSON.stringify(["user:notes"])) fail(`b: after picking Tagged, prompts ${JSON.stringify(picked.prompts)}`);
+      if (JSON.stringify(picked.tags) !== JSON.stringify(["handmade"])) fail(`b: picking a preset in the dialog changed the tags to ${JSON.stringify(picked.tags)}`);
+      if (await page.isVisible("#preset-dangling-hint")) fail("b: the dangling-prompt hint shows in the dialog");
+
       // c: nothing in the dialog creates a task. A URL is in the (hidden)
       // field, so a submit that got through would pass validation and post.
       await page.evaluate(() => { document.getElementById("url").value = "https://example.com/v"; });
@@ -348,6 +378,54 @@ export async function run() {
       const closeLabel = await page.getAttribute("#reprocess-close-btn", "aria-label");
       if (!closeLabel || closeLabel === "Close") fail(`${locale}: the close button's label is ${JSON.stringify(closeLabel)}`);
       if (errors.length) fail(`${locale}: ${errors.join("; ")}`);
+      await page.close();
+    }
+
+    // ---- e: every picker opens fully inside the dialog, wide and narrow ----
+    for (const viewport of [{ width: 1100, height: 700 }, { width: 375, height: 740 }]) {
+      const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${REC_A}`, { viewport });
+      const at = `${viewport.width}px`;
+      if (!(await pageUp(page))) fail(`${at}: the page never came up`);
+      if (!(await openFor(page, recA))) fail(`${at}: the dialog did not open`);
+      const pickers = [
+        ["preset menu", "#preset-pill", "#preset-menu", ".pick-row"],
+        ["prompt picker", "#prompt-select .prompt-select-toggle", "#prompt-select .prompt-select-popover", ".prompt-row"],
+        ["delivery picker", "#delivery-select .prompt-select-toggle", "#delivery-select .prompt-select-popover", "label, .menu-item"],
+      ];
+      for (const [label, toggle, pop, rows] of pickers) {
+        await page.click(toggle);
+        const m = await page.evaluate(([popSel, rowSel]) => {
+          const d = document.getElementById("reprocess-dialog");
+          const p = document.querySelector(popSel);
+          const list = p ? Array.from(p.querySelectorAll(rowSel)) : [];
+          const hits = [list[0], list[list.length - 1]].filter(Boolean).map((row) => {
+            // A long list scrolls inside the popover, as on the list page.
+            row.scrollIntoView({ block: "nearest" });
+            const r = row.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return Boolean(hit && p.contains(hit));
+          });
+          return {
+            open: Boolean(p && !p.hidden && !p.classList.contains("hidden")),
+            rows: list.length,
+            hits,
+            // The dialog itself must not have scrolled to show the popover.
+            dialogScrolled: d.scrollTop !== 0,
+            doc: document.documentElement.scrollWidth,
+          };
+        }, [pop, rows]);
+        if (!m.open) fail(`${at}: the ${label} did not open`);
+        if (m.rows < 2) fail(`${at}: the ${label} has ${m.rows} rows`);
+        if (m.hits.includes(false)) fail(`${at}: the ${label}'s first or last row is clipped (${JSON.stringify(m.hits)})`);
+        if (m.dialogScrolled) fail(`${at}: the ${label} scrolled the dialog`);
+        if (m.doc > viewport.width) fail(`${at}: the ${label} widens the page (${m.doc})`);
+        await page.keyboard.press("Escape");
+        if (!(await page.evaluate(() => document.getElementById("reprocess-dialog").open))) {
+          fail(`${at}: Escape on the ${label} closed the dialog`);
+          await openFor(page, recA);
+        }
+      }
+      if (errors.length) fail(`${at}: ${errors.join("; ")}`);
       await page.close();
     }
 
