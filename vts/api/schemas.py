@@ -601,6 +601,13 @@ class RestartSummaryRequest(BaseModel):
         return self
 
 
+class NewestRunOut(BaseModel):
+    """The id and status of a recording's newest run (vts-6ybt)."""
+
+    id: UUID
+    status: str
+
+
 class RecordingOut(BaseModel):
     """A recording in the library (vts-8w1r).
 
@@ -661,6 +668,10 @@ class RecordingOut(BaseModel):
     # the list endpoint only (one query per page), empty on a single read
     # (vts-6ybt).
     speaker_names: list[str] = []
+    # The recording's newest run, which may not be the one its content came
+    # from: a rerun in Processing, or a failed rerun parked with the previous
+    # version restored. Null without runs (vts-6ybt).
+    newest_run: NewestRunOut | None = None
     updated_at: datetime
 
 

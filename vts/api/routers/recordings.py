@@ -45,6 +45,7 @@ from vts.api.schemas import (
     ReprocessPreview,
     ReprocessPreviewRequest,
     ReprocessRequest,
+    NewestRunOut,
     RecordingOut,
     RecordingSpeakersOut,
     RecordingTranscriptOut,
@@ -91,6 +92,7 @@ def _listed_prompt_results(recording: Recording) -> list[dict]:
 def _serialize(
     recording: Recording, tags: list[Tag] | None = None,
     speaker_names: list[str] | None = None,
+    newest_run: tuple[uuid.UUID, Any] | None = None,
 ) -> RecordingOut:
     """A recording as the library shows it.
 
@@ -135,7 +137,20 @@ def _serialize(
         archived_at=recording.archived_at,
         can_reprocess=media_file is not None and recording.archived_at is None,
         speaker_names=speaker_names or [],
+        newest_run=(
+            NewestRunOut(id=newest_run[0], status=getattr(newest_run[1], "value", newest_run[1]))
+            if newest_run is not None else None
+        ),
         updated_at=recording.updated_at,
+    )
+
+
+async def _serialize_one(repo: Repo, recording: Recording) -> RecordingOut:
+    """One recording as a single read answers it: its tags and newest run
+    (speaker names are the list's)."""
+    newest = await repo.newest_runs_for_recordings(recording.user_id, [recording.id])
+    return _serialize(
+        recording, await load_recording_tags(repo, recording), newest_run=newest.get(recording.id),
     )
 
 
@@ -152,6 +167,7 @@ async def list_recordings(
     after_id: uuid.UUID | None = None,
     order: str = "desc",
     task_id: list[uuid.UUID] | None = Query(default=None),
+    recording_id: list[uuid.UUID] | None = Query(default=None),
     tag: list[str] | None = Query(default=None),
     tag_match: Literal["all", "any"] = "all",
     only_new: bool = False,
@@ -160,8 +176,8 @@ async def list_recordings(
 ) -> RecordingListOut:
     """The user's recordings, newest first by when each got text, filtered
     server-side. Page with `limit`/`offset` or the `before_*`/`after_*`
-    cursors plus `order`; `task_id` (repeatable) filters by task, `tag`
-    (repeatable, with `tag_match=all|any`) by tags.
+    cursors plus `order`. Repeatable filters: `task_id` (any run of it),
+    `recording_id`, `tag` (with `tag_match=all|any`).
     """
     # The filters live here rather than in the browser because the client only
     # holds the pages it has loaded: filtering there answers "not among the 30
@@ -181,6 +197,7 @@ async def list_recordings(
     filters = RecordingFilters(
         q=q, created_from=created_from, created_to=created_to,
         task_ids=task_id or None,
+        recording_ids=recording_id or None,
         tags=tag_filter_or_none(tag), tag_match=tag_match, only_new=only_new,
     )
     items = await repo.list_recordings(
@@ -193,8 +210,11 @@ async def list_recordings(
     ids = [r.id for r in items]
     tags = await repo.tags_for_recordings(ids)
     names = await repo.speaker_names_for_recordings(user_id, ids)
+    newest = await repo.newest_runs_for_recordings(user_id, ids)
     return RecordingListOut(
-        items=[_serialize(r, tags.get(r.id), names.get(r.id)) for r in items],
+        items=[
+            _serialize(r, tags.get(r.id), names.get(r.id), newest.get(r.id)) for r in items
+        ],
         total=int(total or 0),
     )
 
@@ -215,7 +235,7 @@ async def get_recording_by_task(
     recording = await repo.recording_for_user_task(uuid.UUID(user.id), task_id)
     if recording is None:
         raise HTTPException(status_code=404, detail="Recording not found")
-    return _serialize(recording, await load_recording_tags(repo, recording))
+    return await _serialize_one(repo, recording)
 
 
 @router.get("/api/recordings/{recording_id}", response_model=RecordingOut)
@@ -227,7 +247,7 @@ async def get_recording(
     """One recording. 404 for another user's, same as tasks."""
     repo = Repo(session)
     recording = await recording_for_user_or_404(repo, uuid.UUID(user.id), recording_id)
-    return _serialize(recording, await load_recording_tags(repo, recording))
+    return await _serialize_one(repo, recording)
 
 
 @router.get("/api/recordings/{recording_id}/runs", response_model=list[TaskOut])
@@ -450,7 +470,7 @@ async def rename_recording_endpoint(
     recording = await recording_for_user_or_404(repo, uuid.UUID(user.id), recording_id)
     await rename_recording(session, recording, display_name)
     await session.commit()
-    return _serialize(recording, await load_recording_tags(repo, recording))
+    return await _serialize_one(repo, recording)
 
 
 @router.delete("/api/recordings/{recording_id}")
