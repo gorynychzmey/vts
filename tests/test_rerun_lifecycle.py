@@ -2147,6 +2147,7 @@ async def test_the_sweep_goes_on_past_a_recording_it_cannot_handle(
 
 
 @pytest.mark.asyncio
+@pytest.mark.real_startup_sweep
 async def test_the_api_starts_without_waiting_for_the_sweep(monkeypatch):
     """The API's start-up sweep runs in the background: a database that does
     not answer must not keep the API from serving. It stops with the app."""
@@ -2416,6 +2417,7 @@ async def test_worker_start_up_sweeps_are_bounded(authed_app, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.real_startup_sweep
 async def test_a_failed_api_start_leaves_no_recovery_sweep_running(monkeypatch):
     """The sweep is created inside the try whose finally cancels it: a start
     that fails after it (here Redis) leaves nothing running."""
@@ -2527,6 +2529,7 @@ async def test_a_failing_commit_does_not_stop_the_sweep(authed_app, tmp_path, mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.real_startup_sweep
 async def test_a_failure_inside_the_api_lifespan_cancels_the_running_sweep(monkeypatch):
     """The sweep has started; then the app fails while serving, inside the
     lifespan's try: its finally cancels the sweep and the failure goes on."""

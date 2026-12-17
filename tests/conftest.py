@@ -50,6 +50,21 @@ def _no_dns_in_source_url_validation(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_api_recovery_sweep(request, monkeypatch):
+    """Entering the API's lifespan starts a sweep of interrupted reprocess
+    starts in the background, on a session of the configured database, not
+    the test's. Stubbed out for every test; a test of the sweep itself marks
+    itself `real_startup_sweep`."""
+    if request.node.get_closest_marker("real_startup_sweep") is not None:
+        return
+
+    async def _no_sweep() -> None:
+        return None
+
+    monkeypatch.setattr("vts.api.main._recover_interrupted_starts_in_background", _no_sweep)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_settings_per_test(monkeypatch):
     """Per-test: re-assert the yaml monkey-patch and clear the lru_cache
     before and after each test so monkeypatch.setenv changes are seen by

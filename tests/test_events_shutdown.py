@@ -329,3 +329,22 @@ async def test_cancelling_the_stream_cancels_the_in_flight_pubsub_read(authed_ap
         and "get_message" in repr(t.get_coro())
     ]
     assert not leaked, f"leaked pubsub read(s): {leaked}"
+
+
+@pytest.mark.asyncio
+async def test_entering_the_lifespan_in_a_test_runs_no_recovery_sweep(authed_app, monkeypatch):
+    """The API's start-up sweep opens its own session on the configured
+    database, not the test's: a test that enters the lifespan must not run
+    it (vts-6ybt). Tests of the sweep itself opt in (`real_startup_sweep`)."""
+    calls: list = []
+
+    async def _recording_sweep(session) -> int:
+        calls.append(session)
+        return 0
+
+    monkeypatch.setattr("vts.services.reprocess.recover_interrupted_starts", _recording_sweep)
+    app, _factory = authed_app
+    async with app.router.lifespan_context(app):
+        await asyncio.sleep(0.2)
+
+    assert calls == []
