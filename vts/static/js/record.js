@@ -11,6 +11,9 @@ import { mountTabs } from "./record/tabs.js";
 import { loadSpeakers, mountSide } from "./record/side.js";
 import { mountActions } from "./record/actions.js";
 import { mountLive } from "./record/live.js";
+// Wires the reprocess dialog's close and submit guards; the dialog opens
+// through openReprocessDialog().
+import "./record/reprocess-dialog.js";
 
 // Everything that belongs to the list views.
 const LIST_VIEWS = ["#view-tasks", "#view-library", ".main-tabs", "#task-form"];

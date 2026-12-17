@@ -1406,6 +1406,24 @@
       </div>
     </dialog>
 
+    <!-- "Process again" on the recording page (record/reprocess-dialog.js):
+         the slot receives the new-task form itself (#task-form), which goes
+         back to its place in the list view when the dialog closes. -->
+    <dialog id="reprocess-dialog" class="tokens-dialog reprocess-dialog" aria-labelledby="reprocess-dialog-title">
+      <div class="tokens-dialog-header">
+        <h2 id="reprocess-dialog-title" data-i18n="reprocess.title">Process again</h2>
+        <button type="button" id="reprocess-close-btn" class="icon-btn ghost"
+                data-i18n-title="tokens.close" data-i18n-aria-label="tokens.close"
+                title="Close" aria-label="Close">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 6l12 12" />
+            <path d="M6 18L18 6" />
+          </svg>
+        </button>
+      </div>
+      <div class="reprocess-form-slot" id="reprocess-form-slot"></div>
+    </dialog>
+
     <!-- One run's About block on the recording page ("About processing",
          record/runs.js): the files it was built from, one flat key/value
          table, a finished run's results and the steps it ran. Each run gets
@@ -1677,7 +1695,8 @@
           "/static/js/record/actions.js": "/static/js/record/actions.js?v=__VTS_VERSION__",
           "/static/js/record/live.js": "/static/js/record/live.js?v=__VTS_VERSION__",
           "/static/js/record/task-state.js": "/static/js/record/task-state.js?v=__VTS_VERSION__",
-          "/static/js/record/runs.js": "/static/js/record/runs.js?v=__VTS_VERSION__"
+          "/static/js/record/runs.js": "/static/js/record/runs.js?v=__VTS_VERSION__",
+          "/static/js/record/reprocess-dialog.js": "/static/js/record/reprocess-dialog.js?v=__VTS_VERSION__"
         }
       }
     </script>

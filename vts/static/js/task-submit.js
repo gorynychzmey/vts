@@ -25,6 +25,9 @@ function isFileReadError(err) {
 
 async function createTask(event) {
   event.preventDefault();
+  // In the reprocess dialog the form holds a recording's settings; it never
+  // creates a task from there (record/reprocess-dialog.js also stops it).
+  if (form.classList.contains("reprocess-mode")) return;
   clearTaskFormError();
   const isFile = getSourceType() === "file";
   const fileInput = document.getElementById("file-input");

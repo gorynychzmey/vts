@@ -396,7 +396,10 @@ function filterDanglingPrompts(refs) {
   return { filtered, dangling: filtered.length !== list.length };
 }
 
-function applyPresetOptions(options) {
+// `tags: false` leaves the tag field alone: the reprocess dialog fills the
+// form with a recording's settings, and tags are not one of them (they change
+// without processing).
+function applyPresetOptions(options, { tags = true } = {}) {
   const opts = options || {};
   form.language.value = opts.language || "";
   form.audio_only.checked = !!opts.audio_only;
@@ -421,8 +424,100 @@ function applyPresetOptions(options) {
   // recomputePresetDirty() compares against.
   appliedPresetOptions = currentFormOptions();
   // Tags typed by hand stay; the previous preset's tags give way (vts-qwcj).
-  applyPresetTags(opts.tags);
+  if (tags) applyPresetTags(opts.tags);
   return dangling;
+}
+
+// ---- The form inside the reprocess dialog ----------------------------------
+//
+// record/reprocess-dialog.js moves #task-form itself into its dialog and marks
+// it .reprocess-mode (the dialog's settings ARE the new-task form, not a copy).
+// There the preset pill only says which preset the settings equal, "Custom"
+// otherwise: nothing about presets is stored from the dialog, so it never
+// reads as "changed" and never offers saving.
+
+function formInReprocessMode() {
+  return form.classList.contains("reprocess-mode");
+}
+
+// The options as the form would show them: the vendor prompt under one name
+// (presets store the historical {system, summary}, a task the row's own ref),
+// refs to deleted prompts and destinations dropped as applyPresetOptions()
+// drops them.
+function presetComparable(options) {
+  const opts = options || {};
+  const prompts = filterDanglingPrompts(opts.prompts).filtered.map((ref) =>
+    isSystemPromptRef(ref) ? { source: "system", id: "summary" } : { source: ref.source, id: ref.id }
+  );
+  const delivery = (Array.isArray(opts.delivery) ? opts.delivery : []).filter((d) =>
+    deliveryTargetsList().some((target) => target.id === d.deliver_to)
+  );
+  return { ...opts, prompts, delivery };
+}
+
+// The preset whose options equal `options`, as {source, id}; null for none.
+function presetMatching(options) {
+  const want = presetComparable(options);
+  const hit = presetsCache.find((p) => optionsEqual(presetComparable(p.options), want));
+  return hit ? { source: hit.source, id: hit.id } : null;
+}
+
+// In the dialog the pill follows the settings: the matching preset or Custom.
+function matchPresetToForm() {
+  selectedPresetRef = presetMatching(currentFormOptions());
+  if (presetSelect) presetSelect.value = presetRefStr(selectedPresetRef);
+  presetDirty = false;
+  updatePresetSaveBtn();
+}
+
+// What the composer holds, preset state included, so the dialog can give the
+// list's form back as it found it.
+function composerSnapshot() {
+  return {
+    options: currentFormOptions(),
+    presetRef: selectedPresetRef ? { ...selectedPresetRef } : null,
+    applied: appliedPresetOptions,
+    dirty: presetDirty,
+    selectValue: presetSelect ? presetSelect.value : "",
+    danglingRefs: danglingResaveRefs,
+    danglingShown: Boolean(presetDanglingHint && !presetDanglingHint.hidden),
+  };
+}
+
+function restoreComposer(snapshot) {
+  applyPresetOptions(snapshot.options, { tags: false });
+  selectedPresetRef = snapshot.presetRef;
+  appliedPresetOptions = snapshot.applied;
+  presetDirty = snapshot.dirty;
+  danglingResaveRefs = snapshot.danglingRefs;
+  if (presetSelect) presetSelect.value = snapshot.selectValue;
+  showDanglingHint(snapshot.danglingShown);
+  updatePresetSaveBtn();
+}
+
+// The prompts, presets and destinations the composer's pickers need. The
+// list's boot loads them (refreshAll(), which then calls markFormDataLoaded());
+// the recording page does not run it, so the dialog asks here first. Once per
+// page; on the list it resolves at once, as loading the presets again would
+// re-apply the default preset over what the user has set.
+let formDataReady = null;
+
+function markFormDataLoaded() {
+  formDataReady = Promise.resolve();
+}
+
+function ensureFormData() {
+  if (!formDataReady) {
+    formDataReady = (async () => {
+      // Delivery first: applying the default preset keeps only the
+      // destinations that exist.
+      await Promise.all([loadDeliveryAdapters(), loadDeliveryEntities()]);
+      renderDeliverySelectors();
+      await loadPrompts();
+      await loadPresets();
+    })();
+  }
+  return formDataReady;
 }
 
 function updatePresetSaveBtn() {
@@ -433,7 +528,8 @@ function updatePresetSaveBtn() {
   // badge replaces the old button-label trick, where the only sign the settings
   // had drifted was a button relabelling itself.
   const pillLabel = document.getElementById("preset-pill-label");
-  if (pillLabel) pillLabel.textContent = preset ? presetLabel(preset) : t("new_task.preset_none");
+  const noPreset = formInReprocessMode() ? t("new_task.preset_custom") : t("new_task.preset_none");
+  if (pillLabel) pillLabel.textContent = preset ? presetLabel(preset) : noPreset;
   document.getElementById("preset-dirty-badge")
     ?.classList.toggle("hidden", !(preset && presetDirty));
 
@@ -463,6 +559,10 @@ function updatePresetSaveBtn() {
 let appliedPresetOptions = null;
 
 function recomputePresetDirty() {
+  if (formInReprocessMode()) {
+    matchPresetToForm();
+    return;
+  }
   const preset = findPreset(selectedPresetRef);
   const baseline = appliedPresetOptions || (preset ? preset.options : null);
   presetDirty = preset ? !optionsEqual(currentFormOptions(), baseline) : false;
@@ -492,8 +592,11 @@ function applyPresetById(ref) {
   if (presetSelect) {
     presetSelect.value = presetRefStr(selectedPresetRef);
   }
-  const dangling = applyPresetOptions(preset.options);
-  if (dangling && preset.source === "user" && preset.editable) {
+  // In the reprocess dialog a preset fills the settings only: no tags, and no
+  // offer to re-save it.
+  const reprocess = formInReprocessMode();
+  const dangling = applyPresetOptions(preset.options, { tags: !reprocess });
+  if (dangling && !reprocess && preset.source === "user" && preset.editable) {
     danglingResaveRefs = filterDanglingPrompts(preset.options.prompts).filtered;
     showDanglingHint(true);
   } else {
@@ -709,7 +812,11 @@ document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
   const wasOpen = !document.getElementById("preset-menu")?.classList.contains("hidden");
   closePresetMenu();
-  if (wasOpen) document.getElementById("preset-pill")?.focus({ preventScroll: true });
+  if (!wasOpen) return;
+  document.getElementById("preset-pill")?.focus({ preventScroll: true });
+  // The first Escape closes the innermost thing: the menu, not the reprocess
+  // dialog it sits in.
+  event.preventDefault();
 });
 
 if (presetSelect) {

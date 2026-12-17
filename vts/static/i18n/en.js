@@ -52,6 +52,8 @@ window.__VTS_I18N.en = {
 "preset.save_as": "Save as preset",
 "preset.dirty": "changed",
 "new_task.preset_none": "No preset",
+"new_task.preset_custom": "Custom",
+"reprocess.title": "Process again",
 "preset.save_as_tooltip": "Save the current task settings as a new preset",
 "preset.save_changes": "Save changes",
 "preset.name_prompt": "Preset name",

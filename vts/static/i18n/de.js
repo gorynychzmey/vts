@@ -52,6 +52,8 @@ window.__VTS_I18N.de = {
 "preset.save_as": "Als Preset speichern",
 "preset.dirty": "geändert",
 "new_task.preset_none": "Kein Preset",
+"new_task.preset_custom": "Eigene Einstellungen",
+"reprocess.title": "Erneut verarbeiten",
 "preset.save_as_tooltip": "Aktuelle Aufgabeneinstellungen als neues Preset speichern",
 "preset.save_changes": "Änderungen speichern",
 "preset.name_prompt": "Preset-Name",

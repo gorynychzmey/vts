@@ -3160,6 +3160,21 @@ dialog:not([open]) {
   font-size: 1.1rem;
 }
 
+/* The new-task form inside the reprocess dialog (record/reprocess-dialog.js
+   moves #task-form itself there): only its settings show. A new task's own
+   parts — the source, its labels, the tags (they change without processing),
+   the create button — and preset saving stay out of the dialog. */
+#task-form.reprocess-mode > label.sr-only,
+#task-form.reprocess-mode .url-row,
+#task-form.reprocess-mode #file-input,
+#task-form.reprocess-mode .tags-row,
+#task-form.reprocess-mode #submit-btn,
+#task-form.reprocess-mode .preset-dangling-hint,
+#task-form.reprocess-mode #preset-save-btn,
+#task-form.reprocess-mode #preset-menu .popover-sep {
+  display: none;
+}
+
 .tokens-help {
   color: var(--ink-soft);
   font-size: 0.85rem;

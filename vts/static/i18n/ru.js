@@ -52,6 +52,8 @@ window.__VTS_I18N.ru = {
 "preset.save_as": "Сохранить как шаблон",
 "preset.dirty": "изменён",
 "new_task.preset_none": "Без пресета",
+"new_task.preset_custom": "Свои настройки",
+"reprocess.title": "Обработать заново",
 "preset.save_as_tooltip": "Сохранить текущие настройки задачи как новый шаблон",
 "preset.save_changes": "Сохранить изменения",
 "preset.name_prompt": "Название шаблона",

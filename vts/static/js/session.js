@@ -165,6 +165,8 @@ async function refreshAll() {
   // After loadTasks(), matching bootstrap's order: loadPresets() applies the
   // default preset to the composer and reads the delivery data loaded above.
   await loadPresets();
+  // The composer is filled: the reprocess dialog must not load it again.
+  markFormDataLoaded();
   connectEvents();
   startVersionWatcher();
   startDurationTicker();
