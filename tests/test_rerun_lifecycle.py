@@ -2278,12 +2278,24 @@ async def test_the_sweep_removes_only_abandoned_temporary_versions(authed_app, t
     }), encoding="utf-8")
     _age(holds_moved, 2 * 3600)
 
+    # Its manifest no longer says pending, but it lists files moved in that
+    # are still there: kept all the same.
+    settled_moved = versions / ".tmp-009-20261201T000000"
+    (settled_moved / "outputs").mkdir(parents=True)
+    (settled_moved / "outputs/audio_16k.wav").write_bytes(b"RIFF")
+    (settled_moved / "manifest.json").write_text(json.dumps({
+        "reason": "reprocess", "run_id": str(run.id),
+        "moved_in": ["outputs/audio_16k.wav"], "pending_move": False,
+    }), encoding="utf-8")
+    _age(settled_moved, 2 * 3600)
+
     async with factory() as session:
         assert await recover_interrupted_starts(session) == 0
 
     left = sorted(p.name for p in versions.iterdir())
     assert left == sorted([
         run.options["base_version"], ".tmp-007-20261201T000000", ".tmp-008-20261201T000000",
+        ".tmp-009-20261201T000000",
     ])
     assert (holds_moved / "summary/moved.md").read_text(encoding="utf-8") == "moved in"
     assert (recent / "outputs/transcript.txt").read_text(encoding="utf-8") == "being copied"

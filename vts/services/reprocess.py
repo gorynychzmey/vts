@@ -877,10 +877,10 @@ def _is_abandoned_tmp(directory: Path, manifest: dict | None) -> bool:
 
     if not is_unpublished_version_dir(directory) or manifest is None:
         return False
-    if manifest.get("pending_move"):
-        moved = [rel for rel in manifest.get("moved_in") or [] if isinstance(rel, str)]
-        if any((directory / rel).exists() for rel in moved):
-            return False
+    # Moved files are the only copy, whatever the flag says.
+    moved = [rel for rel in manifest.get("moved_in") or [] if isinstance(rel, str)]
+    if any((directory / rel).exists() for rel in moved):
+        return False
     try:
         return time.time() - _newest_mtime(directory) > _ABANDONED_AFTER_S
     except OSError:
