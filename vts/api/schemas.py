@@ -617,6 +617,10 @@ class RecordingOut(BaseModel):
 
     `duration_sec` and `language` are stored rather than derived, so they are
     still here after the media has been archived away.
+
+    The list fills every field. A single read (by id, by task, a rename)
+    fills `newest_run` too, but leaves `speaker_names` empty: the names are
+    read for a page at a time.
     """
 
     id: UUID
@@ -670,7 +674,8 @@ class RecordingOut(BaseModel):
     speaker_names: list[str] = []
     # The recording's newest run, which may not be the one its content came
     # from: a rerun in Processing, or a failed rerun parked with the previous
-    # version restored. Null without runs (vts-6ybt).
+    # version restored. Null without runs. Filled by the list (one query per
+    # page) and by a single read (vts-6ybt).
     newest_run: NewestRunOut | None = None
     updated_at: datetime
 

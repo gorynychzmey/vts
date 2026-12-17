@@ -188,3 +188,63 @@ async def test_processing_rows_carry_their_recording(authed_app, client):
 
     assert [(t["id"], t["recording_id"]) for t in listed] == [(str(second), str(rec))]
     assert single["recording_id"] == str(rec)
+
+
+async def _other_users_recording(factory) -> tuple[uuid.UUID, uuid.UUID]:
+    from vts.db.models import User
+
+    other = uuid.uuid4()
+    async with factory() as session:
+        session.add(User(id=other, username=f"other-{other.hex[:6]}"))
+        await session.commit()
+    from vts.db.models import Recording
+    from vts.db.repo import Repo
+
+    async with factory() as session:
+        task = await Repo(session).create_task(
+            user_id=other, source_url="https://example.com/o", options={}, artifact_dir="/tmp/o",
+        )
+        recording = await session.get(Recording, task.recording_id)
+        recording.listed_at = T0
+        await session.commit()
+        return other, recording.id
+
+
+@pytest.mark.asyncio
+async def test_recording_id_filter_cannot_reach_another_users_recording(authed_app, client):
+    _app, factory = authed_app
+    own, _ = await _recording(factory, runs=["completed"])
+    _other, theirs = await _other_users_recording(factory)
+
+    body = (await client.get(
+        "/api/recordings", params=[("recording_id", str(theirs)), ("recording_id", str(own))],
+    )).json()
+
+    assert [i["id"] for i in body["items"]] == [str(own)]
+    assert body["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_recording_id_filter_honours_as_user(authed_app, client):
+    """An admin acting as another user sees that user's recording by id, and
+    not their own."""
+    from vts.services.auth import AuthenticatedUser, require_user
+
+    app, factory = authed_app
+    own, _ = await _recording(factory, runs=["completed"])
+    other, theirs = await _other_users_recording(factory)
+
+    async def _admin_acting_as_other() -> AuthenticatedUser:
+        return AuthenticatedUser(
+            id=str(other), username="other", requested_by="admin@example.com",
+            is_admin=True, acting_as="other",
+        )
+
+    app.dependency_overrides[require_user] = _admin_acting_as_other
+    body = (await client.get(
+        "/api/recordings",
+        params=[("as_user", "other"), ("recording_id", str(theirs)), ("recording_id", str(own))],
+    )).json()
+
+    assert [i["id"] for i in body["items"]] == [str(theirs)]
+    assert body["total"] == 1
