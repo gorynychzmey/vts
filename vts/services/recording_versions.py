@@ -445,7 +445,13 @@ async def restore_version(
             ))
         await session.flush()
 
-    # Files: the current owned set goes, the version's comes back.
+    _swap_files(root, source, current_files, manifest)
+
+    await _reindex_restored(session, recording, settings)
+
+
+def _swap_files(root: Path, source: Path, current_files: list[str], manifest: dict) -> None:
+    """The current owned set goes, the version's comes back."""
     for rel in current_files:
         (root / rel).unlink(missing_ok=True)
     for rel in manifest.get("files", []):
@@ -453,7 +459,18 @@ async def restore_version(
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source / rel, dest)
 
-    await _reindex_restored(session, recording, settings)
+
+def restore_version_files(recording: Any, version_id: str) -> None:
+    """Put a version's files back, and nothing else: for a recording whose
+    rows already are that version's (a rollback brought them back) while its
+    files may not be. Removes what the recording owns by its current rows and
+    what the version's stage set covers, then copies the version's files."""
+    source = _versions_root(recording) / version_id
+    manifest = version_manifest(recording, version_id)
+    current_files = sorted(
+        set(_owned_files(recording)) | set(_stage_files(recording, manifest.get("stage")))
+    )
+    _swap_files(Path(recording.artifact_dir), source, current_files, manifest)
 
 
 async def _reindex_restored(session: AsyncSession, recording: Any, settings: Any) -> None:

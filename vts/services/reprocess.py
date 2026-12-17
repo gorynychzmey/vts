@@ -57,6 +57,7 @@ from vts.services.recording_versions import (
     pending_version_dir,
     publish_version,
     restore_version,
+    restore_version_files,
     settle_version,
     settle_version_dir,
     snapshot_version,
@@ -810,8 +811,9 @@ async def on_rerun_deleted(session: AsyncSession, run: Task, *, settings: Any = 
     parked, `base_version` is restored: content, state and `source_task_id`.
     What the run had transcribed is first kept as `deleted-<run id>`, ASR
     included (unless a failure already kept it). A completed rerun changes
-    nothing (its results are current), and neither does a parked one (the
-    base is already back).
+    nothing (its results are current). A parked one has its base back
+    already; only the base's files are put back again, in case a Retry that
+    failed to commit left another version's files (`_restore_parked_files`).
 
     Returns whether the recording's state was settled here; the caller then
     skips the generic state rule for deleted runs. Whatever the run's state,
@@ -819,9 +821,13 @@ async def on_rerun_deleted(session: AsyncSession, run: Task, *, settings: Any = 
     the recovery sweep take the version's files out.
     """
     _settle_base_version(run, run.options)
-    if not is_rerun(run) or is_parked(run):
+    if not is_rerun(run):
         return False
     status = TaskStatus(run.status)
+    if is_parked(run):
+        if status is TaskStatus.failed:
+            await _restore_parked_files(session, run)
+        return False
     if not (task_status.in_processing(status) or status is TaskStatus.canceled):
         return False
     repo = Repo(session)
@@ -841,6 +847,24 @@ async def on_rerun_deleted(session: AsyncSession, run: Task, *, settings: Any = 
         )
     await restore_version(session, recording, options["base_version"], settings=settings)
     return True
+
+
+async def _restore_parked_files(session: AsyncSession, run: Task) -> None:
+    """A parked run goes: put its base version's files back again.
+
+    Its rows are the base's, but a Retry that restored the partial version
+    and then failed to commit left the partial's files on disk; nothing else
+    would ever put the base's back. Files only: the rows, and any edit made
+    to them while the run was parked, stay. In the usual case the files are
+    the base's already, and copying them again changes nothing."""
+    repo = Repo(session)
+    recording = await repo.recording_for_task(run.id)
+    if recording is None or recording.archived_at is not None:
+        return
+    newest = await repo.latest_task_for_recording(recording.user_id, recording.id)
+    if newest is None or newest.id != run.id:
+        return
+    restore_version_files(recording, run.options["base_version"])
 
 
 def defers_delete(run: Any, *, pause_requested: bool = False) -> bool:

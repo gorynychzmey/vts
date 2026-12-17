@@ -2912,3 +2912,39 @@ async def test_a_failing_restore_with_an_unreadable_base_leaves_the_recording_in
 
     assert (await _run(factory, run.id)).status == TaskStatus.failed
     assert (await _recording_state(factory, rec_id))["state"] == RecordingState.incomplete
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_parked_rerun_after_a_retry_whose_commit_failed_restores_the_files(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    """A Retry put the partial version's files back, then its commit failed:
+    the rows rolled back (the run is parked, the recording shows its base)
+    but the files are the partial's. Deleting the run puts the base's files
+    back; the rows, a speaker named meanwhile included, stay as they are."""
+    from vts.services.reprocess import on_rerun_retry
+
+    factory, root, rec_id, run_id, before, _calls, _proc = await _fail_a_rerun_from_transcription(
+        authed_app, tmp_path, monkeypatch,
+    )
+    parked_files = _files(root)
+    async with factory() as session:
+        recording = await session.get(Recording, rec_id)
+        recording.title = "Renamed while failed"
+        recording.title_is_custom = True
+        await session.commit()
+    expected = await _recording_state(factory, rec_id)
+    rows = await _rows(factory, rec_id)
+    async with factory() as session:
+        await on_rerun_retry(session, await session.get(Task, run_id))
+        await session.rollback()
+    assert _files(root) != parked_files
+    assert (await _run(factory, run_id)).options.get("base_restored") is True
+
+    resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+
+    assert resp.json()["results"] == {str(run_id): "deleted"}
+    assert await _run(factory, run_id) is None
+    assert _files(root) == parked_files
+    assert await _recording_state(factory, rec_id) == expected
+    assert await _rows(factory, rec_id) == rows
