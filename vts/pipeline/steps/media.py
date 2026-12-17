@@ -23,7 +23,7 @@ from vts.services.media import (
 )
 from vts.services.source_timeline import source_offset
 from vts.services.storage import task_log_path, write_json
-from vts.pipeline.steps.base import Step, StepState
+from vts.pipeline.steps.base import Step, StepState, run_in_thread
 
 if TYPE_CHECKING:
     from vts.pipeline.context import PipelineContext
@@ -36,6 +36,10 @@ _CANCEL_POLL_INTERVAL_S = 1.0
 
 class DownloadCancelled(Exception):
     """The task was cancelled while its download was still running."""
+
+
+class _CutStopped(Exception):
+    """Raised in the segment cutter's thread once its run was interrupted."""
 
 
 # Progress callbacks below run on a worker thread (asyncio.to_thread) and hand
@@ -193,7 +197,7 @@ class DownloadStep(Step):
                 ),
             )
 
-        _, _, selected_youtube_client = await asyncio.to_thread(
+        _, _, selected_youtube_client = await run_in_thread(
             download_video_and_audio,
             source_url=source_url,
             media_dir=st.dirs["media"],
@@ -207,6 +211,9 @@ class DownloadStep(Step):
             ytdlp_youtube_player_client=ctx.settings.ytdlp_youtube_player_client,
             ytdlp_youtube_po_token=ctx.settings.ytdlp_youtube_po_token,
             ytdlp_verbose=ctx.settings.ytdlp_verbose,
+            # Interrupted by the worker: the next progress callback kills
+            # the child, as for a cancel noticed through the flag.
+            on_cancel=cancel_seen.set,
         )
         if selected_youtube_client and selected_youtube_client != preferred_youtube_client:
             await ctx.set_user_preferred_ytdlp_client(user_uuid, selected_youtube_client)
@@ -273,7 +280,7 @@ class ExtractAudioStep(Step):
                 # marker in the stem instead (a ".pending" suffix breaks
                 # ffmpeg's muxer auto-detection).
                 pending_audio = work / "pending.audio_16k.wav"
-                durations = await asyncio.to_thread(
+                durations = await run_in_thread(
                     concat_to_audio_16k_mono, parts, pending_audio, log_path, work
                 )
 
@@ -297,7 +304,7 @@ class ExtractAudioStep(Step):
                     # one part. Build into a pending name in the same dir so
                     # the final os.replace below is atomic.
                     pending_video = work / "pending.video.mkv"
-                    await asyncio.to_thread(
+                    await run_in_thread(
                         concat_video_stream_copy, parts, pending_video, log_path, work
                     )
                     os.replace(pending_video, st.dirs["media"] / "video.mkv")
@@ -326,7 +333,7 @@ class ExtractAudioStep(Step):
                     suffix = parts[0].suffix.lower()
                     pending_combined = work / f"pending.audio.combined{suffix}"
                     try:
-                        await asyncio.to_thread(
+                        await run_in_thread(
                             concat_audio_stream_copy,
                             parts, pending_combined, log_path, work,
                         )
@@ -364,7 +371,7 @@ class ExtractAudioStep(Step):
         audio_file = next(st.dirs["media"].glob("audio.original.*"), None)
         if not audio_file:
             raise RuntimeError("Missing downloaded audio file")
-        await asyncio.to_thread(
+        await run_in_thread(
             extract_audio_16k_mono,
             audio_file,
             output,
@@ -402,7 +409,7 @@ class TrimInitialSilenceStep(Step):
         if not source.exists():
             raise RuntimeError("Missing extracted WAV")
 
-        trimmed_seconds = await asyncio.to_thread(
+        trimmed_seconds = await run_in_thread(
             trim_initial_silence,
             source,
             output,
@@ -452,8 +459,8 @@ class SegmentAudioStep(Step):
         if not audio_wav.exists():
             raise RuntimeError("Missing extracted WAV")
 
-        duration = await asyncio.to_thread(probe_duration, audio_wav)
-        silence_points = await asyncio.to_thread(
+        duration = await run_in_thread(probe_duration, audio_wav)
+        silence_points = await run_in_thread(
             detect_silence_points,
             audio_wav,
             task_log_path(st.dirs["logs"], st.task_id, st.task_options),
@@ -474,8 +481,13 @@ class SegmentAudioStep(Step):
             data={"current": 0, "total": total_segments},
         )
         loop = asyncio.get_running_loop()
+        # Set when the run is interrupted: the cut stops after the segment in
+        # hand rather than going on cutting into the directory (vts-6ybt).
+        stop = threading.Event()
 
         def sync_segment_progress(current: int, total: int) -> None:
+            if stop.is_set():
+                raise _CutStopped
             _publish_soon(
                 loop,
                 lambda current=int(current), total=int(total): ctx.bus.publish_event(
@@ -487,13 +499,14 @@ class SegmentAudioStep(Step):
                 ),
             )
 
-        specs = await asyncio.to_thread(
+        specs = await run_in_thread(
             export_segments,
             audio_wav,
             segments,
             st.dirs["segments"],
             task_log_path(st.dirs["logs"], st.task_id, st.task_options),
             sync_segment_progress,
+            on_cancel=stop.set,
         )
         st.logger.info("segmentation finished with %s segments", len(specs))
         write_json(manifest_path, {"segments": specs})

@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from vts.pipeline.steps.base import Step, StepState
+from vts.pipeline.steps.base import Step, StepState, run_in_thread
 from vts.services.media import probe_duration, run_ffmpeg
 from vts.services.source_timeline import shift_spans, source_offset
 from vts.services.storage import write_json
@@ -189,7 +189,7 @@ class DiarizeStep(Step):
             # not be the reason a step fails, and no more may it be the reason
             # its neighbours stop (vts-p0mv).
             try:
-                _di_audio_s = await asyncio.to_thread(probe_duration, audio_path)
+                _di_audio_s = await run_in_thread(probe_duration, audio_path)
             except Exception:  # noqa: BLE001 - a metric must not fail the step
                 _di_audio_s = 0.0
             _di_rtf = (
@@ -248,7 +248,7 @@ class DiarizeStep(Step):
             clips = []
             for i, span in enumerate(spans):
                 clip_path = st.dirs["outputs"] / f"preview_{label}_{i}.wav"
-                await asyncio.to_thread(_cut_wav, audio_path, clip_path, span["start"], span["end"])
+                await run_in_thread(_cut_wav, audio_path, clip_path, span["start"], span["end"])
                 clips.append({"path": str(clip_path), "start": span["start"], "end": span["end"]})
             previews[str(label)] = clips
         write_json(st.dirs["outputs"] / "speaker_previews.json", previews)

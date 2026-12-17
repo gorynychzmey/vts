@@ -19,7 +19,7 @@ from vts.core.failures import classify_failure_code
 from vts.db.models import StepStatus, TaskStatus
 from vts.db.repo import Repo
 from vts.services import task_status as _ts
-from vts.pipeline.steps.base import StepState
+from vts.pipeline.steps.base import StepState, run_in_thread
 from vts.pipeline.steps.registry import resolve_step
 from vts.pipeline.steps.diarization import DiarizationCancelled
 from vts.pipeline.steps.media import DownloadCancelled
@@ -766,7 +766,7 @@ class TaskProcessor:
 
         # CoW-copy all artifacts from donor dir to task dir
         if donor_dir.exists():
-            await asyncio.to_thread(cow_copy_dir, donor_dir, task_dir)
+            await run_in_thread(cow_copy_dir, donor_dir, task_dir)
 
         # Fix up paths that are stored as absolute strings pointing to donor dir
         def _remap(path_str: str | None) -> str | None:
