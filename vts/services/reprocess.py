@@ -1297,9 +1297,9 @@ async def apply_edit(
     The run is queued and `pending_edit` cleared. With `lock_token` the
     dialog's lock is released last (`edit_lock.release(changed=True)`, which
     commits); without one (the worker applying a pending edit) a lock another
-    dialog holds stays. After the commit the worker is woken, the pause flag
-    cleared, and `queued` announced. A failure before the commit puts the
-    cleared files back.
+    dialog holds stays. The pause, cancel and restart flags are withdrawn, as
+    Resume does; after the commit the worker is woken and `queued` announced.
+    A failure before the commit puts the cleared files back.
     """
     from vts.services import edit_lock
 
@@ -1371,6 +1371,13 @@ async def apply_edit(
             async with unfinished_run_guard(session):
                 await repo.set_task_status(locked, TaskStatus.queued)
         await session.flush()
+        # Start means "run this as edited", so every pending request against
+        # the run is withdrawn, as Resume does (vts-gouq): a stale cancel flag
+        # would make `admit` cancel the edited run unseen, a pause flag park
+        # it again. Before the wakeup below.
+        await bus.clear_pause_request(run_id)
+        await bus.clear_cancel_request(run_id)
+        await bus.clear_restart_request(run_id)
         if lock_token is not None:
             # Last: it commits, and wakes the worker for the queued run.
             await edit_lock.release(session, bus, locked, lock_token, changed=True)
@@ -1388,8 +1395,6 @@ async def apply_edit(
         raise
     if edit_version is not None:
         logger.info("edit of run %s restarts it from %s", run_id, start_stage.value)
-    # A pause requested meanwhile is overtaken by the edit's Start.
-    await bus.clear_pause_request(run_id)
     if was_status is TaskStatus.queued:
         return
     try:

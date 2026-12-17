@@ -86,6 +86,7 @@ class _Bus:
         self.events: list[dict] = []
         self.queued = 0
         self.paused: set[uuid.UUID] = set()
+        self.cleared_before_notify: list[bool] = []
 
     async def publish_event(self, **kwargs) -> None:
         self.events.append(kwargs)
@@ -104,6 +105,8 @@ class _Bus:
 
     async def notify_queued(self) -> None:
         self.queued += 1
+        # admit parks a dequeued run whose pause flag is still up.
+        self.cleared_before_notify.append(not self.paused)
 
     def statuses(self) -> list[str]:
         return [e["data"]["status"] for e in self.events if e["event"] == "task_status"]
@@ -195,6 +198,12 @@ async def _set(factory, run_id, *, status=None, steps: dict[str, StepStatus] | N
             step = await Repo(session).upsert_step(run_id, name)
             step.status = step_status
         await session.commit()
+
+
+def _flag_prefix() -> str:
+    from vts.core.config import get_settings
+
+    return get_settings().redis_prefix
 
 
 async def _lock(client, run_id) -> dict:
@@ -365,6 +374,8 @@ async def test_pending_edit_on_running_task_applies_at_boundary_without_interrup
 
     async def _edit_while_merging() -> None:
         held = await _lock(client, run.id)
+        # The user also asked to pause; the later Start overtakes it.
+        bus.paused.add(run.id)
         resp = await _edit(
             client, rec_id, token=held["token"],
             options={**BASE_OPTIONS, "language": "en"}, start_stage="transcription",
@@ -410,6 +421,8 @@ async def test_pending_edit_on_running_task_applies_at_boundary_without_interrup
     assert (edit_version / "asr/segments_raw.json").read_text() == "by transcribe_segments"
     assert bus.statuses() == ["running", "queued"]
     assert bus.queued == 1
+    assert bus.paused == set()
+    assert bus.cleared_before_notify == [True]
     # Not held back by a lock: the worker takes it at once.
     assert await _dequeue(factory) == run.id
 
@@ -505,6 +518,10 @@ async def test_edit_paused_run_earlier_stage_restarts_from_it(
     base = (await _run(factory, run_id)).options["base_version"]
     held = await _lock(client, run_id)
     assert held["mode"] == "paused"
+    # Stale requests against the run: a Start withdraws them, as Resume does
+    # (a cancel flag would make the worker cancel the edited run unseen).
+    for kind in ("cancel", "restart"):
+        redis.store[f"{_flag_prefix()}task:{run_id}:{kind}"] = b"1"
 
     resp = await _edit(
         client, rec_id, token=held["token"],
@@ -536,6 +553,7 @@ async def test_edit_paused_run_earlier_stage_restarts_from_it(
     assert manifest["has_asr"] is True
     assert (edit_version / "outputs/transcript.txt").read_text() == "rerun words"
     assert redis.queue_notifies() == 1
+    assert redis.store == {}
     assert await _dequeue(factory) == run_id
 
 
