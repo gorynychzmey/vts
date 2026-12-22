@@ -10,6 +10,11 @@ All notable changes to this project are documented in this file.
 - The working audio in those versions, usually their largest part, is removed as
   soon as the new run completes. Transcripts, results, speaker names and the
   short speaker clips stay for the days above.
+- The recording page has "Copy" and "Save" again for the open result tab
+  (transcript, clean text, summary, prompt results); they were lost in 1.15.0.
+- yt-dlp 2026.12.12 (fixes "cannot access local variable 'new_player_ytcfg'").
+- Processing again from Download no longer hands the audio's `.probe.json`
+  file to ffmpeg.
 - A download whose fragment cannot be fetched now fails instead of leaving a
   silent hole in the recording: the next YouTube client is tried, then the step
   fails with the error. Leftovers of an earlier attempt are cleared first.
