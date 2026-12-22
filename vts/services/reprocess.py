@@ -1688,7 +1688,14 @@ async def _edit_committed(
     `edit_id` is on the run only if this edit's commit put it there. The
     dialog's lock or the pending edit would not tell: another page may have
     changed either since. The row lock waits for a commit the server is still
-    working on."""
+    working on.
+
+    A known gap: it is fooled when a second edit of the run (another page's
+    dialog) commits between this one's commit and this read, since the run
+    then carries the second one's id. This edit reads as not committed, its
+    files are put back and the versions it made removed, although the second
+    edit was built on it. That takes a lost commit answer and another page's
+    lock and Start within the same moment, so it is accepted."""
     try:
         await session.rollback()
         run = await Repo(session).lock_task(run_id)
@@ -1736,12 +1743,13 @@ async def apply_edit(
     wait, a failure) its status is left to the caller, and nothing is
     announced. With `lock_token` the dialog's lock is released last
     (`edit_lock.release(changed=True)`, which commits); without one (the
-    worker applying a pending edit) a lock another dialog holds stays. After
-    the commit: the dialog's Start withdraws the run's pause, cancel and
-    restart requests, as Resume does (the worker's path withdraws none: a
-    user's command after the Start wins), then the worker is woken and
-    `queued` announced. A failure before the commit puts the cleared files
-    back and removes the versions it made. A commit that raised is judged by
+    worker applying a pending edit) a lock another dialog holds stays. Last
+    before the commit the dialog's Start withdraws the run's pause and cancel
+    requests, as Resume does (the worker's path withdraws none: a user's
+    command after the Start wins); after it the worker is woken and `queued`
+    announced, both best-effort. A failure before the commit, a request that
+    could not be withdrawn included, puts the cleared files back and removes
+    the versions it made. A commit that raised is judged by
     what the database holds (`_edit_committed`): an edit that went through
     stands, its files stay cleared; one that did not is undone like any other
     failure. When the database cannot say, the files are put back and the
@@ -1823,9 +1831,18 @@ async def apply_edit(
             async with unfinished_run_guard(session):
                 await repo.set_task_status(locked, TaskStatus.queued)
         await session.flush()
+        if requeue and lock_token is not None:
+            # The dialog's Start means "run this as edited": every request
+            # still pending against the run is withdrawn (vts-gouq). Last
+            # before the commit, under the run's lock, as Resume does: from
+            # the commit on a worker may take the run, and a flag that could
+            # not be cleared would cancel or park it unseen. So a Redis error
+            # fails the edit, uncommitted.
+            await bus.clear_cancel_request(run_id)
+            await bus.clear_pause_request(run_id)
         committing = True
         if lock_token is not None:
-            # Last: it commits. The wakeup waits for the flags below.
+            # Last: it commits. The wakeup follows below, with the flags gone.
             await edit_lock.release(session, bus, locked, lock_token, changed=True, notify=False)
         else:
             async with unfinished_run_guard(session):
@@ -1856,15 +1873,10 @@ async def apply_edit(
         logger.info("edit of run %s restarts it from %s", run_id, start_stage.value)
     if not requeue:
         return
-    if lock_token is not None:
-        # The dialog's Start means "run this as edited": every request still
-        # pending against the run is withdrawn, as Resume does (vts-gouq). A
-        # stale cancel flag would make `admit` cancel the edited run unseen, a
-        # pause flag park it again. After the commit (a failed one keeps
-        # them), before the wakeup.
-        await bus.clear_pause_request(run_id)
-        await bus.clear_cancel_request(run_id)
-    await bus.notify_queued()
+    try:
+        await bus.notify_queued()
+    except Exception:  # noqa: BLE001 - the edit is committed, and the worker polls
+        logger.warning("applying an edit could not wake the worker", exc_info=True)
     if was_status is not TaskStatus.queued:
         await announce_status(
             bus, announced, TaskStatus.queued.value, action="applying an edit",

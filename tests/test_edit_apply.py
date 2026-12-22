@@ -1283,23 +1283,8 @@ async def test_start_then_delete_while_the_step_runs_is_deferred(
     }
 
 
-@pytest.mark.asyncio
-async def test_applied_edit_withdraws_flags_only_after_its_commit(
-    authed_app, client, redis, tmp_path,
-):
-    from vts.services.reprocess import apply_edit
-
-    _app, factory = authed_app
-    rec_id, run_id = await _paused_rerun_from_transcription(factory, tmp_path / "art")
-    seen: list[tuple[str, str]] = []
-
-    class _Watching(_Bus):
-        async def clear_pause_request(self, task_id) -> None:
-            seen.append(("pause", (await _run(factory, task_id)).status.value))
-
-        async def clear_cancel_request(self, task_id) -> None:
-            seen.append(("cancel", (await _run(factory, task_id)).status.value))
-
+async def _hold(factory, run_id) -> uuid.UUID:
+    """The edit lock of the run, taken without the API; returns its token."""
     from vts.services import edit_lock
 
     async with factory() as session:
@@ -1307,14 +1292,105 @@ async def test_applied_edit_withdraws_flags_only_after_its_commit(
             session, None, await session.get(Task, run_id), now=utcnow(),
         )
         await session.commit()
+    return held.token
+
+
+@pytest.mark.asyncio
+async def test_an_applied_edit_withdraws_the_flags_before_its_commit(
+    authed_app, redis, tmp_path,
+):
+    """From the commit on a worker may take the run, and a flag still up would
+    cancel or park it unseen. The wakeup and the event follow the commit."""
+    from vts.services.reprocess import apply_edit
+
+    _app, factory = authed_app
+    _rec, run_id = await _paused_rerun_from_transcription(factory, tmp_path / "art")
+    seen: list[tuple[str, str]] = []
+
+    async def _note(what: str) -> None:
+        seen.append((what, (await _run(factory, run_id)).status.value))
+
+    class _Watching(_Bus):
+        async def clear_pause_request(self, task_id) -> None:
+            await _note("pause")
+
+        async def clear_cancel_request(self, task_id) -> None:
+            await _note("cancel")
+
+        async def notify_queued(self) -> None:
+            await _note("wakeup")
+
+        async def publish_event(self, **kwargs) -> None:
+            await _note(kwargs["data"]["status"])
+
+    token = await _hold(factory, run_id)
     async with factory() as session:
         await apply_edit(
             session, _Watching(), await session.get(Task, run_id),
             options={**BASE_OPTIONS, "language": "en"}, start_stage=_stage("transcription"),
-            resend=True, lock_token=held.token,
+            resend=True, lock_token=token,
         )
 
-    assert sorted(seen) == [("cancel", "queued"), ("pause", "queued")]
+    assert seen == [
+        ("cancel", "paused"), ("pause", "paused"), ("wakeup", "queued"), ("queued", "queued"),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", ["cancel", "pause", "wakeup"])
+async def test_a_redis_error_never_leaves_an_edit_half_applied(
+    authed_app, client, redis, tmp_path, monkeypatch, broken,
+):
+    """A request that cannot be withdrawn fails the edit before its commit:
+    nothing is applied, the files are back and the dialog keeps its lock. A
+    wakeup that fails takes nothing back: the edit is committed, and the
+    worker looks by itself."""
+    from vts.services.reprocess import apply_edit
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _paused_rerun_from_transcription(factory, root)
+    files, rows = _files(root), await _rows(factory, rec_id)
+    versions = [p.name for p in _versions(root)]
+    redis.store[f"{_flag_prefix()}task:{run_id}:cancel"] = b"1"
+    real_delete, real_publish = redis.delete, redis.publish
+
+    async def _delete(*keys):
+        if any(key.endswith(f":{broken}") for key in keys):
+            raise ConnectionError("redis is away")
+        await real_delete(*keys)
+
+    async def _publish(channel, message):
+        if broken == "wakeup":
+            raise ConnectionError("redis is away")
+        return await real_publish(channel, message)
+
+    monkeypatch.setattr(redis, "delete", _delete)
+    monkeypatch.setattr(redis, "publish", _publish)
+    token = await _hold(factory, run_id)
+    async with factory() as session:
+        call = apply_edit(
+            session, _redis_bus(redis), await session.get(Task, run_id),
+            options={**BASE_OPTIONS, "language": "en"}, start_stage=_stage("transcription"),
+            resend=True, lock_token=token,
+        )
+        if broken == "wakeup":
+            await call
+        else:
+            with pytest.raises(ConnectionError):
+                await call
+
+    stored = await _run(factory, run_id)
+    if broken == "wakeup":
+        assert stored.status == TaskStatus.queued
+        assert stored.options["language"] == "en"
+        assert _flags(redis, run_id) == set()
+        return
+    assert stored.status == TaskStatus.paused
+    assert stored.options["language"] is None
+    assert stored.edit_lock_token == token
+    assert (_files(root), await _rows(factory, rec_id)) == (files, rows)
+    assert [p.name for p in _versions(root)] == versions
 
 
 # --- the worker lets go with an edit pending (fix round 1, item 4) ------------
