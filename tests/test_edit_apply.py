@@ -1884,3 +1884,89 @@ async def test_an_edit_that_cannot_be_settled_is_announced(
     ]
     assert await _pending_edit_is_sql_null(factory, run_id)
     assert (await _run(factory, run_id)).status == TaskStatus.paused
+
+
+# --- a commit whose answer was lost (vts-fn2a) ----------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("committed", [True, False])
+@pytest.mark.parametrize("path", ["dialog", "worker"])
+async def test_an_edit_whose_commit_raised_is_settled_by_what_was_committed(
+    authed_app, redis, tmp_path, committed, path,
+):
+    """The connection broke during the commit. When the server had committed,
+    the steps are pending and the files stay cleared: brought back, they would
+    make a step find its old output and skip the edit. When it had not,
+    everything is as it was."""
+    from vts.services import edit_lock
+    from vts.services.reprocess import apply_edit
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _paused_rerun_from_transcription(factory, root)
+    files, rows = _files(root), await _rows(factory, rec_id)
+    versions = [p.name for p in _versions(root)]
+    lock_token = None
+    if path == "dialog":
+        async with factory() as session:
+            held = await edit_lock.acquire(
+                session, None, await session.get(Task, run_id), now=utcnow(),
+            )
+            await session.commit()
+            lock_token = held.token
+    else:
+        await _set(factory, run_id, pending_edit={
+            "options": {**BASE_OPTIONS, "language": "en"}, "start_stage": "transcription",
+            "resend": True,
+        })
+    bus = _Bus()
+
+    async with factory() as session:
+        real_commit = session.commit
+        broken = {"left": 1}
+
+        async def _commit():
+            if broken["left"]:
+                broken["left"] -= 1
+                if committed:
+                    await real_commit()
+                raise ConnectionError("connection lost during commit")
+            await real_commit()
+
+        session.commit = _commit
+        call = apply_edit(
+            session, bus, await session.get(Task, run_id),
+            options={**BASE_OPTIONS, "language": "en"}, start_stage=_stage("transcription"),
+            resend=True, lock_token=lock_token,
+        )
+        if committed:
+            await call
+        else:
+            with pytest.raises(ConnectionError):
+                await call
+
+    stored = await _run(factory, run_id)
+    if committed:
+        assert stored.status == TaskStatus.queued
+        assert stored.options["language"] == "en"
+        assert stored.edit_lock_token is None and stored.pending_edit is None
+        assert (await _steps(factory, run_id))["transcribe_segments"] == "pending"
+        assert not (root / "asr/segments_raw.json").exists()
+        assert not (root / "outputs/transcript.json").exists()
+        assert (await _rows(factory, rec_id))[0] == []
+        # What was cleared is in the edit's version.
+        assert len(_versions(root)) == len(versions) + 1
+        assert (_versions(root)[-1] / "outputs/transcript.txt").read_text() == "rerun words"
+        # The dialog is answered and the worker woken, as for any applied edit.
+        assert bus.queued == 1
+        assert bus.statuses() == ["queued"]
+        return
+    assert stored.status == TaskStatus.paused
+    assert stored.options["language"] is None
+    assert stored.edit_lock_token == lock_token
+    assert (await _steps(factory, run_id))["transcribe_segments"] == "completed"
+    assert _files(root) == files
+    assert await _rows(factory, rec_id) == rows
+    assert [p.name for p in _versions(root)] == versions
+    assert (bus.queued, bus.events) == (0, [])

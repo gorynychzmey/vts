@@ -1641,6 +1641,32 @@ async def _editable_run(
     return locked
 
 
+async def _edit_committed(
+    session: AsyncSession, run_id: uuid.UUID, lock_token: uuid.UUID | None,
+) -> bool | None:
+    """Whether an edit whose commit raised went through all the same (the
+    connection broke after the server had committed), read in a fresh
+    transaction. None when the database cannot say, or the run is gone.
+
+    The commit is what takes the dialog's lock (`lock_token`), or without one
+    the pending edit, off the run. The row lock waits for a commit the server
+    is still working on."""
+    try:
+        await session.rollback()
+        run = await Repo(session).lock_task(run_id)
+        if run is None:
+            committed = None
+        elif lock_token is not None:
+            committed = run.edit_lock_token != lock_token
+        else:
+            committed = run.pending_edit is None
+        await session.commit()
+    except Exception:  # noqa: BLE001 - logged
+        logger.exception("could not tell whether the edit of run %s committed", run_id)
+        return None
+    return committed
+
+
 async def apply_edit(
     session: AsyncSession,
     bus: Any,
@@ -1682,7 +1708,11 @@ async def apply_edit(
     restart requests, as Resume does (the worker's path withdraws none: a
     user's command after the Start wins), then the worker is woken and
     `queued` announced. A failure before the commit puts the cleared files
-    back and removes the versions it made.
+    back and removes the versions it made. A commit that raised is judged by
+    what the database holds (`_edit_committed`): an edit that went through
+    stands, its files stay cleared; one that did not is undone like any other
+    failure. When the database cannot say, the files are put back and the
+    versions stay. Without `lock_token` the run must have the edit pending.
     """
     from vts.services import edit_lock
 
@@ -1766,21 +1796,28 @@ async def apply_edit(
         else:
             async with unfinished_run_guard(session):
                 await session.commit()
-    except BaseException:
-        try:
-            await session.rollback()
-            await session.refresh(recording)
-        except Exception:  # noqa: BLE001 - the files are put back regardless
-            logger.exception("rolling back an edit of run %s", run_id)
-        edit_version = made[0] if made else None
-        # A commit that raised may have committed all the same: then the
-        # versions hold the only copy of what was cleared, and stay.
-        if (
-            _undo_edit_files(recording, parked_base=parked_base, edit_version=edit_version)
-            and not committing
-        ):
-            _remove_versions(recording, made)
-        raise
+    except BaseException as exc:
+        committed = (
+            await _edit_committed(session, run_id, lock_token) if committing else False
+        )
+        if committed is not True:
+            try:
+                await session.rollback()
+                await session.refresh(recording)
+            except Exception:  # noqa: BLE001 - the files are put back regardless
+                logger.exception("rolling back an edit of run %s", run_id)
+            files_back = _undo_edit_files(
+                recording, parked_base=parked_base, edit_version=made[0] if made else None,
+            )
+            if files_back and committed is False:
+                _remove_versions(recording, made)
+            raise
+        if not isinstance(exc, Exception):
+            # Interrupted, not failed: the edit stands, the caller stops.
+            raise
+        logger.warning(
+            "the commit of an edit of run %s raised after it went through", run_id, exc_info=True,
+        )
     if made:
         logger.info("edit of run %s restarts it from %s", run_id, start_stage.value)
     if not requeue:
