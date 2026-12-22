@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+- A multi-file upload whose finalize was interrupted and retried could end up
+  with the files under each other's names, joined in the wrong order, or with
+  one of them lost. (vts-ts0w)
+
 ## 1.15.2 — The summary is shown again (vts-x3cs)
 
 - A finished summary is shown again. Since 1.15.0 a summary made by the

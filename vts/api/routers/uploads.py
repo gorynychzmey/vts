@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -214,23 +215,46 @@ def _entry_for_index(meta: dict, index: int) -> dict:
     raise HTTPException(status_code=404, detail=f"No file at index {index}")
 
 
-def _finish_interrupted_reorder(media_dir: Path) -> None:
-    """Finish a concat-order reorder that a previous finalize died inside.
+def _update_sidecar(meta_path: Path, **changes) -> None:
+    """Merge `changes` into upload.json. Replaced whole: a torn write would
+    leave a session nothing can read."""
+    on_disk = json.loads(meta_path.read_text(encoding="utf-8"))
+    on_disk.update(changes)
+    pending = meta_path.with_name(f"{meta_path.name}.pending")
+    pending.write_text(json.dumps(on_disk, ensure_ascii=True, indent=2), encoding="utf-8")
+    os.replace(pending, meta_path)
 
-    A crash between the two rename passes in `uploads_finalize` leaves files
-    under `ordered.NNN.*`, a name nothing else recognises (vts-vm0 blocker 2,
-    "second, dirtier window"). That name already encodes the target
-    concat-order position, so finishing pass 2 for it needs no re-probing and
-    no re-resolution of order — which is why this can run before the
-    completeness check, on every call, without consulting `resolved_order`.
 
-    Cannot collide with entries that have not been reordered yet: `ordered.*`
-    is a distinct prefix from `audio.original.*`, and each position is unique
-    across the set.
+def _rename_to_concat_order(
+    media_dir: Path, meta_path: Path, ordered: list[dict], staged: bool
+) -> None:
+    """Rename the parts from their selection-index names to their concat-order
+    names: a later step globs the finals in name order, so the index in the
+    name IS the order (vts-vm0).
+
+    Both sets of names share one namespace, so the files go through
+    `ordered.NNN.*` first. Which of the two an `audio.original.NNN.*` file
+    belongs to cannot be told from the disk, so the sidecar says it: `staged`
+    means every part has left its selection-index name. Until then only pass 1
+    runs, after it only pass 2, and either can be repeated from wherever a
+    crash stopped it.
     """
-    for stray in sorted(media_dir.glob("ordered.*")):
-        target = media_dir / part_name(int(stray.stem.split(".")[1]), stray.suffix)
-        stray.rename(target)
+    names = [
+        (
+            item["index"],
+            media_dir / f"ordered.{position:03d}{Path(item['filename']).suffix.lower()}",
+            media_dir / part_name(position, Path(item["filename"]).suffix.lower()),
+        )
+        for position, item in enumerate(ordered)
+    ]
+    if not staged:
+        for index, staging, _ in names:
+            if not staging.exists():
+                (media_dir / part_name(index, staging.suffix)).rename(staging)
+        _update_sidecar(meta_path, reorder_staged=True)
+    for _, staging, final in names:
+        if staging.exists():
+            staging.rename(final)
 
 
 async def _lock_upload(session: AsyncSession, upload_id: uuid.UUID) -> None:
@@ -340,15 +364,14 @@ async def uploads_finalize(
     # pg_advisory_xact_lock (see _lock_upload), so attempts are serialized per
     # upload_id rather than interleaved.
     #
-    # Progress is not tracked by a status field but inferred from what is on
-    # disk, which gives four recovery points:
+    # Progress is inferred from what is on disk and in the sidecar, which gives
+    # four recovery points:
     #
     # 1. A Task row already exists -> the retry (or the loser of a concurrent
     #    pair) gets that task back, not a primary-key crash. Checked under the
     #    lock, so it cannot change while we look.
-    # 2. `ordered.NNN.*` files present -> a crash between the two rename
-    #    passes. _finish_interrupted_reorder completes pass 2 from the names
-    #    alone; it needs no order decision, so it runs first, unconditionally.
+    # 2. `reorder_staged` in the sidecar -> pass 1 of the reorder finished, so
+    #    only pass 2 may run (see _rename_to_concat_order).
     # 3. `resolved_order` persisted in the sidecar (`already_resolved`) -> a
     #    previous attempt got as far as deciding the concat order. That
     #    decision is made exactly ONCE and written before any rename touches
@@ -413,12 +436,6 @@ async def uploads_finalize(
 
     if meta.get("files"):
         media_dir = Path(settings.artifacts_root) / _user_hash_dir(user.username) / str(uid) / "media"
-
-        # Recovery pass, safe to run unconditionally on every finalize
-        # (a no-op when there is nothing to recover) — see
-        # _finish_interrupted_reorder.
-        if media_dir.exists():
-            await asyncio.to_thread(_finish_interrupted_reorder, media_dir)
 
         # Whether a PREVIOUS (crashed) attempt already got far enough to
         # persist the concat-order decision (see below). Used to skip
@@ -537,54 +554,22 @@ async def uploads_finalize(
             ordered, order_source = resolve_order(entries)
             resolved = {"ordered": ordered, "order_source": order_source}
 
-            def _persist_resolved_order() -> None:
-                meta_path = UploadSession.meta_path(settings.artifacts_root, user.username, uid)
-                on_disk = json.loads(meta_path.read_text(encoding="utf-8"))
-                on_disk["resolved_order"] = resolved
-                meta_path.write_text(
-                    json.dumps(on_disk, ensure_ascii=True, indent=2), encoding="utf-8"
-                )
-
-            await asyncio.to_thread(_persist_resolved_order)
+            await asyncio.to_thread(
+                _update_sidecar,
+                UploadSession.meta_path(settings.artifacts_root, user.username, uid),
+                resolved_order=resolved,
+            )
 
         ordered = resolved["ordered"]
         order_source = resolved["order_source"]
 
-        # Rename to concat order: a later task globs the finals in name
-        # order, so the index in the name IS the order (vts-vm0). Staging
-        # names are in SELECTION order, and resolve_order's result may be a
-        # permutation of that — a naive one-pass rename can collide (renaming
-        # A onto a name B still occupies destroys B), so go through
-        # temporary `ordered.NNN.*` names first.
-        #
-        # Resumable (vts-vm0 blocker 2): a previous crashed attempt may
-        # have already moved some or all entries into `ordered.*` (pass
-        # 1) or all the way to their final concat-order name (pass 2, or
-        # the `ordered.*` recovery pass above). Pass 1 only fires for an
-        # entry whose selection-index file still exists — note this is
-        # NOT the same test as "does the concat-order target already
-        # exist", because a sibling entry's selection-index file can
-        # legitimately still be sitting at that same name (e.g. b at
-        # selection index 0 occupies audio.original.000.* while a, at
-        # position 0, has not been moved there yet) — checking the
-        # wrong thing would wrongly skip a's move and leave b's bytes
-        # under a's name. Pass 2 is naturally idempotent: its only
-        # precondition is "source is at ordered.*", a namespace nothing
-        # else ever writes to, so re-running it is always safe.
-        def _rename_to_concat_order() -> None:
-            pending: list[tuple[int, Path]] = []
-            for position, item in enumerate(ordered):
-                suffix = Path(item["filename"]).suffix.lower()
-                current = media_dir / part_name(item["index"], suffix)
-                ordered_name = media_dir / f"ordered.{position:03d}{suffix}"
-                if current.exists():
-                    current.rename(ordered_name)
-                pending.append((position, ordered_name))
-            for position, ordered_name in pending:
-                if ordered_name.exists():
-                    ordered_name.rename(media_dir / part_name(position, ordered_name.suffix))
-
-        await asyncio.to_thread(_rename_to_concat_order)
+        await asyncio.to_thread(
+            _rename_to_concat_order,
+            media_dir,
+            UploadSession.meta_path(settings.artifacts_root, user.username, uid),
+            ordered,
+            bool(meta.get("reorder_staged")),
+        )
 
         options = dict(meta["options"])
         options["source_files"] = [

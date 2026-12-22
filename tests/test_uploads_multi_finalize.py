@@ -427,3 +427,62 @@ async def test_concurrent_finalize_creates_exactly_one_task(client, tmp_path, mo
     )
     assert not list(media_dir.glob("ordered.*"))
     assert not list(media_dir.glob("*.part"))
+
+
+def _rotated_set(tmp_path):
+    """c, a, b as selected; recorded a, b, c. A rotation, unlike a swap, shows
+    whether a permutation was applied once or twice."""
+    by_name = {
+        name: _make_audio(tmp_path / name, 1, freq, creation=f"2026-08-01T10:0{n}:00.000000Z")
+        for n, (name, freq) in enumerate([("a.m4a", 330), ("b.m4a", 550), ("c.m4a", 770)])
+    }
+    return by_name, [(name, by_name[name]) for name in ("c.m4a", "a.m4a", "b.m4a")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("crash_at", ["pass one", "between passes", "pass two", "task row"])
+async def test_a_retried_finalize_keeps_each_part_under_its_own_name(
+    client, tmp_path, monkeypatch, crash_at
+):
+    from vts.db.repo import Repo
+
+    by_name, selected = _rotated_set(tmp_path)
+    upload_id = await _upload_set(client, selected)
+    real_rename, real_create_task = Path.rename, Repo.create_task
+    moves = {"pass one": 0, "pass two": 0}
+
+    def _rename(self, target):
+        if Path(target).name.startswith("ordered."):
+            moves["pass one"] += 1
+            if crash_at == "pass one" and moves["pass one"] == 2:
+                raise RuntimeError("boom")
+        elif self.name.startswith("ordered."):
+            moves["pass two"] += 1
+            at = {"between passes": 1, "pass two": 2}.get(crash_at)
+            if moves["pass two"] == at:
+                raise RuntimeError("boom")
+        return real_rename(self, target)
+
+    async def _create_task(self, *args, **kwargs):
+        if crash_at == "task row":
+            raise RuntimeError("boom")
+        return await real_create_task(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "rename", _rename)
+    monkeypatch.setattr(Repo, "create_task", _create_task)
+    with pytest.raises(RuntimeError, match="boom"):
+        await client.post(f"/api/uploads/{upload_id}/finalize", headers=_HEADERS)
+    monkeypatch.setattr(Path, "rename", real_rename)
+    monkeypatch.setattr(Repo, "create_task", real_create_task)
+
+    r = await client.post(f"/api/uploads/{upload_id}/finalize", headers=_HEADERS)
+
+    assert r.status_code == 200, r.text
+    media_dir = Path(r.json()["media_path"]).parent
+    parts = sorted(
+        p for p in media_dir.iterdir()
+        if p.name.startswith(("audio.original.", "ordered.")) and not p.name.endswith(".probe.json")
+    )
+    assert [p.name for p in parts] == [f"audio.original.{n:03d}.m4a" for n in range(3)]
+    for part, name in zip(parts, ["a.m4a", "b.m4a", "c.m4a"]):
+        assert part.read_bytes() == by_name[name], f"{part.name} does not hold {name}"
