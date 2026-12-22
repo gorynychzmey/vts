@@ -22,6 +22,9 @@
 //  h. A heartbeat answered 404 (the run was deleted) says so, in en, ru and
 //     de, ends the heartbeat and disables Start.
 //  i. Without the form's data no lock is taken.
+//  j. An acquire that ended in a 5xx or a dropped connection may have taken
+//     the lock on the server: the page gives its token back, once. A refusal
+//     (409) sends nothing.
 import { launch } from "../harness.mjs";
 import { startRecordServer, openRecordPage, waitUntil } from "../record-stub.mjs";
 import { silentWav, recording, recordApi, answerLookup } from "../record-media-fixture.mjs";
@@ -77,7 +80,7 @@ export async function run() {
   const starts = []; // {body, answer(status, body)}: held until answered
   const acquires = []; // {body, answer()} while `hold.acquire`
   const hold = { acquire: false };
-  const say = { mode: "queued", put: [200, { expires_at: "2026-12-17T10:02:00Z" }] };
+  const say = { mode: "queued", acquire: "ok", put: [200, { expires_at: "2026-12-17T10:02:00Z" }] };
   const blocks = [{ label: "Speaker 1", speaker: "SPEAKER_00", sentences: [{ start: 0, end: 2, text: "sentence 0" }] }];
   const seen = { seen_at: "2026-12-12T11:00:00Z", state: "processing" };
   const routes = recordApi(
@@ -110,6 +113,8 @@ export async function run() {
           const given = (body && body.token) || `made-${locks.length}`;
           locks.at(-1).token = given;
           const answer = () => json(res, { token: given, expires_at: "2026-12-17T10:02:00Z", mode: say.mode });
+          if (say.acquire === "500") { json(res, { detail: "boom" }, 500); return true; }
+          if (say.acquire === "drop") { req.socket.destroy(); return true; }
           if (hold.acquire) acquires.push({ body, answer });
           else answer();
         } else if (req.method === "PUT") {
@@ -139,7 +144,7 @@ export async function run() {
     },
   });
   const browser = await launch();
-  const expected = (p, s) => (/\/edit-lock$/.test(p) && (s === 409 || s === 404))
+  const expected = (p, s) => (/\/edit-lock$/.test(p) && (s === 409 || s === 404 || s === 500))
     || (/\/reprocess$/.test(p) && s === 409) || (p === "/api/prompts" && s === 500);
   const count = (method) => locks.filter((l) => l.method === method).length;
   const token = () => locks.filter((l) => l.method === "POST").at(-1)?.token;
@@ -150,7 +155,7 @@ export async function run() {
     starts.length = 0;
     acquires.length = 0;
     Object.assign(hold, { acquire: false });
-    Object.assign(say, { mode: "queued", put: [200, { expires_at: "2026-12-17T10:02:00Z" }] });
+    Object.assign(say, { mode: "queued", acquire: "ok", put: [200, { expires_at: "2026-12-17T10:02:00Z" }] });
     const opened = await openRecordPage(browser, `${stub.baseUrl}/r/${rec}`, {
       allowStatus: expected, clock,
       // Every request that writes: its method, path and keepalive flag.
@@ -427,6 +432,27 @@ export async function run() {
       if (real.length) fail(`i: ${real.join("; ")}`);
       await page.close();
     });
+
+    // ---- j: an acquire that failed without a refusal ----
+    for (const how of ["500", "drop"]) {
+      await step(`j ${how}`, async () => {
+        const { page, errors } = await openPageFor();
+        say.acquire = how;
+        await clickEntry(page);
+        if (!(await waitDialog(page, true))) fail(`j ${how}: the dialog did not open with the failure`);
+        if (!(await waitUntil(() => count("DELETE") === 1, 3000))) fail(`j ${how}: ${count("DELETE")} DELETEs after an acquire that failed, expected 1`);
+        await flush(page);
+        const dels = locks.filter((l) => l.method === "DELETE").map((l) => l.body);
+        if (JSON.stringify(dels) !== JSON.stringify([{ token: token(), changed: false }])) fail(`j ${how}: released ${JSON.stringify(dels)}`);
+        await page.keyboard.press("Escape");
+        await waitDialog(page, false);
+        await flush(page);
+        if (count("DELETE") !== 1) fail(`j ${how}: closing sent a second DELETE (${count("DELETE")})`);
+        const real = errors.filter((e) => !/Failed to load resource|ERR_|net::/.test(e));
+        if (real.length) fail(`j ${how}: ${real.join("; ")}`);
+        await page.close();
+      });
+    }
   } finally {
     await browser.close();
     stub.close();

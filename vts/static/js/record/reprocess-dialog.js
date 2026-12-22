@@ -343,6 +343,10 @@ async function acquireLock(run) {
   } catch (err) {
     const status = apiStatus(err);
     const code = status === 409 || status === 422 ? apiErrorDetail(err) : "";
+    // No answer, or a server error: the server may have taken the lock under
+    // the page's token before it failed. Give it back (best effort).
+    // (A copy: `released` on the lock itself means the page went away.)
+    if ((!status || status >= 500) && !lock.released) releaseLock({ ...lock });
     lock.lockToken = null;
     lock.refusal = code ? reprocessRefusalText(code) : apiErrorText(err);
     acquiring = null;
