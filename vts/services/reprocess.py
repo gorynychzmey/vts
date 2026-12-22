@@ -2036,7 +2036,8 @@ async def settle_paused_pending_edits(
     session: AsyncSession, bus: Any, *, settings: Any = None,
 ) -> list[uuid.UUID]:
     """At the worker's start: settle the edits left on paused, failed or
-    awaiting-input runs that no worker holds (`settle_pending_edit`). Returns the ids of those applied."""
+    awaiting-input runs that no worker holds (`settle_pending_edit`). Returns
+    the ids of those applied."""
     candidates = (await session.scalars(
         select(Task.id)
         .where(Task.status.in_(_SETTLED_ON_RELEASE), Task.pending_edit.isnot(None))

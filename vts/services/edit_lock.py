@@ -126,10 +126,10 @@ async def acquire(
     expired lock is taken over. `token` is the lock's, made by the caller (a
     page that goes away before the answer can still release the lock it asked
     for); without one it is made here. The token of the lock held already
-    renews that lock: the same request sent again. Nothing but the lock changes: a running run
-    keeps running (the worker pauses it between steps), and the mode tells the
-    dialog which of the three it is editing. `bus` is unused: taking a lock
-    announces nothing.
+    renews that lock: the same request sent again. Nothing but the lock
+    changes: a running run keeps running (the worker pauses it between steps),
+    and the mode tells the dialog which of the three it is editing. `bus` is
+    unused: taking a lock announces nothing.
     """
     del bus
     locked = await _locked(session, task)
