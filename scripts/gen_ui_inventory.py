@@ -975,7 +975,9 @@ def history_ids(path: Path, root: Path, *, ci: bool) -> tuple[set[str], str | No
             "CI must check out the full history (actions/checkout `fetch-depth: 0`)."
         )
     rel = path.resolve().relative_to(root.resolve()).as_posix()
-    commits = _git(root, "log", "--format=%H", "--", rel).stdout.split()
+    # --full-history: by default a merge equal to one parent hides the other
+    # parent's commits, and a row dropped while resolving a merge is not seen.
+    commits = _git(root, "log", "--full-history", "--format=%H", "--", rel).stdout.split()
     seen: set[str] = set()
     for commit in commits:
         shown = _git(root, "show", f"{commit}:{rel}")

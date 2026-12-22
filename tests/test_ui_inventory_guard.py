@@ -110,6 +110,25 @@ def test_deleting_the_row_and_its_list_line_together_is_caught_by_the_history(re
     assert problems and COPY_ID in problems[0]
 
 
+def test_a_row_lost_while_resolving_a_merge_is_caught_by_the_history(repo):
+    # `git log -- file` simplifies history: a merge whose file equals one
+    # parent's hides the other parent's commits, so a row added on main and
+    # dropped in the resolution on a branch was never seen.
+    _commit_ids(repo, ["Task artefact / Share a result"], "base")
+    _git(repo, "branch", "main-line")
+    _git(repo, "checkout", "-q", "-b", "side")
+    _commit_ids(repo, ["Task artefact / Share a result", "Other / Side row"], "side adds its row")
+    _git(repo, "checkout", "-q", "main-line")
+    path = _commit_ids(repo, [COPY_ID, "Task artefact / Share a result"], "main adds copy and save")
+    _git(repo, "checkout", "-q", "side")
+    _git(repo, "merge", "-q", "-s", "ours", "main-line", "-m", "merge main, dropping its row")
+    assert COPY_ID not in gen.read_ids(path)
+
+    history, problem = gen.history_ids(path, repo, ci=True)
+    assert problem is None
+    assert COPY_ID in history
+
+
 # --- history that is not there -----------------------------------------------
 
 
