@@ -61,6 +61,8 @@ function setPromptPopoverOpen(container, open) {
  */
 const PICKER_GAP = 6;
 const PICKER_GUTTER = 8;
+// Under this on both sides of the pill, the dialog's footer is not spared.
+const PICKER_MIN = 120;
 
 function placePromptPopover(toggle, popover) {
   popover.classList.remove("drop-up");
@@ -75,8 +77,15 @@ function placePromptPopover(toggle, popover) {
     if (getComputedStyle(popover).minWidth.endsWith("%")) popover.style.minWidth = `${pill.width}px`;
   }
   const needed = popover.getBoundingClientRect().height;
-  const below = window.innerHeight - PICKER_GUTTER - (pill.bottom + PICKER_GAP);
   const above = pill.top - PICKER_GAP - PICKER_GUTTER;
+  let below = window.innerHeight - PICKER_GUTTER - (pill.bottom + PICKER_GAP);
+  // The reprocess dialog's "Start from" and "Start" stay uncovered: below the
+  // pill, the room ends where that footer begins (vts-em3p).
+  const footer = dialog?.querySelector(".reprocess-footer")?.getBoundingClientRect();
+  if (footer && footer.height && footer.top >= pill.bottom) {
+    const spared = Math.min(below, footer.top - pill.bottom - 2 * PICKER_GAP);
+    if (Math.max(spared, above) >= PICKER_MIN) below = spared;
+  }
   const up = needed > below && above > below;
   const room = Math.max(up ? above : below, 0);
   popover.classList.toggle("drop-up", up);

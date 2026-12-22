@@ -4,6 +4,9 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+- In "Process again" an open "Deliver to" or prompt list no longer covers
+  "Start from" and "Start"; a press meant for Start could tick a destination
+  instead. (vts-em3p)
 - A saved or shared result is named after the recording and the tab, such as
   "Board meeting - Summary.md", instead of an id. The name is safe on Windows,
   macOS and Android, and keeps Cyrillic and umlauts. (vts-r00m)

@@ -1,6 +1,7 @@
 // The prompt and delivery pickers of the reprocess dialog (vts-6ybt): measured
 // against the area they can really use (the window: a dialog that scrolls must
-// not clip them), down when that fits, up when only that does, and scrolling
+// not clip them; below the pill it ends at the dialog's footer, whose "Start
+// from" and "Start" an open list never covers, vts-em3p), down when that fits, up when only that does, and scrolling
 // inside when neither does. Every row can be reached and nothing is cut off at
 // the right, for 2 and 6 destinations, in ru and de, at 1100x450, 1100x600 and
 // 1100x800, and at 375x667 and 375x375. A picker follows its pill when the
@@ -76,7 +77,7 @@ export async function run() {
       top: box.top, bottom: box.bottom, left: box.left, right: box.right, height: box.height,
       full: pop.scrollHeight + pop.offsetHeight - pop.clientHeight,
       most: parseFloat(getComputedStyle(document.documentElement).fontSize) * 18,
-      pillTop: at.top, pillBottom: at.bottom, up: pop.classList.contains("drop-up"), cut,
+      pillTop: at.top, pillBottom: at.bottom, floor: document.querySelector("#reprocess-dialog .reprocess-footer").getBoundingClientRect().top, up: pop.classList.contains("drop-up"), cut,
       moved: dialog.scrollTop - scrolled, w: document.documentElement.clientWidth, h: window.innerHeight,
     };
   }, host);
@@ -105,9 +106,13 @@ export async function run() {
             const gap = m.up ? m.pillTop - m.bottom : m.top - m.pillBottom;
             if (gap < 0 || gap > 12) fail(`${say}: ${gap}px between the picker and its pill`);
             const wants = Math.min(m.full, m.most);
-            const below = m.h - m.pillBottom;
+            const floor = m.floor >= m.pillBottom ? Math.min(m.floor, m.h) : m.h;
+            const below = floor - m.pillBottom;
             const above = m.pillTop;
             const margin = 16;
+            // Under 120px on both sides there is no list to speak of, and the
+            // footer is given up.
+            if (Math.max(below, above) >= 120 && !m.up && m.bottom > floor) fail(`${say}: ${Math.round(m.bottom - floor)}px over the footer`);
             if (below >= wants + margin && m.up) fail(`${say}: opened upwards although it fits below`);
             if (below < wants && above >= wants + margin && !m.up) fail(`${say}: opened downwards although only up fits`);
             if (Math.max(below, above) >= wants + margin && m.height < wants - 1) fail(`${say}: ${m.height}px high although ${wants}px fit`);
