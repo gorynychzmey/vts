@@ -8,7 +8,6 @@ while docs/AUTH.md said it is accepted.
 from __future__ import annotations
 
 import asyncio
-import uuid
 
 import pytest
 import pytest_asyncio

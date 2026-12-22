@@ -24,7 +24,7 @@ import urllib.parse
 import uuid
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
@@ -32,25 +32,43 @@ from fastapi.responses import (
     RedirectResponse,
     Response,
 )
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vts import __version__
 from vts.api._helpers.pages_assets import NO_CACHE_HEADERS, STATIC_DIR, _render_privacy_page
-from vts.api.deps import get_settings_dep
+from vts.api.deps import get_session_dep, get_settings_dep
 from vts.core.config import Settings, get_settings
+from vts.services.api_tokens import looks_like_api_token
+from vts.services.auth import check_api_token
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
 
-def _spa_shell(request: Request) -> Response:
+async def _has_valid_api_token(request: Request, session: AsyncSession, settings: Settings) -> bool:
+    """The request carries a personal API token that is good right now."""
+    header = request.headers.get("authorization", "")
+    raw = header.split(" ", 1)[1].strip() if header.lower().startswith("bearer ") else ""
+    if not looks_like_api_token(raw):
+        return False
+    try:
+        await check_api_token(raw, session, settings)
+    except HTTPException:
+        return False
+    await session.commit()  # last_used_at
+    return True
+
+
+async def _spa_shell(request: Request, session: AsyncSession) -> Response:
     """The SPA shell, or a redirect to login that keeps the whole URL.
 
     Shared by `/` and `/r/{id}`: the recording page is a client-side route,
     so the server answers with the same HTML. The login redirect carries the
     query string too, so `?t=...&from=...` survives the round trip.
     """
-    if get_settings().oauth_enabled:
+    settings = get_settings()
+    if settings.oauth_enabled:
         session_data = getattr(request, "session", None) or {}
         if not isinstance(session_data, dict):
             session_data = {}
@@ -62,7 +80,9 @@ def _spa_shell(request: Request) -> Response:
             (session_data.get("sid") or "").strip()
             or (session_data.get("email") or "").strip()
         )
-        if not has_session:
+        # An API token opens the page too (a scripted browser, vts-x3cs). It is
+        # checked here, unlike the cookie: nothing but a login ever sets that.
+        if not has_session and not await _has_valid_api_token(request, session, settings):
             target = request.url.path
             if request.url.query:
                 target += "?" + request.url.query
@@ -76,13 +96,17 @@ def _spa_shell(request: Request) -> Response:
 
 
 @router.get("/", include_in_schema=False, response_class=HTMLResponse)
-async def root(request: Request) -> Response:
-    return _spa_shell(request)
+async def root(
+    request: Request, session: AsyncSession = Depends(get_session_dep),
+) -> Response:
+    return await _spa_shell(request, session)
 
 
 @router.get("/r/{item_id}", include_in_schema=False, response_class=HTMLResponse)
-async def recording_page(item_id: uuid.UUID, request: Request) -> Response:
-    return _spa_shell(request)
+async def recording_page(
+    item_id: uuid.UUID, request: Request, session: AsyncSession = Depends(get_session_dep),
+) -> Response:
+    return await _spa_shell(request, session)
 
 
 @router.get("/manifest.webmanifest", include_in_schema=False)

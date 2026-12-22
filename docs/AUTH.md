@@ -450,6 +450,10 @@ using the token's owning email — removing someone from
 explicit revoke needed. When `oauth_enabled=false`, tokens work without
 allow-list re-check (there is no allow-list to check against).
 
+A valid token also opens the web pages (`/`, `/r/{id}`), so a scripted browser
+that sends the header can use the UI. With an unknown, revoked or disallowed
+token they redirect to the login page, as without one.
+
 ### Revoke
 
 UI: open the dialog, hit **Revoke** next to a token. Revocation is
