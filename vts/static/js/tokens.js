@@ -154,6 +154,9 @@ function repaintJsBuiltLabels() {
   // comment claimed the pill ran "below" — it ran above, and the call was a
   // no-op repeat: vts-6rrh.)
   if (presetsDialog?.open) renderPresetsListFromCache();
+  // Last: every row's words are in the new language now, and the tags get the
+  // width those leave.
+  for (const list of [taskList, libraryList]) if (list) refitRowTags(list);
 }
 
 // ---------------------------------------------------------------------------

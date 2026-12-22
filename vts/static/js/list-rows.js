@@ -148,10 +148,18 @@ function renderTaskRowRuntime(rowEl) {
   }
 
   const line = rowStateLine(runtime);
+  // What the tags beside them get depends on the text, on the bar being there
+  // and on its percentage's length (a monospaced font). Events that change
+  // none of the three measure nothing.
+  const overall = line.progress ? computeOverallProgress(runtime) : null;
+  const widthKey = `${line.text}\u0000${overall ? overall.text.length : ""}`;
+  if (rowEl._tagsWidthKey !== widthKey) {
+    rowEl._tagsWidthKey = widthKey;
+    scheduleTagRefit(rowEl);
+  }
   elements.stateEl.textContent = line.text;
   elements.progressWrap.hidden = !line.progress;
-  if (line.progress) {
-    const overall = computeOverallProgress(runtime);
+  if (overall) {
     elements.progressWrap.classList.toggle("indeterminate", overall.indeterminate);
     elements.progressFill.style.width = `${Math.round(overall.value * 100)}%`;
     elements.progressText.textContent = overall.text;
@@ -273,6 +281,24 @@ function watchRowList(list) {
   if (document.fonts && document.fonts.ready) void document.fonts.ready.then(() => refitRowTags(list));
 }
 
+// Line 2 of a row changed: fit its tags again if that left them another width.
+// Once per frame for all such rows, the widths read together before any chip
+// is touched, so a burst of events costs one layout.
+const tagRefitRows = new Set();
+
+function scheduleTagRefit(rowEl) {
+  if (!tagRefitRows.size) requestAnimationFrame(refitChangedRowTags);
+  tagRefitRows.add(rowEl);
+}
+
+function refitChangedRowTags() {
+  const boxes = [...tagRefitRows]
+    .map((rowEl) => rowEl.querySelector(".task-tags:not(.hidden)"))
+    .filter((box) => box && box.isConnected);
+  tagRefitRows.clear();
+  boxes.filter((box) => box.clientWidth !== box._fittedRoom).forEach((box) => fitRowTags(box));
+}
+
 watchRowList(document.getElementById("task-list"));
 watchRowList(document.getElementById("library-list"));
 
@@ -288,6 +314,7 @@ function fitRowTags(box) {
   box.removeAttribute("title");
   for (const chip of chips) chip.style.display = "";
   const room = box.clientWidth;
+  box._fittedRoom = room;
   if (!chips.length || !room) return;
   const gap = parseFloat(getComputedStyle(box).columnGap) || 0;
   const widths = chips.map((chip) => chip.getBoundingClientRect().width);
@@ -400,6 +427,7 @@ function paintRecordingRow(root, recording) {
   if (recording.seen_at) root._seenLocally = false;
   root.querySelector(".list-row-new").hidden = Boolean(recording.seen_at) || Boolean(root._seenLocally);
   paintRecordingRowMeta(root.querySelector(".list-row-meta"), recording);
+  scheduleTagRefit(root);
   renderTaskTags(root);
 }
 

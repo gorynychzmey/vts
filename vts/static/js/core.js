@@ -344,13 +344,6 @@ function applyI18nToPage() {
       if (row._recording) paintRecordingRow(row, row._recording);
     });
   }
-  // The words on line 2 changed width, and the tags get what they leave.
-  if (typeof refitRowTags === "function") {
-    for (const id of ["task-list", "library-list"]) {
-      const list = document.getElementById(id);
-      if (list) refitRowTags(list);
-    }
-  }
 }
 
 // Show one line at the foot of the window for a few seconds (#app-toast). As
