@@ -14,11 +14,11 @@ import json
 import logging
 import shutil
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
@@ -52,7 +52,7 @@ from vts.services.prompt_registry import ref_key, unknown_prompt_error
 from vts.services.delivery_submit import DeliveryValidationError, validate_delivery_refs
 from vts.services.recording_meta import ORDER_OPTION_KEYS, RUN_INPUT_KEYS
 from vts.services.recording_state import is_parked_rerun_options, is_rerun_options
-from vts.services.redis_bus import task_status_data
+from vts.services.redis_bus import AnnouncedRun, announce_status, task_status_data
 from vts.services import task_status
 from vts.services.recording_versions import (
     VERSIONS_DIR,
@@ -1694,7 +1694,7 @@ async def apply_edit(
     await check_edit(repo, recording, locked, locked.user_id, options, start_stage)
 
     was_status = TaskStatus(locked.status)
-    run_id, owner_id, recording_id = locked.id, locked.user_id, recording.id
+    run_id, owner_id, announced = locked.id, locked.user_id, AnnouncedRun.of(locked)
     parked_base = locked.options.get("base_version") if is_parked(locked) else None
     made: list[str] = []
     committing = False
@@ -1795,17 +1795,34 @@ async def apply_edit(
         await bus.clear_cancel_request(run_id)
         await bus.clear_restart_request(run_id)
     await bus.notify_queued()
-    if was_status is TaskStatus.queued:
-        return
-    try:
-        await bus.publish_event(
-            user_id=str(owner_id),
-            task_id=str(run_id),
-            event="task_status",
-            data=task_status_data(TaskStatus.queued.value, recording_id),
+    if was_status is not TaskStatus.queued:
+        await announce_status(
+            bus, announced, TaskStatus.queued.value, action="applying an edit",
         )
-    except Exception:  # noqa: BLE001 - the event is a courtesy to other tabs
-        logger.warning("an applied edit could not announce task_id=%s", run_id, exc_info=True)
+
+
+@dataclass(frozen=True)
+class PendingEdit:
+    """What a Start stores for the worker in `Task.pending_edit`."""
+
+    options: dict
+    start_stage: Stage
+    resend: bool
+
+    def to_json(self) -> dict:
+        return {
+            "options": copy.deepcopy(self.options),
+            "start_stage": self.start_stage.value,
+            "resend": bool(self.resend),
+        }
+
+    @classmethod
+    def from_json(cls, stored: dict) -> PendingEdit:
+        return cls(
+            options=dict(stored["options"]),
+            start_stage=Stage(stored["start_stage"]),
+            resend=bool(stored.get("resend", True)),
+        )
 
 
 async def submit_edit(
@@ -1852,11 +1869,7 @@ async def submit_edit(
     if recording is None:
         raise edit_lock.RunGone()
     await check_edit(repo, recording, locked, locked.user_id, options, start_stage)
-    locked.pending_edit = {
-        "options": copy.deepcopy(options),
-        "start_stage": start_stage.value,
-        "resend": bool(resend),
-    }
+    locked.pending_edit = PendingEdit(options, start_stage, resend).to_json()
     locked.edit_lock_token = None
     locked.edit_lock_until = None
     await session.commit()
@@ -1868,32 +1881,63 @@ async def submit_edit(
 _SETTLED_ON_RELEASE = (TaskStatus.paused, TaskStatus.failed, TaskStatus.awaiting_input)
 
 
+# `edit_refused` of an edit an internal error kept from being applied (a full
+# disk, the database), beside the refusals' own reasons.
+APPLY_FAILED = "apply_failed"
+
+
 async def drop_pending_edit(
-    session: AsyncSession, bus: Any, run_id: uuid.UUID, *, refused: str | None,
+    session: AsyncSession, bus: Any, run_id: uuid.UUID, *, reason: str,
 ) -> None:
-    """Clear the run's `pending_edit`, and commit. A refused one is logged
-    and announced (`task_status` with `edit_refused`): the dialog that sent
-    it was told 202, and its page must learn the edit did not happen.
-    Best-effort announcement."""
+    """Clear the run's `pending_edit`, commit, and announce it (`task_status`
+    with `edit_refused`: `reason`): the dialog that sent it was told 202, and
+    its page must learn the edit did not happen. A run without a pending edit
+    is left alone, and nothing is announced."""
     locked = await Repo(session).lock_task(run_id)
-    if locked is None:
+    if locked is None or not locked.pending_edit:
         await session.commit()
         return
     locked.pending_edit = None
-    owner_id, recording_id, status = locked.user_id, locked.recording_id, TaskStatus(locked.status)
+    announced, status = AnnouncedRun.of(locked), TaskStatus(locked.status)
     await session.commit()
-    if refused is None:
-        return
-    logger.warning("dropping the reprocess dialog's edit of %s, refused: %s", run_id, refused)
+    logger.warning("dropping the reprocess dialog's edit of %s: %s", run_id, reason)
+    await announce_status(
+        bus, announced, status.value, action="dropping an edit", edit_refused=reason,
+    )
+
+
+async def apply_pending_edit(
+    session: AsyncSession, bus: Any, run_id: uuid.UUID, *, settings: Any = None,
+    requeue: bool | Callable[[PendingEdit], bool],
+) -> Literal["applied", "dropped", "gone"] | None:
+    """Apply the run's `pending_edit`, read under its lock, or drop it.
+
+    `requeue` (`apply_edit`) may be decided from the edit itself, under that
+    lock. Returns None when nothing is pending, "gone" when the run is.
+    A refused edit is dropped with its reason. Any other failure drops it too
+    (`APPLY_FAILED`), so a Retry of the run does not meet it again, and is
+    raised. Commits in every case: the row lock is never left held.
+    """
+    locked = await Repo(session).lock_task(run_id)
+    if locked is None or not locked.pending_edit:
+        await session.commit()
+        return "gone" if locked is None else None
     try:
-        await bus.publish_event(
-            user_id=str(owner_id),
-            task_id=str(run_id),
-            event="task_status",
-            data=task_status_data(status.value, recording_id, edit_refused=refused),
+        edit = PendingEdit.from_json(locked.pending_edit)
+        await apply_edit(
+            session, bus, locked,
+            options=edit.options, start_stage=edit.start_stage, resend=edit.resend,
+            settings=settings, requeue=requeue(edit) if callable(requeue) else requeue,
         )
-    except Exception:  # noqa: BLE001 - the event is a courtesy
-        logger.warning("could not announce the refused edit of %s", run_id, exc_info=True)
+    except ReprocessRefused as exc:
+        await session.rollback()
+        await drop_pending_edit(session, bus, run_id, reason=exc.reason)
+        return "dropped"
+    except Exception:
+        await session.rollback()
+        await drop_pending_edit(session, bus, run_id, reason=APPLY_FAILED)
+        raise
+    return "applied"
 
 
 async def settle_pending_edit(
@@ -1917,31 +1961,21 @@ async def settle_pending_edit(
         await session.commit()
         return None
     if is_being_deleted(locked):
-        await drop_pending_edit(session, bus, run_id, refused=RunBeingDeleted().reason)
+        await drop_pending_edit(session, bus, run_id, reason=RunBeingDeleted().reason)
         return "dropped"
     status = TaskStatus(locked.status)
     if status not in _SETTLED_ON_RELEASE:
         await session.commit()
         return None
-    edit = locked.pending_edit
     try:
-        await apply_edit(
-            session, bus, locked,
-            options=dict(edit["options"]),
-            start_stage=Stage(edit["start_stage"]),
-            resend=bool(edit.get("resend", True)),
-            settings=settings,
-            requeue=False,
+        outcome = await apply_pending_edit(
+            session, bus, run_id, settings=settings, requeue=False,
         )
-    except ReprocessRefused as exc:
-        await session.rollback()
-        await drop_pending_edit(session, bus, run_id, refused=exc.reason)
-        return "dropped"
     except Exception:  # noqa: BLE001 - one run must not stop the others
         logger.exception("applying the pending edit of %s failed; dropped", run_id)
-        await session.rollback()
-        await drop_pending_edit(session, bus, run_id, refused=None)
         return "dropped"
+    if outcome != "applied":
+        return "dropped" if outcome == "dropped" else None
     if status is TaskStatus.failed:
         run = await session.get(Task, run_id)
         if run is not None and is_rerun(run):

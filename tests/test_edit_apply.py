@@ -1798,3 +1798,89 @@ async def test_a_first_run_with_an_edit_pending_is_not_cloned_from_a_donor(
         assert await proc._try_donor_clone(session, repo, task, run_id) is task
 
     assert asked == []
+
+
+# --- an accepted edit is never dropped in silence (vts-0248, vts-eyqh) ----------
+
+
+async def _broken_apply(*_args, **_kwargs):
+    raise OSError("disk full")
+
+
+def _refusals(fake, run_id) -> list[dict]:
+    return [e for e in _status_events(fake, run_id) if "edit_refused" in e]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_, status_then, status_after", [
+    ("boundary", "running", "failed"),
+    ("last_boundary", "running", "failed"),
+    ("pause", "paused", "paused"),
+    ("label_wait", "running", "awaiting_input"),
+    ("failure", "running", "failed"),
+])
+async def test_an_edit_the_worker_could_not_apply_is_announced(
+    authed_app, client, redis, tmp_path, monkeypatch, exit_, status_then, status_after,
+):
+    """The dialog was told 202. An internal error on the way (disk, database)
+    drops the edit; the page must learn that the run goes on without it."""
+    from vts.pipeline.processor import TaskAwaitingInput, TaskPaused
+
+    _app, factory = authed_app
+    _first, rec_id = await _seed(factory, tmp_path / "art")
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("transcription"))
+    monkeypatch.setattr("vts.services.reprocess.apply_edit", _broken_apply)
+
+    async def _start_then_leave() -> None:
+        await _store_edit(
+            client, factory, rec_id, run.id,
+            options={**BASE_OPTIONS, "prompts": WITH_NOTE}, start_stage="prompts",
+        )
+        if exit_ == "pause":
+            await _set(factory, run.id, status="paused")
+            raise TaskPaused()
+        if exit_ == "label_wait":
+            raise TaskAwaitingInput("transcribe_segments")
+        if exit_ == "failure":
+            raise RuntimeError("whisper down")
+
+    names = ["detect_language", "transcribe_segments", "merge_transcript"]
+    if exit_ == "last_boundary":
+        names = names[:2]
+    _fake_steps(monkeypatch, names, {"transcribe_segments": _start_then_leave})
+
+    await _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)).process_task(run.id)
+
+    assert _refusals(redis, run.id) == [
+        {"status": status_then, "recording_id": str(rec_id), "edit_refused": "apply_failed"},
+    ]
+    stored = await _run(factory, run.id)
+    assert stored.status.value == status_after
+    assert stored.options["prompts"] == BASE_OPTIONS["prompts"]
+    assert await _pending_edit_is_sql_null(factory, run.id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored_edit", ["applies_badly", "unreadable"])
+async def test_an_edit_that_cannot_be_settled_is_announced(
+    authed_app, redis, tmp_path, monkeypatch, stored_edit,
+):
+    from vts.services.reprocess import settle_paused_pending_edits
+
+    _app, factory = authed_app
+    rec_id, run_id = await _paused_rerun_from_transcription(factory, tmp_path / "art")
+    edit = {"options": dict(BASE_OPTIONS), "start_stage": "prompts", "resend": True}
+    if stored_edit == "applies_badly":
+        monkeypatch.setattr("vts.services.reprocess.apply_edit", _broken_apply)
+    else:
+        edit["start_stage"] = "no such stage"
+    await _set(factory, run_id, pending_edit=edit)
+
+    async with factory() as session:
+        assert await settle_paused_pending_edits(session, _redis_bus(redis)) == []
+
+    assert _refusals(redis, run_id) == [
+        {"status": "paused", "recording_id": str(rec_id), "edit_refused": "apply_failed"},
+    ]
+    assert await _pending_edit_is_sql_null(factory, run_id)
+    assert (await _run(factory, run_id)).status == TaskStatus.paused

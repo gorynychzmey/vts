@@ -6,7 +6,7 @@ import logging
 import time
 import uuid
 from collections import defaultdict
-from typing import Any
+from typing import Any, NamedTuple
 
 from redis.asyncio import Redis
 
@@ -38,6 +38,38 @@ def task_status_data(status: str, recording_id: Any, **extra: Any) -> dict[str, 
     id does, without a read. Every task_status publisher builds its data here.
     """
     return {"status": status, "recording_id": str(recording_id) if recording_id else None, **extra}
+
+
+class AnnouncedRun(NamedTuple):
+    """A run whose status change is announced as a `task_status` event after
+    the commit: its owner, its id and its recording (None for a legacy task
+    without one). Read before the commit or the delete that expires the row."""
+
+    owner_id: str
+    run_id: str
+    recording_id: Any
+
+    @classmethod
+    def of(cls, run: Any) -> AnnouncedRun:
+        return cls(str(run.user_id), str(run.id), run.recording_id)
+
+
+async def announce_status(
+    bus: Any, run: AnnouncedRun, status: str, *, action: str, **extra: Any,
+) -> None:
+    """Publish a run's `task_status` (`extra` as in `task_status_data`). Call
+    it after the commit. Best-effort: what is announced is committed, the
+    event is a courtesy to open pages, and an unreachable Redis must not turn
+    it into an error; `action` names the caller in the log then."""
+    try:
+        await bus.publish_event(
+            user_id=run.owner_id,
+            task_id=run.run_id,
+            event="task_status",
+            data=task_status_data(status, run.recording_id, **extra),
+        )
+    except Exception:  # noqa: BLE001 - logged
+        logger.warning("%s could not announce task_id=%s", action, run.run_id, exc_info=True)
 
 
 class RedisBus:

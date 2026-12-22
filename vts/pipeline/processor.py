@@ -29,13 +29,16 @@ from vts.pipeline.types import build_dag_steps
 from vts.worker.lanes import LaneManager
 from vts.services.indexing import reindex_task
 from vts.services.task_progress import selected_prompt_refs
-from vts.services.redis_bus import RedisBus, task_status_data
+from vts.services.redis_bus import AnnouncedRun, RedisBus, announce_status, task_status_data
 from vts.services.recording_versions import VERSIONS_DIR
 from vts.services.reprocess import (
+    PendingEdit,
+    apply_pending_edit,
     on_rerun_completed,
     on_rerun_failed,
     settle_state_after_failed_hook,
 )
+from vts.services.reprocess_stages import stage_of_step
 from vts.services.storage import cow_copy_dir, ensure_task_dirs, task_log_path
 from vts.services.summarizer import LLMClient
 from vts.services.transcription import WhisperBackend, create_whisper_backend
@@ -547,7 +550,7 @@ class TaskProcessor:
         ):
             user_pause = await self.bus.is_pause_requested(task.id)
             if not await self._apply_pending_edit(
-                session, repo, task, logger, requeue=not user_pause,
+                session, task, logger, requeue=not user_pause,
             ):
                 if not idle_commit:
                     # The completion goes on under the run's lock.
@@ -563,7 +566,7 @@ class TaskProcessor:
             and until > edit_lock.current_time()
         ):
             # Read before the commit, which may expire the row.
-            run_id, owner_id, recording_id = locked.id, locked.user_id, locked.recording_id
+            run_id, announced = locked.id, AnnouncedRun.of(locked)
             user_pause = await self.bus.is_pause_requested(run_id)
             locked.paused_for_edit = not user_pause
             await repo.set_task_status(locked, TaskStatus.paused)
@@ -571,11 +574,8 @@ class TaskProcessor:
             if user_pause:
                 await self.bus.clear_pause_request(run_id)
             logger.info("paused between steps for the reprocess dialog")
-            await self.bus.publish_event(
-                user_id=str(owner_id),
-                task_id=str(run_id),
-                event="task_status",
-                data=task_status_data(TaskStatus.paused.value, recording_id),
+            await announce_status(
+                self.bus, announced, TaskStatus.paused.value, action="pausing for an edit",
             )
             return True
         if idle_commit:
@@ -594,18 +594,10 @@ class TaskProcessor:
         it queued the run instead (its start at or before the waiting step's
         stage), None when the run is gone. Decided on the edit read under the
         same lock the apply holds."""
-        from vts.services.reprocess_stages import Stage, stage_of_step
-
-        def _restarts(edit: dict) -> bool:
-            try:
-                return Stage(edit["start_stage"]) <= stage_of_step(waiting_step)
-            except (KeyError, ValueError, TypeError):
-                return False
-
         decided: list[bool] = []
 
-        def _requeue(edit: dict) -> bool:
-            decided.append(_restarts(edit))
+        def _requeue(edit: PendingEdit) -> bool:
+            decided.append(edit.start_stage <= stage_of_step(waiting_step))
             return decided[-1]
 
         applied = await self._settle_pending_edit_on_exit(
@@ -618,65 +610,22 @@ class TaskProcessor:
     async def _apply_pending_edit(
         self,
         session: AsyncSession,
-        repo: Repo,
         task: Any,
         logger: logging.Logger,
         *,
-        requeue: bool | Callable[[dict], bool],
+        requeue: bool | Callable[[PendingEdit], bool],
     ) -> bool:
-        """Apply the run's `pending_edit` (read under its lock). `requeue`
-        may be decided from the edit itself, under that lock. Returns whether
-        it was applied; False when there is none, or it was refused (then
-        dropped, logged and announced). Commits either way, so the row lock
-        is never left held. Any other failure drops it too, and is raised."""
-        from vts.services.reprocess import ReprocessRefused, apply_edit
-        from vts.services.reprocess_stages import Stage
-
-        run_id = _row_id(task)
-        locked = await repo.lock_task(run_id)
-        if locked is None:
+        """`reprocess.apply_pending_edit` for the run this worker holds.
+        Returns whether the edit was applied; raises _TaskGone when the run
+        is gone, and what kept the edit from being applied."""
+        outcome = await apply_pending_edit(
+            session, self.bus, _row_id(task), settings=self.settings, requeue=requeue,
+        )
+        if outcome == "gone":
             raise _TaskGone()
-        edit = locked.pending_edit
-        if not edit:
-            await session.commit()
-            return False
-        if callable(requeue):
-            requeue = requeue(edit)
-        try:
-            await apply_edit(
-                session, self.bus, locked,
-                options=dict(edit["options"]),
-                start_stage=Stage(edit["start_stage"]),
-                resend=bool(edit.get("resend", True)),
-                settings=self.settings,
-                requeue=requeue,
-            )
-        except ReprocessRefused as exc:
-            await self._drop_pending_edit(session, repo, task, logger, refused=exc.reason)
-            return False
-        except Exception:
-            # Not left to be applied again by a Retry of the failed run.
-            await self._drop_pending_edit(session, repo, task, logger, refused=None)
-            raise
-        logger.info("applied the reprocess dialog's edit (requeue=%s)", requeue)
-        return True
-
-    async def _drop_pending_edit(
-        self,
-        session: AsyncSession,
-        repo: Repo,
-        task: Any,
-        logger: logging.Logger,
-        *,
-        refused: str | None,
-    ) -> None:
-        """Clear the run's `pending_edit` and commit; a refused one is
-        announced (`reprocess.drop_pending_edit`)."""
-        from vts.services.reprocess import drop_pending_edit
-
-        run_id = _row_id(task)
-        await session.rollback()
-        await drop_pending_edit(session, self.bus, run_id, refused=refused)
+        if outcome == "applied":
+            logger.info("applied the reprocess dialog's edit")
+        return outcome == "applied"
 
     async def _pause_for_user(
         self, session: AsyncSession, repo: Repo, task: Any, logger: logging.Logger,
@@ -685,19 +634,14 @@ class TaskProcessor:
         locked = await repo.lock_task(task.id)
         if locked is None:
             raise _TaskGone()
-        run_id, owner_id, recording_id = locked.id, locked.user_id, locked.recording_id
+        run_id, announced = locked.id, AnnouncedRun.of(locked)
         locked.paused_for_edit = False
         if locked.status != TaskStatus.paused:
             await repo.set_task_status(locked, TaskStatus.paused)
         await session.commit()
         await self.bus.clear_pause_request(run_id)
         logger.info("task paused: %s", run_id)
-        await self.bus.publish_event(
-            user_id=str(owner_id),
-            task_id=str(run_id),
-            event="task_status",
-            data=task_status_data(TaskStatus.paused.value, recording_id),
-        )
+        await announce_status(self.bus, announced, TaskStatus.paused.value, action="pausing")
 
     async def _settle_pending_edit_on_exit(
         self,
@@ -706,7 +650,7 @@ class TaskProcessor:
         task: Any,
         logger: logging.Logger,
         *,
-        requeue: bool | Callable[[dict], bool],
+        requeue: bool | Callable[[PendingEdit], bool],
     ) -> bool | None:
         """The worker lets go of the run (a pause from inside a step, the
         label wait, a failure): a pending edit is applied now rather than
@@ -716,9 +660,7 @@ class TaskProcessor:
         row lock is released either way."""
         try:
             await session.rollback()
-            return await self._apply_pending_edit(
-                session, repo, task, logger, requeue=requeue,
-            )
+            return await self._apply_pending_edit(session, task, logger, requeue=requeue)
         except _TaskGone:
             await session.rollback()
             return None

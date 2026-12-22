@@ -20,7 +20,6 @@ what it decides holds until the caller's commit.
 """
 from __future__ import annotations
 
-import logging
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -32,15 +31,13 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from vts.db.models import Task, TaskStatus, utcnow
 from vts.db.repo import Repo
-from vts.services.redis_bus import task_status_data
+from vts.services.redis_bus import AnnouncedRun, announce_status
 from vts.services.reprocess import (
     ReprocessRefused,
     RunBeingDeleted,
     is_being_deleted,
     unfinished_run_guard,
 )
-
-logger = logging.getLogger(__name__)
 
 EDIT_LOCK_TTL = timedelta(seconds=120)
 HEARTBEAT_EVERY = timedelta(seconds=30)
@@ -200,7 +197,7 @@ async def release(
         and not is_being_deleted(locked)
     )
     # Read before the commit, which may expire the row.
-    run_id, owner_id, recording_id = locked.id, locked.user_id, locked.recording_id
+    run_id, announced = locked.id, AnnouncedRun.of(locked)
     locked.edit_lock_token = None
     locked.edit_lock_until = None
     locked.paused_for_edit = False
@@ -220,14 +217,7 @@ async def release(
     if queued and notify:
         # A queued run the lock kept from the worker may be taken now.
         await bus.notify_queued()
-    if not unpause:
-        return
-    try:
-        await bus.publish_event(
-            user_id=str(owner_id),
-            task_id=str(run_id),
-            event="task_status",
-            data=task_status_data(TaskStatus.queued.value, recording_id),
+    if unpause:
+        await announce_status(
+            bus, announced, TaskStatus.queued.value, action="releasing the edit lock",
         )
-    except Exception:  # noqa: BLE001 - the event is a courtesy to other tabs
-        logger.warning("edit lock release could not announce task_id=%s", run_id, exc_info=True)

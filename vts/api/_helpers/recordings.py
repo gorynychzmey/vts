@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vts.db.models import AsrSegment, Recording, Task, TaskStatus
 from vts.db.repo import Repo
 from vts.services import task_status
-from vts.services.redis_bus import task_status_data
+from vts.services.redis_bus import AnnouncedRun, announce_status
 from vts.services.recording_state import (
     archived_is_complete,
     is_parked_rerun_options,
@@ -316,7 +316,7 @@ async def finish_requested_delete(
     if task is None or not (task.options or {}).get("delete_requested"):
         await session.commit()
         return None
-    deleted = AnnouncedRun(str(task.user_id), str(task.id), task.recording_id)
+    deleted = AnnouncedRun.of(task)
     artifact = await cancel_and_delete_run(session, Repo(session), task, settings=settings)
     await session.commit()
     if artifact is not None:
@@ -448,16 +448,6 @@ def archive_blocking_run(runs: list[Task]) -> Task | None:
     return next((run for run in runs if _blocks_archive(run)), None)
 
 
-class AnnouncedRun(NamedTuple):
-    """A run whose status change is announced as a `task_status` event after
-    the commit: its owner, its id and its recording (None for a legacy task
-    without one). Read before a delete expires the row."""
-
-    owner_id: str
-    run_id: str
-    recording_id: Any
-
-
 class ArchiveOutcome(NamedTuple):
     """What `archive_recording` did: "archived", "in_progress" or "shared",
     and the runs it moved to `archived`."""
@@ -529,16 +519,8 @@ async def archive_recording(
 async def _announce_status(
     bus: Any, moved: list[AnnouncedRun], status: str, action: str,
 ) -> None:
-    for owner_id, run_id, recording_id in moved:
-        try:
-            await bus.publish_event(
-                user_id=owner_id,
-                task_id=run_id,
-                event="task_status",
-                data=task_status_data(status, recording_id),
-            )
-        except Exception:  # noqa: BLE001 - the event is a courtesy to other tabs
-            logger.warning("%s could not announce task_id=%s", action, run_id, exc_info=True)
+    for run in moved:
+        await announce_status(bus, run, status, action=action)
 
 
 async def announce_archived(bus: Any, moved: list[AnnouncedRun]) -> None:

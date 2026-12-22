@@ -736,7 +736,7 @@ async def pause_tasks(
         if not was_queued:
             await bus.request_pause(task_id)
         results[tid] = "paused"
-        announced.append(AnnouncedRun(str(task.user_id), tid, task.recording_id))
+        announced.append(AnnouncedRun.of(task))
     await session.commit()
     # A list or page open elsewhere learns it at once, not when the worker
     # honours the pause (vts-6ybt).
@@ -824,7 +824,7 @@ async def _resume_run(
     await on_rerun_retry(session, task, settings=settings)
     # Resumed by the user: no dialog's release may unpause it later.
     task.paused_for_edit = False
-    run = AnnouncedRun(str(task.user_id), str(task_id), task.recording_id)
+    run = AnnouncedRun.of(task)
     # Every resumable status is already unfinished, so the run was the
     # recording's one unfinished run before and stays it; guarded so a
     # violation could only ever read as a refusal, never as an error.
@@ -846,7 +846,7 @@ async def _settle_failed_resume(session: AsyncSession, task_id: uuid.UUID) -> An
         return None
     if run is None or run.status != TaskStatus.queued:
         return None
-    return AnnouncedRun(str(run.user_id), str(run.id), run.recording_id)
+    return AnnouncedRun.of(run)
 
 
 async def _task_or_404(repo: Repo, user: AuthenticatedUser, task_id: uuid.UUID) -> Task:
@@ -1012,7 +1012,7 @@ async def delete_tasks(
             results[str(task.id)] = "deleting"
         tasks_to_delete = [t for t in tasks_to_delete if t not in deferred]
     # Read before the commit expires the deleted rows' attributes.
-    deleted = [AnnouncedRun(str(t.user_id), str(t.id), t.recording_id) for t in tasks_to_delete]
+    deleted = [AnnouncedRun.of(t) for t in tasks_to_delete]
     rerun_ids = [t.id for t in [*tasks_to_delete, *deferred] if _is_rerun_task(t)]
     paused_deferred = [t.id for t in deferred if t.status == TaskStatus.paused]
     await session.commit()

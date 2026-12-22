@@ -252,7 +252,7 @@ def register(mcp: FastMCP) -> None:
                 # rows do, while the claims are still visible: another
                 # recording may point at this same directory, and the tool
                 # must not be the cheaper way to lose data.
-                deleted = [AnnouncedRun(str(task.user_id), str(task.id), task.recording_id)]
+                deleted = [AnnouncedRun.of(task)]
                 artifact = await cancel_and_delete_run(session, repo, task, settings=settings)
                 await session.commit()
                 # A list open in a browser tab drops the row.
