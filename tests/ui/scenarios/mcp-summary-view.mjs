@@ -360,6 +360,9 @@ export async function run() {
       ["unknown prompt: user:x", null, "en", "One of the chosen prompts no longer exists."],
       ["Unknown delivery target: x", null, "en", "A delivery target of this recording no longer exists."],
       ["run_in_progress: run r-1 is unfinished", null, "ru", "Эта запись ещё обрабатывается. Повторите, когда обработка завершится."],
+      ["run_in_progress: run r-1 of this recording is failed and does not continue by itself; retry it", null, "en", "The last processing of this recording failed. Retry or cancel it in the VTS web app first."],
+      ["run_in_progress: run r-1 of this recording is paused and does not continue by itself; resume it", null, "ru", "Обработка этой записи на паузе. Сначала продолжите или отмените её в веб-приложении VTS."],
+      ["run_in_progress: run r-1 of this recording is awaiting_input and does not continue by itself; name its voices", null, "de", "Die Verarbeitung dieser Aufnahme wartet auf die Stimmzuordnung. Schließen Sie sie zuerst in der VTS-Web-App ab oder brechen Sie sie ab."],
       ["archived: x", null, "de", "Die Aufnahme ist archiviert und kann nicht erneut verarbeitet werden."],
     ]) {
       const { page, frame } = await start({

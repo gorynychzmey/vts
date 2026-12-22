@@ -46,8 +46,10 @@ from vts.api._helpers.artifact_store import (
     shown_player_blocks,
 )
 from vts.core.config import get_settings
+from vts.db.models import TaskStatus
 from vts.db.repo import Repo
 from vts.db.session import get_db_session_factory
+from vts.services.task_status import can_resume
 from vts.mcp.annotations import READ_ONLY, UPDATE
 from vts.mcp.auth import mcp_authenticate
 from vts.mcp.ui import player_view_html, search_view_html, speakers_view_html, summary_view_html
@@ -221,11 +223,13 @@ def resolution_for_choice(
 REGENERATE_POLL_SEC = 5
 
 
-def regenerate_state(recording: Any, *, unfinished: bool) -> dict[str, Any]:
+def regenerate_state(recording: Any, *, unfinished: TaskStatus | None) -> dict[str, Any]:
     """Whether the view may offer to re-run the prompts, and with which set
     preselected. Computed from the recording: it needs media, must not be
     archived and must have no unfinished run (the one run `reprocess_recording`
-    would refuse)."""
+    would refuse). `unfinished` is that run's status: a run that has stopped
+    (failed, paused, waiting for the user) reads `run_<status>`, one that goes
+    on by itself `run_in_progress`."""
     from vts.api._helpers.base import _find_media_file
 
     options = recording.options if isinstance(recording.options, dict) else {}
@@ -238,8 +242,8 @@ def regenerate_state(recording: Any, *, unfinished: bool) -> dict[str, Any]:
         reason: str | None = "archived"
     elif _find_media_file(recording.artifact_dir) is None:
         reason = "no_media"
-    elif unfinished:
-        reason = "run_in_progress"
+    elif unfinished is not None:
+        reason = f"run_{unfinished.value}" if can_resume(unfinished) else "run_in_progress"
     else:
         reason = None
     return {
@@ -448,7 +452,10 @@ def register(mcp: FastMCP) -> None:
             if recording is None:
                 raise HTTPException(status_code=404, detail="Recording not found")
             unfinished = await repo.unfinished_run_for_recording(uuid.UUID(user.id), recording.id)
-        regenerate = regenerate_state(recording, unfinished=unfinished is not None)
+        regenerate = regenerate_state(
+            recording,
+            unfinished=TaskStatus(unfinished.status) if unfinished is not None else None,
+        )
         index = prompt_results_index(recording)
         try:
             result = recording_prompt_result(recording, ref)

@@ -365,6 +365,7 @@ async def test_show_summary_returns_the_result_and_the_switcher(client_for, tmp_
 def test_regenerate_is_offered_only_for_a_recording_that_can_be_reprocessed(tmp_path):
     from types import SimpleNamespace
 
+    from vts.db.models import TaskStatus
     from vts.mcp.tools_registry.apps import regenerate_state
 
     (tmp_path / "media").mkdir()
@@ -372,18 +373,23 @@ def test_regenerate_is_offered_only_for_a_recording_that_can_be_reprocessed(tmp_
     prompts = {"prompts": [{"source": "system", "id": "summary"}, {"source": "user", "id": "m1"}]}
     rec = SimpleNamespace(options=prompts, archived_at=None, artifact_dir=str(tmp_path))
 
-    ok = regenerate_state(rec, unfinished=False)
+    ok = regenerate_state(rec, unfinished=None)
     assert (ok["available"], ok["reason"]) == (True, None)
     # The current set is what the view preselects, as the web dialog does.
     assert ok["current"] == ["system:summary", "user:m1"]
 
-    busy = regenerate_state(rec, unfinished=True)
-    assert (busy["available"], busy["reason"]) == (False, "run_in_progress")
+    for status, reason in (
+        ("queued", "run_in_progress"), ("running", "run_in_progress"),
+        ("waiting", "run_in_progress"), ("failed", "run_failed"),
+        ("paused", "run_paused"), ("awaiting_input", "run_awaiting_input"),
+    ):
+        busy = regenerate_state(rec, unfinished=TaskStatus(status))
+        assert (busy["available"], busy["reason"]) == (False, reason)
     rec.archived_at = object()
-    assert regenerate_state(rec, unfinished=True)["reason"] == "archived"
+    assert regenerate_state(rec, unfinished=TaskStatus.failed)["reason"] == "archived"
     rec.archived_at = None
     rec.artifact_dir = str(tmp_path / "gone")
-    assert regenerate_state(rec, unfinished=True)["reason"] == "no_media"
+    assert regenerate_state(rec, unfinished=TaskStatus.failed)["reason"] == "no_media"
 
 
 async def test_show_summary_can_open_on_another_result(client_for, tmp_path):
@@ -449,7 +455,7 @@ async def test_show_summary_during_a_full_restart_shows_the_regenerate_state(cli
 
     class _RepoWithRun(_Repo):
         async def unfinished_run_for_recording(self, user_id, recording_id):
-            return SimpleNamespace(id=uuid.uuid4())
+            return SimpleNamespace(id=uuid.uuid4(), status="running")
 
     async with client_for([rec], []) as client:
         monkeypatch.setattr(apps_mod, "Repo", lambda _s: _RepoWithRun([rec]))

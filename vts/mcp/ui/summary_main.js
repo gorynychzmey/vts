@@ -15,6 +15,9 @@
         other: "{n} deleted delivery targets were skipped." },
       refusals: {
         run_in_progress: "This recording is still being processed. Try again when it has finished.",
+        run_failed: "The last processing of this recording failed. Retry or cancel it in the VTS web app first.",
+        run_paused: "The processing of this recording is paused. Resume or cancel it in the VTS web app first.",
+        run_awaiting_input: "The processing of this recording waits for its voices to be named. Finish or cancel it in the VTS web app first.",
         archived: "The recording is archived and cannot be processed again.",
         no_media: "The recording's media is gone, so there is nothing to process again.",
         stage_after_change: "Settings changed at an earlier stage, so this run cannot start from the prompts.",
@@ -34,6 +37,9 @@
         other: "{n} удалённого адреса доставки пропущены." },
       refusals: {
         run_in_progress: "Эта запись ещё обрабатывается. Повторите, когда обработка завершится.",
+        run_failed: "Последняя обработка этой записи не удалась. Сначала повторите или отмените её в веб-приложении VTS.",
+        run_paused: "Обработка этой записи на паузе. Сначала продолжите или отмените её в веб-приложении VTS.",
+        run_awaiting_input: "Обработка этой записи ждёт разметки голосов. Сначала завершите или отмените её в веб-приложении VTS.",
         archived: "Запись в архиве, её нельзя обработать заново.",
         no_media: "Медиафайла записи больше нет, обрабатывать нечего.",
         stage_after_change: "Настройки изменены на более раннем этапе, поэтому запуск с промптов невозможен.",
@@ -51,6 +57,9 @@
         other: "{n} gelöschte Zustellziele wurden übersprungen." },
       refusals: {
         run_in_progress: "Diese Aufnahme wird noch verarbeitet. Versuchen Sie es nach Abschluss erneut.",
+        run_failed: "Die letzte Verarbeitung dieser Aufnahme ist fehlgeschlagen. Wiederholen Sie sie zuerst in der VTS-Web-App oder brechen Sie sie ab.",
+        run_paused: "Die Verarbeitung dieser Aufnahme ist angehalten. Setzen Sie sie zuerst in der VTS-Web-App fort oder brechen Sie sie ab.",
+        run_awaiting_input: "Die Verarbeitung dieser Aufnahme wartet auf die Stimmzuordnung. Schließen Sie sie zuerst in der VTS-Web-App ab oder brechen Sie sie ab.",
         archived: "Die Aufnahme ist archiviert und kann nicht erneut verarbeitet werden.",
         no_media: "Die Mediendatei der Aufnahme fehlt; es gibt nichts erneut zu verarbeiten.",
         stage_after_change: "Die Einstellungen wurden in einer früheren Stufe geändert; ein Start bei den Prompts ist nicht möglich.",
@@ -63,7 +72,12 @@
   var RERUN = "In the VTS summary view the user started reprocessing from the prompts stage";
   // The refusal codes `reprocess_recording` puts first in its error text, and
   // the texts of the other refusals it passes through.
+  // A run that has stopped says so after its code; it is not "still being
+  // processed", and waiting for it changes nothing.
   var REFUSALS = [
+    [/\brun_in_progress\b.* is failed\b/, "run_failed"],
+    [/\brun_in_progress\b.* is paused\b/, "run_paused"],
+    [/\brun_in_progress\b.* is awaiting_input\b/, "run_awaiting_input"],
     [/\brun_in_progress\b/, "run_in_progress"], [/\barchived\b/, "archived"],
     [/\bno_media\b/, "no_media"], [/\bstage_after_change\b/, "stage_after_change"],
     [/\blanguage_unknown\b/, "language_unknown"],

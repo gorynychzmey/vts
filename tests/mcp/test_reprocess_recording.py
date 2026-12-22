@@ -254,6 +254,34 @@ async def test_reprocess_tool_refuses_run_in_progress_naming_the_run(factory, cl
     assert len(await _runs(factory, rec_id)) == 2
 
 
+@pytest.mark.parametrize(("status", "says"), [
+    ("failed", "retry it or cancel it in the VTS web app, then try again."),
+    ("paused", "resume it or cancel it in the VTS web app, then try again."),
+    ("awaiting_input", "name its voices, resume it or cancel it in the VTS web app, then try again."),
+])
+async def test_a_stopped_run_is_not_worth_waiting_for(factory, client, tmp_path, status, says):
+    """wait_for_task answers at once (failed) or never (paused): the refusal
+    must send the user to the web app, not the agent into a loop."""
+    _first, rec_id = await _seed(factory, tmp_path / "art")
+    started = await _call(client, {"recording_id": str(rec_id), "start_stage": "prompts"})
+    run_id = started.structured_content["task_id"]
+    async with factory() as s:
+        (await s.get(Task, uuid.UUID(run_id))).status = TaskStatus(status)
+        await s.commit()
+    want = (
+        f"run_in_progress: run {run_id} of this recording is {status} and does not "
+        f"continue by itself; {says}"
+    )
+
+    args = {"recording_id": str(rec_id), "start_stage": "prompts"}
+    real = await _call(client, args, raise_on_error=False)
+    assert real.is_error and real.content[0].text.endswith(want)
+    assert "wait_for_task" not in real.content[0].text
+    dry = (await _call(client, {**args, "dry_run": True})).structured_content
+    assert dry["error"] == want
+    assert (await _regenerate(client, rec_id))["reason"] == f"run_{status}"
+
+
 @pytest.mark.parametrize("what", ["archived", "no_media"])
 async def test_reprocess_tool_refuses_archived_and_mediumless(factory, client, tmp_path, what):
     root = tmp_path / "art"

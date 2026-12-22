@@ -22,7 +22,7 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.tools.base import ToolResult
 
-from vts.db.models import Recording
+from vts.db.models import Recording, Task, TaskStatus
 from vts.db.repo import RecordingFilters, Repo
 from vts.db.session import get_db_session_factory
 from vts.mcp.auth import mcp_authenticate
@@ -146,10 +146,28 @@ def _refusal_text(exc: Exception) -> str:
     return _REFUSALS.get(reason, reason)
 
 
-def _run_in_progress_text(run_id: uuid.UUID) -> str:
+# What the user can do in the web app about a run that has stopped. No tool
+# does it, and waiting changes nothing.
+_STOPPED_RUN_ACTIONS = {
+    TaskStatus.failed: "retry it or cancel it",
+    TaskStatus.paused: "resume it or cancel it",
+    TaskStatus.awaiting_input: "name its voices, resume it or cancel it",
+}
+
+
+def _run_in_progress_text(run: Task) -> str:
+    status = TaskStatus(run.status)
+    action = _STOPPED_RUN_ACTIONS.get(status)
+    if action is not None:
+        # The summary view reads the status from this wording
+        # (vts/mcp/ui/summary_main.js).
+        return (
+            f"run_in_progress: run {run.id} of this recording is {status.value} and does not "
+            f"continue by itself; {action} in the VTS web app, then try again."
+        )
     return (
-        f"run_in_progress: run {run_id} of this recording is still unfinished; "
-        f"call wait_for_task with task_id={run_id} and retry once it has finished."
+        f"run_in_progress: run {run.id} of this recording is still unfinished; "
+        f"call wait_for_task with task_id={run.id} and retry once it has finished."
     )
 
 
@@ -464,7 +482,8 @@ def register(mcp: FastMCP) -> None:
         back if the run fails, so nothing is lost. A run takes minutes: follow
         the returned `task_id` with `wait_for_task`. `resend` delivers to every
         target again (false: only to targets not delivered to before). A
-        recording has one unfinished run at a time: `run_in_progress` names it.
+        recording has one unfinished run at a time: `run_in_progress` names it
+        and says whether to wait for it or to finish it in the web app.
         A rerun is cancelled in the web app, which brings the previous results
         back; `delete_task` on it deletes the whole recording, every version
         included.
@@ -537,7 +556,7 @@ def register(mcp: FastMCP) -> None:
                     else:
                         unfinished = await repo.unfinished_run_for_recording(user_id, recording.id)
                         if unfinished is not None:
-                            refusal = _run_in_progress_text(unfinished.id)
+                            refusal = _run_in_progress_text(unfinished)
 
             if dry_run:
                 return ToolResult(
@@ -569,7 +588,7 @@ def register(mcp: FastMCP) -> None:
                 # Lost the race to another start: name the run that won.
                 winner = await repo.unfinished_run_for_recording(user_id, recording_id)
                 raise ToolError(
-                    _run_in_progress_text(winner.id) if winner is not None else "run_in_progress"
+                    _run_in_progress_text(winner) if winner is not None else "run_in_progress"
                 ) from None
             except ReprocessRefused as exc:
                 if exc.status_code == 404:
