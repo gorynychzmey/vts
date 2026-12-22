@@ -31,9 +31,10 @@
 //   Archive                  not archived and no run in progress (the
 //                            server's rule; it stays the judge: a 409 shows)
 //   Delete                   always, a recording with no run too
-// A delete the worker finishes (the answer "deleting") shows "Deleting…" and
-// disables what acts on runs until the run's `deleted` event (or a re-read
-// without it).
+// Cancelling a run a worker holds is finished by the worker (the answer
+// "deleting"): "Deleting…" shows and what acts on runs is disabled until the
+// run's `deleted` event, a re-read without it, or a re-read that finds it
+// finished (the delete failed: the run stays and can be deleted again).
 import { closeTab, recordingName, renderHeader } from "./header.js";
 import { mediaAvailable } from "./media.js";
 import { openReprocessDialog } from "./reprocess-dialog.js";
@@ -97,13 +98,21 @@ function waitingForVoices(task) {
   return Boolean(task) && statusPred.needsInput(task.status) && task.awaiting_step === "match_speakers";
 }
 
-// A run whose delete is under way: the one this page's Cancel or Delete was
-// answered "deleting" for, or one the server marks (a reload, another tab).
+// A run whose delete is under way: the one this page's Cancel was answered
+// "deleting" for, or one the server marks (a reload, another tab). Only while
+// it is unfinished: a run whose delete failed keeps the mark.
 export function deletingRun(ctx) {
-  if (ctx.deletingRun) return ctx.deletingRun;
   const runs = Array.isArray(ctx.runs) ? ctx.runs : [];
-  const marked = runs.find((run) => run && run.options && run.options.delete_requested);
+  if (ctx.deletingRun && !deleteOver(runs, ctx.deletingRun)) return ctx.deletingRun;
+  const marked = runs.find((run) => run && run.options && run.options.delete_requested
+    && !statusPred.isFinished(run.status));
   return marked ? String(marked.id) : "";
+}
+
+// The run is gone from the list, or finished: nothing is deleting it now.
+function deleteOver(runs, runId) {
+  const run = runs.find((one) => String(one.id) === runId);
+  return !run || statusPred.isFinished(run.status);
 }
 
 // The reprocess entry for ctx = {recording, task}: which dialog it opens
@@ -185,10 +194,10 @@ export function mountActions(ctx, slotEl) {
     // A deleted recording has nothing left to share or act on.
     slotEl.hidden = Boolean(ctx.deleted);
     if (ctx.deleted) menu.classList.remove("open");
-    // A delete under way ends with the run: a re-read without it ends it too
-    // (its `deleted` event may have been missed).
-    const runs = Array.isArray(ctx.runs) ? ctx.runs : [];
-    if (ctx.deletingRun && !runs.some((run) => String(run.id) === ctx.deletingRun)) ctx.deletingRun = "";
+    // A delete under way ends with the run (its `deleted` event may have been
+    // missed), or when it failed.
+    const listed = Array.isArray(ctx.runs) ? ctx.runs : [];
+    if (ctx.deletingRun && deleteOver(listed, ctx.deletingRun)) ctx.deletingRun = "";
     const deleting = Boolean(deletingRun(ctx)) && !ctx.deleted;
     if (deletingNote) deletingNote.hidden = !deleting;
     const allowed = menuEntries(ctx);
@@ -352,17 +361,9 @@ export function mountActions(ctx, slotEl) {
       if (await archiveRecordingConfirmed(ctx.recording.id)) await reread();
     },
     async delete() {
-      // Deletes the recording and every run of it (vts-6ybt): close the tab
-      // (or go back to the list when the tab may not be closed). A delete
-      // the worker finishes shows "Deleting…" until the re-read finds the
-      // recording gone.
-      const newest = ctx.runs && ctx.runs[0] ? String(ctx.runs[0].id) : "";
-      const outcome = await deleteRecordingConfirmed(ctx.recording.id);
-      if (outcome === "deleted") closeTab();
-      else if (outcome === "deleting") {
-        markDeleting(newest);
-        await reread();
-      }
+      // Deletes the recording and every run of it at once (vts-6ybt): close
+      // the tab (or go back to the list when the tab may not be closed).
+      if (await deleteRecordingConfirmed(ctx.recording.id)) closeTab();
     },
   };
 

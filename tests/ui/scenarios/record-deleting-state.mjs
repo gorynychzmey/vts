@@ -7,7 +7,11 @@
 //     "Deleting…"; Rename stays enabled. The run's `deleted` event
 //     (and the re-read without it) ends the state: the note goes and the
 //     entries are enabled again.
-//  2. Delete answered "deleting": the tab stays, "Deleting…" shows.
+//  2. The worker could not delete the run: its `failed` event ends the state,
+//     although the run keeps the server's mark — the note goes, Change
+//     settings…, Cancel processing and Delete are enabled, and a second
+//     cancel sends a second DELETE. With the mark alone (another tab's
+//     delete) and with this page's own answer "deleting".
 //  3. A page opened on a run the server marks for deletion
 //     (options.delete_requested) says so at once, in en, ru and de.
 import { launch } from "../harness.mjs";
@@ -47,7 +51,7 @@ export async function run() {
   const rec = recording(REC, { source_task_id: OLD, seen_at: "2026-12-12T11:00:00Z", options: { transcript: true } });
   const old = { id: OLD, status: "completed", options: { transcript: true }, steps: [], stats: {}, created_at: "2026-12-12T10:00:00Z", capabilities: {} };
   // The rerun: paused, then marked for deletion, then gone.
-  const state = { rerun: "paused", marked: false, gone: false, deleteAnswer: "deleting" };
+  const state = { rerun: "paused", marked: false, gone: false, title: "Recording" };
   const rerun = () => ({
     id: RERUN, status: state.rerun, steps: [], stats: {}, created_at: "2026-12-13T10:00:00Z", capabilities: {},
     options: { transcript: true, base_version: "v1", ...(state.marked ? { delete_requested: true } : {}) },
@@ -57,6 +61,10 @@ export async function run() {
     api: recordApi([rec], { [REC]: blocks }),
     media: { [`/api/recordings/${REC}/media`]: silentWav(4) },
     async onRequest(req, res, { path }) {
+      if (req.method === "GET" && path === `/api/recordings/${REC}`) {
+        json(res, { ...rec, title: state.title });
+        return true;
+      }
       if (req.method === "GET" && path === `/api/recordings/${REC}/runs`) {
         json(res, state.gone ? [old] : [rerun(), old]);
         return true;
@@ -74,8 +82,7 @@ export async function run() {
         const body = await readBody(req);
         deletes.push({ path, body });
         state.marked = true;
-        if (path === "/api/tasks") json(res, { results: { [RERUN]: "deleting" } });
-        else json(res, { status: state.deleteAnswer });
+        json(res, path === "/api/tasks" ? { results: { [RERUN]: "deleting" } } : { status: "deleted" });
         return true;
       }
       return answerLookup(res, path);
@@ -114,6 +121,15 @@ export async function run() {
     return v;
   }
 
+  const untilNote = (page, want) => page.waitForFunction((w) => {
+    const note = document.getElementById("record-deleting");
+    return (note && !note.hidden ? note.textContent.trim() : null) === w;
+  }, want, { timeout: 3000 }).then(() => true, () => false);
+  // A re-read has been drawn: the title it brought shows.
+  const untilTitle = (page, want) => page.waitForFunction(
+    (w) => document.getElementById("record-title")?.textContent === w, want, { timeout: 3000 },
+  ).then(() => true, () => false);
+
   function expectDeleting(label, v, locale = "en") {
     if (v.note !== NOTE[locale]) fail(`${label}: the note reads ${JSON.stringify(v.note)}, expected ${JSON.stringify(NOTE[locale])}`);
     for (const action of DISABLED) {
@@ -137,14 +153,13 @@ export async function run() {
       if (before.entries.cancel?.disabled !== false || before.entries.reprocess?.disabled !== false) {
         fail(`1: before the delete ${JSON.stringify(before.entries)}`);
       }
+      state.title = "After the cancel";
       await chooseAction(page, "cancel");
       await waitUntil(() => deletes.length === 1, 3000);
       if (JSON.stringify(deletes[0]) !== JSON.stringify({ path: "/api/tasks", body: { task_ids: [RERUN] } })) fail(`1: the cancel sent ${JSON.stringify(deletes[0])}`);
-      const shown = await page.waitForFunction((want) => document.getElementById("record-deleting")?.textContent.trim() === want
-        && !document.getElementById("record-deleting").hidden, NOTE.en, { timeout: 3000 }).then(() => true, () => false);
-      if (!shown) fail("1: no \"Deleting…\" after the answer");
+      if (!(await untilNote(page, NOTE.en))) fail("1: no \"Deleting…\" after the answer");
       // The re-read still lists the run, marked: the state holds.
-      await page.waitForTimeout(500);
+      if (!(await untilTitle(page, "After the cancel"))) fail("1: the page did not re-read after the cancel");
       expectDeleting("1", await view(page));
       // The worker lets go: the run is gone and announced.
       state.gone = true;
@@ -160,29 +175,41 @@ export async function run() {
       await page.close();
     }
 
-    // ---- 2: Delete answered "deleting" ----
-    {
-      Object.assign(state, { rerun: "paused", marked: false, gone: false });
+    // ---- 2: the delete fails ----
+    for (const own of [false, true]) {
+      const at = own ? "2 own cancel" : "2 marked";
+      Object.assign(state, { rerun: "running", marked: !own, gone: false, title: "Recording" });
       deletes.length = 0;
       const { page, errors } = await open();
-      await chooseAction(page, "delete");
-      await waitUntil(() => deletes.length === 1, 3000);
-      if (deletes[0]?.path !== `/api/recordings/${REC}`) fail(`2: the delete went to ${JSON.stringify(deletes[0])}`);
-      const shown = await page.waitForFunction((want) => document.getElementById("record-deleting")?.textContent.trim() === want
-        && !document.getElementById("record-deleting").hidden, NOTE.en, { timeout: 3000 }).then(() => true, () => false);
-      if (!shown) fail("2: no \"Deleting…\" after a delete answered deleting");
-      if (!page.url().includes(`/r/${REC}`)) fail(`2: the page left for ${page.url()}`);
-      await page.waitForTimeout(300);
-      expectDeleting("2", await view(page));
-      if (errors.length) fail(`2: ${errors.join("; ")}`);
+      if (own) {
+        await chooseAction(page, "cancel");
+        await waitUntil(() => deletes.length === 1, 3000);
+      }
+      if (!(await untilNote(page, NOTE.en))) fail(`${at}: no "Deleting…" while the run is being deleted`);
+      expectDeleting(at, await view(page));
+      const before = deletes.length;
+      // The worker gave up: the run failed and keeps the mark.
+      Object.assign(state, { rerun: "failed", marked: true, title: "After the failure" });
+      stub.push("task_status", { task_id: RERUN, data: { status: "failed", recording_id: REC } });
+      if (!(await untilTitle(page, "After the failure"))) fail(`${at}: the page did not re-read after the failed event`);
+      if (!(await untilNote(page, null))) fail(`${at}: "Deleting…" stayed after the delete failed`);
+      const after = await view(page);
+      for (const action of DISABLED) {
+        const e = after.entries[action];
+        if (!e || !e.shown || e.disabled !== false || e.title) fail(`${at}: after the failure ${action} ${JSON.stringify(e)}, expected shown and enabled`);
+      }
+      state.marked = true;
+      await chooseAction(page, "cancel").catch((err) => fail(`${at}: the second cancel: ${err.message.split("\n")[0]}`));
+      if (!(await waitUntil(() => deletes.length === before + 1, 2000))) fail(`${at}: ${deletes.length - before} DELETEs after the failure, expected 1`);
+      if (errors.length) fail(`${at}: ${errors.join("; ")}`);
       await page.close();
     }
 
     // ---- 3: a run the server marks, in en/ru/de ----
-    Object.assign(state, { rerun: "paused", marked: true, gone: false });
+    Object.assign(state, { rerun: "paused", marked: true, gone: false, title: "Recording" });
     for (const locale of ["en", "ru", "de"]) {
       const { page, errors } = await open(locale);
-      await page.waitForTimeout(300);
+      if (!(await untilNote(page, NOTE[locale]))) fail(`3 ${locale}: no note`);
       expectDeleting(`3 ${locale}`, await view(page), locale);
       if (errors.length) fail(`3 ${locale}: ${errors.join("; ")}`);
       await page.close();

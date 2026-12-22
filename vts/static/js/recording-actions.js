@@ -34,18 +34,15 @@ async function archiveRecordingConfirmed(recordingId) {
   return true;
 }
 
-// Delete the recording with every run and result of it. Answers the
-// server's outcome: "deleted", or "deleting" when a worker holding a run
-// finishes the delete (it announces `deleted` once it lets go); "" when the
-// user declined or the recording was already gone (a 404 deleted nothing here).
+// Delete the recording with every run and result of it. False when the user
+// declined or the recording was already gone (a 404 deleted nothing here).
 async function deleteRecordingConfirmed(recordingId) {
-  if (!window.confirm(t("confirm.delete_recording"))) return "";
+  if (!window.confirm(t("confirm.delete_recording"))) return false;
   try {
     const outcome = await api(`/api/recordings/${encodeURIComponent(recordingId)}`, { method: "DELETE" });
-    const status = String((outcome && outcome.status) || "");
-    return status === "deleted" || status === "deleting" ? status : "";
+    return Boolean(outcome && outcome.status === "deleted");
   } catch (err) {
-    if (apiStatus(err) === 404) return "";
+    if (apiStatus(err) === 404) return false;
     throw err;
   }
 }
