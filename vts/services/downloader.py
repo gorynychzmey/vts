@@ -32,6 +32,10 @@ _READER_EXIT_TIMEOUT = 2.0
 # because ffmpeg can write megabytes there on a long HLS download (vts-u9ap),
 # and only the tail ever reaches a human.
 _STDERR_TAIL_LINES = 200
+# Left in a media directory whose source turned out to have no video, so that a
+# later run does not take the missing video.mkv for an unfinished download and
+# fetch the link again.
+NO_VIDEO_MARKER = "source.no-video"
 # "default" is yt-dlp's own client set, which each release adjusts to what
 # YouTube currently serves; it goes first. The named clients after it are
 # fallbacks seen to return formats when the default set did not (vts-fv6c).
@@ -540,6 +544,61 @@ def _codec_extension(codec: str) -> str:
     return mapping.get(codec, "mka")
 
 
+def _stream_kinds(path: Path, *, stop: threading.Event | None = None) -> set[str]:
+    """The kinds of stream in `path`: "video", "audio". The cover art of an
+    audio file is a video stream to ffmpeg but not a video to anyone else."""
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "stream=codec_type:stream_disposition=attached_pic",
+        "-of",
+        "json",
+        str(path),
+    ]
+    proc = run_child(cmd, stop=stop)
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffprobe failed for {path}")
+    return {
+        stream.get("codec_type")
+        for stream in json.loads(proc.stdout).get("streams", [])
+        if not (stream.get("disposition") or {}).get("attached_pic")
+    }
+
+
+def _extract_original_audio(
+    source: Path, media_dir: Path, logger: logging.Logger, *, stop: threading.Event | None,
+) -> Path:
+    """`source`'s first audio stream, copied into `audio.original.<ext>`."""
+    codec = _probe_audio_codec(source, stop=stop)
+    audio_original = media_dir / f"audio.original.{_codec_extension(codec)}"
+    logger.info("extracting original audio stream with copy codec -> %s", audio_original.name)
+    with pending_output(audio_original) as pending:
+        _run_process(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(source),
+                "-vn",
+                "-map",
+                "0:a:0",
+                "-c",
+                "copy",
+                str(pending),
+            ],
+            logger,
+            stop=stop,
+        )
+    return audio_original
+
+
+def _require_sound(path: Path, *, stop: threading.Event | None = None) -> None:
+    if "audio" not in _stream_kinds(path, stop=stop):
+        raise RuntimeError("The source has no sound: there is nothing to transcribe")
+
+
 def download_video_and_audio(
     *,
     source_url: str,
@@ -560,7 +619,10 @@ def download_video_and_audio(
     in hand, yt-dlp or ffmpeg, and raises ProcessStopped. It is this call's
     own: other runs' downloads go on (vts-efd0). The sources downloaded so far
     stay (`*.source.*`); `video.mkv` and `audio.original.*`, which mean "done",
-    appear only complete."""
+    appear only complete.
+
+    A source without video gives what `audio_only` would, plus
+    `NO_VIDEO_MARKER`: the returned video path is None."""
     media_dir.mkdir(parents=True, exist_ok=True)
     video_source_out = media_dir / "video.source.%(ext)s"
     audio_source_out = media_dir / "audio.source.%(ext)s"
@@ -592,25 +654,7 @@ def download_video_and_audio(
         phase_cb("audio", "done")
         audio_source = _find_single(media_dir, "audio.source.*")
         phase_cb("postprocess", "running")
-        codec = _probe_audio_codec(audio_source, stop=stop)
-        audio_original = media_dir / f"audio.original.{_codec_extension(codec)}"
-        with pending_output(audio_original) as pending:
-            _run_process(
-                [
-                    "ffmpeg",
-                    "-y",
-                    "-i",
-                    str(audio_source),
-                    "-vn",
-                    "-map",
-                    "0:a:0",
-                    "-c",
-                    "copy",
-                    str(pending),
-                ],
-                logger,
-                stop=stop,
-            )
+        audio_original = _extract_original_audio(audio_source, media_dir, logger, stop=stop)
         phase_cb("postprocess", "done")
         audio_source.unlink(missing_ok=True)
         return None, audio_original, selected_client
@@ -633,6 +677,19 @@ def download_video_and_audio(
     )
     phase_cb("video", "done")
 
+    # "bestvideo/best" takes what there is, so for a source without video this
+    # is already its audio: nothing is downloaded a second time.
+    video_source = _find_single(media_dir, "video.source.*")
+    if "video" not in _stream_kinds(video_source, stop=stop):
+        logger.info("the source has no video: keeping its audio only")
+        _require_sound(video_source, stop=stop)
+        phase_cb("postprocess", "running")
+        audio_original = _extract_original_audio(video_source, media_dir, logger, stop=stop)
+        (media_dir / NO_VIDEO_MARKER).touch()
+        phase_cb("postprocess", "done")
+        video_source.unlink(missing_ok=True)
+        return None, audio_original, selected_video_client
+
     phase_cb("audio", "running")
     logger.info("downloading audio stream")
     selected_audio_client = _run_download_with_client_resolution(
@@ -651,8 +708,8 @@ def download_video_and_audio(
     )
     phase_cb("audio", "done")
 
-    video_source = _find_single(media_dir, "video.source.*")
     audio_source = _find_single(media_dir, "audio.source.*")
+    _require_sound(audio_source, stop=stop)
 
     phase_cb("merge", "running")
     logger.info("merging downloaded streams into %s", video_merged.name)
@@ -666,7 +723,8 @@ def download_video_and_audio(
                 "-i",
                 str(audio_source),
                 "-map",
-                "0:v:0",
+                # V, not v: never the cover art.
+                "0:V:0",
                 "-map",
                 "1:a:0",
                 "-c",
@@ -679,26 +737,7 @@ def download_video_and_audio(
     phase_cb("merge", "done")
 
     phase_cb("postprocess", "running")
-    codec = _probe_audio_codec(video_merged, stop=stop)
-    audio_original = media_dir / f"audio.original.{_codec_extension(codec)}"
-    logger.info("extracting original audio stream with copy codec -> %s", audio_original.name)
-    with pending_output(audio_original) as pending:
-        _run_process(
-            [
-                "ffmpeg",
-                "-y",
-                "-i",
-                str(video_merged),
-                "-vn",
-                "-map",
-                "0:a:0",
-                "-c",
-                "copy",
-                str(pending),
-            ],
-            logger,
-            stop=stop,
-        )
+    audio_original = _extract_original_audio(video_merged, media_dir, logger, stop=stop)
     phase_cb("postprocess", "done")
 
     video_source.unlink(missing_ok=True)

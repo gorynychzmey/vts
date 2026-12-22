@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from vts.db.repo import Repo
 from vts.services.child_process import ProcessStopped
-from vts.services.downloader import download_video_and_audio
+from vts.services.downloader import NO_VIDEO_MARKER, download_video_and_audio
 from vts.services.media import (
     build_segments,
     concat_audio_stream_copy,
@@ -74,11 +74,15 @@ class DownloadStep(Step):
         audio_only = ctx.task_flag(st.task_options, "audio_only", default=False)
         video_file = st.dirs["media"] / "video.mkv"
         audio_file = next(st.dirs["media"].glob("audio.original.*"), None)
-        if audio_only and audio_file:
-            return True
-        if not audio_only and video_file.exists() and audio_file:
-            return True
-        return False
+        if not audio_file:
+            return False
+        # The marker is not the same as a missing video.mkv: that is also what
+        # "Audio only", later unticked, leaves behind.
+        return (
+            audio_only
+            or video_file.exists()
+            or (st.dirs["media"] / NO_VIDEO_MARKER).exists()
+        )
 
     async def already_done(self, ctx: "PipelineContext", st: StepState) -> bool:
         if self._done(ctx, st):
@@ -89,13 +93,9 @@ class DownloadStep(Step):
         return transcript_json.exists() or any(st.dirs["segments"].glob("*.wav"))
 
     async def run(self, ctx: "PipelineContext", st: StepState) -> bool:
+        if self._done(ctx, st):
+            return True
         audio_only = ctx.task_flag(st.task_options, "audio_only", default=False)
-        video_file = st.dirs["media"] / "video.mkv"
-        audio_file = next(st.dirs["media"].glob("audio.original.*"), None)
-        if audio_only and audio_file:
-            return True
-        if not audio_only and video_file.exists() and audio_file:
-            return True
 
         source_url = await ctx.task_url(st.task_id)
 

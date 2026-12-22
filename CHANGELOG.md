@@ -15,6 +15,10 @@ All notable changes to this project are documented in this file.
   ignored. An untouched list is sorted as before (recording time, file date,
   name), and the form says so. API clients can send `order` to
   `POST /api/uploads/init`. (vts-porp)
+- A link to a source without video (a podcast, a direct .mp3 or .ogg) no
+  longer fails when "Audio only" is not ticked: it is found out after the first
+  download and processed as audio. A video without sound now says so instead of
+  showing an ffmpeg command. (vts-n4sq)
 
 ## 1.15.2 — The summary is shown again (vts-x3cs)
 
