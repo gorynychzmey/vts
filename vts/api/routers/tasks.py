@@ -255,6 +255,7 @@ async def upload_task(
     audio_only: bool = Form(default=False),  # noqa: ARG001
     transcript: bool = Form(default=True),
     diarize: bool = Form(default=False),
+    speaker_no_manual_stop: bool = Form(default=False),
     prompts: str | None = Form(default=None),
     delivery: str | None = Form(default=None),
     # JSON list of tag names, encoded like `prompts` (vts-qwcj).
@@ -269,6 +270,7 @@ async def upload_task(
     normalized_delivery = _normalize_delivery_json(delivery)
     stage_dependencies_or_422(
         transcript=transcript, diarize=diarize,
+        speaker_no_manual_stop=speaker_no_manual_stop,
         prompts=normalized_prompts, delivery=normalized_delivery,
     )
     original_filename = file.filename or "upload"
@@ -315,6 +317,7 @@ async def upload_task(
         # missing key as "unset" and falls back to the server default, so
         # dropping it here silently overrode the user's choice (vts-552).
         "diarize": diarize,
+        "speaker_no_manual_stop": speaker_no_manual_stop,
         "prompts": normalized_prompts,
         "delivery": normalized_delivery,
     }

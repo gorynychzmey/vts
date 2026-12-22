@@ -917,6 +917,7 @@ class UploadInitRequest(BaseModel):
     audio_only: bool = False
     transcript: bool = True
     diarize: bool = False
+    speaker_no_manual_stop: bool = False
     prompts: str | None = None
     # JSON list of {deliver_to: "<target uuid>", variant?}, matching `prompts`
     # above: this flow carries its options as a sidecar rather than a request

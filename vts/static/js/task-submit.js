@@ -107,6 +107,7 @@ async function createTask(event) {
         audio_only: false,
         transcript: form.transcript.checked,
         diarize,
+        speaker_no_manual_stop: speakerNoManualStop,
         prompts: prompts === undefined ? undefined : JSON.stringify(prompts),
         delivery: JSON.stringify(selectedDeliveryRefs(deliverySelect)),
         display_name: "",
@@ -135,6 +136,7 @@ async function createTask(event) {
           fd.append("audio_only", fields.audio_only ? "true" : "false");
           fd.append("transcript", fields.transcript ? "true" : "false");
           fd.append("diarize", fields.diarize ? "true" : "false");
+          fd.append("speaker_no_manual_stop", fields.speaker_no_manual_stop ? "true" : "false");
           if (fields.prompts !== undefined) fd.append("prompts", fields.prompts);
           fd.append("delivery", fields.delivery);
           fd.append("tags", JSON.stringify(fields.tags));

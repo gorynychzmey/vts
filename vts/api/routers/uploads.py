@@ -102,6 +102,7 @@ async def uploads_init(
         normalized_delivery = _normalize_delivery_json(payload.delivery)
         stage_dependencies_or_422(
             transcript=payload.transcript, diarize=payload.diarize,
+            speaker_no_manual_stop=payload.speaker_no_manual_stop,
             prompts=normalized_prompts, delivery=normalized_delivery,
         )
         normalized_delivery = await _validated_delivery(session, user, normalized_delivery)
@@ -112,6 +113,7 @@ async def uploads_init(
             "audio_only": False,
             "transcript": payload.transcript,
             "diarize": payload.diarize,
+            "speaker_no_manual_stop": payload.speaker_no_manual_stop,
             "prompts": normalized_prompts,
             "delivery": normalized_delivery,
         }
@@ -153,6 +155,7 @@ async def uploads_init(
     normalized_delivery = _normalize_delivery_json(payload.delivery)
     stage_dependencies_or_422(
         transcript=payload.transcript, diarize=payload.diarize,
+        speaker_no_manual_stop=payload.speaker_no_manual_stop,
         prompts=normalized_prompts, delivery=normalized_delivery,
     )
     normalized_delivery = await _validated_delivery(session, user, normalized_delivery)
@@ -167,6 +170,7 @@ async def uploads_init(
         # Explicit even when false — see /api/tasks/upload for why a missing
         # key is not the same as false here (vts-552).
         "diarize": payload.diarize,
+        "speaker_no_manual_stop": payload.speaker_no_manual_stop,
         "prompts": normalized_prompts,
         "delivery": normalized_delivery,
     }

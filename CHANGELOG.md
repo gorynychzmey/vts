@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+- "Don't stop for review" is honoured for a file upload, not only for a link: the
+  page did not send it and the upload endpoints did not read it. (vts-j7f6)
 - An mp3 fetched from a link is kept as .mp3 (stream copy, not re-encoded)
   instead of Matroska .mka, which Safari and iOS are not known to play. Audio
   already stored as .mka is now served as audio/x-matroska. (vts-r6wh)
