@@ -249,6 +249,8 @@ This affects which alternative backends work:
   model, runtime, config keys, metrics schema, API surface, build system.
 - [docs/INITIAL_DEPLOYMENT.md](docs/INITIAL_DEPLOYMENT.md) — production
   deployment with podman + systemd.
+- [docs/live-check.md](docs/live-check.md) — a weekly end-to-end check of a
+  running server under a test user.
 - [docs/PROCESSING_CONTRACT.md](docs/PROCESSING_CONTRACT.md) — pipeline stage
   contract.
 - [docs/SPEC_COMPLIANCE.md](docs/SPEC_COMPLIANCE.md) — spec coverage and gaps.
