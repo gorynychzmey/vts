@@ -25,6 +25,7 @@ from vts.mcp.tools import (
     get_delivery_status,
     list_delivery_credentials,
     list_delivery_targets,
+    owned_task_or_404,
     retry_delivery,
     update_delivery_credential,
     update_delivery_target,
@@ -201,11 +202,9 @@ def register(mcp: FastMCP) -> None:
         async with session_factory() as session:
             user, settings = await mcp_authenticate(session)
             repo = Repo(session)
-            result = await retry_delivery(
-                user=user, repo=repo, task_id=task_id, target_id=target_id
-            )
-            # retry_delivery has checked that the task is the caller's.
-            run = AnnouncedRun.of(await repo.get_task_by_id(task_id))
+            task = await owned_task_or_404(user=user, repo=repo, task_id=task_id)
+            run = AnnouncedRun.of(task)
+            result = await retry_delivery(repo=repo, task=task, target_id=target_id)
             await session.commit()
             redis = make_redis(settings.redis_url)
             try:

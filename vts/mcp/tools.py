@@ -833,11 +833,22 @@ async def delete_delivery_target(
 
 
 class _RepoDeliveryStatusLike(Protocol):
-    async def get_task_for_user(self, user_id: uuid.UUID, task_id: uuid.UUID) -> Any: ...
+    async def get_task_for_user(self, user_id: uuid.UUID, task_id: uuid.UUID) -> Any | None: ...
     async def list_deliveries_for_task(self, task_id: uuid.UUID) -> list[Any]: ...
     async def reset_delivery_for_retry(
         self, task_id: uuid.UUID, target_id: uuid.UUID | None, now: Any
     ) -> int: ...
+
+
+async def owned_task_or_404(
+    *, user: _UserLike, repo: _RepoDeliveryStatusLike, task_id: uuid.UUID
+) -> Any:
+    """The caller's task. Another user's is answered like one that does not
+    exist: the lookup returns None for both, and it never raises."""
+    task = await repo.get_task_for_user(uuid.UUID(user.id), task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return task
 
 
 async def get_delivery_status(
@@ -846,8 +857,8 @@ async def get_delivery_status(
     """Deliveries of one task: where each one got to, and why if it stalled."""
     from vts.services.delivery_status import is_waiting_for_adapter
 
-    await repo.get_task_for_user(uuid.UUID(user.id), task_id)  # 404s if not owned
-    rows = await repo.list_deliveries_for_task(task_id)
+    task = await owned_task_or_404(user=user, repo=repo, task_id=task_id)
+    rows = await repo.list_deliveries_for_task(task.id)
     return [
         DeliveryStatusInfo(
             id=str(r.id), adapter=r.adapter, variant=r.variant,
@@ -860,10 +871,10 @@ async def get_delivery_status(
 
 
 async def retry_delivery(
-    *, user: _UserLike, repo: _RepoDeliveryStatusLike, task_id: uuid.UUID,
-    target_id: str | None = None,
+    *, repo: _RepoDeliveryStatusLike, task: Any, target_id: str | None = None,
 ) -> dict:
-    """Revive dead deliveries of a task.
+    """Revive dead deliveries of `task`, which the caller got from
+    `owned_task_or_404`.
 
     Rows parked in `waiting_adapter` are deliberately untouched: they are not
     stuck, and forcing them to retry would spend attempts against an adapter
@@ -871,14 +882,13 @@ async def retry_delivery(
     """
     from vts.db.models import utcnow
 
-    await repo.get_task_for_user(uuid.UUID(user.id), task_id)  # 404s if not owned
     tid = None
     if target_id:
         try:
             tid = uuid.UUID(target_id)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="target_id must be a UUID") from exc
-    reset = await repo.reset_delivery_for_retry(task_id, tid, utcnow())
+    reset = await repo.reset_delivery_for_retry(task.id, tid, utcnow())
     return {"reset": reset}
 
 
