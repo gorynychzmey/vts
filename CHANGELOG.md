@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file.
 
-## Unreleased
+## 1.15.2 — The summary is shown again (vts-x3cs)
 
 - A finished summary is shown again. Since 1.15.0 a summary made by the
   "Summary" prompt as the new-task form orders it had no tab on the recording
