@@ -467,6 +467,13 @@ recording with an unfinished run (a failed one included) keeps all its
 versions until that run is completed or deleted, and a version without a
 readable manifest is never removed, only logged.
 
+The working audio in a version (`media/audio_16k*.wav`, `segments/*`) goes
+earlier: when a run of the recording completes, or with the next look once no
+run is unfinished, also with `0`. It is made again from the source media, so it
+stays if that is missing, unless the recording is archived. The version's
+manifest then says `audio_dropped`. Texts, results, speaker bindings, word
+timings and the short speaker clips stay for the retention period.
+
 **Speaker matching (voice registry):**
 
 | YAML path | Env | Default |

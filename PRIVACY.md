@@ -96,7 +96,7 @@ configured.
 |------|-----------|
 | Uploaded / downloaded media files | Kept until the recording is archived or deleted, then removed |
 | Transcripts and summaries | Kept until you delete the recording |
-| Previous versions of a recording's results | Kept 60 days by default (operator's setting), or until you delete the recording; longer while a run of the recording is unfinished. They can include audio derived from the media, which archiving does not remove |
+| Previous versions of a recording's results | Kept 60 days by default (operator's setting), or until you delete the recording; longer while a run of the recording is unfinished. Audio made from the media for processing is removed from them once no run is unfinished; short speaker clips stay with the version |
 | Archived recordings | Transcript + summary kept; media + intermediate artifacts removed |
 | Voice samples in the speaker registry | Kept until you delete the sample or the person in the registry; **deleting the recording they came from does not remove them** |
 | Session records in Redis | Deleted on logout or after the cookie lifetime expires |

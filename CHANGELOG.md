@@ -2,11 +2,14 @@
 
 All notable changes to this project are documented in this file.
 
-## 1.15.1 — Kept versions expire (vts-wzoc)
+## 1.15.1 — Kept versions expire and lose their audio (vts-wzoc)
 
 - The previous results a reprocessing keeps are removed 60 days after they
   were made. `versions.retention_days` (`VTS_VERSIONS_RETENTION_DAYS`) sets
   another number of days; `0` keeps them forever.
+- The working audio in those versions, usually their largest part, is removed as
+  soon as the new run completes. Transcripts, results, speaker names and the
+  short speaker clips stay for the days above.
 
 Worth knowing when upgrading:
 
@@ -14,6 +17,8 @@ Worth knowing when upgrading:
   `versions.retention_days` first if you want to keep versions longer. A
   recording with an unfinished run, a failed one included, keeps all its
   versions until that run is completed or deleted.
+- Versions made by 1.15.0 lose their working audio too, also with `0`. It is
+  made again from the source when a run needs it.
 
 ## 1.15.0 — Processing, Library and processing again (vts-6ybt)
 

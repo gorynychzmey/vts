@@ -284,6 +284,10 @@ brought back. To keep them longer, set `versions.retention_days` in
 `config.yaml` (or `VTS_VERSIONS_RETENTION_DAYS`) **before** the upgrade; `0`
 keeps them forever.
 
+The working audio inside these versions is removed whatever the setting, as
+soon as the recording has no unfinished run. It is made again from the source
+when it is needed.
+
 ## 9. Next releases
 
 For commit/deploy rules and release sequence, follow:
