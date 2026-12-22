@@ -385,6 +385,33 @@ async def test_an_orphaned_pause_flag_is_withdrawn_and_the_run_stays_paused(
 
 
 @pytest.mark.asyncio
+async def test_a_redis_outage_skips_the_sweep_and_the_loop_goes_on(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(main_mod, "_UNHELD_SWEEP_S", 0.0)
+    _app, factory = authed_app
+    _rec_id, run_id = await _rerun(factory, tmp_path / "art")
+    await _set(factory, run_id, status="paused")
+    await _redis_bus(redis).request_pause(run_id)
+    pool = _pool(factory, _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)), redis)
+    real = pool._bus.is_pause_requested
+
+    async def _down(task_id):
+        raise ConnectionError("redis is away")
+
+    monkeypatch.setattr(pool._bus, "is_pause_requested", _down)
+    # The sweep logs and skips: the tick answers, the flag stays.
+    assert await pool.tick() is False
+    assert _flags(redis, run_id) == {"pause"}
+
+    # Redis is back: the next sweep settles the run as before.
+    monkeypatch.setattr(pool._bus, "is_pause_requested", real)
+    assert await pool.tick() is False
+    assert _flags(redis, run_id) == set()
+    assert (await _run(factory, run_id)).status == TaskStatus.paused
+
+
+@pytest.mark.asyncio
 async def test_the_sweep_leaves_the_pools_own_runs_alone(
     authed_app, client, redis, tmp_path, monkeypatch,
 ):

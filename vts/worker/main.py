@@ -577,12 +577,17 @@ class WorkerPool:
             )).all()
         queued = False
         for task_id, status in rows:
-            # A paused run without the flag is simply paused.
-            if status == TaskStatus.paused and not await self._bus.is_pause_requested(task_id):
-                continue
-            if await self._delete_if_requested(task_id):
-                continue
-            queued = await self._settle_let_go(task_id) or queued
+            # A short Redis outage must not take the worker loop down: log,
+            # skip, and the next sweep settles the run.
+            try:
+                # A paused run without the flag is simply paused.
+                if status == TaskStatus.paused and not await self._bus.is_pause_requested(task_id):
+                    continue
+                if await self._delete_if_requested(task_id):
+                    continue
+                queued = await self._settle_let_go(task_id) or queued
+            except Exception:
+                self._log.exception("settling the unheld run %s failed; skipped until the next sweep", task_id)
         return queued
 
     async def _settle_pending_edit(self, task_id: uuid.UUID) -> None:
