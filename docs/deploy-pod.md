@@ -42,6 +42,10 @@ Notes:
 - Restarting the worker requeues whatever it was processing: in-flight tasks go
   back to `queued` and re-run from scratch. Prefer `vts-webapi-restart` when
   only the API is misbehaving.
+- Never scale the worker and never let two workers overlap, not even during an
+  upgrade: its periodic sweep requeues the runs it does not hold, so a second
+  worker would take the first one's runs away. Stop the old one before the new
+  one starts.
 - The two single-container restart units (`vts-worker-restart.service`,
   `vts-webapi-restart.service`) use `Requisite=vts.service` (not `Requires=`):
   if the pod is down, starting one of these fails immediately and leaves the

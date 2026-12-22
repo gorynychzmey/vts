@@ -131,6 +131,8 @@ These are the non-obvious choices baked into the pipeline. Each links back to th
 
 **Resource lanes.** The worker pool runs up to `worker_max_active_tasks` `process_task` coroutines concurrently in one process (default `4`; set `VTS_WORKER_MAX_ACTIVE_TASKS=1` for legacy sequential behaviour). A single in-process `LaneManager` (in [`vts/worker/lanes.py`](../vts/worker/lanes.py)) is shared across all active tasks and arbitrates three named lanes, each a simple slot scheduler:
 
+Run exactly one worker process per database and queue: its periodic sweep requeues every run it does not hold itself, so a second worker (scaled out, or overlapping the first during an upgrade) would take the first one's runs away.
+
 - `network` — 1 slot by default (downloads).
 - `ffmpeg` — 2 slots by default (segmentation/media processing).
 - `gpu` — 1 slot by default (Whisper transcription and LLM calls, which share the same GPU/VRAM).
