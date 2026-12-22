@@ -4,6 +4,9 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+- An mp3 fetched from a link is kept as .mp3 (stream copy, not re-encoded)
+  instead of Matroska .mka, which Safari and iOS are not known to play. Audio
+  already stored as .mka is now served as audio/x-matroska. (vts-r6wh)
 - A set of audio files with cover art is accepted: the picture no longer counts
   as video ("contains video, but the set is an audio set"). Such a set is joined
   into audio only, which also lets .m4a files with a PNG cover finish. (vts-qb8s)

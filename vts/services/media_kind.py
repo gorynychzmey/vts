@@ -10,9 +10,8 @@ _VIDEO_SUFFIXES = frozenset({
 })
 _AUDIO_SUFFIXES = frozenset({
     ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".wav", ".wma",
-    # Matroska audio: what an audio-only download of an mp3 stream (or of an
-    # unknown codec) is stored as (downloader._codec_extension). No MIME entry
-    # below, so it is still served as it was; only the element kind changes.
+    # Matroska audio: what a download of an unknown codec is stored as
+    # (downloader._codec_extension), and of an mp3 stream by earlier versions.
     ".mka",
 })
 
@@ -34,6 +33,7 @@ _MIME_BY_SUFFIX: dict[str, str] = {
     ".flac": "audio/flac",
     ".wav":  "audio/wav",
     ".wma":  "audio/x-ms-wma",
+    ".mka":  "audio/x-matroska",
 }
 
 

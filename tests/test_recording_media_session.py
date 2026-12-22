@@ -57,6 +57,16 @@ async def test_owner_session_plays_recording_media(session_app, client):
     assert r.headers["content-type"].startswith("audio/")
 
 
+async def test_matroska_audio_is_served_as_audio(session_app, client, tmp_path):
+    """vts-r6wh: what earlier downloads stored as .mka."""
+    _app, recording, _owner, _settings = session_app
+    media = tmp_path / "media"
+    (media / "audio.original.mp3").rename(media / "audio.original.mka")
+    r = await client.get(f"/api/recordings/{recording.id}/media", headers=_as(_OWNER_EMAIL))
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "audio/x-matroska"
+
+
 async def test_session_media_is_not_stored_by_the_browser(session_app, client):
     """vts-omnn: the session URL is the same for every user, and a browser
     cache is not keyed by cookie; after a logout on a shared browser the next

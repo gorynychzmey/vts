@@ -539,9 +539,10 @@ def _codec_extension(codec: str) -> str:
         "vorbis": "ogg",
         "flac": "flac",
         "alac": "m4a",
-        # Keep "no mp3 artifact" contract; use a generic container for mp3 streams.
-        "mp3": "mka",
+        "mp3": "mp3",
     }
+    # Matroska takes any codec; browsers support it less widely, so it is only
+    # for what has no container above.
     return mapping.get(codec, "mka")
 
 
@@ -567,7 +568,8 @@ def _stream_kinds(path: Path, *, stop: threading.Event | None = None) -> set[str
 def _extract_original_audio(
     source: Path, media_dir: Path, logger: logging.Logger, *, stop: threading.Event | None,
 ) -> Path:
-    """`source`'s first audio stream, copied into `audio.original.<ext>`."""
+    """`source`'s first audio stream, copied into `audio.original.<ext>`, which
+    replaces what an earlier download left under another extension."""
     codec = _probe_audio_codec(source, stop=stop)
     audio_original = media_dir / f"audio.original.{_codec_extension(codec)}"
     logger.info("extracting original audio stream with copy codec -> %s", audio_original.name)
@@ -588,6 +590,9 @@ def _extract_original_audio(
             logger,
             stop=stop,
         )
+    for other in media_dir.glob("audio.original.*"):
+        if other != audio_original:
+            other.unlink(missing_ok=True)
     return audio_original
 
 

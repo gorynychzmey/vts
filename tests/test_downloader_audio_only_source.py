@@ -40,6 +40,9 @@ def _make_source(root: Path, kind: str) -> str:
     if kind == "opus":
         _ffmpeg(*_TONE, "-c:a", "libopus", str(root / "tone.opus"))
         return "tone.opus"
+    if kind == "mp3":
+        _ffmpeg(*_TONE, "-c:a", "libmp3lame", str(root / "plain.mp3"))
+        return "plain.mp3"
     if kind == "mp3 with cover art":
         cover = root / "cover.png"
         _ffmpeg(*_PICTURE, "-frames:v", "1", str(cover))
@@ -122,7 +125,9 @@ def _files(media_dir: Path) -> list[str]:
     [
         ("ogg", "audio.original.ogg"),
         ("opus", "audio.original.opus"),
-        ("mp3 with cover art", "audio.original.mka"),
+        # An mp3 stays an mp3: Safari does not play it in Matroska (vts-r6wh).
+        ("mp3", "audio.original.mp3"),
+        ("mp3 with cover art", "audio.original.mp3"),
     ],
 )
 def test_a_source_without_video_becomes_an_audio_only_download(
@@ -155,6 +160,21 @@ def test_a_video_is_still_downloaded_and_merged(served, tmp_path):
     assert video == tmp_path / "media" / "video.mkv"
     assert sorted(_streams(video)) == ["audio", "video"]
     assert _files(tmp_path / "media") == ["audio.original.m4a", "video.mkv"]
+
+
+def test_a_download_replaces_the_audio_of_an_earlier_one(served, tmp_path):
+    """An "Audio only" run of before stored an mp3 as .mka. Downloading again
+    must not leave both: extraction takes the first audio.original.*, playback
+    the last (vts-r6wh)."""
+    make, _ = served
+    media = tmp_path / "media"
+    media.mkdir()
+    (media / "audio.original.mka").write_bytes(b"old")
+    (media / "audio.original.mka.probe.json").write_text("{}")
+
+    _download(make("mp3"), media)
+
+    assert _files(media) == ["audio.original.mp3", downloader.NO_VIDEO_MARKER]
 
 
 def test_a_video_without_sound_says_so(served, tmp_path):

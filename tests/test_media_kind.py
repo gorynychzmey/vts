@@ -59,6 +59,21 @@ def test_media_content_type_known_suffixes(name: str, expected: str) -> None:
     assert media_content_type(Path(name)) == expected
 
 
+@pytest.mark.parametrize(
+    "name,expected",
+    [
+        ("audio.original.mp3", "audio/mpeg"),
+        ("audio.original.m4a", "audio/mp4"),
+        ("audio.original.ogg", "audio/ogg"),
+        ("audio.original.opus", "audio/ogg"),
+        # Stored by earlier downloads, and still what an unknown codec gets.
+        ("audio.original.mka", "audio/x-matroska"),
+    ],
+)
+def test_media_content_type_of_downloaded_audio(name: str, expected: str) -> None:
+    assert media_content_type(Path(name)) == expected
+
+
 def test_media_content_type_unknown_falls_back() -> None:
     assert media_content_type(Path("mystery.xyz")) == "application/octet-stream"
 
