@@ -461,8 +461,18 @@ def _run_process(
         raise RuntimeError(f"Process failed ({proc.returncode}): {' '.join(command)}")
 
 
+def _is_partial_download(path: Path) -> bool:
+    """A file yt-dlp is still writing, or left behind when it was killed:
+    `<name>.part`, `<name>.ytdl` (its resume state) and the fragments of a
+    segmented download (`<name>.part-Frag<N>`)."""
+    return path.name.endswith((".part", ".ytdl")) or ".part-Frag" in path.name
+
+
 def _find_single(media_dir: Path, pattern: str) -> Path:
-    matches = sorted(media_dir.glob(pattern))
+    """The downloaded file matching `pattern`. A partial file left by a killed
+    yt-dlp is not one: a resumed run that got another container (webm, then
+    mp4) would otherwise merge the stale, truncated one."""
+    matches = sorted(p for p in media_dir.glob(pattern) if not _is_partial_download(p))
     if not matches:
         raise RuntimeError(f"Expected file matching {pattern}")
     return matches[-1]

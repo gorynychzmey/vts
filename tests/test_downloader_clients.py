@@ -105,3 +105,28 @@ def test_extract_download_progress_uses_percent_fallback() -> None:
     assert progress == pytest.approx(0.106)
     assert downloaded == 0
     assert total == 0
+
+
+# --- a killed yt-dlp leaves partial files beside the finished one (vts-6ybt) ---
+
+
+def test_find_single_ignores_ytdlp_partial_files(tmp_path):
+    from vts.services.downloader import _find_single
+
+    (tmp_path / "video.source.mp4").write_bytes(b"finished")
+    (tmp_path / "video.source.webm.part").write_bytes(b"cut short")
+    (tmp_path / "video.source.webm.ytdl").write_bytes(b"{}")
+    (tmp_path / "video.source.webm.part-Frag3").write_bytes(b"fragment")
+    (tmp_path / "video.source.webm.part-Frag3.part").write_bytes(b"fragment")
+
+    assert _find_single(tmp_path, "video.source.*") == tmp_path / "video.source.mp4"
+
+
+def test_find_single_with_only_partial_files_finds_nothing(tmp_path):
+    from vts.services.downloader import _find_single
+
+    (tmp_path / "video.source.webm.part").write_bytes(b"cut short")
+    (tmp_path / "video.source.webm.ytdl").write_bytes(b"{}")
+
+    with pytest.raises(RuntimeError, match=r"Expected file matching video\.source\.\*"):
+        _find_single(tmp_path, "video.source.*")
