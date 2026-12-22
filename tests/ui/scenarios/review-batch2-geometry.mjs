@@ -31,7 +31,7 @@ const AWAITING = {
     { name: "diarize", status: "completed", started_at: iso, finished_at: "2026-07-17T10:01:00Z" },
     { name: "match_speakers", status: "failed", started_at: "2026-07-17T10:01:00Z", finished_at: null },
   ],
-  capabilities: { can_restart_summary: false, can_restart_final_summary: false },
+  capabilities: {},
   created_at: iso, updated_at: iso, started_at: iso, progress: {}, stats: { media_seconds: 600 },
 };
 const LONG_TITLE = "Стратегическая сессия правления: инвестиционная программа 2027, бюджет на ИТ и кадровые вопросы по региональным офисам (часть 3, полная запись)";
@@ -40,7 +40,7 @@ const LONG = {
   created_at: iso, updated_at: iso, media_path: "/m.mp4", summary_path: "/x/summary/final.md",
   options: { transcript: true, prompts: [] },
   steps: [{ name: "summarize_final", status: "completed", started_at: iso, finished_at: iso }],
-  capabilities: { can_restart_summary: false, can_restart_final_summary: false },
+  capabilities: {},
 };
 const PROMPTS = [
   { source: "user", id: "p0", name: "Summary", editable: true, is_system: true },

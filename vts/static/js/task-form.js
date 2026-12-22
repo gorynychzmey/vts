@@ -17,7 +17,7 @@ function promptDisplayName(prompt) {
   }
   // Translate the vendor row only while it still carries the vendor's name: a
   // name the user typed is theirs and is shown as typed. Without this the ru/de
-  // UI said "Summary" in the prompt picker, the managers and the restart dialog
+  // UI said "Summary" in the prompt picker and the managers
   // while task tabs (resolved through the historical system ref) said "Сводка".
   if (prompt.name === VENDOR_PROMPT_NAME && (prompt.is_system || isSystemPromptRef(prompt))) {
     return t("prompt.system.summary");
@@ -136,8 +136,8 @@ function updatePromptSelectSummary(container) {
 
 // Reusable, container-parameterized prompt multiselect renderer.
 // Builds the toggle + popover into `container`; a checkbox is checked iff its
-// {source,id} appears in `selectedRefs`. Used by the create-form selector and,
-// in a later task, by the restart dialog with its own selection.
+// {source,id} appears in `selectedRefs`. Used by the create-form selector and
+// the preset editor.
 // A saved selection may name the vendor prompt the old way, as
 // {source:"system", id:"summary"} — that is what every preset stores, the
 // system "Default" preset included, and what older tasks carry. Since vts-kujy
@@ -201,8 +201,8 @@ function renderPromptMultiselect(container, prompts, selectedRefs, opts = {}) {
   container.innerHTML = "";
 
   // Flat mode: append rows directly into the container as an always-visible
-  // scrollable list — no toggle, no popover, no summary (used by the restart
-  // dialog where there is plenty of vertical room).
+  // scrollable list — no toggle, no popover, no summary (used by the preset
+  // editor, where there is plenty of vertical room).
   if (opts.flat === true) {
     for (const prompt of list) {
       container.appendChild(buildPromptRow(prompt, refs));

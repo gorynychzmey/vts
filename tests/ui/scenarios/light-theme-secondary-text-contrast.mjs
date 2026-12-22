@@ -22,7 +22,7 @@ const TASKS = [{
   options: { transcript: true, prompts: [] },
   steps: [{ name: "download", status: "completed", started_at: iso, finished_at: iso }],
   stats: { media_seconds: 1830, media_bytes: 41000000 },
-  capabilities: { can_restart_summary: false, can_restart_final_summary: false },
+  capabilities: {},
 }];
 
 const LIST_SELECTORS = [

@@ -63,7 +63,7 @@ function task(i) {
     id: id(i), source_url: "http://x/" + i, source_title: `Task ${i}`, status: "running",
     queue: null, queue_position: null, transcript_path: null, summary_path: null,
     options: { transcript: true, prompts: [{ source: "system", id: "summary" }] },
-    steps: [], capabilities: { can_restart_summary: false, can_restart_final_summary: false },
+    steps: [], capabilities: {},
     created_at: ts, updated_at: ts,
     progress: { transcribe: { current: 0, total: 0 }, summary: { current: 0, total: 0 } },
     stats: {},

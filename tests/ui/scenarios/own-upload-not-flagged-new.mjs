@@ -43,7 +43,7 @@ function task(id, status, createdAt, sourceUrl) {
     id, source_url: sourceUrl || ("http://x/" + id), source_title: null, status,
     queue: null, queue_position: null, transcript_path: null, summary_path: null,
     options: { transcript: true, prompts: [] }, steps: [],
-    capabilities: { can_restart_summary: false, can_restart_final_summary: false },
+    capabilities: {},
     created_at: createdAt, updated_at: createdAt,
     progress: {}, stats: {},
   };

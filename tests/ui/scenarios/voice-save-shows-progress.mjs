@@ -39,7 +39,7 @@ const TASK = {
   queue: null, queue_position: null, transcript_path: null, summary_path: null,
   options: { transcript: true, diarize: true, prompts: [] },
   steps: [{ name: "match_speakers", status: "failed", started_at: "2026-07-17T10:01:00Z", finished_at: null }],
-  capabilities: { can_restart_summary: false, can_restart_final_summary: false },
+  capabilities: {},
   created_at: "2026-07-17T10:00:00Z", updated_at: "2026-07-17T10:01:00Z",
   progress: {}, stats: { media_seconds: 600 },
 };

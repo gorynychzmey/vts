@@ -1,4 +1,4 @@
-// task-actions.js — pause and resume (the rows' actions), media download and restart summary by id, findTaskEl, the resync after a reconnect.
+// task-actions.js — pause and resume (the rows' actions), media download by id, findTaskEl, the resync after a reconnect.
 // Classic script: shares the global scope with the files index.html loads before it.
 
 function apiBatchPost(url, body, method = "POST") {
@@ -93,19 +93,6 @@ async function downloadMediaFrom(path, fallbackId, sourceTitle, btn) {
   } finally {
     if (btn) btn.classList.remove("loading");
   }
-}
-
-// Ask, call the API, report the outcome, nothing else: the recording page does
-// its own aftermath. The server's answer ({status}), or null when the user
-// declined.
-async function restartSummaryConfirmed(taskId, mode = "full") {
-  const confirmKey = mode === "final_only" ? "confirm.restart_summary_final" : "confirm.restart_summary";
-  if (!window.confirm(t(confirmKey))) {
-    return null;
-  }
-  const result = await apiBatchPost(
-    "/api/tasks/" + encodeURIComponent(taskId) + "/restart_summary", { mode });
-  return result && typeof result === "object" ? result : { status: "" };
 }
 
 function findTaskEl(taskId) {

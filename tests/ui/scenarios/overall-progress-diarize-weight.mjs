@@ -40,7 +40,7 @@ function task(id, diarize, tail) {
     transcript_path: null, summary_path: null,
     options: { transcript: true, diarize, prompts: [] },
     steps: steps.concat(tail),
-    capabilities: { can_restart_summary: false, can_restart_final_summary: false },
+    capabilities: {},
     created_at: "2026-11-18T10:00:00Z", updated_at: "2026-11-18T10:04:00Z",
     progress: {}, stats: {},
   };

@@ -29,7 +29,7 @@ const TASK = {
   size_bytes: 5444141056,
   duration_sec: 2880,
   options: { transcript: true, audio_only: false, diarize: true },
-  capabilities: { can_restart_summary: true, can_restart_final_summary: true },
+  capabilities: {},
   results: [{ id: "r1", kind: "summary", name: "Zusammenfassung" }],
   steps: [],
 };

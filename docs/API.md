@@ -58,7 +58,7 @@ What gets exposed (everything under `/api/tasks`, `/api/recordings`,
 - `GET /api/tasks` — list
 - `GET /api/tasks/{id}` — status / progress
 - `GET /api/tasks/{id}/transcript|summary|media` — fetch artifacts
-- `POST /api/tasks/pause|resume|archive|restart_summary` — task control
+- `POST /api/tasks/pause|resume|archive` — task control
 - `DELETE /api/tasks` — batch delete of runs: each id forgets one processing
   run; its recording stays with its files and search chunks. To delete
   everything, use `DELETE /api/recordings/{id}`

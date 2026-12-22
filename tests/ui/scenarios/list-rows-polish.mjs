@@ -25,7 +25,7 @@ const failedTask = {
   error_message: "ffmpeg exited with 1", failure_code: null,
   options: { transcript: true, diarize: true, prompts: [] },
   steps: [], tags: [],
-  capabilities: { can_restart_summary: false, can_restart_final_summary: false, can_resolve_speakers: false },
+  capabilities: { can_resolve_speakers: false },
   created_at: "2026-12-14T12:00:44.000000+00:00", updated_at: "2026-12-14T12:00:44.000000+00:00",
   progress: { transcribe: { current: 0, total: 0 }, summary: { current: 0, total: 0 } }, stats: {},
 };

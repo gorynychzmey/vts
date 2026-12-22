@@ -1,6 +1,6 @@
 // Single frontend source of task-status semantics. Pure-status flags come from
 // the backend's /api/status-config map (vts.services.task_status.status_flags);
-// task-dependent capabilities come from each task's runtime.capabilities.
+// task-dependent capabilities are read straight off a task's runtime.capabilities.
 // No status rule is re-implemented here (vts-c2n).
 (function () {
   let FLAGS = {};
@@ -27,7 +27,5 @@
     // event's word for a run that is gone, not a status the server lists.
     leftProcessing: (s) => String(s || "") === "deleted" || (known(s) && !flag(s, "in_processing")),
     isLoaded: () => Object.keys(FLAGS).length > 0,
-    canRestartSummary: (rt) => Boolean(rt && rt.capabilities && rt.capabilities.can_restart_summary),
-    canRestartFinalSummary: (rt) => Boolean(rt && rt.capabilities && rt.capabilities.can_restart_final_summary),
   };
 })();

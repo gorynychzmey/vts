@@ -93,7 +93,7 @@ function rerunOptions(baseVersion, prompts = [PROMPT]) {
 
 // A run whose menu would offer its own actions: restart summary, apply a
 // prompt, edit voices.
-const ALL_CAPS = { can_restart_summary: true, can_restart_final_summary: true, can_resolve_speakers: true };
+const ALL_CAPS = { can_resolve_speakers: true };
 
 export async function run() {
   const failures = [];

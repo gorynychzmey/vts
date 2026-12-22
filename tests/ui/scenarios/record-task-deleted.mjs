@@ -62,7 +62,7 @@ export async function run() {
   const tasks = {
     [DEL_TASK]: {
       id: DEL_TASK, status: "running", options: { prompts: [] }, steps: [],
-      capabilities: { can_restart_summary: true, can_restart_final_summary: true },
+      capabilities: {},
     },
     [CAN_TASK]: { id: CAN_TASK, status: "running", options: { prompts: [] }, steps: [], capabilities: {} },
     [GONE_TASK]: { id: GONE_TASK, status: "running", options: { prompts: [] }, steps: [], capabilities: {} },

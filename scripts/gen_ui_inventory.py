@@ -333,14 +333,6 @@ CAPABILITIES: list[Cap] = [
     },
     {
         "entity": "Task",
-        "action": "Restart summary (full / final only)",
-        "label": "menu.restart_summary",
-        "endpoints": ["POST /api/tasks/{task_id}/restart_summary"],
-        "screen": "Recording page ⋮ menu — “Restart summary”; “Apply a prompt…” opens `#restart-final-dialog` for the final-only variant",
-        "states": "completed -> queued",
-    },
-    {
-        "entity": "Task",
         "action": "Watch live progress",
         "label": "record.progress_step",
         "endpoints": [

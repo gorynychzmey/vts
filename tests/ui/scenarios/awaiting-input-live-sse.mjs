@@ -82,7 +82,7 @@ const RUNNING_TASK = {
     { name: "merge_transcript", status: "completed", started_at: "2026-07-19T10:01:00Z", finished_at: "2026-07-19T10:01:02Z" },
     { name: "match_speakers", status: "running", started_at: "2026-07-19T10:01:02Z", finished_at: null },
   ],
-  capabilities: { can_restart_summary: false, can_restart_final_summary: false },
+  capabilities: {},
   created_at: "2026-07-19T10:00:00Z", updated_at: "2026-07-19T10:01:00Z",
   progress: {}, stats: {},
 };

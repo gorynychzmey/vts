@@ -53,7 +53,7 @@ const KEEP_T = `${base}b0`;
 const RETRY_FAILED_T = `${base}b1`;
 const RETRY_DONE_T = `${base}b2`;
 
-const NO_CAPS = { can_restart_summary: false, can_restart_final_summary: false, can_resolve_speakers: false };
+const NO_CAPS = { can_resolve_speakers: false };
 const REFUSAL = "A run of this recording is still in progress.";
 
 function blocks() {

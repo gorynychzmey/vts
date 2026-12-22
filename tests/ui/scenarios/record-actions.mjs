@@ -46,7 +46,6 @@ const CANCEL_ID = "0e0e0e0e-3333-4222-8333-000000000005";
 const CANCEL_TASK = "0e0e0e0e-3333-4222-8333-0000000000a5";
 const WAIT_ID = "0e0e0e0e-3333-4222-8333-000000000006";
 const WAIT_TASK = "0e0e0e0e-3333-4222-8333-0000000000a6";
-const NO_RESTART = { can_restart_summary: false, can_restart_final_summary: false };
 
 const ALL = ["rename", "tags", "download", "reprocess", "archive", "delete"];
 
@@ -84,10 +83,9 @@ export async function run() {
   const done = recording(DONE_ID, { source_task_id: DONE_TASK, title: "Board meeting", has_summary: true });
   let doneTaskStatus = "completed";
   const doneTask = () => {
-    const can = doneTaskStatus === "completed";
     return {
       id: DONE_TASK, status: doneTaskStatus, options: {},
-      capabilities: { can_restart_summary: can, can_restart_final_summary: can },
+      capabilities: {},
     };
   };
 
@@ -106,11 +104,11 @@ export async function run() {
   // The flags the server serves (vts/services/task_status.py).
   api["/api/status-config"] = { status_flags: statusFlags() };
   api["/api/presets"] = [];
-  api[`/api/tasks/${RUN_TASK}`] = { id: RUN_TASK, status: "running", options: {}, capabilities: NO_RESTART };
-  // Finished, yet nothing to restart: the capabilities and "finished" disagree.
-  api[`/api/tasks/${NOCAP_TASK}`] = { id: NOCAP_TASK, status: "completed", options: {}, capabilities: NO_RESTART };
-  api[`/api/tasks/${CANCEL_TASK}`] = { id: CANCEL_TASK, status: "canceled", options: {}, capabilities: NO_RESTART };
-  api[`/api/tasks/${WAIT_TASK}`] = { id: WAIT_TASK, status: "awaiting_input", options: {}, capabilities: NO_RESTART };
+  api[`/api/tasks/${RUN_TASK}`] = { id: RUN_TASK, status: "running", options: {}, capabilities: {} };
+  // Finished, with no capabilities at all.
+  api[`/api/tasks/${NOCAP_TASK}`] = { id: NOCAP_TASK, status: "completed", options: {}, capabilities: {} };
+  api[`/api/tasks/${CANCEL_TASK}`] = { id: CANCEL_TASK, status: "canceled", options: {}, capabilities: {} };
+  api[`/api/tasks/${WAIT_TASK}`] = { id: WAIT_TASK, status: "awaiting_input", options: {}, capabilities: {} };
   // Each recording's runs are its one task (About processing, Cancel, Archive).
   for (const [rec, task] of [[RUN_ID, RUN_TASK], [NOCAP_ID, NOCAP_TASK], [CANCEL_ID, CANCEL_TASK], [WAIT_ID, WAIT_TASK]]) {
     api[`/api/recordings/${rec}/runs`] = [api[`/api/tasks/${task}`]];

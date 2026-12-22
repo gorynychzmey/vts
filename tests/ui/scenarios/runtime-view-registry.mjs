@@ -38,7 +38,7 @@ const RUNNING_TASK = {
     { name: "segment_audio", status: "completed", started_at: "2026-12-12T10:00:20Z", finished_at: "2026-12-12T10:00:30Z" },
     { name: "transcribe_segments", status: "running", started_at: "2026-12-12T10:00:30Z", finished_at: null },
   ],
-  capabilities: { can_restart_summary: false, can_restart_final_summary: false },
+  capabilities: {},
   created_at: "2026-12-12T10:00:00Z", updated_at: "2026-12-12T10:00:30Z",
   progress: {}, stats: {},
 };

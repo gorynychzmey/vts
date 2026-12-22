@@ -27,7 +27,7 @@ function task(id, status, extra = {}) {
     id, source_url: "http://x/" + id, source_title: status, status,
     queue: null, queue_position: null, transcript_path: null, summary_path: null,
     options: { transcript: true, prompts: [{ source: "system", id: "summary" }] }, steps: [],
-    capabilities: { can_restart_summary: false, can_restart_final_summary: false },
+    capabilities: {},
     created_at: "2026-07-14T10:00:00Z", updated_at: "2026-07-14T10:00:00Z",
     progress: { transcribe: { current: 0, total: 0 }, summary: { current: 0, total: 0 } },
     stats: {}, ...extra,

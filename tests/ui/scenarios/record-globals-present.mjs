@@ -37,8 +37,8 @@ const KEEP = [
   "aboutResolvePromptName", "ensurePromptsCache", "localizeLogText",
   "bindTabsScrollHints", "updateTabsScrollHints",
   // recording actions
-  "renameRecording", "saveRecordingTags", "downloadMediaFrom", "restartSummaryConfirmed",
-  "openRestartFinalDialog", "openShareDialog", "archiveRecordingConfirmed",
+  "renameRecording", "saveRecordingTags", "downloadMediaFrom",
+  "openShareDialog", "archiveRecordingConfirmed",
   "deleteRecordingConfirmed", "cancelRunConfirmed", "markRecordingSeen",
   // tags, menus and About
   "createTagField", "showCardTagsError", "loadTags", "closeAllMenus", "aboutRow", "isHttpUrl",

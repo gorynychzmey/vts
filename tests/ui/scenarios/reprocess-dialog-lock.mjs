@@ -66,7 +66,7 @@ function json(res, body, status = 200) {
 function taskRow(id, status) {
   return {
     id, status, options: OPTIONS, steps: [], stats: {}, created_at: "2026-12-12T10:00:00Z",
-    capabilities: { can_restart_summary: status === "completed", can_restart_final_summary: status === "completed" },
+    capabilities: {},
   };
 }
 

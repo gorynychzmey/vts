@@ -26,7 +26,7 @@ const AWAITING_TASK = {
     { name: "diarize", status: "completed", started_at: "2026-07-17T10:00:00Z", finished_at: "2026-07-17T10:01:00Z" },
     { name: "match_speakers", status: "failed", started_at: "2026-07-17T10:01:00Z", finished_at: null },
   ],
-  capabilities: { can_restart_summary: false, can_restart_final_summary: false },
+  capabilities: {},
   created_at: "2026-07-17T10:00:00Z", updated_at: "2026-07-17T10:01:00Z",
   progress: {}, stats: { media_seconds: 600 },
 };

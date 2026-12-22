@@ -37,7 +37,6 @@ EXPECTED = [
     "presets-manager",
     "library",
     "share",
-    "restart-final",
     "push",
     "header-menu",
     "share-target",

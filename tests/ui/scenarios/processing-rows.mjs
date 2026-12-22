@@ -32,7 +32,7 @@ function task(n, sec, status, extra = {}) {
     queue: null, queue_position: null, transcript_path: null, summary_path: null,
     media_path: null, error_message: null, failure_code: null,
     options: OPTIONS, steps: [], tags: [],
-    capabilities: { can_restart_summary: false, can_restart_final_summary: false, can_resolve_speakers: false },
+    capabilities: { can_resolve_speakers: false },
     created_at: ts(sec), updated_at: ts(sec),
     progress: { transcribe: { current: 0, total: 0 }, summary: { current: 0, total: 0 } },
     stats: {}, ...extra,

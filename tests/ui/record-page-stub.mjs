@@ -38,7 +38,7 @@ export async function startFinishedRecording({ recordingOverrides = {}, api: ext
     "/api/speakers": [],
     [`/api/tasks/${TASK_ID}`]: {
       id: TASK_ID, status: "completed", options: { transcript: true }, steps: [],
-      capabilities: { can_restart_summary: true, can_restart_final_summary: true, can_resolve_speakers: true },
+      capabilities: { can_resolve_speakers: true },
     },
     [`/api/tasks/${TASK_ID}/log`]: "log",
     // Its one run, for the About processing tab.

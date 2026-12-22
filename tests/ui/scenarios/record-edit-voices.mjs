@@ -98,7 +98,7 @@ export async function run() {
   const doneTask = {
     id: DONE_T, status: "completed", options: {}, steps: [], created_at: "2026-12-12T10:00:00Z", stats: {},
     summary_path: "/a/outputs/summary.md",
-    capabilities: { can_restart_summary: false, can_restart_final_summary: false, can_resolve_speakers: true },
+    capabilities: { can_resolve_speakers: true },
   };
   let liveTask = {
     id: LIVE_T, status: "running", options: {}, steps: [], created_at: "2026-12-12T10:00:00Z", stats: {},

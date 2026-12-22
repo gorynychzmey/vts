@@ -63,7 +63,7 @@ function laterStage(read, live) {
 // Mount the strip, the voice action and the event handlers, once per page;
 // ctx = {recording, task, speakers, media, tabs, refresh, render, ...}.
 // The handlers stay for the page's life and read ctx when an event comes,
-// so a task that finished and is restarted (⋮ → Restart summary) is followed
+// so a task that finished and is restarted (⋮ → Process again…) is followed
 // again. Returns
 //   refresh()  follow ctx.task as it is now (record.js calls it after every
 //              re-read and on a locale switch)

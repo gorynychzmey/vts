@@ -3093,18 +3093,6 @@ input[type="file"] {
   backdrop-filter: blur(3px);
 }
 
-/* Layout only when open — a closed <dialog> must keep the UA `display:none`,
-   otherwise `display:flex` leaks the dialog onto the page and breaks closing. */
-#restart-final-dialog[open] {
-  /* Size to content: at least ~28rem, growing with the longest row up to 80vw. */
-  width: max-content;
-  min-width: min(28rem, calc(100vw - 2rem));
-  max-width: min(80vw, calc(100vw - 2rem));
-  max-height: 70vh;
-  display: flex;
-  flex-direction: column;
-}
-
 /* Anti-flicker safety net: a closed <dialog> must never render. Without this,
    any non-`none` display on a dialog (or a rule targeting it) leaks the dialog
    onto the page for a frame before JS/UA hides it. Belt-and-suspenders for the
@@ -3114,14 +3102,12 @@ dialog:not([open]) {
 }
 
 /* Clickable stats chip (duration · size) that opens the About-task dialog. */
-/* Left-align the prompt rows and the action button in the restart dialog;
-   keep the badge next to the name rather than pushed to the far edge. */
-#restart-final-select .prompt-row,
+/* Left-align the prompt rows in the preset editor; keep the badge next to the
+   name rather than pushed to the far edge. */
 #preset-edit-prompts .prompt-row {
   justify-content: flex-start;
 }
 
-#restart-final-select .prompt-name,
 #preset-edit-prompts .prompt-name {
   flex: 0 0 auto;
 }
@@ -3129,7 +3115,6 @@ dialog:not([open]) {
 /* Flat, always-visible scrollable prompt list (no dropdown in the dialog).
    The base `.prompt-select` rule is inline-flex/align-center for the dropdown
    toggle; flat lists need a left-aligned column or the rows collapse. */
-#restart-final-select,
 #preset-edit-prompts {
   display: flex;
   flex-direction: column;
@@ -3430,8 +3415,8 @@ dialog:not([open]) {
 
 /* Voice registry dialog: two columns (speakers | fragments of the selected
    speaker). Widens the base .tokens-dialog max-width so both columns have
-   room; sizing follows the same open-state pattern as #restart-final-dialog
-   (a closed <dialog> must keep UA `display:none`). */
+   room; layout applies only when open (a closed <dialog> must keep UA
+   `display:none`). */
 #speaker-registry-dialog[open] {
   width: max-content;
   min-width: min(40rem, calc(100vw - 2rem));
@@ -3688,22 +3673,6 @@ dialog:not([open]) {
   justify-content: flex-end;
   gap: 0.5rem;
   margin-top: 0.75rem;
-}
-
-.restart-final-preset-row {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin-bottom: 0.6rem;
-}
-
-.restart-final-preset-row #restart-final-preset {
-  min-width: 10rem;
-  padding: 0.35rem 0.5rem;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--bg-field);
-  font-size: 0.84rem;
 }
 
 /* :not(.hidden) because `.hidden` is declared far earlier and loses to a later
