@@ -8,6 +8,9 @@
     const row = FLAGS[String(status || "")];
     return Boolean(row && row[key]);
   }
+  function known(status) {
+    return Boolean(FLAGS[String(status || "")]);
+  }
   window.statusPred = {
     setFlags(map) { FLAGS = map && typeof map === "object" ? map : {}; },
     isActive: (s) => flag(s, "is_active"),
@@ -19,6 +22,11 @@
     canArchive: (s) => flag(s, "can_archive"),
     needsInput: (s) => flag(s, "needs_input"),
     inProcessing: (s) => flag(s, "in_processing"),
+    // Not the negation of inProcessing: a status that is unknown (the flags
+    // failed to load) or absent says nothing about the run. "deleted" is an
+    // event's word for a run that is gone, not a status the server lists.
+    leftProcessing: (s) => String(s || "") === "deleted" || (known(s) && !flag(s, "in_processing")),
+    isLoaded: () => Object.keys(FLAGS).length > 0,
     canRestartSummary: (rt) => Boolean(rt && rt.capabilities && rt.capabilities.can_restart_summary),
     canRestartFinalSummary: (rt) => Boolean(rt && rt.capabilities && rt.capabilities.can_restart_final_summary),
   };

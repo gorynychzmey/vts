@@ -436,6 +436,17 @@ function showNewTasksBanner() {
   b.hidden = false;
 }
 
+// Lookups under way for runs not on screen: {taskId, left}.
+const newRunLookups = new Set();
+
+// A run left Processing, or was deleted: the banner must not count it, nor a
+// lookup still under way announce it (vts-6tlj).
+function forgetAnnouncedRun(taskId) {
+  const id = String(taskId);
+  for (const lookup of newRunLookups) if (lookup.taskId === id) lookup.left = true;
+  if (state.taskPaging.newIds.delete(id)) showNewTasksBanner();
+}
+
 // A run not on screen reported a status. If that status puts it in
 // Processing, find out where it belongs: above the newest row on screen it is
 // announced by the "New tasks" banner; between the rows on screen it is
@@ -449,13 +460,17 @@ async function maybeFlagNewerTask(taskId, status) {
   if (p.ownIds.has(taskId)) return;
   if (p.newIds.has(taskId) || findTaskEl(taskId)) return;
   const epoch = p.epoch;
+  const lookup = { taskId: String(taskId), left: false };
+  newRunLookups.add(lookup);
   let task;
   try {
     task = await api(`/api/tasks/${encodeURIComponent(taskId)}`);
   } catch {
     return;
+  } finally {
+    newRunLookups.delete(lookup);
   }
-  if (!task || !task.created_at) return;
+  if (lookup.left || !task || !task.created_at) return;
   // Re-check after the await: the task may have been pulled into the DOM by
   // loadNewer()/prepend while /api/tasks/{id} was in flight. Without this,
   // its id would still be added to newIds, inflating the banner count for a
@@ -497,6 +512,8 @@ async function loadNewer() {
   if (p.loading || !p.head) return;
   const myEpoch = p.epoch;
   p.loading = true;
+  // What this load answers for; a run announced later is not in it.
+  const announced = [...p.newIds];
   const q = appendFilterParams(new URLSearchParams({
     limit: String(p.pageSize),
     order: "asc",
@@ -519,11 +536,8 @@ async function loadNewer() {
     updateHeadTail();
     // Drop now-loaded ids; if a full page came back there may be more above.
     tasks.forEach((t) => p.newIds.delete(t.id));
-    if (tasks.length < p.pageSize) {
-      clearNewTasksBanner();
-    } else {
-      showNewTasksBanner();
-    }
+    if (tasks.length < p.pageSize) announced.forEach((id) => p.newIds.delete(id));
+    showNewTasksBanner();
     window.scrollTo({ top: 0, behavior: "smooth" });
   } finally {
     // Only the call that owns the current epoch clears `loading`, matching

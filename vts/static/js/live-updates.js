@@ -541,6 +541,7 @@ function connectEvents() {
     // it, and the drop refreshes the count itself.
     const hadRow = Boolean(findTaskEl(payload.task_id));
     patchTaskStatus(payload.task_id, payload.data.status, payload.data.error, payload.data.failure_code, payload.data.queue, payload.data.awaiting_step);
+    if (statusPred.leftProcessing(payload.data.status)) forgetAnnouncedRun(payload.task_id);
     // "A task the list does not show yet" is the list's question; a
     // recording page has no list, so every other task's event is just noise.
     if (!recordPageId() && !findTaskEl(payload.task_id)) {
