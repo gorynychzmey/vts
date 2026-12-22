@@ -50,9 +50,10 @@ Run: `tests/ui/scenarios/journey-several-files-from-a-phone.mjs`
 
 ## 3. Name the voices
 
-1. A recording with several speakers is waiting for its voices to be named.
-2. Give each voice a name.
-3. The names appear in the transcript, and in what Copy puts on the clipboard.
+1. Open a recording with unnamed voices and choose "Edit voices…".
+2. Give one voice a known person and the other a new name; save.
+3. The names appear in the transcript, in the list of speakers, and in what Copy
+   and Save hand out.
 
 Run: `tests/ui/scenarios/journey-name-the-voices.mjs`
 
@@ -78,7 +79,7 @@ Run: `tests/ui/scenarios/journey-process-again-fails-then-retry.mjs`
 
 1. Pause a running task in Processing.
 2. Resume it and it continues.
-3. Cancel another one and it stops for good.
+3. Open its recording and cancel the processing; it stops for good.
 
 Run: `tests/ui/scenarios/journey-pause-resume-cancel.mjs`
 
@@ -88,7 +89,7 @@ Run: `tests/ui/scenarios/journey-pause-resume-cancel.mjs`
 2. The task fails and says why in plain words.
 3. Retry it; it runs to the end.
 
-Run: `tests/ui/scenarios/journey-failed-link-retry.mjs`
+Run: `tests/ui/scenarios/journey-failed-link-then-retry.mjs`
 
 ## 8. Rename, tag, filter by the tag, archive, delete
 
@@ -98,23 +99,25 @@ Run: `tests/ui/scenarios/journey-failed-link-retry.mjs`
 4. Archive it: the media goes, the text stays.
 5. Delete it; it is gone from the Library.
 
-Run: `tests/ui/scenarios/journey-organize-recordings.mjs`
+Run: `tests/ui/scenarios/journey-organise-the-archive.mjs`
 
 ## 9. A preset with one's own prompt gives a result with its own tab
 
-1. Create a prompt of one's own and a preset that includes it.
-2. Submit a link with that preset.
+1. Choose a preset that includes a prompt of one's own.
+2. Submit a link with it.
 3. The finished recording has a tab for that prompt's result, with its text.
 
 Run: `tests/ui/scenarios/journey-preset-with-own-prompt.mjs`
 
 ## 10. Send a result to a delivery target and see that it arrived
 
-1. Choose a delivery target for a task.
-2. When the task completes, the result is sent.
-3. The recording shows that it was delivered.
+1. Open a finished recording, choose "Process again…", another destination, and
+   start from Delivery.
+2. The run completes.
+3. The recording shows that the result was delivered. **Not possible yet:** the
+   web UI does not show deliveries, so the test ends at step 2.
 
-Run: `tests/ui/scenarios/journey-deliver-a-result.mjs`
+Run: `tests/ui/scenarios/journey-send-result-to-a-destination.mjs`
 
 ## 11. MCP: submit a link, wait, read the transcript and a prompt result
 
