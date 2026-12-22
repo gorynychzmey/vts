@@ -130,3 +130,109 @@ def test_find_single_with_only_partial_files_finds_nothing(tmp_path):
 
     with pytest.raises(RuntimeError, match=r"Expected file matching video\.source\.\*"):
         _find_single(tmp_path, "video.source.*")
+
+
+# ---- A fragment that cannot be fetched fails the attempt (vts-6ybt) ----
+
+
+def test_base_options_do_not_skip_unavailable_fragments() -> None:
+    from vts.services.downloader import _build_ytdlp_base_opts
+
+    opts = _build_ytdlp_base_opts(
+        ytdlp_cookies_file=None,
+        ytdlp_cookies_from_browser=[],
+        ytdlp_youtube_po_token=None,
+        ytdlp_verbose=False,
+    )
+    assert opts["skip_unavailable_fragments"] is False
+
+
+def test_runner_passes_skip_unavailable_fragments_false_to_ytdlp(monkeypatch: pytest.MonkeyPatch) -> None:
+    import yt_dlp
+
+    from vts.services import ytdlp_runner
+
+    seen: list[dict] = []
+
+    class FakeYDL:
+        def __init__(self, options: dict) -> None:
+            seen.append(options)
+
+        def __enter__(self) -> "FakeYDL":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+        def download(self, urls: list[str]) -> None:
+            return None
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
+    # Even a request that asks for the opposite is overridden: holes in the
+    # media must never be the child's decision.
+    code = ytdlp_runner.run({
+        "url": "https://example.com/v", "phase": "audio", "outtmpl": "x.%(ext)s",
+        "ydl_opts": {"skip_unavailable_fragments": True},
+    })
+    assert code == 0
+    assert seen[0]["skip_unavailable_fragments"] is False
+
+
+def test_a_fragment_failure_goes_to_the_next_client_then_fails_readably(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clients: list[str] = []
+
+    def _fake_run_download(**kwargs: object) -> None:
+        youtube = kwargs["ydl_opts"].get("extractor_args", {}).get("youtube", {})
+        clients.append(youtube["player_client"][0])
+        raise RuntimeError("ERROR: fragment 10 not found, unable to continue")
+
+    monkeypatch.setattr("vts.services.downloader._run_download", _fake_run_download)
+    candidates = _build_youtube_client_candidates(preferred_client=None, configured_client=None)
+    with pytest.raises(RuntimeError, match="fragment 10 not found"):
+        _run_download_with_client_resolution(
+            url="https://youtube.com/watch?v=abc",
+            outtmpl="/nonexistent/audio.source.%(ext)s",
+            ydl_opts={"skip_unavailable_fragments": False},
+            phase="audio",
+            progress_cb=lambda *_: None,
+            logger=logging.getLogger("test"),
+            preferred_youtube_client=None,
+            configured_youtube_client=None,
+        )
+    assert clients == candidates
+
+
+def test_leftovers_of_an_earlier_attempt_are_cleared_before_each_attempt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    leftovers = ["audio.source.webm.part", "audio.source.webm.ytdl", "audio.source.webm.part-Frag3"]
+    kept = ["video.source.mp4.part", "audio.source.m4a"]
+    for name in leftovers + kept:
+        (tmp_path / name).write_bytes(b"x")
+    seen: list[list[str]] = []
+
+    def _fake_run_download(**kwargs: object) -> None:
+        seen.append(sorted(p.name for p in tmp_path.iterdir()))
+        # The attempt leaves its own partial behind, as a failed yt-dlp does.
+        (tmp_path / "audio.source.webm.part").write_bytes(b"y")
+        raise RuntimeError("ERROR: fragment 2 not found, unable to continue")
+
+    monkeypatch.setattr("vts.services.downloader._run_download", _fake_run_download)
+    with pytest.raises(RuntimeError):
+        _run_download_with_client_resolution(
+            url="https://youtube.com/watch?v=abc",
+            outtmpl=str(tmp_path / "audio.source.%(ext)s"),
+            ydl_opts={},
+            phase="audio",
+            progress_cb=lambda *_: None,
+            logger=logging.getLogger("test"),
+            preferred_youtube_client=None,
+            configured_youtube_client=None,
+        )
+    assert len(seen) > 1
+    for names in seen:
+        # Nothing of audio.source's partials at the start of any attempt; the
+        # video stream's partial and a finished audio file are not touched.
+        assert names == ["audio.source.m4a", "video.source.mp4.part"]

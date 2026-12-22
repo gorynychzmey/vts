@@ -75,6 +75,9 @@ def run(request: dict[str, Any]) -> int:
     phase = request["phase"]
     options = dict(request["ydl_opts"])
     options["outtmpl"] = request["outtmpl"]
+    # A fragment that cannot be fetched fails the download; yt-dlp's default
+    # would skip it and report success, leaving holes in the media.
+    options["skip_unavailable_fragments"] = False
 
     def hook(data: dict[str, Any]) -> None:
         # Mirrors the parent's hook, but ships the raw fields instead of the

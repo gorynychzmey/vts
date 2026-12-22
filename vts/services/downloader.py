@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import glob
 import json
 import logging
 import queue
@@ -371,6 +372,7 @@ def _run_download_with_client_resolution(
     stop: threading.Event | None = None,
 ) -> str | None:
     if not _is_youtube_url(url):
+        _discard_partials(outtmpl)
         _run_download(
             url=url,
             outtmpl=outtmpl,
@@ -390,6 +392,7 @@ def _run_download_with_client_resolution(
     for index, candidate in enumerate(candidates, start=1):
         options = _with_youtube_player_client(ydl_opts, candidate)
         logger.info("yt-dlp youtube player client attempt %s/%s: %s", index, len(candidates), candidate)
+        _discard_partials(outtmpl)
         try:
             _run_download(
                 url=url,
@@ -431,6 +434,11 @@ def _build_ytdlp_base_opts(
         "noplaylist": True,
         "quiet": not ytdlp_verbose,
         "verbose": ytdlp_verbose,
+        # yt-dlp's default skips a fragment it cannot fetch and reports
+        # success: the recording would be transcribed with silent holes. An
+        # unavailable fragment fails the attempt instead (the next player
+        # client is tried, then the step fails).
+        "skip_unavailable_fragments": False,
     }
     if ytdlp_cookies_file:
         opts["cookiefile"] = str(ytdlp_cookies_file)
@@ -466,6 +474,25 @@ def _is_partial_download(path: Path) -> bool:
     `<name>.part`, `<name>.ytdl` (its resume state) and the fragments of a
     segmented download (`<name>.part-Frag<N>`)."""
     return path.name.endswith((".part", ".ytdl")) or ".part-Frag" in path.name
+
+
+def _discard_partials(outtmpl: str) -> None:
+    """Remove what an earlier attempt left of the download `outtmpl` names:
+    `.part`, `.ytdl` and fragment files, never a finished file.
+
+    Called before every attempt, so each one starts clean. Another player
+    client serves another stream (another format, other fragment URLs): a
+    `.part` or `.ytdl` of the first would be continued with bytes of the
+    second. And a state left by a run that skipped a fragment (older versions
+    did) would resume past the hole instead of re-fetching it. The price is
+    that a restarted step downloads the stream again from its start."""
+    template = Path(outtmpl)
+    stem = template.name.split(".%(ext)s")[0]
+    if not template.parent.is_dir():
+        return
+    for path in template.parent.glob(f"{glob.escape(stem)}.*"):
+        if _is_partial_download(path):
+            path.unlink(missing_ok=True)
 
 
 def _find_single(media_dir: Path, pattern: str) -> Path:

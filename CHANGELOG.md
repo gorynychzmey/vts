@@ -10,6 +10,9 @@ All notable changes to this project are documented in this file.
 - The working audio in those versions, usually their largest part, is removed as
   soon as the new run completes. Transcripts, results, speaker names and the
   short speaker clips stay for the days above.
+- A download whose fragment cannot be fetched now fails instead of leaving a
+  silent hole in the recording: the next YouTube client is tried, then the step
+  fails with the error. Leftovers of an earlier attempt are cleared first.
 
 Worth knowing when upgrading:
 
