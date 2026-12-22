@@ -74,6 +74,9 @@ class _FakeRedis:
     async def delete(self, *keys) -> None:
         return None
 
+    async def exists(self, *keys) -> int:
+        return 0
+
     async def publish(self, *args, **_kwargs) -> None:
         return None
 

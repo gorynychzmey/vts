@@ -3496,3 +3496,64 @@ async def test_parking_a_run_clears_a_swap_mark_left_before(
         assert await reprocess.recover_failed_reruns(session) == [run_id]
 
     assert _manifest(root, kept)["swapped_for"] is None
+
+
+# --- a resume that fails keeps the pause a worker still has to honour ------------
+
+
+async def _pausing_run(factory, root) -> uuid.UUID:
+    """A run the user paused while its worker is still on a step."""
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    async with factory() as session:
+        (await session.get(Task, run.id)).status = TaskStatus.paused
+        await session.commit()
+    return run.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken, left", [
+    ("commit", ["pause"]), ("refused", ["pause"]), ("committed", []), ("not_pausing", []),
+])
+async def test_a_resume_whose_commit_failed_raises_the_pause_flag_again(
+    authed_app, client, tmp_path, monkeypatch, broken, left,
+):
+    """The worker reads the flag, not the status: without it the paused run
+    would go on, and a delete or an edit would act under its hands."""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from vts.services.reprocess import RunInProgress
+
+    _app, factory = authed_app
+    run_id = await _pausing_run(factory, tmp_path / "art")
+    redis, flags = _flags_redis(authed_app, [run_id] if broken != "not_pausing" else [])
+    for key in [k for k in redis.store if k.endswith(":cancel")]:
+        del redis.store[key]
+    real_delete, real_commit = redis.delete, AsyncSession.commit
+    armed = {"now": False}
+
+    async def _delete(*keys):
+        await real_delete(*keys)
+        armed["now"] = any(key.endswith(":pause") for key in keys)
+
+    async def _commit(self):
+        if not armed["now"]:
+            return await real_commit(self)
+        armed["now"] = False
+        if broken == "refused":
+            raise RunInProgress()
+        if broken == "committed":
+            await real_commit(self)
+        raise ConnectionError("database went away")
+
+    monkeypatch.setattr(redis, "delete", _delete)
+    monkeypatch.setattr(AsyncSession, "commit", _commit)
+
+    result = await _resume(client, run_id)
+
+    assert result == {
+        "refused": "cannot_resume:run_in_progress", "committed": "queued",
+    }.get(broken, "error")
+    status = (await _run(factory, run_id)).status
+    assert status == (TaskStatus.queued if broken == "committed" else TaskStatus.paused)
+    assert flags(run_id) == left
