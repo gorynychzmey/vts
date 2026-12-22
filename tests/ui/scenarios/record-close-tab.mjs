@@ -82,9 +82,15 @@ export async function run() {
     const title = await popup.evaluate(() => document.getElementById("record-title")?.textContent.trim());
     if (title !== "Board meeting") failures.push(`popup: expected the recording "Board meeting", got ${JSON.stringify(title)}`);
     const closed = popup.waitForEvent("close", { timeout: 3000 }).then(() => true, () => false);
-    // The click closes the page it was made on: with the default wait-after,
-    // Playwright races the closing page and the click rejects.
-    await popup.click("#record-close", { timeout: 5000, noWaitAfter: true });
+    // The button closes the page it is clicked on. A Playwright click that
+    // closes its own page is a race: the page can go away while the click's
+    // last protocol call (mouse up, which fires the click) is still being
+    // answered, and the click then rejects with "Target page has been
+    // closed" (seen under load, with and without noWaitAfter). So the click
+    // is made from inside the page, a tick after this call has returned.
+    await popup.evaluate(() => {
+      setTimeout(() => document.getElementById("record-close").click(), 0);
+    });
     if (!(await closed) || !popup.isClosed()) failures.push("popup: Close tab did not close a tab opened by window.open()");
     if (popupErrors.length) failures.push(`popup: ${popupErrors.join("; ")}`);
     await opener.close();
