@@ -184,9 +184,8 @@ function applyPreview(preview, options) {
     if (option.value) option.disabled = !selectable.has(option.value);
   }
   // The user's own pick while it is still allowed; else the stage of the
-  // first change; with nothing changed, the stage an unfinished run is at (or
-  // the one its waiting change starts from), and none for a new run until the
-  // user picks one.
+  // first change; with nothing changed, only the stage a waiting change starts
+  // from. The stage a run stands at is NOT offered: Start would run it again.
   if (s.userPick && selectable.has(s.userPick)) {
     stageSelect.value = s.userPick;
   } else if (preview.first_changed && selectable.has(preview.first_changed)) {
@@ -362,7 +361,7 @@ async function acquireLock(run) {
     lock.mode = String(answer.mode || "");
     lock.expected = answer.options || null;
     lock.base = answer.base || "";
-    lock.standsAt = answer.pending_start_stage || answer.position || "";
+    lock.standsAt = answer.pending_start_stage || "";
     lock.resend = answer.resend !== false;
   } catch (err) {
     const status = apiStatus(err);

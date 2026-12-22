@@ -59,7 +59,7 @@ async def _preview(client, rec_id, held, options) -> dict:
 
 
 @pytest.mark.asyncio
-async def test_the_lock_answers_the_runs_settings_and_where_it_stands(
+async def test_the_lock_answers_the_runs_settings(
     authed_app, client, redis, tmp_path,
 ):
     _app, factory = authed_app
@@ -77,7 +77,7 @@ async def test_the_lock_answers_the_runs_settings_and_where_it_stands(
     # Settings only: no marker of the run's.
     assert "base_version" not in held["options"]
     assert (held["pending_start_stage"], held["resend"]) == (None, None)
-    assert held["position"] == "clean_text"
+    assert "position" not in held
     assert held["base"]
 
 

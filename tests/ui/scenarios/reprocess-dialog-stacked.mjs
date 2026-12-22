@@ -98,6 +98,7 @@ export async function run() {
       language: document.getElementById("language").value,
       memo: Boolean(document.querySelector('#prompt-select input[type="checkbox"]:checked')),
       stage: document.getElementById("reprocess-stage").value,
+      hint: !document.getElementById("reprocess-hint").hidden,
       resend: document.getElementById("reprocess-resend").checked,
       start: !document.getElementById("reprocess-start-btn").disabled,
       error: error.hidden ? "" : error.textContent,
@@ -122,7 +123,7 @@ export async function run() {
       await page.waitForFunction(() => document.getElementById("record-header")?.hidden === false, null, { timeout: 8000 });
 
       // a
-      lock = { options: WAITING, base: "base-1", pending_start_stage: "transcription", resend: false, position: "prompts" };
+      lock = { options: WAITING, base: "base-1", pending_start_stage: "transcription", resend: false };
       const a = await openDialog(page);
       if (!same([a.language, a.memo, a.stage, a.resend, a.start], ["de", true, "transcription", false, true])) {
         fail(`a ${locale}: the dialog shows ${JSON.stringify(a)}`);
@@ -135,9 +136,11 @@ export async function run() {
         ["base-1", "transcription", false, "de", WAITING.prompts])) fail(`a ${locale}: Start sent ${JSON.stringify(sent)}`);
 
       // b
-      lock = { options: OWN, base: "base-2", pending_start_stage: null, resend: null, position: "clean_text" };
+      lock = { options: OWN, base: "base-2", pending_start_stage: null, resend: null };
       const b = await openDialog(page);
-      if (!same([b.language, b.memo, b.stage, b.resend, b.start], ["en", false, "clean_text", true, true])) {
+      // Nothing changed and no edit waits: no stage is chosen for the user (an
+      // unchanged Start would run the stage again) and the hint says what to do.
+      if (!same([b.language, b.memo, b.stage, b.resend, b.start, b.hint], ["en", false, "", true, false, true])) {
         fail(`b ${locale}: the dialog shows ${JSON.stringify(b)}`);
       }
       await page.click("#audio-only-pill");
@@ -145,9 +148,11 @@ export async function run() {
         .then(() => true, () => false);
       if (!moved) fail(`b ${locale}: after a change the stage is ${JSON.stringify((await state(page)).stage)}`);
       await page.click("#audio-only-pill");
-      const back = await page.waitForFunction(() => document.getElementById("reprocess-stage").value === "clean_text", null, { timeout: 3000 })
+      const back = await page.waitForFunction(() => document.getElementById("reprocess-stage").value === "", null, { timeout: 3000 })
         .then(() => true, () => false);
       if (!back) fail(`b ${locale}: changed back, the stage is ${JSON.stringify((await state(page)).stage)}`);
+      await page.selectOption("#reprocess-stage", "clean_text");
+      await page.waitForFunction(() => !document.getElementById("reprocess-start-btn").disabled, null, { timeout: 3000 });
 
       // c
       startAnswer = [409, { detail: "settings_changed" }];

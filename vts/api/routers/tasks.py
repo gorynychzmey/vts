@@ -842,7 +842,7 @@ async def acquire_edit_lock(
     await session.commit()
     return EditLockOut(
         token=lock.token, expires_at=lock.expires_at, mode=lock.mode,
-        options=lock.options, base=lock.base, position=lock.position,
+        options=lock.options, base=lock.base,
         pending_start_stage=lock.pending.start_stage if lock.pending else None,
         resend=lock.pending.resend if lock.pending else None,
     )

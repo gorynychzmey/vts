@@ -620,8 +620,6 @@ class EditLockOut(BaseModel):
     # That edit's start stage and `resend`; null when none waits.
     pending_start_stage: Stage | None = None
     resend: bool | None = None
-    # The stage the run is at; null when every step is done.
-    position: Stage | None = None
 
 
 class EditLockAcquireIn(BaseModel):

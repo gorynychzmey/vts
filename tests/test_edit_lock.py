@@ -188,7 +188,7 @@ async def test_second_acquire_is_being_edited(authed_app, client, redis, clock):
     assert first.status_code == 200, first.text
     body = first.json()
     assert set(body) == {
-        "token", "expires_at", "mode", "options", "base", "pending_start_stage", "resend", "position",
+        "token", "expires_at", "mode", "options", "base", "pending_start_stage", "resend",
     }
     assert body["mode"] == "queued"
     assert _at(body["expires_at"]) == T0 + timedelta(seconds=120)

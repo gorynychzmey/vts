@@ -40,11 +40,9 @@ from vts.services.reprocess import (
     expected_options,
     is_being_deleted,
     order_fingerprint,
-    run_position,
     unfinished_run_guard,
 )
 from vts.services.recording_meta import ORDER_OPTION_KEYS
-from vts.services.reprocess_stages import Stage
 
 EDIT_LOCK_TTL = timedelta(seconds=120)
 HEARTBEAT_EVERY = timedelta(seconds=30)
@@ -96,12 +94,10 @@ class EditLock:
     expires_at: datetime
     mode: EditMode
     # What the dialog shows (`EditLockOut`): the settings the run will have,
-    # their fingerprint, what an edit still waiting asked for, and where the
-    # run stands.
+    # their fingerprint and what an edit still waiting asked for.
     options: dict
     base: str
     pending: PendingEdit | None
-    position: Stage | None
 
 
 def current_time() -> datetime:
@@ -170,7 +166,6 @@ async def acquire(
         options={key: expected[key] for key in ORDER_OPTION_KEYS if key in expected},
         base=order_fingerprint(expected),
         pending=PendingEdit.of(locked),
-        position=run_position(locked),
     )
 
 
