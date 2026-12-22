@@ -12,8 +12,8 @@
 // button). On close it goes back where it was, with the values it had, so the
 // list's form is untouched whichever page this tab shows next.
 //
-// Under the form: "Start from…" over the pipeline's stages, "Send again" and
-// Start. Every settings change asks the server (the preview) which stages a
+// Under the form: "Start from" over the pipeline's stages and Start; next to
+// "Deliver to", "Send the results again". Every settings change asks the server (the preview) which stages a
 // start may begin at: the stage of the first changed setting and those
 // before it, every stage when nothing changed. The server decides what
 // changed, from the options exactly as the form would send them.
@@ -31,6 +31,7 @@ const dialog = document.getElementById("reprocess-dialog");
 const slot = document.getElementById("reprocess-form-slot");
 const stageSelect = document.getElementById("reprocess-stage");
 const startBtn = document.getElementById("reprocess-start-btn");
+const hintLine = document.getElementById("reprocess-hint");
 const resendRow = document.getElementById("reprocess-resend-row");
 const resendBox = document.getElementById("reprocess-resend");
 const errorLine = document.getElementById("reprocess-error");
@@ -104,6 +105,7 @@ function borrowForm() {
   // The recording page hides the list's form; in the dialog it shows.
   form.hidden = false;
   form.classList.add("reprocess-mode");
+  document.getElementById("delivery-select-field").after(resendRow);
   // Enter in a field submits through the default button; a disabled one
   // does not. The capturing listener below catches any other way.
   if (submit) submit.disabled = true;
@@ -118,6 +120,7 @@ function returnForm() {
     setPromptPopoverOpen(container, false);
   });
   closePresetMenu();
+  slot.after(resendRow);
   form.classList.remove("reprocess-mode");
   home.parent.insertBefore(form, home.next && home.next.parentNode === home.parent ? home.next : null);
   form.hidden = home.hidden;
@@ -152,13 +155,12 @@ function showError(text) {
 
 function updateStart() {
   const s = session;
-  const ready = Boolean(
-    s && !s.dataFailed && !s.lockRefused && !s.pending && s.preview && !s.preview.error && !s.starting
-    && !s.lockLost && !s.outdated
-    && stageSelect.value
-    && !stageSelect.selectedOptions[0]?.disabled,
+  const allowed = Boolean(
+    s && !s.dataFailed && !s.lockRefused && s.preview && !s.preview.error && !s.starting && !s.lockLost && !s.outdated,
   );
-  startBtn.disabled = !ready;
+  startBtn.disabled = !(allowed && !s.pending && stageSelect.value && !stageSelect.selectedOptions[0]?.disabled);
+  // Only a stage is missing: say so. A preview on its way changes nothing yet.
+  hintLine.hidden = !(allowed && !stageSelect.value);
   dialog.dataset.previewing = s && s.pending ? "true" : "false";
 }
 
@@ -167,6 +169,7 @@ function resetFooter({ resend = true } = {}) {
   stageSelect.value = "";
   resendBox.checked = resend;
   resendRow.hidden = true;
+  hintLine.hidden = true;
   showError("");
 }
 

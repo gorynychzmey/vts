@@ -1402,17 +1402,21 @@
         </button>
       </div>
       <div class="reprocess-form-slot" id="reprocess-form-slot"></div>
+      <!-- While the dialog is open it stands in the borrowed form, next to
+           "Deliver to", which it is about. -->
+      <label class="option-pill reprocess-resend" id="reprocess-resend-row" hidden>
+        <input type="checkbox" id="reprocess-resend" checked>
+        <span data-i18n="reprocess.resend">Send the results again</span>
+      </label>
       <!-- Outside the borrowed form: these never submit it. -->
       <p class="reprocess-error" id="reprocess-error" role="alert" hidden></p>
       <div class="reprocess-footer">
-        <label class="reprocess-resend" id="reprocess-resend-row" hidden>
-          <input type="checkbox" id="reprocess-resend" checked>
-          <span data-i18n="reprocess.resend">Send again</span>
-        </label>
+        <!-- Why Start is off, while that is all it waits for. -->
+        <p class="reprocess-hint" id="reprocess-hint" data-i18n="reprocess.start_hint" hidden>Change a setting or choose a stage to start from.</p>
         <div class="reprocess-start">
-          <select id="reprocess-stage" class="reprocess-stage"
-                  data-i18n-aria-label="reprocess.start_from" aria-label="Start from…">
-            <option value="" data-i18n="reprocess.start_from">Start from…</option>
+          <label for="reprocess-stage" data-i18n="reprocess.start_from">Start from</label>
+          <select id="reprocess-stage" class="reprocess-stage">
+            <option value="" data-i18n="reprocess.choose_stage">choose a stage</option>
             <option value="download" data-i18n="reprocess.stage.download">Download</option>
             <option value="transcription" data-i18n="reprocess.stage.transcription">Transcription</option>
             <option value="diarization" data-i18n="reprocess.stage.diarization">Speakers</option>
@@ -1422,6 +1426,7 @@
             <option value="delivery" data-i18n="reprocess.stage.delivery">Delivery</option>
           </select>
           <button type="button" id="reprocess-start-btn" class="btn-text primary" disabled
+                  aria-describedby="reprocess-hint"
                   data-i18n="reprocess.start">Start</button>
         </div>
       </div>

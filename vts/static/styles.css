@@ -2965,7 +2965,8 @@ input[type="file"] {
   /* A pill whose label cannot fit half the row (de: "Nicht für Nachbearbeitung
      anhalten") takes the full width instead of hyphen-free mid-word breaks like
      "Nachbearbeitu / ng". The others stay paired two-up (vts-nr4). */
-  #speaker-no-manual-stop-pill {
+  #speaker-no-manual-stop-pill,
+  #reprocess-resend-row {
     grid-column: 1 / -1;
   }
 
@@ -6561,8 +6562,8 @@ dialog:not([open]) {
 
 
 
-/* The reprocess dialog's footer (record/reprocess-dialog.js): "Send again"
-   on the left, "Start from…" attached to Start on the right. Wraps on a
+/* The reprocess dialog's footer (record/reprocess-dialog.js): why Start is
+   off on the left, "Start from" attached to Start on the right. Wraps on a
    phone rather than pushing Start past the edge. */
 .reprocess-footer {
   display: flex;
@@ -6574,23 +6575,29 @@ dialog:not([open]) {
 }
 
 .reprocess-footer[hidden],
+.reprocess-hint[hidden],
 .reprocess-resend[hidden] {
   display: none;
 }
 
-.reprocess-resend {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  margin-right: auto;
-  font-size: 0.9rem;
+.reprocess-hint {
+  flex: 1 1 14rem;
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: var(--fs-meta);
 }
 
 .reprocess-start {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 0.5rem;
   min-width: 0;
+}
+
+.reprocess-start > label {
+  font-size: 0.9rem;
 }
 
 .reprocess-stage {

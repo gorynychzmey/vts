@@ -1,4 +1,4 @@
-// "Start from…", "Send again" and starting, in the reprocess dialog
+// "Start from", "Send the results again" and starting, in the reprocess dialog
 // (vts-6ybt, Stage 3b Task 4). The preview and the start are stubbed; the
 // server's side is tests/test_reprocess_dialog_preview.py, which feeds the
 // same request bodies asserted here.
@@ -54,9 +54,9 @@ const TOAST = {
   de: "Änderungen gelten nach dem aktuellen Schritt",
 };
 const COPY = {
-  en: { start: "Start", from: "Start from…", resend: "Send again" },
-  ru: { start: "Начать", from: "Начать с…", resend: "Отправить заново" },
-  de: { start: "Starten", from: "Beginnen ab…", resend: "Erneut senden" },
+  en: { start: "Start", label: "Start from", choose: "choose a stage", resend: "Send the results again", hint: "Change a setting or choose a stage to start from." },
+  ru: { start: "Начать", label: "Начать с", choose: "выберите этап", resend: "Отправить результаты заново", hint: "Измените настройку или выберите, с какого этапа начать." },
+  de: { start: "Starten", label: "Beginnen ab", choose: "Etappe wählen", resend: "Ergebnisse erneut senden", hint: "Ändern Sie eine Einstellung oder wählen Sie die erste Etappe." },
 };
 const BEING_EDITED = "This task is being edited in another window.";
 const CONFIRM_RUNNING = {
@@ -195,6 +195,7 @@ function footer(page) {
       startText: document.getElementById("reprocess-start-btn").textContent.trim(),
       resendShown: shown(document.getElementById("reprocess-resend-row")),
       resend: document.getElementById("reprocess-resend")?.checked ?? null,
+      hint: shown(document.getElementById("reprocess-hint")) ? document.getElementById("reprocess-hint").textContent.trim() : "",
       error: shown(document.getElementById("reprocess-error")) ? document.getElementById("reprocess-error").textContent.trim() : "",
       busy: document.getElementById("reprocess-dialog").dataset.previewing === "true",
     };
@@ -289,8 +290,21 @@ export async function run() {
       if (a.start) fail("a: Start is enabled with no stage picked");
       if (a.startText !== "Start") fail(`a: the button reads ${JSON.stringify(a.startText)}`);
       if (a.resendShown) fail("a: Send again shows without destinations");
-      const startFromLabel = await page.evaluate(() => document.getElementById("reprocess-stage").options[0].textContent.trim());
-      if (startFromLabel !== "Start from…") fail(`a: the dropdown's prompt reads ${JSON.stringify(startFromLabel)}`);
+      if (a.hint !== COPY.en.hint) fail(`a: with no stage picked the hint reads ${JSON.stringify(a.hint)}`);
+      // The select is named by a label in front of it.
+      const named = await page.evaluate(() => {
+        const select = document.getElementById("reprocess-stage");
+        const label = select.labels[0];
+        const box = label?.getBoundingClientRect();
+        return {
+          label: label?.textContent.trim() ?? null, placeholder: select.options[0].textContent.trim(),
+          before: Boolean(box && box.width && box.right <= select.getBoundingClientRect().left),
+          describes: document.getElementById("reprocess-start-btn").getAttribute("aria-describedby"),
+        };
+      });
+      if (!same(named, { label: "Start from", placeholder: "choose a stage", before: true, describes: "reprocess-hint" })) {
+        fail(`a: the stage select is named ${JSON.stringify(named)}`);
+      }
 
       // b: Speakers off.
       await page.click("#diarize-pill");
@@ -298,6 +312,7 @@ export async function run() {
       if (b.value !== "diarization") fail(`b: toggling Speakers selected ${JSON.stringify(b.value)}`);
       if (!same(b.enabled, ["download", "transcription", "diarization"])) fail(`b: selectable ${JSON.stringify(b.enabled)}`);
       if (!b.start) fail("b: Start is disabled with Speakers auto-selected");
+      if (b.hint !== "") fail(`b: with a stage selected the hint reads ${JSON.stringify(b.hint)}`);
       if (!same(previews.at(-1)?.body.options, { ...FORM_SEEDED, diarize: false })) fail(`b: the preview sent ${JSON.stringify(previews.at(-1)?.body.options)}`);
 
       // c: back on: all selectable, no stale auto-selection.
@@ -362,7 +377,9 @@ export async function run() {
       if (!d.resendShown) fail("d: Send again is hidden although the settings name a destination");
       if (d.resend !== true) fail("d: Send again is not on by default");
       const resendLabel = await page.evaluate(() => document.getElementById("reprocess-resend-row").textContent.trim());
-      if (resendLabel !== "Send again") fail(`d: the checkbox reads ${JSON.stringify(resendLabel)}`);
+      if (resendLabel !== COPY.en.resend) fail(`d: the checkbox reads ${JSON.stringify(resendLabel)}`);
+      const beside = await page.evaluate(() => document.getElementById("delivery-select-field").nextElementSibling?.id);
+      if (beside !== "reprocess-resend-row") fail(`d: next to "Deliver to" stands ${JSON.stringify(beside)}`);
       await page.uncheck("#reprocess-resend");
       await page.selectOption("#reprocess-stage", "delivery");
       startAnswer = [201, { id: "run-2" }];
@@ -372,6 +389,8 @@ export async function run() {
         null, { timeout: 3000 },
       ).then(() => true, () => false);
       if (!closed) fail("d: a 201 did not close the dialog");
+      // The list's form has no such choice.
+      if (await page.evaluate(() => Boolean(document.querySelector("#task-form #reprocess-resend-row")))) fail("d: \"Send the results again\" stayed in the new-task form");
       if (!same(starts.at(-1)?.body, { options: FORM_DELIVERED, start_stage: "delivery", resend: false, lock_token: null })) {
         fail(`d: Start sent ${JSON.stringify(starts.at(-1)?.body)}`);
       }
@@ -397,6 +416,7 @@ export async function run() {
       const fr = await settledFooter(page, (s) => s.error === ARCHIVED);
       if (fr.error !== ARCHIVED) fail(`f: the preview's "archived" reads ${JSON.stringify(fr.error)}`);
       if (fr.start) fail("f: Start is enabled under a refusal");
+      if (fr.hint !== "") fail(`f: a refusal shows with the hint ${JSON.stringify(fr.hint)}`);
       previewRefusal = null;
       await page.click("#diarize-pill");
       await settledFooter(page, (s) => s.error === "" && s.enabled.length === 7);
@@ -463,12 +483,12 @@ export async function run() {
       if (!same(e.labels, LABELS[locale])) fail(`e ${locale}: stage labels ${JSON.stringify(e.labels)}`);
       const copy = await page.evaluate(() => ({
         start: document.getElementById("reprocess-start-btn").textContent.trim(),
-        from: document.getElementById("reprocess-stage").options[0].textContent.trim(),
-        fromLabel: document.getElementById("reprocess-stage").getAttribute("aria-label"),
+        label: document.getElementById("reprocess-stage").labels[0]?.textContent.trim(),
+        choose: document.getElementById("reprocess-stage").options[0].textContent.trim(),
         resend: document.getElementById("reprocess-resend-row").textContent.trim(),
+        hint: document.getElementById("reprocess-hint").textContent.trim(),
       }));
-      const want = COPY[locale];
-      if (!same(copy, { start: want.start, from: want.from, fromLabel: want.from, resend: want.resend })) {
+      if (!same(copy, COPY[locale])) {
         fail(`e ${locale}: the footer reads ${JSON.stringify(copy)}`);
       }
       await page.selectOption("#reprocess-stage", "clean_text");
