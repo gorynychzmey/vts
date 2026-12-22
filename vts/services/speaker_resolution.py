@@ -97,6 +97,26 @@ async def resolve_task_speakers(
 ) -> dict[str, str]:
     """Apply `resolutions` (VoiceResolution-shaped objects) to the task's
     voices and return {speaker_label: "resolved"}."""
+    results, _queued = await resolve_and_continue(
+        session, user_id=user_id, task_id=task_id, resolutions=resolutions,
+        continue_task=continue_task, redis=redis, settings=settings, diarization=diarization,
+    )
+    return results
+
+
+async def resolve_and_continue(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    task_id: uuid.UUID,
+    resolutions: Iterable[Any],
+    continue_task: bool,
+    redis: Redis,
+    settings: Settings,
+    diarization: Any,
+) -> tuple[dict[str, str], bool]:
+    """`resolve_task_speakers`, and whether the run was really queued: false
+    when continuing was not asked for, or the run was not waiting."""
     repo = Repo(session)
     # Locked, so two saves of the SAME task run one after the other. Everything
     # below is read-then-write: find the prior decision's fragment and delete
@@ -296,10 +316,11 @@ async def resolve_task_speakers(
         event="transcript_updated",
         data={"task_id": str(task_id)},
     )
-    if continue_task and await _continue_waiting_run(session, repo, bus, task_id):
+    queued = bool(continue_task) and await _continue_waiting_run(session, repo, bus, task_id)
+    if queued:
         await bus.notify_queued()
 
-    return results
+    return results, queued
 
 
 async def speaker_matches_view(

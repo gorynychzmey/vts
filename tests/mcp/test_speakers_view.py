@@ -213,6 +213,39 @@ async def test_saving_a_new_person_goes_through_the_shared_service(mcp_for, tmp_
     assert decisions["SPEAKER_00"]["name"] == "Вася"
 
 
+async def _status_of(factory, task_id):
+    from vts.db.models import Task
+
+    async with factory() as s:
+        return (await s.get(Task, task_id)).status
+
+
+async def test_continued_says_whether_the_run_was_really_queued(mcp_for, tmp_path):
+    from vts.db.models import TaskStatus
+    from vts.db.repo import Repo
+
+    client, factory = mcp_for
+    waiting, rec_waiting = await _seed(factory, tmp_path / "a")
+    done, rec_done = await _seed(factory, tmp_path / "b")
+    async with factory() as s:
+        repo = Repo(s)
+        await repo.set_task_status(await repo.get_task_by_id(done), TaskStatus.completed)
+        await s.commit()
+    voices = {"SPEAKER_00": {"kind": "anonymous"}}
+    async with client:
+        queued = await client.call_tool("app_resolve_speakers", {
+            "recording_id": str(rec_waiting), "voices": voices, "continue_task": True})
+        left = await client.call_tool("app_resolve_speakers", {
+            "recording_id": str(rec_done), "voices": voices, "continue_task": True})
+        asked_not = await client.call_tool("app_resolve_speakers", {
+            "recording_id": str(rec_waiting), "voices": voices})
+    assert queued.structured_content["continued"] is True
+    assert await _status_of(factory, waiting) == TaskStatus.queued
+    assert left.structured_content["continued"] is False
+    assert await _status_of(factory, done) == TaskStatus.completed
+    assert asked_not.structured_content["continued"] is False
+
+
 async def test_unknown_voices_and_lost_tasks_are_refused(mcp_for, tmp_path):
     client, factory = mcp_for
     _task, rec = await _seed(factory, tmp_path / "a")

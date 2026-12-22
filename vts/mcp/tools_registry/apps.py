@@ -632,7 +632,7 @@ def register(mcp: FastMCP) -> None:
 
         from vts.services.diarization import create_diarization_backend
         from vts.services.redis_client import make_redis
-        from vts.services.speaker_resolution import resolve_task_speakers
+        from vts.services.speaker_resolution import resolve_and_continue
 
         if not voices:
             raise ToolError("nothing to save")
@@ -656,7 +656,7 @@ def register(mcp: FastMCP) -> None:
                 resolutions.append(SimpleNamespace(**fields))
             redis = make_redis(settings.redis_url)
             try:
-                results = await resolve_task_speakers(
+                results, queued = await resolve_and_continue(
                     session,
                     user_id=user_id,
                     task_id=task.id,
@@ -677,6 +677,6 @@ def register(mcp: FastMCP) -> None:
                 await redis.aclose()
         return ToolResult(
             content=f"Saved {len(results)} voice(s).",
-            structured_content={"results": results, "continued": bool(continue_task)},
+            structured_content={"results": results, "continued": queued},
         )
 
