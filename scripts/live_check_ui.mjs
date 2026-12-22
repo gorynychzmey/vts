@@ -115,12 +115,55 @@ async function walk(order, browser, step, shown) {
 
   const page = await context.newPage();
 
+  // What the form is still waiting for: its own API requests, not the event
+  // stream, which stays open for as long as the page does.
+  const loading = new Set();
+  const loaded = new Set();
+  const ownApi = (request) => {
+    const where = new URL(request.url());
+    return where.origin === base && where.pathname.startsWith("/api/") && where.pathname !== "/api/events"
+      ? where.pathname : null;
+  };
+  page.on("request", (request) => { if (ownApi(request)) loading.add(request); });
+  const settle = (request) => {
+    if (loading.delete(request)) loaded.add(ownApi(request));
+  };
+  page.on("requestfinished", settle);
+  page.on("requestfailed", settle);
+
   await step("open the new-task form", async () => {
     const response = await page.goto(base + "/", { waitUntil: "load" });
     if (!response.ok() || new URL(page.url()).pathname !== "/") {
       throw broken("the start page", `${response.status()} at ${new URL(page.url()).pathname}`);
     }
     await page.getByRole("button", { name: "Create task" }).waitFor();
+  });
+
+  // The button is there at once; the prompts, the preset and the tags load
+  // after it, and the tag list resets the tag field. A person waits until the
+  // prompt control names what it holds. Nothing is typed before that.
+  await step("wait for the form to load", async () => {
+    const quietFor = 400;
+    let quietSince = null;
+    const limit = Date.now() + STEP_MS;
+    for (;;) {
+      if (!loading.size && loaded.has("/api/prompts") && loaded.has("/api/presets")) {
+        quietSince ??= Date.now();
+        if (Date.now() - quietSince >= quietFor) break;
+      } else {
+        quietSince = null;
+      }
+      if (Date.now() > limit) {
+        throw broken("the new-task form to finish loading", `still asking for ${[...loading].map(ownApi).join(", ") || "its prompts and presets"}`);
+      }
+      await page.waitForTimeout(50);
+    }
+    const control = page.locator("#prompt-select .prompt-select-summary");
+    const shown = ((await control.count()) ? await control.first().innerText() : "").trim();
+    if (!shown.includes("Summary")) {
+      throw broken("the Summary prompt to be ticked by default in the new-task form",
+        shown ? `the prompt control says ${JSON.stringify(shown)}` : "there is no prompt control with a prompt in it");
+    }
   });
 
   await step(order.file ? "choose the file and create the task" : "paste the link and create the task", async () => {
@@ -142,6 +185,17 @@ async function walk(order, browser, step, shown) {
       const why = (await refused.count()) ? await refused.innerText() : "no answer";
       throw broken("the server to accept it", why);
     }
+  });
+
+  // What the server took is what was asked: without the marker the cleanup
+  // cannot find the run's data by tag (it still deletes this task by id), and
+  // without a prompt there is no summary to walk.
+  await step("the task carries the marker and a prompt", async () => {
+    const made = await get(`/api/tasks/${taskId}`);
+    const names = (made.tags || []).map((tag) => tag.name);
+    if (!names.includes(marker)) throw broken(`the task to carry the tag ${marker}`, `its tags: ${JSON.stringify(names)}`);
+    const prompts = (made.options && made.options.prompts) || [];
+    if (!prompts.length) throw broken("the task to ask for a prompt (the Summary)", "its options carry no prompts");
   });
 
   const row = page.locator(`#task-list [data-task-id="${taskId}"]`);
@@ -204,7 +258,6 @@ async function walk(order, browser, step, shown) {
 
   // The form's "Summary" is the user's own copy of the vendor prompt, so its
   // result is stored like any other prompt's; the page shows it as the Summary tab.
-  const asked = ((task.options && task.options.prompts) || []).length > 0;
   const made = (recording.prompt_results || []).find((one) => one.status === "completed");
   if (made) {
     const label = made.source === "system" ? "Summary" : made.name;
@@ -223,8 +276,8 @@ async function walk(order, browser, step, shown) {
         .catch(() => { throw broken("the summary on the page", "its text is not shown"); });
     });
     await results(context, tab, step, label, label, summary);
-  } else if (asked) {
-    await step("open the Summary tab", () => { throw broken("a summary: the task asked for one", "there is none"); });
+  } else {
+    await step("open the Summary tab", () => { throw broken("a completed summary: the task asked for one", "there is none"); });
   }
 
   await step("no error in the page", () => {
