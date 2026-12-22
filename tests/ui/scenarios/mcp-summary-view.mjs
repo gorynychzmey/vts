@@ -363,6 +363,9 @@ export async function run() {
       ["run_in_progress: run r-1 of this recording is failed and does not continue by itself; retry it", null, "en", "The last processing of this recording failed. Retry or cancel it in the VTS web app first."],
       ["run_in_progress: run r-1 of this recording is paused and does not continue by itself; resume it", null, "ru", "Обработка этой записи на паузе. Сначала продолжите или отмените её в веб-приложении VTS."],
       ["run_in_progress: run r-1 of this recording is awaiting_input and does not continue by itself; name its voices", null, "de", "Die Verarbeitung dieser Aufnahme wartet auf die Stimmzuordnung. Schließen Sie sie zuerst in der VTS-Web-App ab oder brechen Sie sie ab."],
+      // A code inside another refusal's text is not that refusal.
+      ["Unknown delivery target: archived", null, "en", "A delivery target of this recording no longer exists."],
+      ["unknown prompt: user:no_media", null, "en", "One of the chosen prompts no longer exists."],
       ["archived: x", null, "de", "Die Aufnahme ist archiviert und kann nicht erneut verarbeitet werden."],
     ]) {
       const { page, frame } = await start({

@@ -70,17 +70,19 @@
   // For the model, not the user: always English.
   var SWITCHED = "In the VTS summary view the user is now reading";
   var RERUN = "In the VTS summary view the user started reprocessing from the prompts stage";
-  // The refusal codes `reprocess_recording` puts first in its error text, and
-  // the texts of the other refusals it passes through.
+  // The refusal codes `reprocess_recording` puts first in its error text
+  // ("code: ..."), and the texts of the other refusals it passes through. A
+  // code is read only at the start: the same word inside another refusal's
+  // text (a prompt or a target named "archived") is not that refusal.
   // A run that has stopped says so after its code; it is not "still being
   // processed", and waiting for it changes nothing.
   var REFUSALS = [
-    [/\brun_in_progress\b.* is failed\b/, "run_failed"],
-    [/\brun_in_progress\b.* is paused\b/, "run_paused"],
-    [/\brun_in_progress\b.* is awaiting_input\b/, "run_awaiting_input"],
-    [/\brun_in_progress\b/, "run_in_progress"], [/\barchived\b/, "archived"],
-    [/\bno_media\b/, "no_media"], [/\bstage_after_change\b/, "stage_after_change"],
-    [/\blanguage_unknown\b/, "language_unknown"],
+    [/^\s*run_in_progress:.* is failed\b/, "run_failed"],
+    [/^\s*run_in_progress:.* is paused\b/, "run_paused"],
+    [/^\s*run_in_progress:.* is awaiting_input\b/, "run_awaiting_input"],
+    [/^\s*run_in_progress\b/, "run_in_progress"], [/^\s*archived:/, "archived"],
+    [/^\s*no_media:/, "no_media"], [/^\s*stage_after_change:/, "stage_after_change"],
+    [/^\s*language_unknown:/, "language_unknown"],
     [/unknown (system )?prompt|invalid prompt id/i, "unknown_prompt"],
     [/delivery target/i, "delivery_target"],
   ];
