@@ -220,6 +220,11 @@ const CASES = {
     await page.clock.fastForward(60_000);
     await waitUntil(() => orders(state).length > 0, 4000);
     if (orders(state)[0]?.path !== "/api/tasks/upload") fail(`sent ${JSON.stringify(orders(state).map((p) => p.path))}`);
+    // The limit is spent once, not on every file.
+    await page.waitForFunction(() => document.getElementById("submit-btn").getAttribute("aria-busy") === "false", null, { timeout: 5000 });
+    await chooseFile(page);
+    await pressCreate(page);
+    if (!(await waitUntil(() => orders(state).length > 1, 4000))) fail("the next file waits for the limit again");
     release();
     return errors;
   },

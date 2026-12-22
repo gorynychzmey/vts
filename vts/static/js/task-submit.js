@@ -27,6 +27,7 @@ const taskFormStatus = document.getElementById("task-form-status");
 // From a press on "Create task" until the task is made or has failed. A second
 // press meanwhile does nothing: it would make a second task.
 let submitBusy = false;
+let uploadConfigAwaited = false;
 
 // `what`: the text key of what is going on, "" when nothing is.
 function showSubmitState(what) {
@@ -59,8 +60,10 @@ async function formReadyToSend(gate) {
     if (!gate.done) gate.settle();
   }
   // Without them every file goes out in one piece, as when reading them fails.
-  if (getSourceType() === "file" && !uploadConfig) {
+  // The limit is spent on them once, not on every file.
+  if (getSourceType() === "file" && !uploadConfig && !uploadConfigAwaited) {
     waited = true;
+    uploadConfigAwaited = true;
     if (!(await waitBeforeSending(gate, uploadConfigLoad || loadUploadConfig()))) return false;
   }
   // The person may have edited the form while it waited.
