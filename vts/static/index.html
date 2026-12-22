@@ -863,13 +863,42 @@
                  markup (VtsPlayerCore appends its list to it); the other
                  panels are added next to it as their tabs appear. -->
             <div id="record-tabs" class="tabs record-tabs" role="tablist"></div>
+            <!-- Copy and Save for the open result tab (record/tools.js), at the
+                 top right of its panel; the transcript's Autoscroll sits
+                 beside them. Labels sit in inner <span>s: applyI18n sets
+                 textContent and would delete the icons. -->
+            <div id="record-tab-tools" class="record-tab-tools" hidden>
+              <label id="record-autoscroll" class="record-autoscroll" hidden>
+                <input type="checkbox" id="record-autoscroll-toggle" checked />
+                <span data-i18n="record.autoscroll">Autoscroll</span>
+              </label>
+              <div class="record-tool-btns">
+                <button type="button" class="btn-text ghost record-tool-btn" data-tool="copy"
+                        title="Copy the open tab's content to the clipboard"
+                        aria-label="Copy the open tab's content to the clipboard"
+                        data-i18n-title="action.copy_tab" data-i18n-aria-label="action.copy_tab">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M9 9h11v11H9z" />
+                    <path d="M6 15H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v1" />
+                  </svg>
+                  <span class="record-tool-label" data-i18n="record.tool.copy">Copy</span>
+                </button>
+                <button type="button" class="btn-text ghost record-tool-btn" data-tool="save"
+                        title="Save the open tab's content as a file"
+                        aria-label="Save the open tab's content as a file"
+                        data-i18n-title="action.save_tab" data-i18n-aria-label="action.save_tab">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M5 3h11l3 3v15H5z" />
+                    <path d="M8 3v6h8V3" />
+                    <path d="M9 14h6" />
+                  </svg>
+                  <span class="record-tool-label" data-i18n="record.tool.save">Save</span>
+                </button>
+              </div>
+            </div>
             <div id="record-panels" class="record-panels">
               <div id="record-panel-transcript" class="record-panel record-panel-transcript"
                    data-tab="transcript" role="tabpanel">
-                <label id="record-autoscroll" class="record-autoscroll" hidden>
-                  <input type="checkbox" id="record-autoscroll-toggle" checked />
-                  <span data-i18n="record.autoscroll">Autoscroll</span>
-                </label>
                 <p class="record-appears-after" data-i18n="record.appears_after.transcript" hidden></p>
                 <!-- Why the transcript could not be read (record/media.js);
                      cleared by the next load that succeeds. -->
@@ -1723,6 +1752,7 @@
           "/static/js/record/notice.js": "/static/js/record/notice.js?v=__VTS_VERSION__",
           "/static/js/record/task-state.js": "/static/js/record/task-state.js?v=__VTS_VERSION__",
           "/static/js/record/runs.js": "/static/js/record/runs.js?v=__VTS_VERSION__",
+          "/static/js/record/tools.js": "/static/js/record/tools.js?v=__VTS_VERSION__",
           "/static/js/record/reprocess-dialog.js": "/static/js/record/reprocess-dialog.js?v=__VTS_VERSION__"
         }
       }

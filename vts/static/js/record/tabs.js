@@ -226,7 +226,7 @@ export function mountTabs(ctx, stripEl, panelsEl) {
       let tab = tabs.get(spec.name);
       if (!tab) {
         const panel = spec.kind === "transcript" ? transcriptPanel : makePanel(spec);
-        tab = { spec, button: makeButton(spec), panel, loaded: false, generation: 0, text: null };
+        tab = { spec, button: makeButton(spec), panel, loaded: false, generation: 0, text: null, state: "" };
         tabs.set(spec.name, tab);
       }
       tab.spec = spec;
@@ -292,12 +292,17 @@ export function mountTabs(ctx, stripEl, panelsEl) {
     // Text streamed in by the running task beats "appears after …".
     if (kind === "note" && tab.panel.querySelector(".record-streaming")) return;
     tab.loaded = kind === "text";
+    tab.state = kind;
     // Unchanged content is left as it is, so a refresh keeps the reader's
     // scroll and selection.
     const key = `${kind}\u0000${text}`;
-    if (key === tab.text) return;
+    if (key === tab.text) {
+      ctx.onTabState?.();
+      return;
+    }
     tab.text = key;
     renderPanel(tab, kind, text);
+    ctx.onTabState?.();
   }
 
   function activate(name) {
@@ -309,6 +314,7 @@ export function mountTabs(ctx, stripEl, panelsEl) {
       tab.button.tabIndex = on ? 0 : -1;
       tab.panel.hidden = !on;
     }
+    ctx.onTabState?.();
     const tab = tabs.get(name);
     if (!tab || tab.loaded) return;
     // The runs are in ctx already: rendered, not read.
@@ -344,6 +350,8 @@ export function mountTabs(ctx, stripEl, panelsEl) {
     pre.textContent += (pre.textContent ? "\n\n" : "") + part;
     // What is on screen is no longer what was read: the next load repaints.
     tab.text = null;
+    tab.state = "";
+    ctx.onTabState?.();
   }
 
   function refresh(name, { reload = true } = {}) {
@@ -359,6 +367,7 @@ export function mountTabs(ctx, stripEl, panelsEl) {
         if (!APPEARS_AFTER_KEYS[tab.spec.kind]) continue;
         tab.panel.replaceChildren();
         tab.text = null;
+        tab.state = "";
       }
     }
     const target = name && tabs.has(name) ? name : tabs.has(active) ? active : "transcript";
@@ -395,5 +404,15 @@ export function mountTabs(ctx, stripEl, panelsEl) {
   const deep = link.seconds !== null || link.cue !== null;
   activate(!deep && remembered && tabs.has(remembered) ? remembered : "transcript");
 
-  return { show, refresh, appendStreaming };
+  // The open tab for Copy and Save (record/tools.js): its name and kind, and
+  // whether it has a result to take now. The transcript has one with the
+  // recording's transcript; the other results once their text was read.
+  function current() {
+    const tab = tabs.get(active);
+    if (!tab) return null;
+    const ready = tab.spec.kind === "transcript" ? Boolean(ctx.recording.has_transcript) : tab.state === "text";
+    return { name: tab.spec.name, kind: tab.spec.kind, ready };
+  }
+
+  return { show, refresh, appendStreaming, current };
 }

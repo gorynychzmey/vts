@@ -2381,6 +2381,63 @@ input[type="file"] {
   cursor: pointer;
 }
 
+/* Copy and Save for the open result tab (record/tools.js): a row right above
+   the panel, the buttons at its end. At phone width the labels go and the
+   buttons keep a 40 px touch target; their title and aria-label name them. */
+.record-tab-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.record-tab-tools[hidden],
+.record-tab-tools[data-kind]:not([data-kind="transcript"]) .record-autoscroll {
+  display: none;
+}
+
+.record-tab-tools .record-autoscroll {
+  margin: 0;
+}
+
+.record-tool-btns {
+  display: flex;
+  gap: 0.4rem;
+  margin-left: auto;
+}
+
+.record-tool-btn {
+  min-height: 2.5rem;
+  min-width: 2.5rem;
+  padding: 0.4rem 0.8rem;
+}
+
+.record-tool-btn svg {
+  width: 1rem;
+  height: 1rem;
+  margin-right: 0.35rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+@media (max-width: 599.98px) {
+  .record-tool-btn {
+    padding: 0.4rem;
+  }
+
+  .record-tool-btn svg {
+    margin-right: 0;
+  }
+
+  .record-tool-label {
+    display: none;
+  }
+}
+
 .record-panel-transcript .transcript {
   list-style: none;
   margin: 0.4rem 0 0;

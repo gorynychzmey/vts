@@ -10,6 +10,7 @@ import { mediaAvailable, mountMedia } from "./record/media.js";
 import { mountTabs } from "./record/tabs.js";
 import { loadSpeakers, mountSide } from "./record/side.js";
 import { mountActions } from "./record/actions.js";
+import { mountTabTools } from "./record/tools.js";
 import { mountLive } from "./record/live.js";
 import { mountNotice } from "./record/notice.js";
 // Wires the reprocess dialog's close and submit guards; the dialog opens
@@ -83,6 +84,12 @@ export function mountRecordPage(ctx, { reload = true } = {}) {
   } else {
     ctx.actions.refresh();
   }
+  // Copy and Save for the open result tab; the tabs tell when it changes.
+  if (!ctx.tools) {
+    ctx.tools = mountTabTools(ctx, document.getElementById("record-tab-tools"));
+    ctx.onTabState = () => ctx.tools.refresh();
+  }
+  ctx.tools.refresh();
   // The running task's strip and voice action, and the live events.
   if (!ctx.live) {
     ctx.live = mountLive(ctx);
