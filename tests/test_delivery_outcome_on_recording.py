@@ -81,7 +81,7 @@ async def test_runs_of_a_recording_say_what_became_of_each_delivery(client, auth
     ]
 
     def one(name, state, error_code=None, url=None, retryable=False):
-        return {"target_name": name, "state": state, "error_code": error_code,
+        return {"target_name": name, "variant": "summary", "state": state, "error_code": error_code,
                 "external_url": url, "retryable": retryable}
 
     assert got == [
@@ -161,6 +161,24 @@ async def test_mcp_retry_wakes_the_consumer_and_announces(authed_app, tmp_path, 
     assert answer.structured_content == {"reset": 1}
     assert [channel for channel, _m in fake.published] == ["test:delivery:notify", "test:events"]
     assert fake.events()[0]["data"] == {"recording_id": str(rec_id)}
+
+
+@pytest.mark.asyncio
+async def test_a_retry_stands_when_redis_is_away(client, authed_app, tmp_path):
+    app, factory = authed_app
+
+    class _Away:
+        async def publish(self, *_args):
+            raise ConnectionError("redis is away")
+
+    app.state.redis = _Away()
+    run_id, _rec_id = await _seed(factory, tmp_path / "art")
+    ids = await _targets(factory, ["Wiki"])
+    await _attempt(factory, run_id, ids["Wiki"], error="DeliveryError: x", dead=True)
+
+    resp = await client.post(f"/api/tasks/{run_id}/deliveries/retry", json={})
+
+    assert (resp.status_code, resp.json()) == (200, {"reset": 1})
 
 
 async def _nothing() -> None:

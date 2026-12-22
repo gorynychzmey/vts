@@ -135,12 +135,17 @@ async def process_one_delivery(session_factory, settings, attempt_id, bus=None) 
 
 
 async def _announce(session_factory, bus, task_id) -> None:
-    async with session_factory() as session:
-        task = await Repo(session).get_task_by_id(task_id)
-        if task is None:
-            return
-        run = AnnouncedRun.of(task)
-    await announce_delivery(bus, run)
+    """Best-effort: the outcome is committed, and the rest of the claimed batch
+    must still be delivered."""
+    try:
+        async with session_factory() as session:
+            task = await Repo(session).get_task_by_id(task_id)
+            if task is None:
+                return
+            run = AnnouncedRun.of(task)
+        await announce_delivery(bus, run)
+    except Exception:  # noqa: BLE001 - logged
+        logger.warning("could not announce a delivery of task_id=%s", task_id, exc_info=True)
 
 
 async def delivery_tick(session_factory, settings, now: datetime, bus=None) -> int:

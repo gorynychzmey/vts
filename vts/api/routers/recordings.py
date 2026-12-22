@@ -57,6 +57,7 @@ from vts.api.schemas import (
     SearchResultOut,
     TagNamesIn,
     TagOut,
+    RunOut,
     TaskOut,
     TranscriptEntryOut,
 )
@@ -282,12 +283,12 @@ async def get_recording(
     return await _serialize_one(repo, recording)
 
 
-@router.get("/api/recordings/{recording_id}/runs", response_model=list[TaskOut])
+@router.get("/api/recordings/{recording_id}/runs", response_model=list[RunOut])
 async def get_recording_runs(
     recording_id: uuid.UUID,
     user: AuthenticatedUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_session_dep),
-) -> list[TaskOut]:
+) -> list[RunOut]:
     """Every run of the recording, newest first, with its steps — the history
     behind the row's state. Empty when the recording has no runs; 404 for
     another user's recording."""
@@ -298,8 +299,9 @@ async def get_recording_runs(
     vendor_prompt = await repo.vendor_prompt_id(user_id)
     deliveries = await deliveries_by_run(repo, user_id, [run.id for run in runs])
     return [
-        serialize_task(run, recording=recording, vendor_prompt=vendor_prompt).model_copy(
-            update={"deliveries": deliveries.get(run.id, [])}
+        RunOut(
+            **dict(serialize_task(run, recording=recording, vendor_prompt=vendor_prompt)),
+            deliveries=deliveries.get(run.id, []),
         )
         for run in runs
     ]

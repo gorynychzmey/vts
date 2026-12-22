@@ -94,18 +94,21 @@ export function renderDeliveries(about, deliveries) {
   for (const row of rows.values()) row.remove();
 }
 
-// The failures that still stand: a destination's newest delivery over all
-// runs (`runs` is newest first) failed and can be tried again. One entry per
-// destination: {runId, targetId, name, reason}.
+// The failures that still stand: the newest delivery of one result to one
+// destination, over all runs (`runs` is newest first), failed and can be tried
+// again. Each: {runId, targetId, name, reason}.
 export function standingFailures(runs) {
   const seen = new Set();
   const failed = [];
   for (const run of Array.isArray(runs) ? runs : []) {
     const newestHere = new Map();
-    for (const delivery of run.deliveries || []) newestHere.set(delivery.target_id, delivery);
-    for (const [targetId, delivery] of newestHere) {
-      if (!targetId || seen.has(targetId)) continue;
-      seen.add(targetId);
+    for (const delivery of run.deliveries || []) {
+      newestHere.set(`${delivery.target_id}\n${delivery.variant}`, delivery);
+    }
+    for (const [key, delivery] of newestHere) {
+      const targetId = delivery.target_id;
+      if (!targetId || seen.has(key)) continue;
+      seen.add(key);
       if (delivery.state === "failed" && delivery.retryable) {
         failed.push({ runId: String(run.id), targetId, name: targetName(delivery), reason: deliveryReason(delivery) });
       }
@@ -117,7 +120,9 @@ export function standingFailures(runs) {
 // Try the failed deliveries again ({runId, targetId}), then re-read the page.
 export async function retryDeliveries(ctx, deliveries) {
   try {
-    for (const { runId, targetId } of deliveries) {
+    // A retry revives every failed delivery of a run to a destination.
+    const calls = new Map(deliveries.map((d) => [`${d.runId}\n${d.targetId}`, d]));
+    for (const { runId, targetId } of calls.values()) {
       await api(`/api/tasks/${encodeURIComponent(runId)}/deliveries/retry`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

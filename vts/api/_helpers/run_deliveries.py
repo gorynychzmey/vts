@@ -24,6 +24,7 @@ async def deliveries_by_run(
             id=str(row.id),
             target_id=str(row.target_id) if row.target_id else None,
             target_name=name,
+            variant=row.variant,
             state=state,
             # A parked row may still hold the error of an earlier try.
             error_code=error_code(row.last_error) if state in ("failed", "retrying") else None,

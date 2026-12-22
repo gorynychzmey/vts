@@ -164,6 +164,7 @@ window.__VTS_I18N.en = {
 "delivery.reason.unknown": "Sending did not work. Check the destination under “Manage delivery”.",
 "delivery.open_document": "Open the delivered document",
 "delivery.retry_to": "Retry sending to “{name}”",
+"delivery.quoted_name": "“{name}”",
 "delivery.deleted_target": "A deleted destination",
 "record.notice.delivery_failed": "Not delivered to {name}.",
 "delivery.where_to_send": "Where to send the result",

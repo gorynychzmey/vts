@@ -164,6 +164,7 @@ window.__VTS_I18N.de = {
 "delivery.reason.unknown": "Das Senden hat nicht geklappt. Bitte das Ziel unter „Zustellung verwalten“ prüfen.",
 "delivery.open_document": "Zugestelltes Dokument öffnen",
 "delivery.retry_to": "Erneut versuchen, an „{name}“ zu senden",
+"delivery.quoted_name": "„{name}“",
 "delivery.deleted_target": "Ein gelöschtes Ziel",
 "record.notice.delivery_failed": "Nicht zugestellt an {name}.",
 "delivery.where_to_send": "Wohin das Ergebnis senden",

@@ -41,7 +41,9 @@ export function mountNotice(ctx) {
     failures = ctx.deleted ? [] : standingFailures(ctx.runs);
     el.hidden = !failures.length || Boolean(deletingRun(ctx));
     if (el.hidden) return;
-    title.textContent = t("record.notice.delivery_failed", { name: failures.map((f) => `“${f.name}”`).join(", ") });
+    title.textContent = t("record.notice.delivery_failed", {
+      name: [...new Set(failures.map((f) => t("delivery.quoted_name", { name: f.name })))].join(", "),
+    });
     // Several destinations fail for their own reasons: About processing
     // lists them.
     detail.textContent = failures.length === 1 ? failures[0].reason : "";

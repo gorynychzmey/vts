@@ -164,6 +164,7 @@ window.__VTS_I18N.ru = {
 "delivery.reason.unknown": "Отправить не получилось. Проверьте назначение в разделе «Доставка».",
 "delivery.open_document": "Открыть доставленный документ",
 "delivery.retry_to": "Повторить отправку в «{name}»",
+"delivery.quoted_name": "«{name}»",
 "delivery.deleted_target": "Удалённое назначение",
 "record.notice.delivery_failed": "Не доставлено: {name}.",
 "delivery.where_to_send": "Куда отправить результат",

@@ -23,7 +23,7 @@ const LATER = "0d0d0d0d-aaaa-4000-8000-0000000000a2";
 const TITLE = "Board call";
 
 const delivery = (target_id, target_name, state, extra = {}) => ({
-  id: `del-${target_id}-${state}`, target_id, target_name, state,
+  id: `del-${target_id}-${state}`, target_id, target_name, state, variant: "summary",
   error_code: null, external_url: null, retryable: false, ...extra,
 });
 const FAILED = delivery("d1", "Notes app", "failed", { error_code: "unauthorized", retryable: true });
@@ -123,12 +123,18 @@ async function walk(browser, width) {
     eq(await noticeOf(page), null, "the notice after the retry");
     eq(await page.evaluate(() => document.activeElement?.querySelector?.(".about-delivery-name")?.textContent), "Notes app", "where focus is after the retry");
 
-    for (const [lang, tab, state] of [["de", "Zur Verarbeitung", "Zugestellt"], ["ru", "Об обработке", "Доставлено"]]) {
+    // The notice quotes the destination as the language does.
+    s.runs = [runOf(RUN, ALL)];
+    for (const [lang, tab, state, title] of [
+      ["de", "Zur Verarbeitung", "Zugestellt", "Nicht zugestellt an „Notes app“."],
+      ["ru", "Об обработке", "Доставлено", "Не доставлено: «Notes app»."],
+    ]) {
       await page.evaluate((l) => { localStorage.setItem("vts_locale", l); }, lang);
       await page.reload();
       await page.getByRole("tab", { name: tab }).click();
       await page.waitForFunction((want) => [...document.querySelectorAll(".about-delivery-state")].some((e) => e.textContent === want), state, { timeout: 5000 })
         .catch(() => fail(`${lang}: no delivery reads ${state}`));
+      eq((await noticeOf(page))?.[0], title, `${lang}: the notice`);
       eq(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `${lang}: the page does not scroll sideways`);
     }
     if (errors.length) fail("JS errors: " + JSON.stringify(errors));
@@ -141,6 +147,17 @@ async function walk(browser, width) {
 
 async function notices(browser) {
   const failures = [];
+  const two = [FAILED, { ...delivery("d1", "Notes app", "delivered"), variant: "raw" }];
+  const { stub: both } = await startServer([runOf(RUN, two)]);
+  try {
+    const { page } = await openRecordPage(browser, `${both.baseUrl}/r/${REC_ID}`);
+    const title = "Not delivered to “Notes app”.";
+    const got = await waitFor(async () => (await noticeOf(page))?.[0] ?? null, title);
+    if (got !== title) failures.push(`another result's arrival hides a failure: ${JSON.stringify(got)}`);
+    await page.close();
+  } finally {
+    both.close();
+  }
   const cases = [
     ["a later delivery settles the failure", [runOf(LATER, [delivery("d1", "Notes app", "delivered")]), runOf(RUN, [FAILED])]],
     ["waiting for the adapter is no failure", [runOf(RUN, [delivery("d2", "Team share", "waiting")])]],

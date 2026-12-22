@@ -535,6 +535,8 @@ class RunDeliveryOut(BaseModel):
     target_id: str | None
     # None when the destination has been deleted since.
     target_name: str | None
+    # What was sent: "raw", "redacted", "summary" or a prompt ref.
+    variant: str
     # "sending", "retrying", "waiting", "delivered" or "failed".
     state: str
     error_code: str | None
@@ -569,8 +571,6 @@ class TaskOut(BaseModel):
     stats: TaskStatsOut = Field(default_factory=TaskStatsOut)
     # The recording's tags, sorted by name (vts-qwcj).
     tags: list[TagOut] = Field(default_factory=list)
-    # Filled by the recording's runs only (vts-zhg6).
-    deliveries: list[RunDeliveryOut] = Field(default_factory=list)
     # The recording this task is a run of (vts-6ybt); null for a legacy task.
     # Deleting the task forgets one run; deleting everything goes through
     # this id (DELETE /api/recordings/{recording_id}).
@@ -586,6 +586,12 @@ class TaskOut(BaseModel):
         # Pydantic's default omits fractional seconds when us==0, which breaks
         # "...56Z" vs "...56.000001Z" ordering (Z > '.'). Force 6 digits.
         return v.isoformat(timespec="microseconds")
+
+
+class RunOut(TaskOut):
+    """A run as its recording lists it: the task, and where it sent its result."""
+
+    deliveries: list[RunDeliveryOut] = Field(default_factory=list)
 
 
 class TaskCompactOut(BaseModel):
