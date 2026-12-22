@@ -43,14 +43,14 @@ from vts.db.repo import Repo
 from vts.services.recording_versions import version_manifest
 
 NOW = datetime(2026, 12, 22, 12, 0, 0, tzinfo=UTC)
-# 180 days before NOW, written out: 25 June 2026, noon.
-A_SECOND_TOO_OLD = "2026-06-25T11:59:59+00:00"
-EXACTLY_180_DAYS = "2026-06-25T12:00:00+00:00"
-A_SECOND_TOO_YOUNG = "2026-06-25T12:00:01+00:00"
+# 60 days before NOW, written out: 23 October 2026, noon.
+A_SECOND_TOO_OLD = "2026-10-23T11:59:59+00:00"
+EXACTLY_60_DAYS = "2026-10-23T12:00:00+00:00"
+A_SECOND_TOO_YOUNG = "2026-10-23T12:00:01+00:00"
 OLD = "2026-01-10T08:00:00+00:00"
 
 
-async def _sweep(factory, *, days: int = 180, now: datetime = NOW):
+async def _sweep(factory, *, days: int = 60, now: datetime = NOW):
     from vts.services.versions_retention import remove_expired_versions
 
     return await remove_expired_versions(factory, retention_days=days, now=now)
@@ -106,15 +106,15 @@ async def test_only_versions_older_than_the_setting_go(authed_app, tmp_path):
     _app, factory = authed_app
     root = tmp_path / "art"
     await _seed(factory, root)
-    expired = _version(root, "001-20260625T115959", A_SECOND_TOO_OLD)
-    _version(root, "002-20260625T120000", EXACTLY_180_DAYS)
-    _version(root, "003-20260625T120001", A_SECOND_TOO_YOUNG)
+    expired = _version(root, "001-20261023T115959", A_SECOND_TOO_OLD)
+    _version(root, "002-20261023T120000", EXACTLY_60_DAYS)
+    _version(root, "003-20261023T120001", A_SECOND_TOO_YOUNG)
     freed = _size(expired)
     results = _files(root)
 
     done = await _sweep(factory)
 
-    assert _names(root) == ["002-20260625T120000", "003-20260625T120001"]
+    assert _names(root) == ["002-20261023T120000", "003-20261023T120001"]
     assert (done.removed, done.freed_bytes, done.failed) == (1, freed, 0)
     # The recording's current results are not part of any version.
     assert _files(root) == results
@@ -126,14 +126,14 @@ async def test_the_age_is_the_manifests_whatever_its_time_zone(authed_app, tmp_p
     root = tmp_path / "art"
     await _seed(factory, root)
     # 13:59:59 at +02:00 is 11:59:59 UTC; 14:00:01 is 12:00:01.
-    _version(root, "001-20260625T115959", "2026-06-25T13:59:59+02:00")
-    _version(root, "002-20260625T120001", "2026-06-25T14:00:01+02:00")
+    _version(root, "001-20261023T115959", "2026-10-23T13:59:59+02:00")
+    _version(root, "002-20261023T120001", "2026-10-23T14:00:01+02:00")
 
     await _sweep(factory)
 
     # Both directories were made just now, so the directory's own time would
     # have kept both.
-    assert _names(root) == ["002-20260625T120001"]
+    assert _names(root) == ["002-20261023T120001"]
 
 
 @pytest.mark.asyncio
@@ -655,7 +655,7 @@ def test_the_settings_and_their_environment_names(monkeypatch):
     from vts.core.config import Settings, _normalize_yaml_overrides
 
     defaults = Settings()
-    assert defaults.versions_retention_days == 180
+    assert defaults.versions_retention_days == 60
     assert defaults.versions_gc_interval_seconds == 86_400
 
     monkeypatch.setenv("VTS_VERSIONS_RETENTION_DAYS", "30")
@@ -722,7 +722,7 @@ async def test_the_loop_ticks_after_the_delay_then_on_the_interval(monkeypatch, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("days", "expected"), [(180, ["started", "cancelled"]), (0, [])])
+@pytest.mark.parametrize(("days", "expected"), [(60, ["started", "cancelled"]), (0, [])])
 async def test_worker_loop_runs_and_cancels_the_sweep(monkeypatch, days, expected):
     log: list[str] = []
     ticking = asyncio.Event()

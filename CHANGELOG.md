@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file.
 
 ## 1.15.1 — Kept versions expire (vts-wzoc)
 
-- The previous results a reprocessing keeps are removed 180 days after they
+- The previous results a reprocessing keeps are removed 60 days after they
   were made. `versions.retention_days` (`VTS_VERSIONS_RETENTION_DAYS`) sets
   another number of days; `0` keeps them forever.
 
