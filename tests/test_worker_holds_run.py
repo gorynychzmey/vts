@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 import vts.worker.main as main_mod
 from tests.test_edit_apply import (  # noqa: F401 - fixtures
@@ -42,8 +42,8 @@ from tests.test_edit_apply import (  # noqa: F401 - fixtures
     _write,
     redis,
 )
-from tests.test_rerun_lifecycle import _files
-from vts.db.models import Recording, StepStatus, Task, TaskStatus
+from tests.test_rerun_lifecycle import _files, _targets
+from vts.db.models import DeliveryAttempt, Recording, StepStatus, Task, TaskStatus
 from vts.pipeline.processor import TaskPaused, TaskProcessor
 
 STEPS = ["detect_language", "transcribe_segments", "merge_transcript"]
@@ -672,3 +672,138 @@ async def test_continuing_a_run_that_is_not_waiting_saves_the_names_only(
     async with factory() as session:
         queued = (await session.scalars(select(Task.status).where(Task.id == run_id))).all()
     assert queued == [TaskStatus.completed]
+
+
+# --- a pause or a stop that comes as the run completes (vts-1dhr) -------------
+
+
+async def _rerun_with_a_delivery(factory, root):
+    [target] = (await _targets(factory, ["a"])).values()
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(
+        factory, rec_id, start_stage=_stage("transcription"),
+        options={**BASE_OPTIONS, "delivery": [{"deliver_to": str(target)}]},
+    )
+    return run.id
+
+
+async def _deliveries(factory, run_id) -> int:
+    async with factory() as session:
+        return len((await session.scalars(
+            select(DeliveryAttempt).where(DeliveryAttempt.task_id == run_id)
+        )).all())
+
+
+def _hanging_push(monkeypatch, proc) -> asyncio.Event:
+    """The push after the completion never returns: the moment in between."""
+    reached = asyncio.Event()
+
+    async def _push(session, user_id, payload) -> None:
+        reached.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(proc._ctx, "send_push_safe", _push)
+    return reached
+
+
+@pytest.mark.asyncio
+async def test_a_pause_during_the_last_step_does_not_undo_the_completion(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """The last step ended within the grace; what is left is announcing it."""
+    _app, factory = authed_app
+    monkeypatch.setattr(main_mod, "_PAUSE_GRACE_S", 0.0)
+    run_id = await _rerun_with_a_delivery(factory, tmp_path / "art")
+
+    async def _pause() -> None:
+        assert await _post(client, "pause", run_id) == "paused"
+
+    _steps_that_tell_their_settings(
+        monkeypatch, tmp_path / "art", {"merge_transcript": _pause},
+    )
+    proc = _processor(factory, tmp_path, monkeypatch, _redis_bus(redis))
+    reached = _hanging_push(monkeypatch, proc)
+    pool = _pool(factory, proc, redis)
+    assert await pool.admit() is True
+    await asyncio.wait_for(reached.wait(), timeout=10)
+    for _ in range(3):
+        await pool.watch_cancels()
+        await asyncio.sleep(0.05)
+
+    # The pause had nothing left to stop: the run was not interrupted for it.
+    assert pool.active_count == 1 and pool._cancel_sent == set()
+    assert _flags(redis, run_id) == set()
+    await pool.cancel_all()
+    assert (await _run(factory, run_id)).status == TaskStatus.completed
+    assert await _deliveries(factory, run_id) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_pause_flag_raised_after_the_completion_leaves_the_run_completed(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """The flag goes up before the pause looks at the run's row, so it can
+    come just after the completion withdrew the earlier one."""
+    _app, factory = authed_app
+    monkeypatch.setattr(main_mod, "_PAUSE_GRACE_S", 0.0)
+    run_id = await _rerun_with_a_delivery(factory, tmp_path / "art")
+    _steps_that_tell_their_settings(monkeypatch, tmp_path / "art", {})
+    bus = _redis_bus(redis)
+    proc = _processor(factory, tmp_path, monkeypatch, bus)
+    reached = _hanging_push(monkeypatch, proc)
+    pool = _pool(factory, proc, redis)
+    assert await pool.admit() is True
+    await asyncio.wait_for(reached.wait(), timeout=10)
+    await bus.request_pause(run_id)
+
+    async def _reaped() -> bool:
+        await pool.watch_cancels()
+        await pool.reap()
+        return pool.active_count == 0
+
+    await _until(_reaped)
+    assert (await _run(factory, run_id)).status == TaskStatus.completed
+    assert await _deliveries(factory, run_id) == 1
+    assert _flags(redis, run_id) == set()
+    assert "paused" not in [e["status"] for e in _status_events(redis, run_id)]
+
+
+@pytest.mark.asyncio
+async def test_a_worker_stopped_right_after_the_completion_keeps_the_deliveries(
+    authed_app, redis, tmp_path, monkeypatch,
+):
+    """Every deploy stops the worker; a completed run is not taken up again, so
+    a delivery not queued with the completion would never be sent."""
+    _app, factory = authed_app
+    run_id = await _rerun_with_a_delivery(factory, tmp_path / "art")
+    _steps_that_tell_their_settings(monkeypatch, tmp_path / "art", {})
+    proc = _processor(factory, tmp_path, monkeypatch, _redis_bus(redis))
+    reached = _hanging_push(monkeypatch, proc)
+    pool = _pool(factory, proc, redis)
+    assert await pool.admit() is True
+    await asyncio.wait_for(reached.wait(), timeout=10)
+    await pool.cancel_all()
+
+    assert (await _run(factory, run_id)).status == TaskStatus.completed
+    assert await _deliveries(factory, run_id) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_delivery_that_cannot_be_queued_does_not_undo_the_completion(
+    authed_app, redis, tmp_path, monkeypatch,
+):
+    """The database refuses the delivery: only that is rolled back."""
+    _app, factory = authed_app
+    run_id = await _rerun_with_a_delivery(factory, tmp_path / "art")
+    _steps_that_tell_their_settings(monkeypatch, tmp_path / "art", {})
+
+    async def _refused(repo, task, **_kw) -> int:
+        await repo.session.execute(text("SELECT 1 / 0"))
+        return 1
+
+    monkeypatch.setattr("vts.delivery.queue.enqueue_deliveries", _refused)
+    await _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)).process_task(run_id)
+
+    assert (await _run(factory, run_id)).status == TaskStatus.completed
+    assert await _deliveries(factory, run_id) == 0
+    assert [e["status"] for e in _status_events(redis, run_id)][-1] == "completed"
