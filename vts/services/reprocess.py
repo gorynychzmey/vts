@@ -14,7 +14,7 @@ import json
 import logging
 import shutil
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -1022,6 +1022,9 @@ async def on_rerun_failed(session: AsyncSession, run: Task, *, settings: Any = N
             return
         await session.refresh(recording)
     options = dict(locked.options)
+    # From here on a mark means "a Retry of the parked run": one left from
+    # before says nothing about the files the base's restore puts in place.
+    _clear_swap_marks(recording, run_id)
     await restore_version(session, recording, options["base_version"], settings=settings)
     locked.options = {**options, "base_restored": True}
     await session.commit()
@@ -1095,10 +1098,32 @@ async def recover_failed_reruns(session: AsyncSession, *, settings: Any = None) 
 
 
 # In the manifest of a `retry-<run id>` version: the partial version whose files
-# the Retry was about to put in place of the ones this version holds. A Retry
-# that commits consumes that partial version (a later failure makes another),
-# so the entry naming the run's current one means a Retry that did not commit.
+# the Retry was about to put in place of the ones this version holds. Only a
+# Retry of a parked run writes it: for one whose base was never restored there
+# is nothing to go back to, and the failure hook, finished later, restores the
+# base over whatever lies there. A Retry that commits consumes that partial
+# version (a later failure makes another), so the entry naming the run's
+# current one means a Retry that did not commit.
 SWAPPED_FOR = "swapped_for"
+
+
+def _retry_versions(recording: Any, run_id: uuid.UUID) -> Iterator[tuple[str, dict]]:
+    """The run's `retry-<run id>` versions: (version id, manifest)."""
+    root = Path(recording.artifact_dir) / VERSIONS_DIR
+    if not root.is_dir():
+        return
+    for directory in sorted(root.iterdir()):
+        if is_unpublished_version_dir(directory):
+            continue
+        manifest = _read_manifest(directory)
+        if isinstance(manifest, dict) and manifest.get("reason") == f"retry-{run_id}":
+            yield directory.name, manifest
+
+
+def _clear_swap_marks(recording: Any, run_id: uuid.UUID) -> None:
+    for version_id, manifest in _retry_versions(recording, run_id):
+        if manifest.get(SWAPPED_FOR) is not None:
+            annotate_version(recording, version_id, **{SWAPPED_FOR: None})
 
 
 def _undo_retry_swap(recording: Any, run_id: uuid.UUID, options: dict) -> bool:
@@ -1109,21 +1134,13 @@ def _undo_retry_swap(recording: Any, run_id: uuid.UUID, options: dict) -> bool:
     that far (`SWAPPED_FOR`). `options` are the parked run's. Returns whether
     there was anything to undo."""
     partial = options.get("partial_version")
-    root = Path(recording.artifact_dir) / VERSIONS_DIR
-    if not partial or not root.is_dir():
+    if not partial:
         return False
-    for directory in root.iterdir():
-        if is_unpublished_version_dir(directory):
-            continue
-        manifest = _read_manifest(directory)
-        if (
-            isinstance(manifest, dict)
-            and manifest.get("reason") == f"retry-{run_id}"
-            and manifest.get(SWAPPED_FOR) == partial
-        ):
+    for version_id, manifest in _retry_versions(recording, run_id):
+        if manifest.get(SWAPPED_FOR) == partial:
             restore_version_files(recording, options["base_version"])
-            restore_version_files(recording, directory.name)
-            annotate_version(recording, directory.name, **{SWAPPED_FOR: None})
+            restore_version_files(recording, version_id)
+            annotate_version(recording, version_id, **{SWAPPED_FOR: None})
             return True
     return False
 
@@ -1156,7 +1173,8 @@ async def on_rerun_retry(session: AsyncSession, run: Task, *, settings: Any = No
     if partial:
         # The recording's own results and rows only: the stage's media and
         # derived files are in the base version already.
-        if is_parked(locked):
+        parked = is_parked(locked)
+        if parked:
             # A Retry that died after its swap: its copy, not the files it
             # left, is what the recording's rows describe.
             _undo_retry_swap(recording, run.id, options)
@@ -1165,7 +1183,10 @@ async def on_rerun_retry(session: AsyncSession, run: Task, *, settings: Any = No
         )
         await restore_version(
             session, recording, partial, settings=settings,
-            before_swap=lambda: annotate_version(recording, kept, **{SWAPPED_FOR: partial}),
+            before_swap=(
+                (lambda: annotate_version(recording, kept, **{SWAPPED_FOR: partial}))
+                if parked else None
+            ),
         )
     options.pop("partial_version", None)
     options.pop("base_restored", None)

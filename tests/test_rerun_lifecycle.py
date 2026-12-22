@@ -3406,3 +3406,93 @@ async def test_a_retry_refused_after_its_swap_puts_the_files_back(
     assert await _resume(client, run_id) == "cannot_resume:run_in_progress"
     assert _files(root) == edited
     assert (await _run(factory, run_id)).options["base_restored"] is True
+
+
+async def _parked_after_a_failed_retry(authed_app, client, tmp_path, monkeypatch):
+    """The failure hook kept the partial results but could not restore the
+    base; a Retry then swapped files and failed; the worker's next start
+    finished the hook. Returns (factory, root, rec_id, run_id, before)."""
+    from vts.services import reprocess
+
+    _failing_restore(monkeypatch, swaps=False)
+    factory, root, rec_id, run_id, before, _calls, _proc = await _fail_a_rerun_from_transcription(
+        authed_app, tmp_path, monkeypatch,
+    )
+    options = (await _run(factory, run_id)).options
+    assert options["partial_version"] and "base_restored" not in options
+    _failing_restore(monkeypatch, swaps=True)
+    assert await _resume(client, run_id) == "error"
+
+    async with factory() as session:
+        assert await reprocess.recover_failed_reruns(session) == [run_id]
+    parked = (await _run(factory, run_id)).options
+    assert parked["base_restored"] is True
+    assert parked["partial_version"] == options["partial_version"]
+    return factory, root, rec_id, run_id, before
+
+
+@pytest.mark.asyncio
+async def test_a_retry_that_failed_before_the_run_was_parked_is_not_undone_by_a_delete(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    factory, root, rec_id, run_id, before = await _parked_after_a_failed_retry(
+        authed_app, client, tmp_path, monkeypatch,
+    )
+    shown = _files(root)
+    assert (root / "outputs/transcript.txt").read_text() == "original words"
+
+    resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+
+    assert resp.json()["results"] == {str(run_id): "deleted"}
+    assert _files(root) == shown
+    assert await _rows(factory, rec_id) == before["rows"]
+    assert await _recording_state(factory, rec_id) == before["recording"]
+
+
+@pytest.mark.asyncio
+async def test_a_retry_that_failed_before_the_run_was_parked_is_not_undone_by_a_retry(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    """What the user changed while the run was parked is in the Retry's own
+    version, not overwritten before it was copied."""
+    _factory, root, _rec, run_id, _before = await _parked_after_a_failed_retry(
+        authed_app, client, tmp_path, monkeypatch,
+    )
+    _write(root, "outputs/transcript.txt", "original words, voices named")
+
+    assert await _resume(client, run_id) == "queued"
+
+    kept = [
+        (version / "outputs/transcript.txt").read_text()
+        for version in _versions(root)
+        if _manifest(root, version.name)["reason"] == f"retry-{run_id}"
+    ]
+    # The one that failed took the run's own results, still in place then.
+    assert sorted(kept) == ["new words", "original words, voices named"]
+    assert (root / "outputs/transcript.txt").read_text() == "new words"
+
+
+@pytest.mark.asyncio
+async def test_parking_a_run_clears_a_swap_mark_left_before(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    """A mark on a version from before the run was parked says nothing about
+    a Retry of the parked run."""
+    from vts.services import reprocess
+    from vts.services.recording_versions import annotate_version
+
+    _failing_restore(monkeypatch, swaps=False)
+    factory, root, rec_id, run_id, _before, _calls, _proc = await _fail_a_rerun_from_transcription(
+        authed_app, tmp_path, monkeypatch,
+    )
+    partial = (await _run(factory, run_id)).options["partial_version"]
+    async with factory() as session:
+        recording = await session.get(Recording, rec_id)
+        kept = await reprocess.snapshot_version(
+            session, recording, reason=f"retry-{run_id}", include_asr=False,
+        )
+        annotate_version(recording, kept, swapped_for=partial)
+        await session.commit()
+        assert await reprocess.recover_failed_reruns(session) == [run_id]
+
+    assert _manifest(root, kept)["swapped_for"] is None
