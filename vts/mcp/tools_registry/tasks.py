@@ -239,6 +239,9 @@ def register(mcp: FastMCP) -> None:
                 )
                 # Cancel before deleting: otherwise the rows and the directory
                 # go out from under a worker that is still running the task.
+                # Under the run's lock: the worker settles a run it has
+                # cancelled under it, and must find this one gone.
+                await repo.lock_task(task.id)
                 try:
                     await bus.request_cancel(task.id)
                 except Exception:  # noqa: BLE001 - cancellation is best-effort

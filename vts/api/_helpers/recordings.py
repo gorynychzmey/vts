@@ -258,8 +258,8 @@ async def cancel_and_delete_run(
     """
     from vts.services.reprocess import lock_run_for_delete, on_rerun_deleted
 
-    # A rerun is locked (task row first) and read afresh: the worker's
-    # failure hook may be restoring the same recording right now.
+    # Locked (task row first) and read afresh: a Retry, an archive or the
+    # worker's failure hook may be writing the same recording right now.
     locked = await lock_run_for_delete(session, task)
     if locked is None:
         return None

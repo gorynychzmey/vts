@@ -955,9 +955,10 @@ async def delete_tasks(
                 deferred.append(task)
         if deferred:
             await session.commit()
-        await asyncio.gather(
-            *[bus.request_cancel(t.id) for t in tasks_to_delete if not _is_rerun_task(t)],
-        )
+        # All of them before any recording is written, and before a worker is
+        # asked to let go: it settles a run it has cancelled under the run's
+        # lock, and must find it gone rather than queue it again.
+        doomed: list = []
         for task in tasks_to_delete:
             if task in deferred:
                 continue
@@ -965,7 +966,12 @@ async def delete_tasks(
             if locked is not None and await _defers_delete(bus, locked):
                 await request_delete(session, task)
                 deferred.append(task)
-                continue
+            else:
+                doomed.append(task)
+        await asyncio.gather(
+            *[bus.request_cancel(t.id) for t in doomed if not _is_rerun_task(t)],
+        )
+        for task in doomed:
             # One run goes; its recording stays with its files and segments,
             # unless the run left nothing behind (vts-6ybt). Deleting
             # everything is DELETE /api/recordings/{id}. The directory comes

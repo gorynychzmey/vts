@@ -848,6 +848,123 @@ async def test_a_delete_and_an_archive_of_one_recording_do_not_deadlock(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("other", ["resume", "archive"])
+async def test_deleting_a_first_run_does_not_deadlock_with_another_writer(
+    authed_app, client, tmp_path, monkeypatch, other,
+):
+    """A failed first run is deleted (DELETE /api/tasks) while a Retry of it,
+    or an archive of its recording, holds the run and is about to write the
+    recording. The delete takes the run first too, so it waits for the other
+    rather than holding the recording the other needs."""
+    from tests.test_rerun_lifecycle import _wait_until_blocked
+    from tests.test_edit_lock import _CapturingRedis
+    from vts.api._helpers import recordings as helpers
+    from vts.api.routers import tasks as tasks_router
+
+    app, factory = authed_app
+    app.state.redis = _CapturingRedis()
+    _seed_files(tmp_path)
+    async with factory() as s:
+        task = await _run(s, tmp_path, TaskStatus.failed)
+        await s.commit()
+        run_id, recording_id = task.id, task.recording_id
+    at_hook = asyncio.Event()
+
+    async def _let_the_delete_come() -> None:
+        at_hook.set()
+        await _wait_until_blocked(factory)
+
+    if other == "resume":
+        real_retry = tasks_router.on_rerun_retry
+
+        async def _retry(*args, **kwargs):
+            await _let_the_delete_come()
+            return await real_retry(*args, **kwargs)
+
+        monkeypatch.setattr(tasks_router, "on_rerun_retry", _retry)
+        held = asyncio.ensure_future(
+            client.post("/api/tasks/resume", json={"task_ids": [str(run_id)]})
+        )
+    else:
+        real_lock = helpers._lock_recording
+
+        async def _lock(session, rec_id):
+            await _let_the_delete_come()
+            return await real_lock(session, rec_id)
+
+        monkeypatch.setattr(helpers, "_lock_recording", _lock)
+        held = asyncio.ensure_future(_archive(client, recording_id))
+    await asyncio.wait_for(at_hook.wait(), timeout=5)
+
+    first, deleted = await asyncio.gather(
+        held, client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]}),
+        return_exceptions=True,
+    )
+
+    for answer in (first, deleted):
+        assert not isinstance(answer, BaseException), repr(answer)
+    assert first.json() == (
+        {"results": {str(run_id): "queued"}} if other == "resume" else {"status": "archived"}
+    )
+    assert deleted.json() == {"results": {str(run_id): "deleted"}}
+    async with factory() as s:
+        assert await s.get(Task, run_id) is None
+
+
+@pytest.mark.asyncio
+async def test_a_batch_delete_with_a_deferred_run_locks_every_run_before_a_recording(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    """The deferred run's mark is committed first, which releases the locks.
+    What is deleted at once is locked again as a whole before any recording
+    is written."""
+    from vts.api._helpers import recordings as helpers
+    from vts.api.routers import tasks as tasks_router
+
+    _app, factory = authed_app
+    seeded = await _two_recordings(factory, tmp_path)
+    async with factory() as s:
+        held = await _run(s, tmp_path / "c", TaskStatus.running)
+        held.options = {**(held.options or {}), "base_version": "v1"}
+        await s.commit()
+        held_id = held.id
+    finished = [str(run_id) for _rec, run_id, _root in seeded.values()]
+    order: list[str] = []
+    real_commit, real_lock, real_delete = (
+        tasks_router.request_delete, tasks_router.lock_run_for_delete, helpers.delete_task,
+    )
+
+    async def _request(session, run):
+        order.append("mark")
+        return await real_commit(session, run)
+
+    async def _lock(session, run):
+        order.append(f"lock {run.id}")
+        return await real_lock(session, run)
+
+    async def _delete(session, run):
+        order.append(f"delete {run.id}")
+        return await real_delete(session, run)
+
+    monkeypatch.setattr(tasks_router, "request_delete", _request)
+    monkeypatch.setattr(tasks_router, "lock_run_for_delete", _lock)
+    monkeypatch.setattr(helpers, "delete_task", _delete)
+
+    resp = await client.request(
+        "DELETE", "/api/tasks", json={"task_ids": [*finished, str(held_id)]},
+    )
+
+    assert resp.json()["results"] == {
+        **{run_id: "deleted" for run_id in finished}, str(held_id): "deleting",
+    }
+    again = order[len(order) - 4:]
+    assert again == [
+        *[f"lock {run_id}" for run_id in sorted(finished)],
+        *[f"delete {run_id}" for run_id in sorted(finished)],
+    ]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["batch", "recording"])
 async def test_an_archive_that_does_not_commit_keeps_the_media(
     authed_app, client, tmp_path, monkeypatch, route,

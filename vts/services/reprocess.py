@@ -880,13 +880,11 @@ async def _lock_run(session: AsyncSession, run_id: uuid.UUID) -> Task | None:
 
 
 async def lock_run_for_delete(session: AsyncSession, run: Task) -> Task | None:
-    """Lock a run about to be deleted, task row first (the order every rerun
-    hook takes: the run, then its recording), and read it afresh. Only a
-    rerun is locked: deleting one may restore its recording, which the
-    worker's failure hook may be doing too. Returns the run, or None when it
-    is gone."""
-    if not (isinstance(run.options, dict) and run.options.get("base_version")):
-        return run
+    """Lock a run about to be deleted and read it afresh, whatever its kind:
+    the task row first, then its recording's, is the order every writer takes
+    (a Retry, an archive, a worker finishing the run). Deleting writes the
+    recording before the run goes, so an unlocked run would deadlock with
+    them. Returns the run, or None when it is gone."""
     return await _lock_run(session, run.id)
 
 
