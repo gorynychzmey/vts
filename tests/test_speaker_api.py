@@ -1601,3 +1601,37 @@ async def test_accepting_an_auto_match_without_fragment_adds_no_sample(
     async with factory() as session:
         assert await Repo(session).list_voice_samples(speaker_id) == []
     assert backend.embed_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("outcome", "status"), [
+    # What the web dialog (voice-resolution.js) and the MCP speaker view send.
+    ("confirmed", 200), ("rejected", 200), ("manual_match", 200),
+    ("auto_accepted", 200), ("auto_overridden", 200), ("left_anonymous", 200),
+    # The pipeline's own: a start at Speaker matching drops such bindings.
+    ("auto_matched", 422), ("auto_noise", 422), ("whatever", 422),
+])
+async def test_only_a_users_outcomes_are_taken(client, authed_app, tmp_path, outcome, status):
+    from sqlalchemy import select
+
+    from vts.db.models import MatchDecision
+
+    app, factory = authed_app
+    task_id, _clip = await _seed_task_with_preview(factory, tmp_path)
+    _override_diarization_backend(app, _FakeDiarizationBackend())
+
+    r = await client.post(
+        f"/api/tasks/{task_id}/speakers",
+        json={
+            "resolutions": [{
+                "speaker_label": "SPEAKER_00", "action": "leave_anonymous",
+                "add_fragment": False, "outcome": outcome,
+            }],
+            "continue_task": False,
+        },
+    )
+
+    assert r.status_code == status, r.text
+    async with factory() as session:
+        stored = (await session.scalars(select(MatchDecision.outcome))).all()
+    assert stored == ([outcome] if status == 200 else [])

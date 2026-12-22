@@ -993,8 +993,13 @@ class VoiceResolution(BaseModel):
     add_fragment: bool = True
     distance: float | None = None
     voice_sample_id: str | None = None  # winning fragment for the decision
-    outcome: str  # confirmed | rejected | manual_match | auto_accepted | auto_overridden | left_anonymous
-    # (the pipeline itself records auto_matched / auto_noise when no human is needed)
+    # What the user made of the match. The pipeline's own outcomes
+    # (`speaker_registry.AUTOMATIC_OUTCOMES`) are not taken: a start at Speaker
+    # matching drops bindings that have them.
+    outcome: Literal[
+        "confirmed", "rejected", "manual_match", "auto_accepted", "auto_overridden",
+        "left_anonymous",
+    ]
     is_noise: bool = False
 
 
