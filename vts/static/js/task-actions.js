@@ -35,8 +35,28 @@ async function resumeTask(taskId) {
   if (status === "awaiting_input" && !window.confirm(t("confirm.resume_awaiting_input"))) {
     return;
   }
-  await apiBatchPost("/api/tasks/resume", { task_ids: [taskId] });
+  let failure;
+  try {
+    const answer = await apiBatchPost("/api/tasks/resume", { task_ids: [taskId] });
+    failure = resumeFailureText(answer?.results?.[String(taskId)]);
+  } catch (err) {
+    failure = apiErrorText(err);
+  }
+  if (failure) showToast(t("resume.failed", { reason: failure }));
   await refreshAfterAction(taskId);
+}
+
+// Why a run was not resumed, from its result in a 200 answer; "" when it was
+// (or when the answer names no result for it).
+function resumeFailureText(result) {
+  const outcome = String(result || "queued");
+  if (outcome === "queued") return "";
+  if (outcome === "not_found") return t("resume.gone");
+  if (outcome === "error") return reprocessRefusalText("apply_failed");
+  const reason = outcome.replace(/^cannot_resume:/, "");
+  // A refusal's code, or the status that cannot be resumed.
+  const text = reprocessRefusalText(reason);
+  return text === reason ? t("resume.now", { status: statusText(reason) }) : text;
 }
 
 function buildMediaFilename(taskId, sourceTitle, serverFilename) {
