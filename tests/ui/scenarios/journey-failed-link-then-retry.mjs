@@ -15,7 +15,7 @@
 import { launch } from "../harness.mjs";
 import { startRecordServer, waitUntil } from "../record-stub.mjs";
 import { recording, recordApi, statusFlags } from "../record-media-fixture.mjs";
-import { errorWatcher, json, readJson, taskOf } from "../journey-kit.mjs";
+import { errorWatcher, json, readJson, taskOf, processing } from "../journey-kit.mjs";
 
 export const name = "journey-failed-link-then-retry";
 
@@ -60,7 +60,7 @@ async function startServer() {
         return json(res, { results: { [TASK_ID]: "queued" } });
       }
       if (path === "/api/tasks/count") return json(res, { total: live.task && !live.listed ? 1 : 0 });
-      if (path === "/api/tasks" && req.method === "GET") return json(res, live.task ? [live.task] : []);
+      if (path === "/api/tasks" && req.method === "GET") return json(res, processing(live.task));
       if (path === `/api/tasks/${TASK_ID}` && req.method === "GET") return json(res, live.task);
       if (path === "/api/recordings" && req.method === "GET") {
         const p = new URLSearchParams(query);

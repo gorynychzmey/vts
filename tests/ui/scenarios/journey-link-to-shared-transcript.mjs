@@ -20,6 +20,7 @@
 import { launch } from "../harness.mjs";
 import { startRecordServer, waitUntil } from "../record-stub.mjs";
 import { recording, recordApi, silentWav, statusFlags } from "../record-media-fixture.mjs";
+import { processing } from "../journey-kit.mjs";
 
 export const name = "journey-link-to-shared-transcript";
 
@@ -121,7 +122,7 @@ async function startServer() {
         return true;
       }
       if (path === "/api/tasks/count") return json(res, { total: live.task && !live.listed ? 1 : 0 });
-      if (path === "/api/tasks" && req.method === "GET") return json(res, live.task ? [live.task] : []);
+      if (path === "/api/tasks" && req.method === "GET") return json(res, processing(live.task));
       if (path === `/api/tasks/${TASK_ID}` && req.method === "GET") return json(res, live.task || task("completed"));
       if (path === "/api/recordings" && req.method === "GET") {
         const p = new URLSearchParams(query);

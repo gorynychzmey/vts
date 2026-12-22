@@ -75,3 +75,10 @@ export function taskOf(id, recId, status, extra = {}) {
     created_at: "2026-12-22T10:00:00Z", updated_at: "2026-12-22T10:00:00Z", recording_id: recId, ...extra,
   };
 }
+
+// What GET /api/tasks answers for the Processing list. A finished run is not in
+// it: the page reads the list again once it is empty, and a stub that still
+// names the run brings the row back.
+export function processing(task) {
+  return task && !["completed", "canceled", "archived"].includes(task.status) ? [task] : [];
+}
