@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+- "Create task" pressed before the form had loaded no longer sends a task
+  without your prompts, and loading no longer removes typed tags or overwrites
+  chosen settings. The task is sent once the data has arrived; if some of it
+  could not be read, the form says what before it sends without it. (vts-kmkv)
 - A multi-file upload whose finalize was interrupted and retried could end up
   with the files under each other's names, joined in the wrong order, or with
   one of them lost. (vts-ts0w)

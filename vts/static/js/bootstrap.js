@@ -58,6 +58,5 @@ async function bootstrap() {
     ?.addEventListener("click", () => void loadNextPage());
   await loadPushConfig();
   await loadProgressWeights();
-  await loadUploadConfig();
 }
 

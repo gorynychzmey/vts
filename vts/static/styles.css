@@ -673,6 +673,18 @@ input[type="file"] {
   margin: 0.35rem 0 0;
 }
 
+/* "Create task" was pressed before the form's data arrived (vts-kmkv). */
+.form-status {
+  color: var(--ink-mute);
+  font-size: 0.85rem;
+  margin: 0.35rem 0 0;
+}
+
+#submit-btn.is-waiting {
+  opacity: 0.6;
+  cursor: progress;
+}
+
 .options-row {
   display: flex;
   gap: 0.55rem;

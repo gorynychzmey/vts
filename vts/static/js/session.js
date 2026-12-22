@@ -90,6 +90,7 @@ async function reloadForUser() {
     location.assign("/");
     return;
   }
+  resetComposerForUserSwitch();
   await refreshAll();
 }
 
@@ -156,23 +157,38 @@ async function loadUserContext() {
 }
 
 async function refreshAll() {
-  await loadUserContext();
-  // The list filters keep only tags this user has (and are saved); list
-  // state, so not part of the shared context.
-  pruneTagFilters();
-  // Variants come with the adapters, and they are PER-USER too: the list
-  // includes this user's own prompts. Loading only the entities left
-  // deliveryState.variants empty everywhere except the delivery manager
-  // (the one place that called loadDeliveryAdapters), so every other menu
-  // showed the raw stored value — "user:<uuid>" for a prompt, and even
-  // "redacted" untranslated for a fixed variant.
-  // Together, not one after the other: the adapters (with the variants) and
-  // the destinations come from different endpoints and neither reads the
-  // other's result, so serialising them only added a round-trip to every
-  // refresh (vts-4kcc). Both swallow their own failures, so neither can reject
-  // this Promise.all and take the other down with it.
-  await Promise.all([loadDeliveryAdapters(), loadDeliveryEntities()]);
-  renderDeliverySelectors();
+  // The form's gate is opened by this load, or by none: a user switch brings
+  // its own (task-form.js).
+  const gate = composerGate;
+  let composer;
+  try {
+    await loadUserContext();
+    // The user was switched meanwhile: that switch's own load goes on.
+    if (gate !== composerGate) return;
+    // The list filters keep only tags this user has (and are saved); list
+    // state, so not part of the shared context.
+    pruneTagFilters();
+    // Variants come with the adapters, and they are PER-USER too: the list
+    // includes this user's own prompts. Loading only the entities left
+    // deliveryState.variants empty everywhere except the delivery manager
+    // (the one place that called loadDeliveryAdapters), so every other menu
+    // showed the raw stored value — "user:<uuid>" for a prompt, and even
+    // "redacted" untranslated for a fixed variant.
+    // Together, not one after the other: the adapters (with the variants) and
+    // the destinations come from different endpoints and neither reads the
+    // other's result, so serialising them only added a round-trip to every
+    // refresh (vts-4kcc). Both swallow their own failures, so neither can reject
+    // this Promise.all and take the other down with it.
+    const deliveryLoaded = await Promise.all([loadDeliveryAdapters(), loadDeliveryEntities()]);
+    if (gate !== composerGate) return;
+    renderDeliverySelectors();
+    // Beside the task list, not after it: a press on "Create task" waits for it.
+    // It reads the delivery data and the tags loaded above.
+    composer = finishComposerLoad(gate, deliveryLoaded);
+  } catch (err) {
+    gate.settle({ missing: ["prompts", "delivery", "presets"] });
+    throw err;
+  }
   await loadTasks();
   // The library is per-user like everything above, and refreshAll() is the
   // impersonation path — but it was loaded once, lazily, and never again, so
@@ -190,15 +206,7 @@ async function refreshAll() {
   if (document.getElementById("view-library")?.hidden === false && libraryScope === null) {
     await loadLibrary();
   }
-  // The preset applied below maps its tag ids to names through the tag list
-  // loaded above; the previous user's chips go (vts-qwcj).
-  if (formTagField) formTagField.setNames([]);
-  presetTagContribution = [];
-  // After loadTasks(), matching bootstrap's order: loadPresets() applies the
-  // default preset to the composer and reads the delivery data loaded above.
-  await loadPresets();
-  // The composer is filled: the reprocess dialog must not load it again.
-  markFormDataLoaded();
+  await composer;
   connectEvents();
   startVersionWatcher();
   startDurationTicker();

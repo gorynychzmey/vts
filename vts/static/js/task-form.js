@@ -2,6 +2,9 @@
 // Classic script: shares the global scope with the files index.html loads before it.
 
 let promptsCache = [];
+// Whether promptsCache is this user's list. A failed first read leaves the
+// picker empty, which must not be taken for "no prompts chosen" (vts-kmkv).
+let promptsLoadedOk = false;
 
 // The name the backend gives the user's copy of the vendor prompt when it
 // creates it (SystemPromptDef "summary" in vts/services/prompt_registry.py).
@@ -262,7 +265,10 @@ function renderPromptSelect(prompts) {
   if (!promptSelect) {
     return;
   }
+  // Reading the list again never undoes a choice (vts-kmkv).
+  const chosen = composerTouched.has("prompts") ? getSelectedPrompts() : null;
   promptsCache = Array.isArray(prompts) ? prompts : [];
+  promptsLoadedOk = true;
   // The default selection is the vendor prompt, found by its flag rather than
   // by a hardcoded {source:"system", id:"summary"}: that row is now an ordinary
   // editable prompt with a generated uuid, so the literal matched nothing and a
@@ -274,7 +280,7 @@ function renderPromptSelect(prompts) {
   renderPromptMultiselect(
     promptSelect,
     promptsCache,
-    defaults.length ? defaults : [{ source: "system", id: "summary" }]
+    chosen || (defaults.length ? defaults : [{ source: "system", id: "summary" }])
   );
   syncSummaryToggle();
 }
@@ -283,8 +289,11 @@ async function loadPrompts() {
   if (!promptSelect) {
     return;
   }
+  // An answer that was asked for another user is dropped (vts-kmkv).
+  const gate = composerGate;
   try {
     const prompts = await api("/api/prompts");
+    if (gate !== composerGate) return false;
     renderPromptSelect(prompts);
     return true;
   } catch (err) {
@@ -551,6 +560,106 @@ function ensureFormData() {
   return formDataReady;
 }
 
+// ---- What loading may and may not do to the form (vts-kmkv) -----------------
+//
+// The form is on screen before its data is read. Two rules follow: data that
+// arrives never overwrites what the person typed or chose, and a press on
+// "Create task" that comes first waits for the data (task-submit.js).
+
+// The settings changed by hand since the form was last filled on purpose (a
+// preset picked, a task created, another user). Tags need no entry: a preset
+// only adds and removes its own.
+const composerTouched = new Set();
+
+form.addEventListener("change", (event) => {
+  if (formInReprocessMode() || !(event.target instanceof Element)) return;
+  if (event.target.id === "preset-select") return;
+  if (event.target.closest("#prompt-select")) composerTouched.add("prompts");
+  else if (event.target.closest("#delivery-select")) composerTouched.add("delivery");
+  else if (event.target.name) composerTouched.add(event.target.name);
+});
+
+// A preset applied because data arrived, not because the person picked it.
+function applyLoadedPreset(ref) {
+  const now = currentFormOptions();
+  applyPresetById(ref);
+  if (!composerTouched.size) return;
+  for (const key of composerTouched) {
+    if (key === "prompts") renderPromptMultiselect(promptSelect, promptsCache, now.prompts);
+    else if (key === "delivery") renderDeliveryMultiselect(deliverySelect, now.delivery);
+    else if (key === "language") form.language.value = now.language;
+    else if (key in now) form[key].checked = now[key];
+  }
+  syncSummaryToggle();
+  recomputePresetDirty();
+}
+
+// One gate per user whose data the form is waiting for. `missing` names what
+// could not be read; `told` that the person has been told.
+function newComposerGate() {
+  let resolve;
+  const gate = {
+    promise: new Promise((r) => { resolve = r; }),
+    done: false,
+    missing: [],
+    told: false,
+    settle(result) {
+      if (gate.done) return;
+      gate.done = true;
+      gate.missing = result.missing || [];
+      resolve(result);
+    },
+  };
+  return gate;
+}
+
+let composerGate = newComposerGate();
+let defaultPresetFailed = false;
+
+// The last step of refreshAll()'s form data; opens the gate.
+async function finishComposerLoad(gate, deliveryLoaded) {
+  const [presetsLoaded] = await Promise.all([loadPresets(), loadUploadConfig()]);
+  // The composer is filled: the reprocess dialog must not load it again.
+  markFormDataLoaded();
+  const missing = [];
+  if (!promptsLoadedOk) missing.push("prompts");
+  if (deliveryLoaded.includes(false)) missing.push("delivery");
+  if (presetsLoaded === false || defaultPresetFailed) missing.push("presets");
+  const presetTags = findPreset(selectedPresetRef)?.options?.tags;
+  if (!tagsLoadedOk && presetTags && presetTags.length) missing.push("tags");
+  gate.settle({ missing });
+}
+
+// Another user: nothing of the previous one's stays, and a press still waiting
+// for their data is dropped.
+function resetComposerForUserSwitch() {
+  composerGate.settle({ cancelled: true });
+  composerGate = newComposerGate();
+  composerTouched.clear();
+  promptsCache = [];
+  promptsLoadedOk = false;
+  presetsCache = [];
+  selectedPresetRef = null;
+  appliedPresetOptions = null;
+  presetDirty = false;
+  danglingResaveRefs = null;
+  showDanglingHint(false);
+  clearTaskFormError();
+  form.language.value = "";
+  form.audio_only.checked = false;
+  form.transcript.checked = true;
+  form.diarize.checked = false;
+  form.speaker_no_manual_stop.checked = false;
+  if (promptSelect) promptSelect.innerHTML = "";
+  if (deliverySelect) deliverySelect.innerHTML = "";
+  if (deliverySelectField) deliverySelectField.hidden = true;
+  if (presetSelect) presetSelect.innerHTML = "";
+  if (formTagField) formTagField.setNames([]);
+  presetTagContribution = [];
+  syncSummaryToggle();
+  updatePresetSaveBtn();
+}
+
 function updatePresetSaveBtn() {
   const preset = findPreset(selectedPresetRef);
   const isUserPreset = preset && preset.source === "user" && preset.editable;
@@ -628,7 +737,7 @@ function applyPresetById(ref) {
   // offer to re-save it.
   const reprocess = formInReprocessMode();
   const dangling = applyPresetOptions(preset.options, { tags: !reprocess });
-  if (dangling && !reprocess && preset.source === "user" && preset.editable) {
+  if (dangling && promptsLoadedOk && !reprocess && preset.source === "user" && preset.editable) {
     danglingResaveRefs = filterDanglingPrompts(preset.options.prompts).filtered;
     showDanglingHint(true);
   } else {
@@ -718,20 +827,25 @@ async function loadPresets() {
   if (!presetSelect) {
     return;
   }
+  const gate = composerGate;
   try {
     const presets = await api("/api/presets");
+    if (gate !== composerGate) return false;
     presetsCache = Array.isArray(presets) ? presets : [];
     populatePresetSelect();
     let defaultRef = null;
+    defaultPresetFailed = false;
     try {
       defaultRef = await api("/api/me/default_preset");
     } catch (err) {
       console.error("Failed to load default preset", err);
+      defaultPresetFailed = true;
     }
+    if (gate !== composerGate) return false;
     const ref =
       findPreset(defaultRef) ? defaultRef : presetsCache[0] || null;
     if (ref) {
-      applyPresetById({ source: ref.source, id: ref.id });
+      applyLoadedPreset({ source: ref.source, id: ref.id });
     } else {
       updatePresetSaveBtn();
     }
@@ -857,6 +971,8 @@ document.addEventListener("keydown", (event) => {
 if (presetSelect) {
   presetSelect.addEventListener("change", () => {
     const [source, id] = (presetSelect.value || "").split(":");
+    // Picking a preset is a choice of all its settings.
+    composerTouched.clear();
     applyPresetById({ source, id });
   });
 }

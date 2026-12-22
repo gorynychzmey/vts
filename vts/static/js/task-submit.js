@@ -23,12 +23,50 @@ function isFileReadError(err) {
     && ["NotReadableError", "NotFoundError", "SecurityError"].includes(err.name);
 }
 
+const taskFormStatus = document.getElementById("task-form-status");
+let submitWaiting = false;
+
+function setSubmitWaiting(on) {
+  submitWaiting = on;
+  const button = document.getElementById("submit-btn");
+  button?.classList.toggle("is-waiting", on);
+  button?.setAttribute("aria-busy", String(on));
+  if (!taskFormStatus) return;
+  taskFormStatus.textContent = on ? t("new_task.waiting") : "";
+  taskFormStatus.classList.toggle("hidden", !on);
+}
+
+// Whether a press may send now. Before the form's data has arrived it waits
+// for it; when some of it could not be read, the first press only says what,
+// and the next one sends without it.
+async function formReadyToSend() {
+  const gate = composerGate;
+  if (!gate.done) {
+    setSubmitWaiting(true);
+    const result = await gate.promise;
+    setSubmitWaiting(false);
+    if (result.cancelled) {
+      showTaskFormError(t("new_task.load_switched"));
+      return false;
+    }
+    // The person may have edited the form while it waited.
+    if (!form.reportValidity()) return false;
+  }
+  if (!gate.missing.length || gate.told) return true;
+  gate.told = true;
+  const what = gate.missing.map((key) => t(`new_task.missing.${key}`)).join(", ");
+  showTaskFormError(t("new_task.load_failed", { what }));
+  return false;
+}
+
 async function createTask(event) {
   event.preventDefault();
   // In the reprocess dialog the form holds a recording's settings; it never
   // creates a task from there (record/reprocess-dialog.js also stops it).
   if (form.classList.contains("reprocess-mode")) return;
+  if (submitWaiting) return;
   clearTaskFormError();
+  if (!(await formReadyToSend())) return;
   const isFile = getSourceType() === "file";
   const fileInput = document.getElementById("file-input");
   let created = null;
@@ -40,7 +78,10 @@ async function createTask(event) {
   // values in its dimmed controls (clearing them would mark a preset dirty,
   // vts-86k), so drop them here, at the boundary (vts-8tjk).
   const withTranscript = form.transcript.checked;
-  const prompts = withTranscript ? getSelectedPrompts() : [];
+  // Prompts that were never read are left out, not sent as "none": the server
+  // then makes its standard summary.
+  let prompts = [];
+  if (withTranscript) prompts = promptsLoadedOk ? getSelectedPrompts() : undefined;
   const diarize = withTranscript && form.diarize.checked;
   const speakerNoManualStop = diarize && form.speaker_no_manual_stop.checked;
   try {
@@ -66,7 +107,7 @@ async function createTask(event) {
         audio_only: false,
         transcript: form.transcript.checked,
         diarize,
-        prompts: JSON.stringify(prompts),
+        prompts: prompts === undefined ? undefined : JSON.stringify(prompts),
         delivery: JSON.stringify(selectedDeliveryRefs(deliverySelect)),
         display_name: "",
         // An array, unlike prompts/delivery above: /api/uploads/init takes a
@@ -94,7 +135,7 @@ async function createTask(event) {
           fd.append("audio_only", fields.audio_only ? "true" : "false");
           fd.append("transcript", fields.transcript ? "true" : "false");
           fd.append("diarize", fields.diarize ? "true" : "false");
-          fd.append("prompts", fields.prompts);
+          if (fields.prompts !== undefined) fd.append("prompts", fields.prompts);
           fd.append("delivery", fields.delivery);
           fd.append("tags", JSON.stringify(fields.tags));
           created = await uploadFileWithProgress(fd, file.name);
@@ -129,6 +170,8 @@ async function createTask(event) {
     return;
   }
   form.reset();
+  composerTouched.clear();
+  composerGate.told = false;
   clearStagedFiles();
   form.transcript.checked = true;
   resetPromptSelection();
