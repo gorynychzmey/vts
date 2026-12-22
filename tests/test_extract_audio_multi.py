@@ -412,3 +412,30 @@ async def test_audio_set_stream_copies_when_codecs_match(tmp_path):
         f"encoding — got {combined[0].name}"
     )
     assert abs(probe_duration(combined[0]) - 4.0) < 0.3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("descending", [False, True])
+async def test_single_file_ignores_the_probe_sidecar_whatever_the_directory_order(
+    tmp_path, monkeypatch, descending
+):
+    """Processing again from Download leaves audio.original.<ext>.probe.json
+    beside the audio; it must never be handed to ffmpeg, whichever the
+    directory listing returns first."""
+    from vts.pipeline.steps.media import ExtractAudioStep
+
+    dirs = ensure_task_dirs(tmp_path)
+    _audio(dirs["media"] / "audio.original.wav", 2, 440)
+    (dirs["media"] / "audio.original.wav.probe.json").write_text("{}")
+    (dirs["media"] / "audio.original.wav.part").write_bytes(b"cut")
+
+    real_glob = Path.glob
+
+    def ordered_glob(self, pattern, *args, **kwargs):
+        return iter(sorted(real_glob(self, pattern, *args, **kwargs), reverse=descending))
+
+    monkeypatch.setattr(Path, "glob", ordered_glob)
+
+    await ExtractAudioStep().run(_Ctx(), _State(dirs, {}))
+
+    assert abs(probe_duration(dirs["media"] / "audio_16k.wav") - 2.0) < 0.3

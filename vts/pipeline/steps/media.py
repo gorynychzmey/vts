@@ -213,6 +213,15 @@ class DownloadStep(Step):
         return True
 
 
+def _original_audio_files(media_dir: Path) -> list[Path]:
+    """The audio.original.* files in name order: the audio itself, not its
+    `.probe.json` sidecar (left by a download) or a `.part`."""
+    return sorted(
+        p for p in media_dir.glob("audio.original.*")
+        if not p.name.endswith(".probe.json") and not p.name.endswith(".part")
+    )
+
+
 class ExtractAudioStep(Step):
     name = "extract_audio"
     lane = "ffmpeg"
@@ -246,10 +255,7 @@ class ExtractAudioStep(Step):
         if source_files:
             # A multi-file set (vts-vm0). Parts are named audio.original.NNN.*
             # where NNN is the concat order, so sorting by name IS the order.
-            parts = sorted(
-                p for p in st.dirs["media"].glob("audio.original.*")
-                if not p.name.endswith(".probe.json") and not p.name.endswith(".part")
-            )
+            parts = _original_audio_files(st.dirs["media"])
             if len(parts) != len(source_files):
                 raise RuntimeError(
                     f"Expected {len(source_files)} uploaded parts, found {len(parts)}"
@@ -357,9 +363,10 @@ class ExtractAudioStep(Step):
             st.logger.info("audio extraction finished (multi-file set, %d parts)", len(parts))
             return True
 
-        audio_file = next(st.dirs["media"].glob("audio.original.*"), None)
-        if not audio_file:
+        originals = _original_audio_files(st.dirs["media"])
+        if not originals:
             raise RuntimeError("Missing downloaded audio file")
+        audio_file = originals[0]
         await run_stoppable(
             extract_audio_16k_mono,
             audio_file,
