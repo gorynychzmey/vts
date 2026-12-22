@@ -31,6 +31,7 @@ from vts.services.indexing import reindex_task
 from vts.services.task_progress import selected_prompt_refs
 from vts.services.redis_bus import AnnouncedRun, RedisBus, announce_status, task_status_data
 from vts.services.recording_versions import VERSIONS_DIR
+from vts.services.versions_retention import drop_versions_audio
 from vts.services.reprocess import (
     PendingEdit,
     apply_pending_edit,
@@ -213,6 +214,7 @@ class TaskProcessor:
         Before any of this, `_try_donor_clone` may satisfy the task outright
         from someone else's identical result.
         """
+        completed_recording: uuid.UUID | None = None
         async with self.session_factory() as session:
             repo = Repo(session)
             task = await repo.get_task_by_id(task_id)
@@ -315,6 +317,7 @@ class TaskProcessor:
                 delivered = await already_delivered(repo, task)
                 await repo.set_task_status(task, TaskStatus.completed)
                 await session.commit()
+                completed_recording = task.recording_id
                 await self.bus.publish_event(
                     user_id=str(task.user_id),
                     task_id=str(task.id),
@@ -514,6 +517,10 @@ class TaskProcessor:
                 # logging's manager, so the fd would leak for the life of the
                 # worker otherwise (vts-e5l).
                 self._close_task_logger(task_id)
+        # Outside everything above: the run is completed, announced and its
+        # deliveries queued, whatever becomes of this (vts-wzoc).
+        if completed_recording is not None:
+            await drop_versions_audio(self.session_factory, completed_recording)
 
     async def _edit_boundary(
         self,

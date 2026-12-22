@@ -37,7 +37,7 @@ from vts.pipeline.processor import TaskProcessor
 from vts.services.redis_bus import AnnouncedRun, RedisBus, announce_status
 from vts.services.step_weights_recompute import recompute_all_users
 from vts.services.upload_session import delete_abandoned_sessions, find_abandoned_sessions
-from vts.services.versions_retention import remove_expired_versions
+from vts.services.versions_retention import sweep_versions
 from vts.worker.lanes import LaneManager
 
 
@@ -238,21 +238,22 @@ async def _session_gc_loop() -> None:
 
 
 async def _versions_gc_loop() -> None:
-    """Remove result versions older than `versions_retention_days` (vts-wzoc).
-    Which ones may go: `vts.services.versions_retention`."""
+    """Remove result versions older than `versions_retention_days`, and the
+    working audio of the others (vts-wzoc). Which ones may go: `vts.services.versions_retention`."""
     settings = get_settings()
     log = logging.getLogger("vts.worker")
     await asyncio.sleep(5)
     while True:
         try:
-            done = await remove_expired_versions(
+            done = await sweep_versions(
                 SessionLocal, retention_days=settings.versions_retention_days, now=utcnow(),
             )
             log.info(
-                "versions-gc: removed %s version(s) older than %s days, freed %s bytes; "
+                "versions-gc: removed %s version(s) (kept for %s days, 0 = forever) "
+                "and the audio of %s more, freed %s bytes; "
                 "skipped %s recording(s) with an unfinished run and %s in use; "
                 "%s version(s) of unknown age, %s failure(s)",
-                done.removed, settings.versions_retention_days, done.freed_bytes,
+                done.removed, settings.versions_retention_days, done.audio_dropped, done.freed_bytes,
                 done.unfinished, done.locked, done.unreadable, done.failed,
             )
         except Exception:
@@ -758,8 +759,8 @@ async def worker_loop() -> None:
         if settings.session_gc_enabled:
             session_gc_task = asyncio.create_task(_session_gc_loop())
 
-        if settings.versions_retention_days > 0:
-            versions_gc_task = asyncio.create_task(_versions_gc_loop())
+        # Also with a retention of 0: the versions' working audio goes anyway.
+        versions_gc_task = asyncio.create_task(_versions_gc_loop())
 
         delivery_task = asyncio.create_task(
             delivery_loop(SessionLocal, settings, redis)

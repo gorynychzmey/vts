@@ -24,6 +24,10 @@ Directories without one are leftovers of an interrupted snapshot and are not
 versions. Nor is a `.removed-<id>`: a version whose removal
 (`versions_retention`) has not finished.
 
+The working audio in a version goes as soon as no run may need it: its
+manifest then has `audio_dropped` and no longer lists those files. Restoring
+such a version works, and the next run makes the audio again from the source.
+
 A version goes once it is old enough, unless a run may still need it. So a
 finished run's `base_version` may name one that is gone: whatever reads it for
 such a run must do without.
@@ -295,6 +299,18 @@ def annotate_version(recording: Any, version_id: str, **entries: Any) -> None:
     _write_manifest(
         _versions_root(recording) / version_id,
         {**version_manifest(recording, version_id), **entries},
+    )
+
+
+def drop_from_manifest(directory: Path, dropped: Callable[[str], bool]) -> None:
+    """Take the files `dropped` names out of a published version's manifest
+    and mark it `audio_dropped`. Before the files go: a manifest never lists
+    one that is gone, as restoring removes the current files first."""
+    manifest = json.loads((directory / _MANIFEST).read_text(encoding="utf-8"))
+    files = [rel for rel in manifest["files"] if not dropped(rel)]
+    moved = [rel for rel in manifest.get("moved_in") or [] if not dropped(rel)]
+    _write_manifest(
+        directory, {**manifest, "files": files, "moved_in": moved, "audio_dropped": True},
     )
 
 

@@ -10,6 +10,7 @@ import json
 import logging
 import shutil
 from collections.abc import Iterable
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +69,27 @@ SYSTEM_SUMMARY_RELPATHS: tuple[str, ...] = (
     "outputs/summary.json",
 )
 
+# The working audio the pipeline makes from the source and cuts for the
+# transcription: large, and made again from media/audio.original.* by the
+# steps that need it. Versions drop it early (vts.services.versions_retention).
+# The speaker clips are not here: small, and needed to name voices.
+_WORKING_AUDIO_RELPATHS: tuple[str, ...] = (
+    "media/audio_16k.wav",
+    "media/audio_16k_trimmed.wav",
+)
+_SEGMENT_AUDIO_GLOB = "segments/*"
+DERIVED_AUDIO_GLOBS: tuple[str, ...] = (*_WORKING_AUDIO_RELPATHS, _SEGMENT_AUDIO_GLOB)
+
+
+def is_derived_audio(rel: str) -> bool:
+    """Whether a relpath is one of `DERIVED_AUDIO_GLOBS`'s, as `glob` would
+    match it: `*` stays within one directory."""
+    return any(
+        rel.count("/") == pattern.count("/") and fnmatchcase(rel, pattern)
+        for pattern in DERIVED_AUDIO_GLOBS
+    )
+
+
 # The files each stage writes, as globs relative to the artifact directory
 # (vts-6ybt). One table for "what a stage produces": a reprocess clears the
 # start stage's and every later stage's. Prompts are listed per prompt by
@@ -80,9 +102,8 @@ SYSTEM_SUMMARY_RELPATHS: tuple[str, ...] = (
 # step rewrites it whenever it runs.
 STAGE_OUTPUT_GLOBS: dict[Stage, tuple[str, ...]] = {
     Stage.download: (
-        "media/audio_16k.wav",
-        "media/audio_16k_trimmed.wav",
-        "segments/*",
+        *_WORKING_AUDIO_RELPATHS,
+        _SEGMENT_AUDIO_GLOB,
         "outputs/segments_manifest.json",
     ),
     Stage.transcription: (
@@ -93,7 +114,7 @@ STAGE_OUTPUT_GLOBS: dict[Stage, tuple[str, ...]] = {
         # segment_audio is no longer done and re-cuts them from the trimmed
         # audio.
         "outputs/segments_manifest.json",
-        "segments/*",
+        _SEGMENT_AUDIO_GLOB,
     ),
     # The voice preview clips and their index are not listed: diarize
     # rewrites them whenever it runs. They are versioned with the stage

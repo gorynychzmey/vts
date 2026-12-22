@@ -51,9 +51,9 @@ OLD = "2026-01-10T08:00:00+00:00"
 
 
 async def _sweep(factory, *, days: int = 60, now: datetime = NOW):
-    from vts.services.versions_retention import remove_expired_versions
+    from vts.services.versions_retention import sweep_versions
 
-    return await remove_expired_versions(factory, retention_days=days, now=now)
+    return await sweep_versions(factory, retention_days=days, now=now)
 
 
 def _version(root: Path, name: str, created_at: object = OLD, **manifest) -> Path:
@@ -692,11 +692,11 @@ async def test_the_loop_ticks_after_the_delay_then_on_the_interval(monkeypatch, 
         if len(calls) == 1:
             raise RuntimeError("database gone")
         return SweepResult(
-            removed=2, freed_bytes=3_500_000, unfinished=1, locked=4, unreadable=5, failed=6,
+            removed=2, audio_dropped=7, freed_bytes=3_500_000, unfinished=1, locked=4, unreadable=5, failed=6,
         )
 
     monkeypatch.setattr(worker_main, "asyncio", SimpleNamespace(sleep=_sleep))
-    monkeypatch.setattr(worker_main, "remove_expired_versions", _tick)
+    monkeypatch.setattr(worker_main, "sweep_versions", _tick)
     monkeypatch.setattr(worker_main, "get_settings", lambda: SimpleNamespace(
         versions_retention_days=90, versions_gc_interval_seconds=86_400,
     ))
@@ -712,7 +712,8 @@ async def test_the_loop_ticks_after_the_delay_then_on_the_interval(monkeypatch, 
         (worker_main.SessionLocal, 90, True, 3),
     ]
     line = (
-        "versions-gc: removed 2 version(s) older than 90 days, freed 3500000 bytes; "
+        "versions-gc: removed 2 version(s) (kept for 90 days, 0 = forever) "
+        "and the audio of 7 more, freed 3500000 bytes; "
         "skipped 1 recording(s) with an unfinished run and 4 in use; "
         "5 version(s) of unknown age, 6 failure(s)"
     )
@@ -722,8 +723,9 @@ async def test_the_loop_ticks_after_the_delay_then_on_the_interval(monkeypatch, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("days", "expected"), [(60, ["started", "cancelled"]), (0, [])])
-async def test_worker_loop_runs_and_cancels_the_sweep(monkeypatch, days, expected):
+@pytest.mark.parametrize("days", [60, 0])
+async def test_worker_loop_runs_and_cancels_the_sweep(monkeypatch, days):
+    """Also with 0, which keeps versions but not their audio."""
     log: list[str] = []
     ticking = asyncio.Event()
 
@@ -783,4 +785,4 @@ async def test_worker_loop_runs_and_cancels_the_sweep(monkeypatch, days, expecte
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(worker, timeout=5)
 
-    assert log == expected
+    assert log == ["started", "cancelled"]
