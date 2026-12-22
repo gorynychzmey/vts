@@ -472,7 +472,10 @@ async def get_queue_positions(
 ) -> JSONResponse:
     repo = Repo(session)
     positions = await _get_cached_queue_positions(redis, repo, settings.redis_prefix)
-    return JSONResponse({str(k): v for k, v in positions.items()})
+    # Places are counted over everyone's queue; the answer names the caller's
+    # own tasks only.
+    own = await repo.get_tasks_for_user(uuid.UUID(user.id), list(positions))
+    return JSONResponse({str(task.id): positions[task.id] for task in own})
 
 
 @router.get("/api/tasks/count", include_in_schema=False)

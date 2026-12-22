@@ -9,6 +9,9 @@ All notable changes to this project are documented in this file.
   user could read the delivery errors of another's task and have its failed
   deliveries sent again. Both now answer 404, as every other tool does. The web
   API was not affected.
+- Security: the queue positions the page polls named every queued task on the
+  server by its id. They name your own tasks only; the place in the queue still
+  counts everybody's.
 - "Don't stop for review" is honoured for a file upload, not only for a link: the
   page did not send it and the upload endpoints did not read it. (vts-j7f6)
 - An mp3 fetched from a link is kept as .mp3 (stream copy, not re-encoded)
