@@ -1,6 +1,7 @@
 // A second toast within the first one's six seconds must not swallow it
 // (vts-6ybt): the lines stack, each goes after its own six seconds, and the
-// same text shown again is one line with a fresh timer.
+// same text shown again is one line with a fresh timer. A line with the key of
+// one still shown replaces it.
 import { startStubServer, launch, openPage } from "../harness.mjs";
 
 export const name = "toast-stack";
@@ -41,6 +42,15 @@ export async function run() {
     await expect(page, ["second"], "the repeated text got a fresh timer");
     await page.clock.runFor(1100);
     await expect(page, [], "all gone");
+    // A line that answers an earlier one of the same key takes its place.
+    await page.evaluate(() => { showToast("waits", { key: "run-1" }); showToast("other"); });
+    await page.clock.runFor(4000);
+    await page.evaluate(() => showToast("refused", { key: "run-1" }));
+    await expect(page, ["refused", "other"], "the answer takes the place of what it answers");
+    await page.clock.runFor(2100);
+    await expect(page, ["refused"], "with a fresh timer");
+    await page.clock.runFor(4000);
+    await expect(page, [], "all gone again");
     if (errors.length) fail(`errors: ${errors.join("; ")}`);
     await page.close();
   } finally {

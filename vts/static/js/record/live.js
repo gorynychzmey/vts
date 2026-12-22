@@ -311,7 +311,8 @@ export function mountLive(ctx) {
     }
     const status = String((payload.data && payload.data.status) || "");
     const refused = payload.data && payload.data.edit_refused;
-    if (refused) showToast(t("reprocess.edit_refused", { reason: reprocessRefusalText(refused) }));
+    // In place of the dialog's "will apply after the current step".
+    if (refused) showToast(t("reprocess.edit_refused", { reason: reprocessRefusalText(refused) }), { key: `edit:${taskId}` });
     if (status === "deleted") {
       detach();
       return;

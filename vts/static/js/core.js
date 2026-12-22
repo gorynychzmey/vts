@@ -350,23 +350,27 @@ function applyI18nToPage() {
 // a popover it goes to the top layer, or an open dialog would cover it;
 // a browser without popovers shows it as a fixed element. A second line shown
 // within the first one's time stacks under it: each goes after its own
-// seconds, and the same text shown again is one line with a fresh timer.
+// seconds, and the same text shown again is one line with a fresh timer. A line
+// with the `key` of one still shown answers it and takes its place ("will
+// apply after this step", then "was not applied").
 const TOAST_MS = 6000;
 const toastLines = [];
 
-function showToast(text) {
+function showToast(text, { key = "" } = {}) {
   const el = document.getElementById("app-toast");
   if (!el) return;
   const layered = typeof el.showPopover === "function";
-  const same = toastLines.find((line) => line.text === text);
+  const same = toastLines.find((line) => line.text === text || (key && line.key === key));
   if (same) {
     clearTimeout(same.timer);
+    same.text = text;
+    same.node.textContent = text;
   } else {
     const node = document.createElement("span");
     node.className = "app-toast-line";
     node.textContent = text;
     el.appendChild(node);
-    toastLines.push({ text, node, timer: null });
+    toastLines.push({ text, node, key, timer: null });
   }
   const line = same || toastLines[toastLines.length - 1];
   line.timer = setTimeout(() => {

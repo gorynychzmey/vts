@@ -319,7 +319,8 @@ async function start() {
   const pending = Boolean(answer && answer.pending === true);
   // Closed meanwhile, the dialog may be open again for something else.
   if (session === s) await closeDialog();
-  if (pending) showToast(t("reprocess.pending_toast"));
+  // The key lets a refusal of this change take the line's place (record/live.js).
+  if (pending) showToast(t("reprocess.pending_toast"), { key: `edit:${s.run.id}` });
   // The page follows the run: the new one, or the edited one.
   await reread(s.ctx);
 }

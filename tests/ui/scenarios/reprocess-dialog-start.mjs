@@ -480,6 +480,10 @@ export async function run() {
       }, null, { timeout: 3000 }).then((h) => h.jsonValue(), () => "");
       if (toast !== TOAST[locale]) fail(`e ${locale}: the toast reads ${JSON.stringify(toast)}`);
       if (await page.evaluate(() => document.getElementById("reprocess-dialog").open)) fail(`e ${locale}: a 202 left the dialog open`);
+      // A refusal of that run's change (record/live.js) replaces the line.
+      await page.evaluate(() => showToast("refused", { key: "edit:run-1" }));
+      const lines = await page.evaluate(() => Array.from(document.querySelectorAll("#app-toast .app-toast-line"), (n) => n.textContent));
+      if (!same(lines, ["refused"])) fail(`e ${locale}: after the refusal the toast shows ${JSON.stringify(lines)}`);
       if (errors.length) fail(`e ${locale}: ${errors.join("; ")}`);
       await page.close();
     }

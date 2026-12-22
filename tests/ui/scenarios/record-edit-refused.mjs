@@ -105,6 +105,15 @@ export async function run() {
         await flush();
         if ((await toast()).text !== null) fail(`${locale} ${code}: the toast came back on a re-read`);
       }
+      // The refusal answers "Changes will apply after the current step": it
+      // takes that line's place, as the dialog's Start (202) left it.
+      await page.evaluate((id) => showToast("pending line", { key: `edit:${id}` }), RUN);
+      push(RUN, { status: "running", recording_id: REC, edit_refused: "apply_failed" });
+      const replaced = await page.waitForFunction((w) => {
+        const shown = Array.from(document.querySelectorAll("#app-toast .app-toast-line"), (n) => n.textContent);
+        return JSON.stringify(shown) === JSON.stringify([w]);
+      }, texts.apply_failed, { timeout: 3000, polling: 50 }).then(() => true, () => false);
+      if (!replaced) fail(`${locale}: the refusal stands beside the pending line: ${JSON.stringify((await toast()).text)}`);
       if (errors.length) fail(`${locale}: ${errors.join("; ")}`);
       await page.close();
     }
