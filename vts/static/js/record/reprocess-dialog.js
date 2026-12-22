@@ -62,11 +62,13 @@ function taskForm() {
 // order without it (vts/services/reprocess_stages.py _SCALAR_DEFAULTS).
 const DEFAULTS = { audio_only: false, transcript: true, diarize: false, speaker_no_manual_stop: false };
 
-// The settings to show: an unfinished run is edited in place and starts
-// from its own options; otherwise the recording's current recipe. Prompts
-// are read the way a task's are (a list of refs, or the legacy fallback).
-function startingOptions(ctx, run) {
-  const options = (run ? run.options : ctx.recording && ctx.recording.options) || {};
+// The settings to show: an unfinished run is edited in place and starts from
+// the settings it will have (`expected`, the lock's answer: a change that
+// still waits for the running step is in them, and nowhere else); otherwise
+// the recording's current recipe. Prompts are read the way a task's are (a
+// list of refs, or the legacy fallback).
+function startingOptions(ctx, run, expected) {
+  const options = (run ? expected || run.options : ctx.recording && ctx.recording.options) || {};
   const out = { ...options, prompts: selectedPromptRefs(options) };
   for (const [key, value] of Object.entries(DEFAULTS)) {
     if (out[key] === undefined || out[key] === null) out[key] = value;
@@ -151,7 +153,8 @@ function showError(text) {
 function updateStart() {
   const s = session;
   const ready = Boolean(
-    s && !s.dataFailed && !s.lockRefused && !s.pending && s.preview && !s.preview.error && !s.starting && !s.lockLost
+    s && !s.dataFailed && !s.lockRefused && !s.pending && s.preview && !s.preview.error && !s.starting
+    && !s.lockLost && !s.outdated
     && stageSelect.value
     && !stageSelect.selectedOptions[0]?.disabled,
   );
@@ -159,10 +162,10 @@ function updateStart() {
   dialog.dataset.previewing = s && s.pending ? "true" : "false";
 }
 
-function resetFooter() {
+function resetFooter({ resend = true } = {}) {
   for (const option of stageSelect.options) option.disabled = Boolean(option.value);
   stageSelect.value = "";
-  resendBox.checked = true;
+  resendBox.checked = resend;
   resendRow.hidden = true;
   showError("");
 }
@@ -178,11 +181,15 @@ function applyPreview(preview, options) {
     if (option.value) option.disabled = !selectable.has(option.value);
   }
   // The user's own pick while it is still allowed; else the stage of the
-  // first change; with nothing changed, no stage until the user picks one.
+  // first change; with nothing changed, the stage an unfinished run is at (or
+  // the one its waiting change starts from), and none for a new run until the
+  // user picks one.
   if (s.userPick && selectable.has(s.userPick)) {
     stageSelect.value = s.userPick;
   } else if (preview.first_changed && selectable.has(preview.first_changed)) {
     stageSelect.value = preview.first_changed;
+  } else if (s.standsAt && selectable.has(s.standsAt)) {
+    stageSelect.value = s.standsAt;
   } else {
     stageSelect.value = "";
   }
@@ -196,7 +203,7 @@ function schedulePreview() {
   const s = session;
   // Without the form's data, without the lock or once it is lost there is
   // nothing a preview could allow: the message that says why stays.
-  if (!s || s.dataFailed || s.lockRefused || s.lockLost) return;
+  if (!s || s.dataFailed || s.lockRefused || s.lockLost || s.outdated) return;
   // A newer change makes any preview in flight stale.
   s.seq += 1;
   s.pending = true;
@@ -268,6 +275,9 @@ async function start() {
     start_stage: stageSelect.value,
     resend: resendBox.checked,
     lock_token: s.lockToken,
+    // The settings this dialog was opened on: the server refuses when the run
+    // has others by now.
+    ...(s.base ? { base: s.base } : {}),
   });
   let answer = null;
   try {
@@ -286,6 +296,9 @@ async function start() {
       s.lockLost = true;
       stopHeartbeat(s);
     }
+    // The form shows settings the run no longer has: only opening it again
+    // helps. The lock stays this dialog's and goes back when it closes.
+    if (code === "settings_changed") s.outdated = true;
     const message = code ? reprocessRefusalText(code) : t("reprocess.error.failed", { message: apiErrorText(err) });
     if (session !== s) {
       // The dialog was closed meanwhile: the lock goes back now.
@@ -329,7 +342,9 @@ function newLockToken() {
 
 // Take the lock on `run` under a token of the page's own making. Answers the
 // lock ({run, lockToken, mode, refusal}): `refusal` is the sentence to show,
-// with no token then; `mode` is the run's state as the server found it.
+// with no token then; `mode` is the run's state as the server found it;
+// `expected` the settings it will have, `base` their name, `standsAt` the
+// stage to offer and `resend` the waiting change's choice.
 async function acquireLock(run) {
   const lock = { run, lockToken: newLockToken(), mode: "", refusal: "" };
   acquiring = lock;
@@ -341,6 +356,10 @@ async function acquireLock(run) {
     });
     lock.lockToken = answer.token;
     lock.mode = String(answer.mode || "");
+    lock.expected = answer.options || null;
+    lock.base = answer.base || "";
+    lock.standsAt = answer.pending_start_stage || answer.position || "";
+    lock.resend = answer.resend !== false;
   } catch (err) {
     const status = apiStatus(err);
     const code = status === 409 || status === 422 ? apiErrorDetail(err) : "";
@@ -434,7 +453,7 @@ export async function openReprocessDialog(ctx, { run = null } = {}) {
       return;
     }
     borrowForm();
-    const options = startingOptions(ctx, run);
+    const options = startingOptions(ctx, run, lock.expected);
     offerLanguage(options.language);
     applyPresetOptions(options, { tags: false });
     matchPresetToForm();
@@ -442,8 +461,9 @@ export async function openReprocessDialog(ctx, { run = null } = {}) {
       ctx, run, lockToken: lock.lockToken, seq: 0, timer: null, beat: null, pending: false, preview: null,
       previewed: null, userPick: null, starting: false, lockLost: false, consumed: false,
       released: false, lockRefused: Boolean(lock.refusal), dataFailed: !dataLoaded,
+      base: lock.base || "", standsAt: lock.standsAt || "", outdated: false,
     };
-    resetFooter();
+    resetFooter({ resend: lock.resend !== false });
     // An unfinished run is edited, not processed again.
     titleEl.dataset.i18n = run ? "reprocess.title_edit" : "reprocess.title";
     titleEl.textContent = t(titleEl.dataset.i18n);
