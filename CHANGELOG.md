@@ -2,8 +2,23 @@
 
 All notable changes to this project are documented in this file.
 
-## Unreleased
+## 1.15.2 — The summary is shown again (vts-x3cs)
 
+- A finished summary is shown again. Since 1.15.0 a summary made by the
+  "Summary" prompt as the new-task form orders it had no tab on the recording
+  page, and so no Copy, Save or Share. MCP and a delivery of "summary" did not
+  find it either, and now do. Existing recordings are fixed without a
+  migration. A client that asks explicitly for `system:summary` gets exactly
+  that result when a recording has two, and the current one is under
+  `summary`. (vts-6ybt)
+- A personal API token (`vts_…`) works on `/mcp` when login is on, as
+  `docs/AUTH.md` promised; it was refused with 401. The web pages open for a
+  valid token too.
+- MCP can report a task that waits for its voices to be named. One such task
+  broke the answer of `list_tasks`, `get_status` and `wait_for_task`.
+- `python -m vts.cli.create_api_token` creates a user and a token for a service
+  account, and `scripts/live_check.py` walks a running server the way a person
+  does, from a link to a copied transcript (`docs/live-check.md`).
 - Security: two MCP tools, `get_delivery_status` and `retry_delivery`, did not
   check that the task belongs to the caller. On a server with several users one
   user could read the delivery errors of another's task and have its failed
@@ -80,24 +95,6 @@ All notable changes to this project are documented in this file.
   longer fails when "Audio only" is not ticked: it is found out after the first
   download and processed as audio. A video without sound now says so instead of
   showing an ffmpeg command. (vts-n4sq)
-
-## 1.15.2 — The summary is shown again (vts-x3cs)
-
-- A finished summary is shown again. Since 1.15.0 a summary made by the
-  "Summary" prompt as the new-task form orders it had no tab on the recording
-  page, and so no Copy, Save or Share. MCP and a delivery of "summary" did not
-  find it either, and now do. Existing recordings are fixed without a
-  migration. A client that asks explicitly for `system:summary` gets exactly
-  that result when a recording has two, and the current one is under
-  `summary`. (vts-6ybt)
-- A personal API token (`vts_…`) works on `/mcp` when login is on, as
-  `docs/AUTH.md` promised; it was refused with 401. The web pages open for a
-  valid token too.
-- MCP can report a task that waits for its voices to be named. One such task
-  broke the answer of `list_tasks`, `get_status` and `wait_for_task`.
-- `python -m vts.cli.create_api_token` creates a user and a token for a service
-  account, and `scripts/live_check.py` walks a running server the way a person
-  does, from a link to a copied transcript (`docs/live-check.md`).
 
 ## 1.15.1 — Kept versions expire and lose their audio (vts-wzoc)
 
