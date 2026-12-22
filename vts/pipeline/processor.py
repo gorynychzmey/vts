@@ -309,6 +309,10 @@ class TaskProcessor:
                 # A finished rerun changed the results: the recording is New
                 # again (vts-6ybt). In the same commit as the status.
                 await on_rerun_completed(session, task)
+                # Read before the commit: a completed run no longer keeps its
+                # base version from the retention sweep (vts-wzoc).
+                from vts.delivery.queue import already_delivered, enqueue_deliveries
+                delivered = await already_delivered(repo, task)
                 await repo.set_task_status(task, TaskStatus.completed)
                 await session.commit()
                 await self.bus.publish_event(
@@ -327,12 +331,11 @@ class TaskProcessor:
                     },
                 )
                 try:
-                    from vts.delivery.queue import enqueue_deliveries
                     from vts.db.models import utcnow as _utcnow
                     n = await enqueue_deliveries(
                         repo, task,
                         max_attempts=self.settings.delivery_max_attempts,
-                        now=_utcnow())
+                        now=_utcnow(), delivered=delivered)
                     if n:
                         await session.commit()
                         await self.redis.publish(

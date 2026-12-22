@@ -59,6 +59,7 @@ from vts.services.recording_versions import (
     annotate_version,
     VERSIONS_DIR,
     is_unpublished_version_dir,
+    is_version_dir,
     publish_version_dir,
     pending_version_dir,
     publish_version,
@@ -953,6 +954,11 @@ def _settle_base_version(run: Any, options: Any) -> None:
         return
     try:
         settle_version(run, version_id)
+    except FileNotFoundError:
+        # A completed run's base goes once it is old enough
+        # (`versions_retention`); an unfinished one must have its base.
+        if is_rerun(run):
+            logger.warning("version %s of run %s is missing", version_id, run.id)
     except (OSError, ValueError):
         logger.warning("could not settle version %s of run %s", version_id, run.id, exc_info=True)
 
@@ -1117,7 +1123,7 @@ def _retry_versions(recording: Any, run_id: uuid.UUID) -> Iterator[tuple[str, di
     if not root.is_dir():
         return
     for directory in sorted(root.iterdir()):
-        if is_unpublished_version_dir(directory):
+        if not is_version_dir(directory):
             continue
         manifest = _read_manifest(directory)
         if isinstance(manifest, dict) and manifest.get("reason") == f"retry-{run_id}":

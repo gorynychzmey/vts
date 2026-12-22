@@ -19,7 +19,7 @@ from vts.core.failures import classify_failure_code
 from vts.core.logging import configure_logging
 from sqlalchemy import select
 
-from vts.db.models import Task, TaskStatus
+from vts.db.models import Task, TaskStatus, utcnow
 from vts.api._helpers.recordings import announce_deleted, finish_requested_delete, finish_requested_deletes
 from vts.services.reprocess import (
     WORKER_HELD_STATUSES,
@@ -37,6 +37,7 @@ from vts.pipeline.processor import TaskProcessor
 from vts.services.redis_bus import AnnouncedRun, RedisBus, announce_status
 from vts.services.step_weights_recompute import recompute_all_users
 from vts.services.upload_session import delete_abandoned_sessions, find_abandoned_sessions
+from vts.services.versions_retention import remove_expired_versions
 from vts.worker.lanes import LaneManager
 
 
@@ -234,6 +235,29 @@ async def _session_gc_loop() -> None:
         except Exception:
             log.exception("session-gc loop iteration failed")
         await asyncio.sleep(settings.session_gc_interval_seconds)
+
+
+async def _versions_gc_loop() -> None:
+    """Remove result versions older than `versions_retention_days` (vts-wzoc).
+    Which ones may go: `vts.services.versions_retention`."""
+    settings = get_settings()
+    log = logging.getLogger("vts.worker")
+    await asyncio.sleep(5)
+    while True:
+        try:
+            done = await remove_expired_versions(
+                SessionLocal, retention_days=settings.versions_retention_days, now=utcnow(),
+            )
+            log.info(
+                "versions-gc: removed %s version(s) older than %s days, freed %s bytes; "
+                "skipped %s recording(s) with an unfinished run and %s in use; "
+                "%s version(s) of unknown age, %s failure(s)",
+                done.removed, settings.versions_retention_days, done.freed_bytes,
+                done.unfinished, done.locked, done.unreadable, done.failed,
+            )
+        except Exception:
+            log.exception("versions-gc loop iteration failed")
+        await asyncio.sleep(settings.versions_gc_interval_seconds)
 
 
 async def _publish_lane_snapshot(redis: Redis, prefix: str, snapshot: dict[str, list[str]]) -> None:
@@ -697,6 +721,7 @@ async def worker_loop() -> None:
     weights_task: asyncio.Task[None] | None = None
     upload_gc_task: asyncio.Task[None] | None = None
     session_gc_task: asyncio.Task[None] | None = None
+    versions_gc_task: asyncio.Task[None] | None = None
     delivery_task: asyncio.Task[None] | None = None
     pubsub = None
     pool = WorkerPool(
@@ -733,6 +758,9 @@ async def worker_loop() -> None:
         if settings.session_gc_enabled:
             session_gc_task = asyncio.create_task(_session_gc_loop())
 
+        if settings.versions_retention_days > 0:
+            versions_gc_task = asyncio.create_task(_versions_gc_loop())
+
         delivery_task = asyncio.create_task(
             delivery_loop(SessionLocal, settings, redis)
         )
@@ -763,6 +791,10 @@ async def worker_loop() -> None:
             session_gc_task.cancel()
             with suppress(asyncio.CancelledError):
                 await session_gc_task
+        if versions_gc_task is not None:
+            versions_gc_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await versions_gc_task
         if delivery_task is not None:
             delivery_task.cancel()
             with suppress(asyncio.CancelledError):

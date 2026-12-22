@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import datetime
+from typing import Any
 
 logger = logging.getLogger("vts.delivery")
 
@@ -25,6 +26,29 @@ def _target_key(ref: object) -> str | None:
     try:
         return str(uuid.UUID(str(ref)))
     except ValueError:
+        return None
+
+
+# `enqueue_deliveries` reads the previous version itself.
+_READ_NOW: Any = object()
+
+
+async def already_delivered(repo, task) -> set[str] | None:
+    """The targets not to deliver `task` to again: none, unless it is a
+    reprocessing run with "Send again" unchecked. None when that cannot be told.
+
+    For the worker, before it commits the run's completion: until then the
+    unfinished run keeps its base version from the retention sweep
+    (`versions_retention`), afterwards nothing does. Never raises: a finished
+    run must not fail over its delivery.
+    """
+    options = task.options or {}
+    if options.get("resend") is not False or not options.get("base_version"):
+        return set()
+    try:
+        return await _already_delivered(repo, task)
+    except Exception:  # noqa: BLE001 - logged; nothing is sent again
+        logger.exception("task %s: could not read its previous version", task.id)
         return None
 
 
@@ -53,7 +77,9 @@ async def _already_delivered(repo, task) -> set[str] | None:
     return {key for key in keys if key is not None}
 
 
-async def enqueue_deliveries(repo, task, *, max_attempts: int, now: datetime) -> int:
+async def enqueue_deliveries(
+    repo, task, *, max_attempts: int, now: datetime, delivered: set[str] | None = _READ_NOW,
+) -> int:
     """Create one DeliveryAttempt per resolved delivery target on `task`.
 
     Reads `task.options["delivery"]`, a list of `{deliver_to, variant?}`.
@@ -63,21 +89,17 @@ async def enqueue_deliveries(repo, task, *, max_attempts: int, now: datetime) ->
     only to targets its recording's previous version was not delivered to: a
     target added in the dialog still gets its first delivery. When the
     previous version cannot be read, nothing is delivered: the user asked not
-    to send again, and a duplicate cannot be taken back.
+    to send again, and a duplicate cannot be taken back. `delivered` is
+    `already_delivered` read earlier; without it, it is read here.
     """
     options = task.options or {}
     spec = options.get("delivery") or []
     if not isinstance(spec, list):
         return 0
-    skip: set[str] = set()
-    if options.get("resend") is False and options.get("base_version"):
-        delivered = await _already_delivered(repo, task)
-        if delivered is None:
-            logger.warning(
-                "task %s: previous version unreadable; not sending again", task.id
-            )
-            return 0
-        skip = delivered
+    skip = await already_delivered(repo, task) if delivered is _READ_NOW else delivered
+    if skip is None:
+        logger.warning("task %s: previous version unreadable; not sending again", task.id)
+        return 0
     count = 0
     for item in spec:
         if not isinstance(item, dict):

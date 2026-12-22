@@ -483,6 +483,11 @@ class Settings(BaseSettings):
     # session_store.lookup, never by how recently this ran.
     session_gc_enabled: bool = True
     session_gc_interval_seconds: int = 3_600
+    # How long a reprocessing's previous results are kept (vts-wzoc), counted
+    # from when the version was made. 0 keeps them forever. A version that an
+    # unfinished run may still go back to stays however old it is.
+    versions_retention_days: int = Field(default=180, ge=0)
+    versions_gc_interval_seconds: int = Field(default=86_400, ge=1)
 
     # Feature flags
     features_donor_clone: bool = False

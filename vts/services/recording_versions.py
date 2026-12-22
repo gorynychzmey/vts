@@ -21,7 +21,12 @@ A version holds:
 A version is built under `.tmp-<id>` and renamed into place once its manifest
 is written, so a numbered directory with a manifest is always complete.
 Directories without one are leftovers of an interrupted snapshot and are not
-versions.
+versions. Nor is a `.removed-<id>`: a version whose removal
+(`versions_retention`) has not finished.
+
+A version goes once it is old enough, unless a run may still need it. So a
+finished run's `base_version` may name one that is gone: whatever reads it for
+such a run must do without.
 """
 from __future__ import annotations
 
@@ -64,6 +69,7 @@ logger = logging.getLogger(__name__)
 
 VERSIONS_DIR = "versions"
 _TMP_PREFIX = ".tmp-"
+REMOVED_PREFIX = ".removed-"
 _MANIFEST = "manifest.json"
 _DECISIONS = "decisions.json"
 _ASR = "asr.json"
@@ -242,6 +248,12 @@ def is_unpublished_version_dir(directory: Path) -> bool:
     """Whether a directory under `versions/` is one still being built (or
     left behind by a build that died), not a published version."""
     return directory.name.startswith(_TMP_PREFIX)
+
+
+def is_version_dir(directory: Path) -> bool:
+    """Whether a directory under `versions/` has a published version's name:
+    not one still being built, nor what is left of one being removed."""
+    return _ID_PATTERN.match(directory.name) is not None
 
 
 def publish_version_dir(directory: Path) -> Path | None:

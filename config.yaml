@@ -107,6 +107,10 @@ event_throttle:
 task_cancel_ttl:
   seconds: 3600
 
+versions:
+  retention_days: 180          # previous results of a reprocessing; 0 = keep forever
+  gc_interval_seconds: 86400   # how often the worker removes older ones
+
 night_mode:
   enabled: false
   start_hour: 22
