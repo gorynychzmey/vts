@@ -56,7 +56,7 @@ const TOAST = {
 const COPY = {
   en: { start: "Start", label: "Start from", choose: "choose a stage", resend: "Send the results again", hint: "Change a setting or choose a stage to start from." },
   ru: { start: "Начать", label: "Начать с", choose: "выберите этап", resend: "Отправить результаты заново", hint: "Измените настройку или выберите, с какого этапа начать." },
-  de: { start: "Starten", label: "Beginnen ab", choose: "Etappe wählen", resend: "Ergebnisse erneut senden", hint: "Ändern Sie eine Einstellung oder wählen Sie die erste Etappe." },
+  de: { start: "Starten", label: "Beginnen ab", choose: "Etappe wählen", resend: "Ergebnisse erneut senden", hint: "Ändern Sie eine Einstellung oder wählen Sie, ab welcher Etappe begonnen werden soll." },
 };
 const BEING_EDITED = "This task is being edited in another window.";
 const CONFIRM_RUNNING = {
@@ -65,7 +65,7 @@ const CONFIRM_RUNNING = {
   de: "Die Aufgabe läuft bereits; wenn Sie die Einstellungen ändern, wird sie neu gestartet.",
 };
 const RUN_IN_PROGRESS = "The recording is already being processed.";
-const LOCK_LOST = "The editing session expired. The task may still be paused: continue it from the Processing list.";
+const LOCK_LOST = "The editing session expired. The task may still be paused: resume it on this page or from the Processing list.";
 const FORM_DATA = "Couldn't load your prompts and destinations — close and try again";
 const ARCHIVED = "The recording is archived: its media is gone.";
 

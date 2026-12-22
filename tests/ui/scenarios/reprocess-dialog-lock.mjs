@@ -45,7 +45,7 @@ const OPTIONS = { language: "en", audio_only: false, transcript: true, diarize: 
 
 const CONFIRM_RUNNING = "The task is already running; if you change the settings it will be restarted.";
 const BEING_EDITED = "This task is being edited in another window.";
-const LOCK_LOST = "The editing session expired. The task may still be paused: continue it from the Processing list.";
+const LOCK_LOST = "The editing session expired. The task may still be paused: resume it on this page or from the Processing list.";
 
 function readBody(req) {
   return new Promise((resolve) => {

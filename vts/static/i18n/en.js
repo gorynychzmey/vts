@@ -73,7 +73,7 @@ window.__VTS_I18N.en = {
 "reprocess.error.unknown_prompt": "One of the prompts no longer exists. Pick the prompts again.",
 "reprocess.error.run_in_progress": "The recording is already being processed.",
 "reprocess.error.being_edited": "This task is being edited in another window.",
-"reprocess.error.lock_lost": "The editing session expired. The task may still be paused: continue it from the Processing list.",
+"reprocess.error.lock_lost": "The editing session expired. The task may still be paused: resume it on this page or from the Processing list.",
 "reprocess.error.settings_changed": "The settings changed meanwhile; reopen the dialog.",
 "reprocess.error.run_gone": "The task was deleted. Close this dialog.",
 "reprocess.error.lock_required": "The task is being processed. Reopen this dialog to change its settings.",
