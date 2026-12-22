@@ -371,7 +371,7 @@ window.__VTS_I18N.ru = {
 "record.action.change_settings": "Изменить настройки…",
 "record.reprocess_off.archived": "Нет медиафайла (в архиве)",
 "record.reprocess_off.no_media": "Нет медиафайла",
-"record.reprocess_off.delete_unfinished": "Удаление задачи не завершилось; удалите её ещё раз",
+"record.reprocess_off.delete_unfinished": "Отмена не завершилась; нажмите «Отменить обработку» ещё раз",
 "record.action.cancel_processing": "Отменить обработку",
 "record.action.edit_voices": "Изменить голоса…",
 "record.name_label": "Название записи",

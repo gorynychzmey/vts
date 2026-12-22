@@ -27,9 +27,9 @@ const RERUN = "0b0b0b0b-6666-4222-8333-0000000000a2";
 
 const NOTE = { en: "Deleting…", ru: "Удаляется…", de: "Wird gelöscht…" };
 const NOT_FINISHED = {
-  en: "Deleting this task did not finish; delete it again",
-  ru: "Удаление задачи не завершилось; удалите её ещё раз",
-  de: "Das Löschen der Aufgabe wurde nicht abgeschlossen; bitte erneut löschen",
+  en: "Cancelling did not finish; use “Cancel processing” again",
+  ru: "Отмена не завершилась; нажмите «Отменить обработку» ещё раз",
+  de: "Das Abbrechen wurde nicht abgeschlossen; wählen Sie erneut „Verarbeitung abbrechen“",
 };
 // Archive is not offered under a paused run at all.
 const DISABLED = ["reprocess", "cancel", "delete"];

@@ -371,7 +371,7 @@ window.__VTS_I18N.en = {
 "record.action.change_settings": "Change settings…",
 "record.reprocess_off.archived": "No media (archived)",
 "record.reprocess_off.no_media": "No media",
-"record.reprocess_off.delete_unfinished": "Deleting this task did not finish; delete it again",
+"record.reprocess_off.delete_unfinished": "Cancelling did not finish; use “Cancel processing” again",
 "record.action.cancel_processing": "Cancel processing",
 "record.action.edit_voices": "Edit voices…",
 "record.name_label": "Recording name",
