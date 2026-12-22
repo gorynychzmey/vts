@@ -613,6 +613,13 @@ class EditLockOut(BaseModel):
     mode: Literal["queued", "paused", "running"]
 
 
+class EditLockAcquireIn(BaseModel):
+    """A token of the page's own making, so it can release a lock whose
+    answer it never read. Without one the server makes it."""
+
+    token: UUID | None = None
+
+
 class EditLockTokenIn(BaseModel):
     token: UUID
 

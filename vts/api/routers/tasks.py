@@ -59,6 +59,7 @@ from vts.api.deps import (
 )
 from vts.api.schemas import (
     BatchResultOut,
+    EditLockAcquireIn,
     EditLockOut,
     EditLockReleaseIn,
     EditLockRenewedOut,
@@ -859,18 +860,22 @@ async def _task_or_404(repo: Repo, user: AuthenticatedUser, task_id: uuid.UUID) 
 @router.post("/api/tasks/{task_id}/edit-lock", response_model=EditLockOut)
 async def acquire_edit_lock(
     task_id: uuid.UUID,
+    payload: EditLockAcquireIn | None = None,
     user: AuthenticatedUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_session_dep),
     redis: Redis = Depends(get_redis),
     settings: Settings = Depends(get_settings_dep),
 ) -> EditLockOut:
-    """Lock an unfinished run for the reprocess dialog (vts-6ybt). 409
-    `being_edited` while another dialog holds it, `not_editable` for a
-    finished run, `being_deleted` for a run whose delete was requested."""
+    """Lock an unfinished run for the reprocess dialog; the same `token`
+    again renews the lock. 409 `being_edited` while another dialog holds it,
+    `not_editable` for a finished run, `being_deleted` for a run whose
+    delete was requested."""
+    # vts-6ybt. The docstring is the OpenAPI description (300 characters).
     task = await _task_or_404(Repo(session), user, task_id)
     try:
         lock = await edit_lock.acquire(
             session, RedisBus(redis, settings), task, now=edit_lock.current_time(),
+            token=payload.token if payload is not None else None,
         )
     except ReprocessRefused as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.reason) from exc

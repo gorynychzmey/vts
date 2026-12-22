@@ -509,6 +509,101 @@ async def test_the_token_is_returned_only_to_its_holder(authed_app, client, redi
     assert token not in listed.text
 
 
+# --- a token the page made (its POST may be answered after it is gone) -----------
+
+MINE = "5e0c9a52-6a55-4a6e-9a53-0f7f3c1f0001"
+OTHER = "5e0c9a52-6a55-4a6e-9a53-0f7f3c1f0002"
+
+
+@pytest.mark.asyncio
+async def test_a_client_made_token_is_the_locks_and_releases_it(authed_app, client, redis, clock):
+    _app, factory = authed_app
+    run = await _run(factory)
+
+    taken = await client.post(f"/api/tasks/{run}/edit-lock", json={"token": MINE})
+
+    assert taken.status_code == 200, taken.text
+    body = taken.json()
+    assert (body["token"], body["mode"]) == (MINE, "queued")
+    assert _at(body["expires_at"]) == T0 + timedelta(seconds=120)
+    assert (await _task(factory, run)).edit_lock_token == uuid.UUID(MINE)
+    # The page never read that answer: it releases the lock it asked for.
+    released = await client.request(
+        "DELETE", f"/api/tasks/{run}/edit-lock", json={"token": MINE},
+    )
+    assert released.status_code == 204, released.text
+    stored = await _task(factory, run)
+    assert (stored.edit_lock_token, stored.edit_lock_until) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_the_same_token_again_renews_the_lock_and_another_is_being_edited(
+    authed_app, client, redis, clock,
+):
+    _app, factory = authed_app
+    run = await _run(factory, status="paused", paused_for_edit=True)
+    await client.post(f"/api/tasks/{run}/edit-lock", json={"token": MINE})
+
+    clock["t"] = T0 + timedelta(seconds=50)
+    again = await client.post(f"/api/tasks/{run}/edit-lock", json={"token": MINE})
+    assert again.status_code == 200, again.text
+    body = again.json()
+    assert (body["token"], body["mode"]) == (MINE, "paused")
+    assert _at(body["expires_at"]) == T0 + timedelta(seconds=170)
+
+    for refused_body in ({"json": {"token": OTHER}}, {"json": {}}, {}):
+        refused = await client.post(f"/api/tasks/{run}/edit-lock", **refused_body)
+        assert (refused.status_code, refused.json()) == (409, {"detail": "being_edited"})
+    stored = await _task(factory, run)
+    assert stored.edit_lock_token == uuid.UUID(MINE)
+    assert stored.edit_lock_until == T0 + timedelta(seconds=170)
+    assert stored.paused_for_edit is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [{}, {"token": None}])
+async def test_a_body_without_a_token_gets_one(authed_app, client, redis, clock, body):
+    _app, factory = authed_app
+    run = await _run(factory)
+    taken = await client.post(f"/api/tasks/{run}/edit-lock", json=body)
+    assert taken.status_code == 200, taken.text
+    assert (await _task(factory, run)).edit_lock_token == uuid.UUID(taken.json()["token"])
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_token_is_422_and_locks_nothing(authed_app, client, redis, clock):
+    _app, factory = authed_app
+    run = await _run(factory)
+    refused = await client.post(f"/api/tasks/{run}/edit-lock", json={"token": "mine"})
+    assert refused.status_code == 422
+    assert (await _task(factory, run)).edit_lock_token is None
+
+
+@pytest.mark.asyncio
+async def test_a_client_made_token_stays_between_the_page_and_the_server(
+    authed_app, client, redis, clock, caplog,
+):
+    import logging
+
+    _app, factory = authed_app
+    run = await _run(factory)
+    with caplog.at_level(logging.DEBUG):
+        for _ in range(2):
+            taken = await client.post(f"/api/tasks/{run}/edit-lock", json={"token": MINE})
+            assert taken.json()["token"] == MINE
+        refused = await client.post(f"/api/tasks/{run}/edit-lock", json={"token": OTHER})
+        single = await client.get(f"/api/tasks/{run}")
+        listed = await client.get("/api/tasks")
+        await client.request("DELETE", f"/api/tasks/{run}/edit-lock", json={"token": MINE})
+
+    assert (single.status_code, listed.status_code) == (200, 200)
+    for text in (refused.text, single.text, listed.text, str(redis.published)):
+        assert MINE not in text
+    # SQL echoed at debug level shows bound parameters; nothing else may.
+    ours = [r.getMessage() for r in caplog.records if not r.name.startswith("sqlalchemy")]
+    assert not [line for line in ours if MINE in line]
+
+
 # --- migration 0046 ------------------------------------------------------------------
 
 

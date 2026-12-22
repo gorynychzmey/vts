@@ -12,8 +12,9 @@ renewed expires after `EDIT_LOCK_TTL`, so a closed tab never strands a run:
   sees Resume in Processing. Closing the dialog without changes queues it
   again (`release(changed=False)`).
 
-The token is a random UUID returned to the lock's holder only. It is never
-logged and never part of another endpoint's answer.
+The token is a random UUID known to the lock's holder only: the page makes it,
+or the server does and returns it. It is never logged and never part of
+another endpoint's answer.
 
 Every function reads the run afresh under its row lock (`Repo.lock_task`), so
 what it decides holds until the caller's commit.
@@ -114,13 +115,18 @@ async def _locked(session: AsyncSession, task: Task) -> Task:
     return locked
 
 
-async def acquire(session: AsyncSession, bus: Any, task: Task, *, now: datetime) -> EditLock:
+async def acquire(
+    session: AsyncSession, bus: Any, task: Task, *, now: datetime, token: uuid.UUID | None = None,
+) -> EditLock:
     """Lock the run for a dialog. The caller commits.
 
     Raises RunBeingDeleted (409 `being_deleted`) for a run whose delete was
     requested, NotEditable (409 `not_editable`) for a finished one, and
     BeingEdited (409 `being_edited`) while another lock has not expired; an
-    expired lock is taken over. Nothing but the lock changes: a running run
+    expired lock is taken over. `token` is the lock's, made by the caller (a
+    page that goes away before the answer can still release the lock it asked
+    for); without one it is made here. The token of the lock held already
+    renews that lock: the same request sent again. Nothing but the lock changes: a running run
     keeps running (the worker pauses it between steps), and the mode tells the
     dialog which of the three it is editing. `bus` is unused: taking a lock
     announces nothing.
@@ -135,9 +141,10 @@ async def acquire(session: AsyncSession, bus: Any, task: Task, *, now: datetime)
         locked.edit_lock_token is not None
         and locked.edit_lock_until is not None
         and locked.edit_lock_until > now
+        and locked.edit_lock_token != token
     ):
         raise BeingEdited()
-    token = uuid.uuid4()
+    token = token or uuid.uuid4()
     expires_at = now + EDIT_LOCK_TTL
     locked.edit_lock_token = token
     locked.edit_lock_until = expires_at
