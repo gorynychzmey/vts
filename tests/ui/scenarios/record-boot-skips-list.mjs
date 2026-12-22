@@ -159,6 +159,7 @@ export async function run() {
       "/static/js/record/runs.js?v=verify",
       "/static/js/record/side.js?v=verify",
       "/static/js/record/tabs.js?v=verify", "/static/js/record/task-state.js?v=verify",
+      "/static/js/record/tools.js?v=verify",
     ];
     if (JSON.stringify(modules) !== JSON.stringify(expectedModules)) {
       failures.push(`module URLs: expected ${JSON.stringify(expectedModules)}, got ${JSON.stringify(modules)}`);
