@@ -109,8 +109,8 @@ function bindTabsScrollHints(tabsBar) {
   updateTabsScrollHints(tabsBar);
 }
 
-// A prompt ref -> the tab name used in `data-tab`, the panel's CSS class and
-// the download filename. Tabs are addressed as `.tab-content.<name>` and
+// A prompt ref -> the tab name used in `data-tab` and the panel's CSS class.
+// Tabs are addressed as `.tab-content.<name>` and
 // `[data-tab="<name>"]`, so the name has to survive both a CSS class selector
 // and an attribute selector: user prompt ids are UUIDs and system ids are
 // slugs, but neither is guaranteed class-safe, so anything outside [a-z0-9_-]

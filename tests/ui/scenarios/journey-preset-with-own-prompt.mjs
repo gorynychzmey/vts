@@ -13,7 +13,7 @@
 //   request carries that prompt and nothing else -> the run completes -> open
 //   the recording: a tab "Action items", before "About processing", holds that
 //   prompt's text, and Copy and Save on it hand out exactly that text (the
-//   saved file is markdown; its name is not pinned here).
+//   saved file is "<recording title> - <tab>.md").
 import { launch } from "../harness.mjs";
 import { startRecordServer, waitUntil } from "../record-stub.mjs";
 import { recording, recordApi, silentWav, statusFlags } from "../record-media-fixture.mjs";
@@ -150,7 +150,7 @@ async function walk(browser, width) {
     await tab.getByRole("button", { name: /^Save/ }).click();
     await tab.waitForFunction(() => window.__saved.length > 0, null, { timeout: 4000 }).catch(() => fail("no file was saved"));
     const file = (await tab.evaluate(() => window.__saved)).pop();
-    if (!file || file.text !== RESULT || !file.name.endsWith(".md")) fail(`saved ${JSON.stringify(file)}`);
+    if (!file || file.text !== RESULT || file.name !== `${TITLE} - Action items.md`) fail(`saved ${JSON.stringify(file)}`);
 
     if (errors.length) fail("JS errors: " + JSON.stringify(errors));
   } finally {
