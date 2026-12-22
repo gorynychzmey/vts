@@ -177,7 +177,17 @@ export async function run() {
       const shown = (el) => Boolean(el) && el.getClientRects().length > 0;
       return {
         shown: shown(item),
-        text: item ? item.textContent.trim() : null,
+        text: item ? item.querySelector("[data-i18n]").textContent.trim() : null,
+        // The reason under the label, for a phone that shows no title; inside
+        // the menu and the window.
+        reason: (() => {
+          const el = item && item.querySelector(".menu-item-reason");
+          if (!shown(el)) return null;
+          const box = el.getBoundingClientRect();
+          const inside = box.left >= menu.getBoundingClientRect().left && box.right <= menu.getBoundingClientRect().right
+            && box.right <= document.documentElement.clientWidth && el.scrollWidth <= el.clientWidth;
+          return inside && box.top >= item.querySelector("[data-i18n]").getBoundingClientRect().bottom - 1 ? el.textContent : "outside";
+        })(),
         disabled: item ? item.disabled : null,
         title: item ? item.getAttribute("title") : null,
         texts: [...menu.querySelectorAll("[data-action]")].filter(shown).map((el) => el.textContent.trim()),
@@ -206,7 +216,7 @@ export async function run() {
     {
       const { page, errors } = await openPageFor(REC_DONE);
       const e = await entry(page);
-      if (!e.shown || e.text !== "Process again…" || e.disabled !== false || e.title) {
+      if (!e.shown || e.text !== "Process again…" || e.disabled !== false || e.title || e.reason !== null) {
         fail(`e: finished entry ${JSON.stringify(e)}, expected an enabled "Process again…" without a title`);
       }
       if (e.restartOrApply !== 0) fail(`e: the menu still has ${e.restartOrApply} restart/apply entries`);
@@ -229,7 +239,7 @@ export async function run() {
     for (const [rec, reason] of [[REC_ARCH, "No media (archived)"], [REC_NOMEDIA, "No media"]]) {
       const { page, errors } = await openPageFor(rec);
       const e = await entry(page);
-      if (!e.shown || e.text !== "Process again…" || e.disabled !== true || e.title !== reason) {
+      if (!e.shown || e.text !== "Process again…" || e.disabled !== true || e.title !== reason || e.reason !== reason) {
         fail(`e: ${reason}: entry ${JSON.stringify(e)}, expected a disabled "Process again…" titled ${JSON.stringify(reason)}`);
       }
       await page.click('#record-actions .btn-menu.open [data-action="reprocess"]', { force: true, timeout: 500 })
@@ -273,7 +283,7 @@ export async function run() {
       for (const [rec, text, title] of [[REC_DONE, want.again, null], [REC_QUEUED, want.change, null], [REC_ARCH, want.again, want.archived]]) {
         const { page, errors } = await openPageFor(rec, { locale });
         const e = await entry(page);
-        if (e.text !== text || e.title !== title) fail(`e ${locale}: ${rec} reads ${JSON.stringify([e.text, e.title])}, expected ${JSON.stringify([text, title])}`);
+        if (e.text !== text || e.title !== title || e.reason !== title) fail(`e ${locale}: ${rec} reads ${JSON.stringify([e.text, e.title, e.reason])}, expected ${JSON.stringify([text, title])}`);
         if (errors.length) fail(`e ${locale}: ${errors.join("; ")}`);
         await page.close();
       }

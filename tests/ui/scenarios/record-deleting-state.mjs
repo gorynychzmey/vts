@@ -120,6 +120,10 @@ export async function run() {
       const entries = {};
       for (const el of document.querySelectorAll("#record-actions .record-menu [data-action]")) {
         entries[el.dataset.action] = { shown: el.getClientRects().length > 0, disabled: el.disabled, title: el.getAttribute("title") };
+        // The reason also stands under the label, where a phone shows it.
+        const reason = el.querySelector(".menu-item-reason");
+        const said = reason && reason.getClientRects().length ? reason.textContent : null;
+        if (entries[el.dataset.action].shown && said !== entries[el.dataset.action].title) entries[el.dataset.action].title = `title ≠ ${said}`;
       }
       return { note: note && !note.hidden ? note.textContent.trim() : null, entries };
     });

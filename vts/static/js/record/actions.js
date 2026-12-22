@@ -183,9 +183,27 @@ export function mountActions(ctx, slotEl) {
   const reprocessLabel = reprocessItem?.querySelector("[data-i18n]");
   const deletingNote = document.getElementById("record-deleting");
 
-  // Disable (or enable) a menu entry, its reason as the tooltip.
+  // The label and, under it, why the entry is disabled.
+  menu.querySelectorAll("[data-action]").forEach((item) => {
+    const label = item.querySelector("[data-i18n]");
+    const text = document.createElement("span");
+    text.className = "menu-item-text";
+    const reason = document.createElement("small");
+    reason.className = "menu-item-reason";
+    reason.hidden = true;
+    label.replaceWith(text);
+    text.append(label, reason);
+  });
+
+  // Disable (or enable) a menu entry, its reason under the label and as the
+  // tooltip: a phone shows no tooltip.
   function setDisabled(item, reasonKey) {
     item.disabled = Boolean(reasonKey);
+    const reason = item.querySelector(".menu-item-reason");
+    reason.hidden = !reasonKey;
+    reason.textContent = reasonKey ? t(reasonKey) : "";
+    if (reasonKey) reason.setAttribute("data-i18n", reasonKey);
+    else reason.removeAttribute("data-i18n");
     if (reasonKey) {
       item.setAttribute("data-i18n-title", reasonKey);
       item.title = t(reasonKey);
