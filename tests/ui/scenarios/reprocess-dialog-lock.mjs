@@ -45,7 +45,7 @@ const OPTIONS = { language: "en", audio_only: false, transcript: true, diarize: 
 
 const CONFIRM_RUNNING = "The task is already running; if you change the settings it will be restarted.";
 const BEING_EDITED = "This task is being edited in another window.";
-const LOCK_LOST = "The editing session expired";
+const LOCK_LOST = "The editing session expired. The task may still be paused: continue it from the Processing list.";
 
 function readBody(req) {
   return new Promise((resolve) => {
@@ -198,6 +198,7 @@ export async function run() {
     const el = document.getElementById("reprocess-error");
     return el && !el.hidden ? el.textContent.trim() : "";
   });
+  const dialogTitle = (page) => page.evaluate(() => document.getElementById("reprocess-dialog-title").textContent.trim());
   const startEnabled = (page) => page.evaluate(() => !document.getElementById("reprocess-start-btn").disabled);
 
   try {
@@ -215,6 +216,7 @@ export async function run() {
       // A finished recording takes no lock.
       await clickEntry(page);
       if (!(await waitOpen(page))) fail("e: Process again… did not open the dialog");
+      if ((await dialogTitle(page)) !== "Process again") fail(`e: a finished recording's dialog is titled ${JSON.stringify(await dialogTitle(page))}`);
       await waitUntil(() => previews.some((p) => p.rec === REC_DONE), 3000);
       const sent = previews.filter((p) => p.rec === REC_DONE);
       if (sent.length !== 1 || sent[0].body.lock_token !== null) fail(`e: finished previews ${JSON.stringify(sent)}, expected one with lock_token null`);
@@ -242,6 +244,31 @@ export async function run() {
       ru: { again: "Обработать заново…", change: "Изменить настройки…", archived: "Нет медиафайла (в архиве)" },
       de: { again: "Erneut verarbeiten…", change: "Einstellungen ändern…", archived: "Keine Mediendatei (archiviert)" },
     };
+    const TITLES = {
+      ru: { again: "Обработать заново", change: "Изменить настройки" },
+      de: { again: "Erneut verarbeiten", change: "Einstellungen ändern" },
+    };
+    for (const [locale, want] of Object.entries(TITLES)) {
+      // One page: the title follows what the dialog is opened for.
+      const { page, errors } = await openPageFor(REC_QUEUED, { locale });
+      await entry(page);
+      await clickEntry(page);
+      if (!(await waitOpen(page))) fail(`e ${locale}: the dialog did not open`);
+      if ((await dialogTitle(page)) !== want.change) fail(`e ${locale}: an unfinished run's dialog is titled ${JSON.stringify(await dialogTitle(page))}`);
+      await page.keyboard.press("Escape");
+      if (errors.length) fail(`e ${locale} title: ${errors.join("; ")}`);
+      await page.close();
+      const done = await openPageFor(REC_DONE, { locale });
+      await entry(done.page);
+      await clickEntry(done.page);
+      if (!(await waitOpen(done.page))) fail(`e ${locale}: the finished dialog did not open`);
+      if ((await dialogTitle(done.page)) !== want.again) fail(`e ${locale}: a finished recording's dialog is titled ${JSON.stringify(await dialogTitle(done.page))}`);
+      await done.page.keyboard.press("Escape");
+      await done.page.close();
+    }
+    // The title loop's lock calls are not part of the lock's life below.
+    locks.length = 0;
+    previews.length = 0;
     for (const [locale, want] of Object.entries(LOCALES)) {
       for (const [rec, text, title] of [[REC_DONE, want.again, null], [REC_QUEUED, want.change, null], [REC_ARCH, want.again, want.archived]]) {
         const { page, errors } = await openPageFor(rec, { locale });
@@ -270,6 +297,7 @@ export async function run() {
       const tokA = lastToken(TASK_QUEUED);
       if (pv.length !== 1 || !tokA || pv[0].body.lock_token !== tokA) fail(`a: previews ${JSON.stringify(pv)}, expected one with lock_token ${JSON.stringify(tokA)}`);
       if (!(await dialogOpen(page))) fail("a: the dialog is not open");
+      if ((await dialogTitle(page)) !== "Change settings") fail(`a: an unfinished run's dialog is titled ${JSON.stringify(await dialogTitle(page))}`);
       await page.clock.runFor(29_600);
       await page.waitForTimeout(200);
       if (lockCalls("PUT", TASK_QUEUED).length !== 0) fail(`a: ${lockCalls("PUT", TASK_QUEUED).length} heartbeats before 30 s`);

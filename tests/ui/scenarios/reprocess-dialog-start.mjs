@@ -65,7 +65,7 @@ const CONFIRM_RUNNING = {
   de: "Die Aufgabe läuft bereits; wenn Sie die Einstellungen ändern, wird sie neu gestartet.",
 };
 const RUN_IN_PROGRESS = "The recording is already being processed.";
-const LOCK_LOST = "The editing session expired";
+const LOCK_LOST = "The editing session expired. The task may still be paused: continue it from the Processing list.";
 const FORM_DATA = "Couldn't load your prompts and destinations — close and try again";
 const ARCHIVED = "The recording is archived: its media is gone.";
 

@@ -34,6 +34,7 @@ const startBtn = document.getElementById("reprocess-start-btn");
 const resendRow = document.getElementById("reprocess-resend-row");
 const resendBox = document.getElementById("reprocess-resend");
 const errorLine = document.getElementById("reprocess-error");
+const titleEl = document.getElementById("reprocess-dialog-title");
 
 const PREVIEW_DEBOUNCE_MS = 250;
 // A keepalive request's body may be 64 KB at most; the rest is headroom.
@@ -443,6 +444,9 @@ export async function openReprocessDialog(ctx, { run = null } = {}) {
       released: false, lockRefused: Boolean(lock.refusal), dataFailed: !dataLoaded,
     };
     resetFooter();
+    // An unfinished run is edited, not processed again.
+    titleEl.dataset.i18n = run ? "reprocess.title_edit" : "reprocess.title";
+    titleEl.textContent = t(titleEl.dataset.i18n);
     dialog.showModal();
     if (lock.lockToken) startHeartbeat(session);
     if (lock.refusal) {

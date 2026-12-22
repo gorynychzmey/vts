@@ -373,7 +373,7 @@ export async function run() {
     }
 
     // ---- e: ru and de copy ----
-    for (const [locale, title, custom] of [["ru", "Обработать заново", "Свои настройки"], ["de", "Erneut verarbeiten", "Eigene Einstellungen"]]) {
+    for (const [locale, title, custom] of [["ru", "Изменить настройки", "Свои настройки"], ["de", "Einstellungen ändern", "Eigene Einstellungen"]]) {
       const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${REC_A}`, {
         init: `try { localStorage.setItem("vts_locale", "${locale}"); } catch {}`,
       });
