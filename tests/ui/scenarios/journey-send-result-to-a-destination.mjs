@@ -12,12 +12,9 @@
 //   again" is on -> untick "Notes app", tick "Team share" -> start from
 //   "Delivery" -> Start -> the request names only "Team share", starts at the
 //   delivery stage and asks to send again -> the page follows the new run to
-//   its end: About processing lists it as the newest, completed.
-//
-// NOT COVERED, because the product cannot do it: "see that it was delivered".
-// No page of the web UI shows a delivery's outcome (nothing reads
-// GET /api/tasks/{id}/deliveries); that state is visible through the API and
-// the MCP tools only. When the UI gets it, this journey gets its last step.
+//   its end: About processing lists it as the newest, completed -> under that
+//   run the recording says "Team share" has the result on its way, then,
+//   without a reload, that it was delivered, with a link to the document.
 import { launch } from "../harness.mjs";
 import { startRecordServer, waitUntil } from "../record-stub.mjs";
 import { recording, recordApi, silentWav, statusFlags } from "../record-media-fixture.mjs";
@@ -35,11 +32,16 @@ const OPTIONS = {
   prompts: [{ source: "system", id: "summary" }], delivery: [{ deliver_to: "d1" }],
 };
 const TARGETS = [["d1", "Notes app"], ["d2", "Team share"]].map(([id, name]) => ({ id, name, adapter: "webdav", adapter_available: true, credential_id: "c1", config: {} }));
+const DOC_URL = "https://docs.example.invalid/board-call";
+// As /api/recordings/{id}/runs lists a run's deliveries.
+const delivery = (id, name, state, external_url = null) => ({
+  id: `del-${id}`, target_id: id, target_name: name, state, error_code: null, external_url, retryable: false,
+});
 const BLOCKS = [{ label: "Speaker 1", speaker: "SPEAKER_00", sentences: [{ start: 0, end: 2, text: "The budget is final." }] }];
 
 async function startServer() {
   const s = {
-    runs: [taskOf(RUN1, REC_ID, "completed", { options: OPTIONS })],
+    runs: [taskOf(RUN1, REC_ID, "completed", { options: OPTIONS, deliveries: [delivery("d1", "Notes app", "delivered")] })],
     rec: recording(REC_ID, { source_task_id: RUN1, title: TITLE, has_media: true, options: OPTIONS, seen_at: "2026-12-22T11:00:00Z", listed_at: "2026-12-22T10:05:00Z" }),
     starts: [], previews: [],
   };
@@ -115,8 +117,6 @@ async function walk(browser, width) {
     // Another destination.
     await row("Notes app").click();
     await row("Team share").click();
-    // The list stays open over the footer until it is closed again.
-    await deliverTo.click();
     await dialog.getByLabel("Start from").selectOption({ label: "Delivery" });
     await dialog.getByRole("button", { name: "Start", exact: true }).click();
     await waitUntil(() => s.starts.length > 0, 4000);
@@ -133,7 +133,7 @@ async function walk(browser, width) {
     push("running");
     await page.waitForFunction(() => !document.getElementById("record-progress").hidden, null, { timeout: 5000 })
       .catch(() => fail("the progress strip does not show for the new run"));
-    s.runs = [{ ...s.runs[0], status: "completed" }, ...s.runs.slice(1)];
+    s.runs = [{ ...s.runs[0], status: "completed", deliveries: [delivery("d2", "Team share", "sending")] }, ...s.runs.slice(1)];
     s.rec = { ...s.rec, state: "complete", newest_run: { id: RUN2, status: "completed", parked: false } };
     push("completed");
     await page.waitForFunction(() => document.getElementById("record-progress").hidden, null, { timeout: 5000 })
@@ -143,6 +143,22 @@ async function walk(browser, width) {
       const runs = [...document.querySelectorAll("#record-panel-processing details.record-run")];
       return runs.length === 2 && runs[0].dataset.taskId === a && runs[0].querySelector(".task-status")?.classList.contains("status-completed") && runs[1].dataset.taskId === b;
     }, [RUN2, RUN1], { timeout: 5000 }).catch(async () => fail(`About processing lists ${JSON.stringify(await page.locator("#record-panel-processing details.record-run").evaluateAll((els) => els.map((e) => e.dataset.taskId + ":" + e.querySelector(".task-status")?.className)))}`));
+
+    // The recording says where the result went and whether it arrived.
+    const sent = page.locator(`#record-panel-processing details.record-run[data-task-id="${RUN2}"] .about-delivery`);
+    const shows = async (expected, what) => {
+      await page.waitForFunction(([run, want]) => {
+        const rows = [...document.querySelectorAll(`#record-panel-processing details.record-run[data-task-id="${run}"] .about-delivery`)];
+        return JSON.stringify(rows.map((e) => [".about-delivery-name", ".about-delivery-state"].map((c) => e.querySelector(c)?.textContent).join(": "))) === want;
+      }, [RUN2, JSON.stringify(expected)], { timeout: 5000 }).catch(async () => fail(`${what}: the run says ${JSON.stringify(await sent.allTextContents())}`));
+    };
+    await shows(["Team share: On its way"], "while it is being sent");
+    s.runs = [{ ...s.runs[0], deliveries: [delivery("d2", "Team share", "delivered", DOC_URL)] }, ...s.runs.slice(1)];
+    stub.push("delivery", { task_id: RUN2, data: { recording_id: REC_ID } });
+    await shows(["Team share: Delivered"], "after it arrived");
+    const href = await sent.getByRole("link", { name: "Open the delivered document" }).getAttribute("href", { timeout: 2000 }).catch(() => null);
+    if (href !== DOC_URL) fail(`the link to the delivered document is ${JSON.stringify(href)}`);
+    if (await page.locator("#record-notice").isVisible()) fail("a notice shows although nothing failed");
 
     if (errors.length) fail("JS errors: " + JSON.stringify(errors));
   } finally {

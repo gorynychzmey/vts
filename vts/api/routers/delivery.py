@@ -44,7 +44,9 @@ from vts.api.schemas import (
 )
 from vts.core.config import get_settings
 from vts.db.repo import Repo
+from vts.delivery.announce import after_retry
 from vts.services.auth import AuthenticatedUser
+from vts.services.redis_bus import AnnouncedRun
 
 logger = logging.getLogger(__name__)
 
@@ -99,13 +101,12 @@ async def retry_task_deliveries_endpoint(
     from vts.db.models import utcnow as _utcnow
 
     repo = Repo(session)
-    await _owned_task_or_404(repo, task_id, user)
+    task = await _owned_task_or_404(repo, task_id, user)
+    run = AnnouncedRun.of(task)
     target_id = payload.target_id if payload else None
     reset = await repo.reset_delivery_for_retry(task_id, target_id, _utcnow())
     await session.commit()
-    # Wake the consumer. Redis is only a hint: the rows are already due, so a
-    # dropped message merely delays them to the next timed tick.
-    await redis.publish(f"{get_settings().redis_prefix}delivery:notify", "1")
+    await after_retry(redis, get_settings(), run, reset)
     return {"reset": reset}
 
 # ------------------------------------------------------------------

@@ -7,6 +7,10 @@ All notable changes to this project are documented in this file.
 - A set of audio files with cover art is accepted: the picture no longer counts
   as video ("contains video, but the set is an audio set"). Such a set is joined
   into audio only, which also lets .m4a files with a PNG cover finish. (vts-qb8s)
+- The recording page shows where a result was sent and whether it arrived:
+  "About processing" lists each run's deliveries with their state, the reason of
+  a failure in plain words and a link to the delivered document. A failed
+  delivery is also told under the header, with "Retry". (vts-zhg6)
 - In "Process again" an open "Deliver to" or prompt list no longer covers
   "Start from" and "Start"; a press meant for Start could tick a destination
   instead. (vts-em3p)

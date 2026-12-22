@@ -4,7 +4,7 @@
 
 Every user-facing capability in VTS: what it acts on, what you can do, which states it moves through, which endpoint serves it, and where it lives in the interface. Rows are derived from the FastAPI route table, `vts/static/index.html`, the app scripts in `vts/static/js/`, `vts/static/i18n/en.js`, the `StrEnum`s in `vts/db/models.py`, and the Alembic migrations — nothing here is written from memory.
 
-**Counts:** 65 capabilities · 130 routes (99 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 507 English UI strings.
+**Counts:** 65 capabilities · 130 routes (99 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 523 English UI strings.
 
 ## Capabilities by entity
 
@@ -112,7 +112,7 @@ Every user-facing capability in VTS: what it acts on, what you can do, which sta
 | --- | --- | --- | --- | --- |
 | Discover installed adapters | No delivery services are installed, so there is nothing to configure yet. | - | `GET /api/delivery-adapters` | `#delivery-dialog` — drives the “no plugins installed” empty state |
 | Choose destinations for a task | Deliver to | - | — | New Task card — `#delivery-select-field` (hidden when no adapters are installed) |
-| Review attempts / retry | — | DeliveryStatus | `GET /api/tasks/{task_id}/deliveries`<br>`POST /api/tasks/{task_id}/deliveries/retry` | **No UI** — MCP (`get_delivery_status`, `retry_delivery`) and API only |
+| Review attempts / retry | Delivery | sending, retrying, waiting, delivered, failed; “Retry” only for a failed one whose destination still exists | `GET /api/recordings/{recording_id}/runs`<br>`GET /api/tasks/{task_id}/deliveries`<br>`POST /api/tasks/{task_id}/deliveries/retry` | Recording page — About processing tab, “Delivery” under each run that sent one, with “Retry” for a failed one; a standing failure is also told under the header. Also MCP (`get_delivery_status`, `retry_delivery`) |
 
 ### Session
 
@@ -177,7 +177,6 @@ These capabilities exist in the API but have no control anywhere in the web UI. 
 | Task artefact | Read processed transcript | `GET /api/tasks/{task_id}/redacted` |
 | Task artefact | Read summary | `GET /api/tasks/{task_id}/summary` |
 | Task artefact | Download original media | `GET /api/tasks/{task_id}/media` |
-| Delivery | Review attempts / retry | `GET /api/tasks/{task_id}/deliveries`<br>`POST /api/tasks/{task_id}/deliveries/retry` |
 | App | Read status/step vocabulary | `GET /api/status-config` |
 | Ops | Health check | `GET /healthz` |
 | Ops | Browse the API docs | `GET /docs`<br>`GET /redoc`<br>`GET /openapi.json` |

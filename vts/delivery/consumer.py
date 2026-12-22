@@ -16,22 +16,25 @@ from datetime import datetime, timedelta
 from vts.core.secrets import decrypt_secrets, load_secrets_key
 from vts.db.models import DeliveryAttempt, utcnow
 from vts.db.repo import Repo
+from vts.delivery.announce import announce_delivery
 from vts.delivery.contract import DeliveryTargetConfig
 from vts.services.delivery_config import merge_config, strip_core_fields
 from vts.delivery.queue import backoff_seconds
 from vts.delivery.registry import UnknownAdapter, get_adapter
 from vts.delivery.resolve import resolve_variant
+from vts.services.redis_bus import AnnouncedRun, RedisBus
 
 logger = logging.getLogger("vts.delivery")
 
 
-async def process_one_delivery(session_factory, settings, attempt_id) -> None:
+async def process_one_delivery(session_factory, settings, attempt_id, bus=None) -> None:
     async with session_factory() as session:
         repo = Repo(session)
         attempt = await session.get(DeliveryAttempt, attempt_id)
         if attempt is None:
             return
         now = utcnow()
+        task_id = attempt.task_id
         try:
             # Resolve the adapter FIRST: if the plugin is not loaded there is no
             # point reading artifacts or decrypting secrets for a delivery nobody
@@ -127,9 +130,20 @@ async def process_one_delivery(session_factory, settings, attempt_id) -> None:
                 dead,
                 exc,
             )
+    if bus is not None:
+        await _announce(session_factory, bus, task_id)
 
 
-async def delivery_tick(session_factory, settings, now: datetime) -> int:
+async def _announce(session_factory, bus, task_id) -> None:
+    async with session_factory() as session:
+        task = await Repo(session).get_task_by_id(task_id)
+        if task is None:
+            return
+        run = AnnouncedRun.of(task)
+    await announce_delivery(bus, run)
+
+
+async def delivery_tick(session_factory, settings, now: datetime, bus=None) -> int:
     """Reap stuck rows, claim a batch, process each. Returns how many ran."""
     async with session_factory() as session:
         repo = Repo(session)
@@ -141,7 +155,7 @@ async def delivery_tick(session_factory, settings, now: datetime) -> int:
         ids = [row.id for row in claimed]
 
     for attempt_id in ids:
-        await process_one_delivery(session_factory, settings, attempt_id)
+        await process_one_delivery(session_factory, settings, attempt_id, bus)
     return len(ids)
 
 
@@ -152,6 +166,7 @@ async def delivery_loop(session_factory, settings, redis) -> None:
     a pending row is picked up by the next timed tick regardless.
     """
     notify_channel = f"{settings.redis_prefix}delivery:notify"
+    bus = RedisBus(redis, settings)
     pubsub = redis.pubsub()
     await pubsub.subscribe(notify_channel)
     wakeup = asyncio.Event()
@@ -164,7 +179,7 @@ async def delivery_loop(session_factory, settings, redis) -> None:
     try:
         while True:
             try:
-                processed = await delivery_tick(session_factory, settings, utcnow())
+                processed = await delivery_tick(session_factory, settings, utcnow(), bus)
             except Exception:
                 logger.exception("delivery tick failed; continuing")
                 processed = 0

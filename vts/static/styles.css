@@ -3964,6 +3964,88 @@ dialog:not([open]) {
 }
 
 
+/* One entry per delivery of a run: dot, destination, state; under them the
+   reason, the link and "Retry" (record/deliveries.js). */
+.about-deliveries {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.about-delivery {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.2rem;
+  padding: 0.32rem 0;
+}
+
+.about-delivery-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.55rem;
+  align-self: stretch;
+}
+
+.about-delivery-dot {
+  flex: 0 0 auto;
+  align-self: center;
+  width: 0.44rem;
+  height: 0.44rem;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.about-delivery-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.about-delivery-state {
+  flex: 0 0 auto;
+  color: var(--ink-mute);
+  font-size: var(--fs-meta);
+}
+
+.about-delivery[data-state="delivered"] .about-delivery-dot {
+  background: var(--ok);
+}
+
+.about-delivery[data-state="delivered"] .about-delivery-state {
+  color: var(--ok-ink);
+}
+
+.about-delivery[data-state="waiting"] .about-delivery-dot,
+.about-delivery[data-state="retrying"] .about-delivery-dot {
+  background: var(--warn);
+}
+
+.about-delivery[data-state="failed"] .about-delivery-dot {
+  background: var(--danger);
+}
+
+.about-delivery[data-state="failed"] .about-delivery-state {
+  color: var(--danger-ink);
+}
+
+.about-delivery > :not(.about-delivery-head) {
+  margin: 0 0 0 0.99rem;
+  font-size: var(--fs-meta);
+}
+
+.about-delivery > [hidden] {
+  display: none;
+}
+
+.about-delivery-hint {
+  color: var(--ink-soft);
+}
+
+.about-delivery-link {
+  color: var(--accent-ink, var(--accent));
+}
+
 /* Boolean value icons (✓ for yes, — for no). */
 .run-about .about-bool {
   display: inline-flex;

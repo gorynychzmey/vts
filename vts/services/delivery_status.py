@@ -12,6 +12,8 @@ retry_delivery revives (it revives itself).
 """
 from __future__ import annotations
 
+import re
+
 from vts.db.models import DeliveryStatus
 
 # Nothing further will happen on its own. `waiting_adapter` is NOT here: it
@@ -62,3 +64,49 @@ def is_waiting_for_adapter(status: DeliveryStatus) -> bool:
     Distinct from is_error: surfaces as "waiting for plugin", not "failed".
     """
     return status is DeliveryStatus.waiting_adapter
+
+
+def view_state(status: DeliveryStatus, last_error: str | None) -> str:
+    """What a person is told about a delivery: "delivered", "failed",
+    "waiting" (for its plugin), "retrying" (a try failed, another follows) or
+    "sending"."""
+    if status is DeliveryStatus.delivered:
+        return "delivered"
+    if is_error(status):
+        return "failed"
+    if is_waiting_for_adapter(status):
+        return "waiting"
+    return "retrying" if last_error else "sending"
+
+
+# A status code standing on its own: not part of an address or an id.
+def _says_status(message: str, codes: str) -> bool:
+    return re.search(rf"(?<![\w/.:-])(?:{codes})(?![\w/.-])", message) is not None
+
+
+def error_code(last_error: str | None) -> str | None:
+    """Why a delivery failed, as a code the UI says in the reader's language.
+
+    `last_error` is the consumer's "ExceptionType: message". It can carry
+    addresses, tokens or whatever an adapter put there, so pages get this code
+    and never the text.
+    """
+    if not last_error:
+        return None
+    kind, _, message = last_error.partition(":")
+    message = re.sub(r"\b[a-z][a-z0-9+.-]*://\S+", " ", message, flags=re.IGNORECASE)
+    if kind == "VariantUnavailable":
+        return "no_content"
+    if kind in ("SecretsKeyMissing", "InvalidToken"):
+        return "secrets"
+    if "Timeout" in kind:
+        return "timeout"
+    if kind.startswith(("Connect", "gaierror", "ClientConnector")):
+        return "unreachable"
+    if _says_status(message, "401|403"):
+        return "unauthorized"
+    if _says_status(message, "404"):
+        return "not_found"
+    if _says_status(message, "5\\d\\d"):
+        return "server"
+    return "unknown"

@@ -115,8 +115,9 @@ Run: `tests/ui/scenarios/journey-preset-with-own-prompt.mjs`
 1. Open a finished recording, choose "Process again…", another destination, and
    start from Delivery.
 2. The run completes.
-3. The recording shows that the result was delivered. **Not possible yet:** the
-   web UI does not show deliveries, so the test ends at step 2.
+3. Under that run, "About processing" shows the destination and that the result
+   is on its way, then, without a reload, that it was delivered, with a link to
+   the delivered document.
 
 Run: `tests/ui/scenarios/journey-send-result-to-a-destination.mjs`
 

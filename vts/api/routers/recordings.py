@@ -22,6 +22,7 @@ from redis.asyncio import Redis
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vts.api._helpers.run_deliveries import deliveries_by_run
 from vts.api._helpers.base import _find_media_file
 from vts.api._helpers.recording_content import (
     TextVariant,
@@ -295,7 +296,13 @@ async def get_recording_runs(
     recording = await recording_for_user_or_404(repo, user_id, recording_id)
     runs = await repo.tasks_for_recording(user_id, recording_id, load_steps=True)
     vendor_prompt = await repo.vendor_prompt_id(user_id)
-    return [serialize_task(run, recording=recording, vendor_prompt=vendor_prompt) for run in runs]
+    deliveries = await deliveries_by_run(repo, user_id, [run.id for run in runs])
+    return [
+        serialize_task(run, recording=recording, vendor_prompt=vendor_prompt).model_copy(
+            update={"deliveries": deliveries.get(run.id, [])}
+        )
+        for run in runs
+    ]
 
 
 @router.post(

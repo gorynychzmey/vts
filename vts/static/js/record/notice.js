@@ -12,7 +12,12 @@
 // action, label, confirmation and refusals. A failed rerun says that the
 // recording shows its previous version again. Whatever continues the run, on
 // this page or elsewhere, the re-read it causes takes the notice away.
+//
+// Otherwise it tells that a result did not reach a destination and offers to
+// send it again (vts-zhg6): the newest delivery to each destination counts,
+// whichever run made it.
 import { deletingRun } from "./actions.js";
+import { retryDeliveries, standingFailures } from "./deliveries.js";
 
 const TITLES = { parked: "record.notice.rerun_failed", failed: "record.notice.failed" };
 
@@ -29,6 +34,24 @@ export function mountNotice(ctx) {
   let busy = false;
   // What the button does now, with the runtime it was offered for.
   let offer = null;
+  // Or the failed deliveries it sends again, when the run asks for nothing.
+  let failures = [];
+
+  function showFailedDeliveries() {
+    failures = ctx.deleted ? [] : standingFailures(ctx.runs);
+    el.hidden = !failures.length || Boolean(deletingRun(ctx));
+    if (el.hidden) return;
+    title.textContent = t("record.notice.delivery_failed", { name: failures.map((f) => `“${f.name}”`).join(", ") });
+    // Several destinations fail for their own reasons: About processing
+    // lists them.
+    detail.textContent = failures.length === 1 ? failures[0].reason : "";
+    detail.hidden = !detail.textContent;
+    el.classList.add("is-failed");
+    button.hidden = false;
+    button.disabled = busy;
+    icon.innerHTML = ROW_ACTION_ICONS.retry;
+    label.textContent = t("action.retry");
+  }
 
   function refresh() {
     const task = ctx.deleted ? null : ctx.task;
@@ -36,7 +59,12 @@ export function mountNotice(ctx) {
     const action = runtime ? rowAction(runtime) : null;
     offer = action && (action.kind === "retry" || action.kind === "resume") ? { runtime, action } : null;
     // "Deleting…" says all there is to say.
-    el.hidden = !offer || Boolean(deletingRun(ctx));
+    if (!offer) {
+      showFailedDeliveries();
+      return;
+    }
+    failures = [];
+    el.hidden = Boolean(deletingRun(ctx));
     if (el.hidden) return;
     const failed = action.kind === "retry";
     const newest = ctx.recording.newest_run;
@@ -54,11 +82,16 @@ export function mountNotice(ctx) {
   }
 
   button.addEventListener("click", async () => {
-    if (busy || !offer) return;
-    const { runtime, action } = offer;
+    if (busy || (!offer && !failures.length)) return;
+    const taken = offer;
     busy = true;
     button.disabled = true;
     try {
+      if (!taken) {
+        await retryDeliveries(ctx, failures);
+        return;
+      }
+      const { runtime, action } = taken;
       await performRunAction(runtime, action, {
         refresh: async () => {
           try {

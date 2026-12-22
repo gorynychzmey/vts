@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pytest
 from vts.db.models import DeliveryStatus
 from vts.services import delivery_status as ds
 
@@ -53,3 +54,26 @@ def test_delivering_is_in_flight_only():
     assert ds.is_in_flight(DeliveryStatus.delivering)
     assert not ds.is_claimable(DeliveryStatus.delivering)  # reaper's job, not claim's
     assert not ds.is_terminal(DeliveryStatus.delivering)
+
+
+@pytest.mark.parametrize("stored, code", [
+    (None, None),
+    ("ConnectError: [Errno -2] Name or service not known", "unreachable"),
+    ("ConnectionRefusedError: [Errno 111] Connection refused", "unreachable"),
+    ("ReadTimeout: ", "timeout"),
+    ("TimeoutError: ", "timeout"),
+    ("DeliveryError: PUT answered 401", "unauthorized"),
+    ("HTTPStatusError: Client error '403 Forbidden' for url 'https://x.example.invalid/a'", "unauthorized"),
+    ("DeliveryError: collection answered 404", "not_found"),
+    ("HTTPStatusError: Server error '502 Bad Gateway' for url 'https://x.example.invalid/a'", "server"),
+    ("VariantUnavailable: summary: recording has no summary (not ready)", "no_content"),
+    ("SecretsKeyMissing: VTS_SECRETS_KEY is not configured", "secrets"),
+    ("InvalidToken: ", "secrets"),
+    ("DeliveryError: nope", "unknown"),
+    # A number inside an address or an id is not the answer's status.
+    ("DeliveryError: could not write https://x.example.invalid/404/401", "unknown"),
+])
+def test_error_code_names_why_a_delivery_failed(stored, code):
+    from vts.services.delivery_status import error_code
+
+    assert error_code(stored) == code

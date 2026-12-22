@@ -1899,6 +1899,14 @@ class Repo:
                 .order_by(DeliveryAttempt.created_at))
         return list(await self.session.scalars(stmt))
 
+    async def list_deliveries_for_tasks(
+        self, task_ids: list[uuid.UUID]
+    ) -> list[DeliveryAttempt]:
+        stmt = (select(DeliveryAttempt)
+                .where(DeliveryAttempt.task_id.in_(task_ids))
+                .order_by(DeliveryAttempt.created_at))
+        return list(await self.session.scalars(stmt))
+
     async def reap_stuck_deliveries(self, older_than: datetime) -> int:
         stmt = (update(DeliveryAttempt)
                 .where(DeliveryAttempt.status == DeliveryStatus.delivering,

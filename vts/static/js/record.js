@@ -258,7 +258,7 @@ function followLocale(ctx) {
 // task would otherwise note every task's events for its whole life.
 function noteEarlyEvents() {
   const seen = new Set();
-  const offs = ["task_status", "step", "transcript_updated"].map((type) =>
+  const offs = ["task_status", "step", "transcript_updated", "delivery"].map((type) =>
     onServerEvent(type, (payload) => {
       if (payload && payload.task_id) seen.add(String(payload.task_id));
     }));

@@ -703,13 +703,14 @@ CAPABILITIES: list[Cap] = [
     {
         "entity": "Delivery",
         "action": "Review attempts / retry",
-        "label": None,
+        "label": "about.section_delivery",
         "endpoints": [
+            "GET /api/recordings/{recording_id}/runs",
             "GET /api/tasks/{task_id}/deliveries",
             "POST /api/tasks/{task_id}/deliveries/retry",
         ],
-        "screen": "**No UI** — MCP (`get_delivery_status`, `retry_delivery`) and API only",
-        "states": "DeliveryStatus",
+        "screen": "Recording page — About processing tab, “Delivery” under each run that sent one, with “Retry” for a failed one; a standing failure is also told under the header. Also MCP (`get_delivery_status`, `retry_delivery`)",
+        "states": "sending, retrying, waiting, delivered, failed; “Retry” only for a failed one whose destination still exists",
     },
     # ---- Account ----
     {

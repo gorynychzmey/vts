@@ -313,6 +313,7 @@ class TaskProcessor:
                 await on_rerun_completed(session, task)
                 # Read before the commit: a completed run no longer keeps its
                 # base version from the retention sweep (vts-wzoc).
+                from vts.delivery.announce import announce_delivery
                 from vts.delivery.queue import already_delivered, enqueue_deliveries
                 delivered = await already_delivered(repo, task)
                 await repo.set_task_status(task, TaskStatus.completed)
@@ -340,7 +341,9 @@ class TaskProcessor:
                         max_attempts=self.settings.delivery_max_attempts,
                         now=_utcnow(), delivered=delivered)
                     if n:
+                        run = AnnouncedRun.of(task)
                         await session.commit()
+                        await announce_delivery(self.bus, run)
                         await self.redis.publish(
                             f"{self.settings.redis_prefix}delivery:notify", "1")
                 except Exception:

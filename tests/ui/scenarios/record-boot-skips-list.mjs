@@ -152,7 +152,8 @@ export async function run() {
     const modules = stub.requests.filter((u) => /^\/static\/js\/record(\.js|\/)/.test(u)).sort();
     const expectedModules = [
       "/static/js/record.js?v=verify", "/static/js/record/actions.js?v=verify",
-      "/static/js/record/deeplink.js?v=verify", "/static/js/record/header.js?v=verify",
+      "/static/js/record/deeplink.js?v=verify", "/static/js/record/deliveries.js?v=verify",
+      "/static/js/record/header.js?v=verify",
       "/static/js/record/live.js?v=verify", "/static/js/record/load.js?v=verify",
       "/static/js/record/media.js?v=verify", "/static/js/record/notice.js?v=verify",
       "/static/js/record/reprocess-dialog.js?v=verify",

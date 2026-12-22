@@ -9,6 +9,7 @@ from fastmcp import FastMCP
 
 from vts.db.repo import Repo
 from vts.db.session import get_db_session_factory
+from vts.delivery.announce import after_retry
 from vts.mcp.auth import mcp_authenticate
 from vts.mcp.annotations import CREATE, DELIVER, DESTRUCTIVE, READ_ONLY, UPDATE
 from vts.mcp.schemas import (
@@ -28,6 +29,8 @@ from vts.mcp.tools import (
     update_delivery_credential,
     update_delivery_target,
 )
+from vts.services.redis_bus import AnnouncedRun
+from vts.services.redis_client import make_redis
 
 
 def register(mcp: FastMCP) -> None:
@@ -196,9 +199,17 @@ def register(mcp: FastMCP) -> None:
         """
         session_factory = get_db_session_factory()
         async with session_factory() as session:
-            user, _settings = await mcp_authenticate(session)
+            user, settings = await mcp_authenticate(session)
+            repo = Repo(session)
             result = await retry_delivery(
-                user=user, repo=Repo(session), task_id=task_id, target_id=target_id
+                user=user, repo=repo, task_id=task_id, target_id=target_id
             )
+            # retry_delivery has checked that the task is the caller's.
+            run = AnnouncedRun.of(await repo.get_task_by_id(task_id))
             await session.commit()
+            redis = make_redis(settings.redis_url)
+            try:
+                await after_retry(redis, settings, run, result["reset"])
+            finally:
+                await redis.aclose()
             return result

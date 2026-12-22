@@ -527,6 +527,22 @@ class TaskCapabilities(BaseModel):
     can_resolve_speakers: bool = False
 
 
+class RunDeliveryOut(BaseModel):
+    """One delivery of a run as the recording page shows it. No adapter text:
+    `error_code` is all a page is told about a failure."""
+
+    id: str
+    target_id: str | None
+    # None when the destination has been deleted since.
+    target_name: str | None
+    # "sending", "retrying", "waiting", "delivered" or "failed".
+    state: str
+    error_code: str | None
+    external_url: str | None
+    # Failed, and its destination is still there to try again.
+    retryable: bool
+
+
 class TaskOut(BaseModel):
     id: UUID
     source_url: str
@@ -553,6 +569,8 @@ class TaskOut(BaseModel):
     stats: TaskStatsOut = Field(default_factory=TaskStatsOut)
     # The recording's tags, sorted by name (vts-qwcj).
     tags: list[TagOut] = Field(default_factory=list)
+    # Filled by the recording's runs only (vts-zhg6).
+    deliveries: list[RunDeliveryOut] = Field(default_factory=list)
     # The recording this task is a run of (vts-6ybt); null for a legacy task.
     # Deleting the task forgets one run; deleting everything goes through
     # this id (DELETE /api/recordings/{recording_id}).

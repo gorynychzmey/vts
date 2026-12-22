@@ -5,12 +5,17 @@
 // formatDuration, localizeLogText, ensurePromptsCache), which all exist by
 // the time a module runs.
 //
+// A run that sent its result lists where to and what became of it
+// (record/deliveries.js).
+//
 // Each run is a <details> whose summary says when it ran, how it ended and
 // how long the pipeline worked on it; its body is the run's About block (a
 // clone of #run-about-template). The newest is open the first time; after
 // that the reader's choice per run is kept across re-renders. Every run
 // writes the recording's one log, so the log is shown once, after the runs,
 // read through the newest run.
+
+import { renderDeliveries, retryDeliveries } from "./deliveries.js";
 
 // A running run's work time counts on, once a second.
 const TICK_MS = 1000;
@@ -33,6 +38,7 @@ function panelState(panelEl) {
     pre.className = "record-pre record-log";
     logSection.append(heading, pre);
     panelEl.replaceChildren(list, logSection);
+    list.addEventListener("click", (event) => void retryRow(panelEl, event));
     panelEl._runs = {
       list, logSection, pre,
       // task id -> open, as the reader left it
@@ -45,6 +51,20 @@ function panelState(panelEl) {
     };
   }
   return panelEl._runs;
+}
+
+// A delivery's "Retry". The button goes once the retry is taken: the focus
+// stays on its row.
+async function retryRow(panelEl, event) {
+  const button = event.target.closest(".about-delivery-retry");
+  if (!button || button.getAttribute("aria-disabled") === "true") return;
+  const row = button.closest(".about-delivery");
+  const runId = button.closest("details.record-run").dataset.taskId;
+  // Not `disabled`, which would drop the focus before the answer.
+  button.setAttribute("aria-disabled", "true");
+  await retryDeliveries(panelEl._runs.ctx, [{ runId, targetId: row.dataset.targetId }]);
+  button.removeAttribute("aria-disabled");
+  if (button.hidden && (document.activeElement === button || document.activeElement === document.body)) row.focus();
 }
 
 function writeTime(details, task) {
@@ -112,7 +132,10 @@ function fillRun(details, task) {
       details.querySelector(".record-run-body").replaceChildren(about);
     }
   }
-  if (about) renderRunAbout(task, about);
+  if (about) {
+    renderRunAbout(task, about);
+    renderDeliveries(about, task.deliveries);
+  }
   writeTime(details, task);
 }
 
@@ -164,6 +187,7 @@ function syncTicker(panelEl, st, runs) {
 // and the panel's scroll stay.
 export function renderRuns(ctx, panelEl) {
   const st = panelState(panelEl);
+  st.ctx = ctx;
   const runs = Array.isArray(ctx.runs) ? ctx.runs : [];
   const wanted = new Set(runs.map((task) => String(task.id)));
   for (const [id, node] of st.nodes) {
