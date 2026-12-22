@@ -768,7 +768,9 @@ async def resume_tasks(
             results[tid] = "not_found"
             continue
         try:
-            results[tid], run = await _resume_run(session, repo, task_id, settings=settings)
+            results[tid], run = await _resume_run(
+                session, repo, bus, task_id, settings=settings,
+            )
         except ReprocessRefused as exc:
             await session.rollback()
             results[tid] = f"cannot_resume:{exc.reason}"
@@ -780,20 +782,11 @@ async def resume_tasks(
         if run is None:
             continue
         announced.append(run)
-        # Clearing the pause flag alone is not enough. `admit` checks the
-        # cancel flag first and diverts the task straight to `canceled`
-        # without ever starting it, logging only "skipping canceled task
-        # before start" — so a resume of a task that carries a stale cancel
-        # flag reads to the user as a silent delete. A stale restart flag is
-        # just as bad the other way: reap would reset the artefacts of a task
-        # the user asked to carry on with. Resume means "run this task as it
-        # is", so it withdraws every pending request against it (vts-gouq).
-        # Only for a run that is queued: one that is not keeps its requests.
-        await bus.clear_pause_request(task_id)
-        await bus.clear_cancel_request(task_id)
-        await bus.clear_restart_request(task_id)
     if announced:
-        await bus.notify_queued()
+        try:
+            await bus.notify_queued()
+        except Exception:  # noqa: BLE001 - committed; the worker also looks by itself
+            logger.warning("could not wake the worker after a resume", exc_info=True)
     # Announced at once: a Retry of a parked rerun has just put the run's
     # partial results back, and the Library row must not keep saying the
     # reprocessing failed until a worker picks the run up (vts-6ybt).
@@ -802,7 +795,7 @@ async def resume_tasks(
 
 
 async def _resume_run(
-    session: AsyncSession, repo: Repo, task_id: uuid.UUID, *, settings: Settings,
+    session: AsyncSession, repo: Repo, bus: RedisBus, task_id: uuid.UUID, *, settings: Settings,
 ) -> tuple[str, AnnouncedRun | None]:
     """Queue one run again, and COMMIT. Returns its result, and the run to
     announce when it was queued."""
@@ -831,6 +824,23 @@ async def _resume_run(
     # violation could only ever read as a refusal, never as an error.
     async with unfinished_run_guard(session):
         await repo.set_task_status(task, TaskStatus.queued)
+        # Clearing the pause flag alone is not enough. `admit` checks the
+        # cancel flag first and diverts the task straight to `canceled`
+        # without ever starting it, logging only "skipping canceled task
+        # before start" — so a resume of a task that carries a stale cancel
+        # flag reads to the user as a silent delete. A stale restart flag is
+        # just as bad the other way: reap would reset the artefacts of a task
+        # the user asked to carry on with. Resume means "run this task as it
+        # is", so it withdraws every pending request against it (vts-gouq).
+        #
+        # Last before the commit, under the run's lock: from the commit on a
+        # worker may take the run, and a flag that could not be cleared would
+        # cancel it unseen. So a Redis error fails this resume, uncommitted.
+        # Should the commit fail instead, the run stays stopped without its
+        # requests, which are requests to stop it.
+        await bus.clear_cancel_request(task_id)
+        await bus.clear_restart_request(task_id)
+        await bus.clear_pause_request(task_id)
         await session.commit()
     return result, run
 

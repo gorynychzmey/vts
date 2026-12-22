@@ -3118,8 +3118,9 @@ async def test_a_batch_retry_that_fails_on_one_run_keeps_the_others(
         _files(root_b), await _recording_state(factory, rec_b), await _rows(factory, rec_b),
     ) == shown_b
     # Only the queued run's requests are withdrawn, and only it is announced.
+    # (Withdrawn just before the commit, so a failed commit has lost them.)
     assert flags(run_a) == []
-    assert flags(run_b) == ["cancel", "pause"]
+    assert flags(run_b) == (["cancel", "pause"] if fails_at == "restore" else [])
     assert redis.status_events() == [
         (str(run_a), {"status": "queued", "recording_id": str(rec_a)}),
     ]
@@ -3212,3 +3213,56 @@ async def test_a_run_whose_delete_failed_is_deleted_by_the_next_request(
     assert after["source_task_id"] == first_id
     assert after == shown
     assert _files(root) == files
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", ["first_run", "wakeup"])
+async def test_a_redis_error_in_a_batch_resume_is_one_runs_own(
+    authed_app, client, tmp_path, monkeypatch, broken,
+):
+    """The first run's requests could not be withdrawn: queued with its cancel
+    flag up, the worker would cancel it unseen, so it is not queued, and its
+    files are what they were. The next run is resumed. A wakeup that fails
+    after the commits takes nothing back: the worker looks by itself."""
+    factory, [(rec_a, run_a, root_a), (rec_b, run_b, root_b)] = await _two_parked_reruns(
+        authed_app, tmp_path, monkeypatch,
+    )
+    redis, flags = _flags_redis(authed_app, [run_a, run_b])
+    files_a = _files(root_a)
+    real_delete, real_publish = redis.delete, redis.publish
+
+    async def _delete(*keys):
+        if broken == "first_run" and any(str(run_a) in key and key.endswith("cancel") for key in keys):
+            raise ConnectionError("redis is away")
+        await real_delete(*keys)
+
+    async def _publish(channel, message):
+        if broken == "wakeup":
+            raise ConnectionError("redis is away")
+        return await real_publish(channel, message)
+
+    monkeypatch.setattr(redis, "delete", _delete)
+    monkeypatch.setattr(redis, "publish", _publish)
+
+    resp = await client.post(
+        "/api/tasks/resume", json={"task_ids": [str(run_a), str(run_b)]},
+    )
+
+    assert resp.status_code == 200
+    first = "error" if broken == "first_run" else "queued"
+    assert resp.json()["results"] == {str(run_a): first, str(run_b): "queued"}
+    stored_a, stored_b = await _run(factory, run_a), await _run(factory, run_b)
+    assert stored_b.status == TaskStatus.queued
+    assert (root_b / "outputs/transcript.txt").read_text() == "new words"
+    assert flags(run_b) == []
+    if broken == "wakeup":
+        assert stored_a.status == TaskStatus.queued and flags(run_a) == []
+        return
+    assert stored_a.status == TaskStatus.failed
+    assert stored_a.options["base_restored"] is True
+    assert "cancel" in flags(run_a)
+    assert _files(root_a) == files_a
+    assert redis.status_events() == [
+        (str(run_b), {"status": "queued", "recording_id": str(rec_b)}),
+    ]
+    assert redis.queue_notifies() == 1
