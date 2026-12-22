@@ -15,8 +15,8 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vts.api._helpers.base import SUMMARY_STEP_NAMES, _is_path_within
-from vts.db.models import StepStatus, Task
+from vts.api._helpers.base import _is_path_within
+from vts.db.models import Task
 from vts.db.repo import Repo
 from vts.pipeline.steps.transcription import effective_language
 from vts.services.reprocess_stages import Stage
@@ -71,8 +71,7 @@ SYSTEM_SUMMARY_RELPATHS: tuple[str, ...] = (
 
 # The files each stage writes, as globs relative to the artifact directory
 # (vts-6ybt). One table for "what a stage produces": a reprocess clears the
-# start stage's and every later stage's, and `_reset_summary_artifacts` is
-# the same clearing from Clean text. Prompts are listed per prompt by
+# start stage's and every later stage's. Prompts are listed per prompt by
 # `prompt_output_relpaths`; Delivery writes nothing.
 #
 # Download lists only what is derived from the source: the uploaded or
@@ -328,77 +327,6 @@ def archive_artifact_dir(artifact_dir: str, recording: Any | None) -> None:
             directory.rmdir()
         except OSError:
             continue
-
-def _reset_summary_artifacts(task: Task) -> None:
-    """Delete everything a full summary restart regenerates: the clean text
-    and every prompt result. Without the results, FinalizePromptStep would
-    short-circuit on the existing files and never regenerate (vts-5eg)."""
-    if not task.artifact_dir:
-        return
-    clear_from_stage(Path(task.artifact_dir), Stage.clean_text, prompts_to_compute=set())
-
-def _reset_summary_steps(task: Task) -> None:
-    # finalize:* (user-prompt) steps are part of the summary pipeline too:
-    # a full restart regenerates their input (the processed transcript), so
-    # they must re-run (vts-5eg).
-    for step in task.steps:
-        if step.name not in SUMMARY_STEP_NAMES and not step.name.startswith("finalize:"):
-            continue
-        step.status = StepStatus.pending
-        step.attempt = 0
-        step.started_at = None
-        step.finished_at = None
-        step.message = None
-
-def _reset_final_summary_step(task: Task) -> None:
-    for step in task.steps:
-        if step.name != "summarize_final":
-            continue
-        step.status = StepStatus.pending
-        step.attempt = 0
-        step.started_at = None
-        step.finished_at = None
-        step.message = None
-
-async def _rebuild_finalize_tail(repo: Repo, task: Task, new_options: dict) -> None:
-    """Rebuild the finalize tail (post-DAG_HEAD steps) for ``new_options``.
-
-    Deletes finalize-step rows (``summarize_final`` or ``finalize:*``) that are
-    no longer in the target tail, and upserts each target-tail step forced to
-    pending. Head steps are left untouched.
-    """
-    from vts.pipeline.types import DAG_HEAD, build_dag_steps
-
-    target_tail = [s for s in build_dag_steps(new_options) if s not in DAG_HEAD]
-    current_final = [
-        st.name
-        for st in task.steps
-        if st.name == "summarize_final" or st.name.startswith("finalize:")
-    ]
-    to_delete = [n for n in current_final if n not in target_tail]
-    await repo.delete_steps_by_name(task.id, to_delete)
-    for name in target_tail:
-        step = await repo.upsert_step(task.id, name)
-        step.status = StepStatus.pending
-        step.attempt = 0
-        step.started_at = None
-        step.finished_at = None
-        step.message = None
-    await repo.session.flush()
-
-def _reset_final_summary_artifacts(task: Task) -> None:
-    artifact_root = Path(task.artifact_dir)
-    if not artifact_root.exists():
-        return
-    summary_dir = artifact_root / "summary"
-    outputs_dir = artifact_root / "outputs"
-    for path in (
-        summary_dir / "final.json",
-        summary_dir / "final.md",
-        outputs_dir / "summary.json",
-        outputs_dir / "summary.md",
-    ):
-        path.unlink(missing_ok=True)
 
 def _load_transcript_entries(artifact_dir: str | None) -> list[dict[str, Any]]:
     """Read outputs/transcript.json and return its `entries` list (each

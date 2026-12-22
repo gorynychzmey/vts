@@ -520,8 +520,6 @@ class TaskCapabilities(BaseModel):
     """Task-DEPENDENT capabilities (read task.steps/options), so they ship
     per-task. Pure-status flags (pause/resume/archive) are NOT here — they
     are delivered once via GET /api/status-config."""
-    can_restart_summary: bool = False
-    can_restart_final_summary: bool = False
     can_resolve_speakers: bool = False
 
 
@@ -631,20 +629,6 @@ class EditLockReleaseIn(BaseModel):
 
 class EditLockRenewedOut(BaseModel):
     expires_at: datetime
-
-
-class RestartSummaryRequest(BaseModel):
-    mode: Literal["full", "final_only"] = "full"
-    prompts: list[PromptRef] | None = None
-
-    @model_validator(mode="after")
-    def _validate_prompts(self) -> "RestartSummaryRequest":
-        if self.prompts is not None:
-            if self.mode != "final_only":
-                raise ValueError("prompts is only allowed with mode=final_only")
-            if len(self.prompts) == 0:
-                raise ValueError("prompts must not be empty")
-        return self
 
 
 class NewestRunOut(BaseModel):
@@ -800,10 +784,6 @@ class RecordingListOut(BaseModel):
 
 class BatchResultOut(BaseModel):
     results: dict[str, str]
-
-
-class MessageOut(BaseModel):
-    status: str
 
 
 class MeOut(BaseModel):

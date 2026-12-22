@@ -85,6 +85,21 @@ KEPT_STEP_MESSAGE = "kept from the previous version"
 
 _PATH_COLUMNS = ("transcript_path", "summary_path", "redacted_path")
 
+# Statuses in which a WorkerPool coroutine is actually holding the run, i.e. the
+# run is in `WorkerPool._active` and `reap` will eventually see it. Whatever
+# must not touch a run's files under a step still writing them waits for the
+# worker in these.
+#
+# `waiting` belongs here because it is a *running* run that lost its GPU slot
+# (running->waiting->running, see pipeline/context.py mark_waiting): the
+# coroutine is alive and still writing artefacts, so it races exactly like
+# `running` does.
+#
+# `paused` deliberately does NOT belong here. A paused run has been removed
+# from `_active`, so nothing would ever reap it; a paused run is held only
+# while its pause is still pending (see `holds_edit_for_worker`).
+WORKER_HELD_STATUSES = (TaskStatus.running, TaskStatus.waiting)
+
 
 class ReprocessRefused(Exception):
     """A reprocess that cannot start. `reason` is the API's `detail`."""
@@ -899,16 +914,6 @@ def is_being_deleted(run: Any) -> bool:
     return bool(options.get("delete_requested"))
 
 
-async def refuse_if_being_deleted(session: AsyncSession, run: Task) -> None:
-    """Raise RunBeingDeleted when the run, read afresh under a lock, is
-    marked for deletion. For every path that queues a run again (resume,
-    Retry, restart, continue after naming voices). The lock lasts until the
-    caller commits, so a delete request cannot slip in before the queuing."""
-    locked = await _lock_run(session, run.id)
-    if locked is not None and is_being_deleted(locked):
-        raise RunBeingDeleted()
-
-
 async def _fresh_recording(session: AsyncSession, run_id: uuid.UUID) -> Any:
     recording = await Repo(session).recording_for_task(run_id)
     if recording is not None:
@@ -1258,8 +1263,6 @@ def defers_delete(run: Any, *, pause_requested: bool = False) -> bool:
     flag. A queued run is paused without the flag, so a paused run with the
     flag is one a worker was running.
     """
-    from vts.services.summary_restart import WORKER_HELD_STATUSES
-
     if not is_rerun(run):
         return False
     status = TaskStatus(run.status)
@@ -1462,8 +1465,6 @@ async def _recover_interrupted_start(
 #
 # Then the run is queued.
 
-# Statuses in which a worker is running the run: an edit waits for the step.
-_WORKER_HELD = (TaskStatus.running, TaskStatus.waiting)
 # A step in one of these needs no running: what it produces is there, or the
 # settings switched it off.
 _DONE_STEP = (StepStatus.completed, StepStatus.skipped)
@@ -1477,7 +1478,7 @@ def holds_edit_for_worker(run: Any, *, pause_requested: bool) -> bool:
     `paused` at once, while the worker finishes its step. `submit_edit`
     refuses that one (Ruling P: 409 `pausing`) rather than store an edit."""
     status = TaskStatus(run.status)
-    if status in _WORKER_HELD:
+    if status in WORKER_HELD_STATUSES:
         return True
     return status is TaskStatus.paused and pause_requested
 
@@ -1842,7 +1843,6 @@ async def apply_edit(
         # them), before the wakeup.
         await bus.clear_pause_request(run_id)
         await bus.clear_cancel_request(run_id)
-        await bus.clear_restart_request(run_id)
     await bus.notify_queued()
     if was_status is not TaskStatus.queued:
         await announce_status(

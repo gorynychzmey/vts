@@ -878,9 +878,6 @@ async def _reap(factory, run_id):
         async def clear_cancel_request(self, task_id) -> None:
             return None
 
-        async def is_restart_requested(self, task_id) -> bool:
-            return False
-
         async def publish_event(self, **kwargs) -> None:
             self.events.append(kwargs)
 
@@ -1160,37 +1157,6 @@ async def test_retry_keeps_edits_made_while_failed(authed_app, client, tmp_path,
 
 
 @pytest.mark.asyncio
-async def test_restarting_the_summary_of_a_failed_rerun_brings_its_results_back(
-    authed_app, client, tmp_path, monkeypatch,
-):
-    """Its base restore broke, so the run is still current and may restart its
-    summary: that clears its markers as Retry does."""
-    from vts.services import reprocess
-
-    async def _broken_restore(*args, **kwargs):
-        raise OSError("disk full")
-
-    real_restore = reprocess.restore_version
-    monkeypatch.setattr(reprocess, "restore_version", _broken_restore)
-    factory, root, rec_id, run_id, _before, _calls, _proc = await _fail_a_rerun_from_transcription(
-        authed_app, tmp_path, monkeypatch, failing="summarize_windows",
-    )
-    monkeypatch.setattr(reprocess, "restore_version", real_restore)
-    assert "partial_version" in (await _run(factory, run_id)).options
-
-    resp = await client.post(f"/api/tasks/{run_id}/restart_summary", json={"mode": "full"})
-
-    assert resp.status_code == 200, resp.text
-    run = await _run(factory, run_id)
-    assert run.status == TaskStatus.queued
-    assert "partial_version" not in run.options
-    assert f"retry-{run_id}" in _version_manifests(root)
-    assert (await client.get(f"/api/recordings/{rec_id}/transcript")).json()["content"] == (
-        "new words"
-    )
-
-
-@pytest.mark.asyncio
 async def test_resend_false_with_an_odd_manifest_sends_nothing(authed_app, tmp_path):
     from vts.delivery.queue import enqueue_deliveries
 
@@ -1436,19 +1402,6 @@ async def test_resume_of_a_run_being_deleted_is_refused(authed_app, client, tmp_
     assert (await _run(factory, run_id)).status == TaskStatus.failed
     # Refused before any pending request on the run was withdrawn.
     assert [key for key in redis.deleted if str(run_id) in key] == []
-
-
-@pytest.mark.asyncio
-async def test_restart_of_a_run_being_deleted_is_refused(authed_app, client, tmp_path, monkeypatch):
-    factory, _root, _rec_id, run_id, _before, _calls, _proc = await _fail_a_rerun_from_transcription(
-        authed_app, tmp_path, monkeypatch, failing="summarize_windows",
-    )
-    await _marked(factory, run_id, TaskStatus.failed)
-
-    resp = await client.post(f"/api/tasks/{run_id}/restart_summary", json={"mode": "full"})
-
-    assert resp.status_code == 409, resp.text
-    assert resp.json()["detail"] == "being_deleted"
 
 
 @pytest.mark.asyncio
@@ -1843,40 +1796,6 @@ async def test_continuing_a_run_being_deleted_after_naming_voices_is_409(
     assert resp.status_code == 409, resp.text
     assert resp.json()["detail"] == "being_deleted"
     assert (await _run(factory, run.id)).status == TaskStatus.awaiting_input
-
-
-@pytest.mark.asyncio
-async def test_a_deferred_restart_of_a_run_being_deleted_is_dropped(authed_app, tmp_path):
-    from vts.worker.main import WorkerPool
-
-    _app, factory = authed_app
-    root = tmp_path / "art"
-    _first, rec_id = await _seed(factory, root)
-    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
-    await _marked(factory, run.id, TaskStatus.failed)
-
-    class _PoolBus:
-        def __init__(self) -> None:
-            self.cleared: list = []
-            self.queued = 0
-
-        async def is_restart_requested(self, task_id) -> bool:
-            return True
-
-        async def clear_restart_request(self, task_id) -> None:
-            self.cleared.append(task_id)
-
-        async def notify_queued(self) -> None:
-            self.queued += 1
-
-    bus = _PoolBus()
-    pool = WorkerPool(session_factory=factory, bus=bus, processor=None, max_active=1)
-
-    await pool._restart_if_requested(run.id)
-
-    assert bus.cleared == [run.id]
-    assert bus.queued == 0
-    assert (await _run(factory, run.id)).status == TaskStatus.failed
 
 
 @pytest.mark.asyncio

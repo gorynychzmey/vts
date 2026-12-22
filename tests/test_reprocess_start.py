@@ -643,32 +643,6 @@ async def test_create_task_for_recording_refuses_another_users_recording(authed_
 # --- an existing run re-queued while a newer one is unfinished ------------------
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("body", [
-    {"mode": "full"},
-    {"mode": "final_only"},
-    {"mode": "final_only", "prompts": [{"source": "system", "id": "summary"}]},
-])
-async def test_restarting_an_older_run_while_a_newer_is_unfinished_is_409(
-    authed_app, client, tmp_path, body,
-):
-    _app, factory = authed_app
-    root = tmp_path / "art"
-    first_id, rec_id = await _seed(factory, root)
-    async with factory() as session:
-        recording = await session.get(Recording, rec_id)
-        await Repo(session).create_task_for_recording(recording, {}, user_id=USER_ID)
-        await session.commit()
-
-    resp = await client.post(f"/api/tasks/{first_id}/restart_summary", json=body)
-    assert resp.status_code == 409, resp.text
-    assert resp.json()["detail"] == "run_in_progress"
-    async with factory() as session:
-        assert (await session.get(Task, first_id)).status == TaskStatus.completed
-    # Nothing was deleted for a restart that did not happen.
-    assert (root / "summary/final.md").exists()
-
-
 def _stage(name: str):
     from vts.services.reprocess_stages import Stage
 
@@ -872,30 +846,6 @@ async def test_continuing_an_older_run_after_naming_voices_is_409(authed_app, cl
     assert resp.json()["detail"] == "run_in_progress"
     async with factory() as session:
         assert (await session.get(Task, task_id)).status == TaskStatus.completed
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("body", [
-    {"mode": "full"},
-    {"mode": "final_only"},
-    {"mode": "final_only", "prompts": [{"source": "system", "id": "summary"}]},
-])
-async def test_restarting_a_superseded_run_is_409(authed_app, client, tmp_path, body):
-    """An old run's restart would clear the current results without a version."""
-    _app, factory = authed_app
-    root = tmp_path / "art"
-    first_id, rec_id = await _seed(factory, root)
-    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("delivery"))
-    async with factory() as session:
-        (await session.get(Task, run.id)).status = TaskStatus.completed
-        await session.commit()
-
-    resp = await client.post(f"/api/tasks/{first_id}/restart_summary", json=body)
-    assert resp.status_code == 409, resp.text
-    assert resp.json()["detail"] == "not_current_run"
-    assert (root / "summary/final.md").read_text(encoding="utf-8") == "# summary"
-    async with factory() as session:
-        assert (await session.get(Task, first_id)).status == TaskStatus.completed
 
 
 @pytest.mark.asyncio

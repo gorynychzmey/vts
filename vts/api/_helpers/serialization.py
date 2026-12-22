@@ -11,15 +11,14 @@ import logging
 import uuid
 from pathlib import Path
 
-from vts.api._helpers.base import SUMMARY_STEP_NAMES, _find_media_file
+from vts.api._helpers.base import _find_media_file
 from vts.api.schemas import TagOut, TaskCompactOut, TaskOut
 from vts.core.failures import classify_failure_code
-from vts.db.models import Recording, StepStatus, Tag, Task, TaskStatus
+from vts.db.models import Recording, Tag, Task, TaskStatus
 from vts.services import task_status as _ts
 from vts.services.recording_artifacts import _artifact_path, recording_result_entries
 from vts.services.recording_state import EDIT_ID_KEY
 from vts.services.media import probe_duration
-from vts.services.task_progress import selected_prompt_refs
 
 logger = logging.getLogger(__name__)
 
@@ -28,59 +27,6 @@ def can_pause_task(status: TaskStatus) -> bool:
 
 def can_resume_task(status: TaskStatus) -> bool:
     return _ts.can_resume(status)
-
-def can_restart_summary_task(task: Task) -> bool:
-    # Gated on "any prompt selected", not on the literal {system, summary}.
-    # Since vts-kujy the vendor prompt is an ordinary row with a generated uuid,
-    # so a modern task stores {"source": "user", "id": <uuid>} and the literal
-    # matched nothing — the entry was greyed out for every task that had one
-    # (vts-jyz6). Nothing available here can tell the vendor copy from a user
-    # prompt: the flag lives in the DB and this is a synchronous serializer.
-    #
-    # Weakening it is safe because of what the restart actually does: it resets
-    # SUMMARY_STEP_NAMES, the head shared by every prompt, so the operation is
-    # meaningful for any selected prompt. A transcript-only task selects none
-    # and stays refused.
-    if not selected_prompt_refs(task.options if isinstance(task.options, dict) else {}):
-        return False
-    if task.status == TaskStatus.completed:
-        return True
-    # A task that is not finished can be restarted too. For `running` and
-    # `waiting` — `waiting` is a running task that lost its GPU slot, so it is
-    # just as live — the endpoint flags the task and the worker performs the
-    # reset once it has released it, so there is no race with the step still
-    # writing its window. A `paused` task is reset synchronously: nobody holds
-    # it (vts-gouq).
-    if task.status in (TaskStatus.running, TaskStatus.waiting, TaskStatus.paused):
-        return True
-    if task.status != TaskStatus.failed:
-        return False
-    return any(step.name in SUMMARY_STEP_NAMES and step.status == StepStatus.failed for step in task.steps)
-
-def can_restart_final_summary_task(task: Task) -> bool:
-    # Mirrors the frontend's `summaryExpected`: ANY selected prompt yields a
-    # finalize step (system:summary -> summarize_final, anything else ->
-    # finalize:<source>:<id>), so restarting the final summary only requires
-    # that at least one prompt is selected.
-    #
-    # That used to be deliberately weaker than the gate above, which demanded
-    # a literal system:summary ref. It no longer is: that literal stopped
-    # matching anything once the vendor prompt became an ordinary row, so both
-    # gates now ask "any prompt selected" and differ only in what else they
-    # require — this one also needs summarize_windows to have completed,
-    # because the finalize tail has nothing to rebuild from otherwise
-    # (vts-jyz6, vts-e6q3).
-    refs = selected_prompt_refs(task.options if isinstance(task.options, dict) else {})
-    if not refs:
-        return False
-    summarize_windows_status = _find_step_status(task, "summarize_windows")
-    if summarize_windows_status != StepStatus.completed:
-        return False
-    if task.status == TaskStatus.completed:
-        return True
-    if task.status != TaskStatus.failed:
-        return False
-    return _find_step_status(task, "summarize_final") == StepStatus.failed
 
 def can_resolve_speakers_task(task: Task) -> bool:
     """The voice-resolution dialog is available once match_speakers has produced
@@ -99,12 +45,6 @@ def can_resolve_speakers_task(task: Task) -> bool:
     if task.status in {TaskStatus.archived, TaskStatus.canceled}:
         return False
     return (Path(task.artifact_dir) / "outputs" / "speaker_matches.json").exists()
-
-def _find_step_status(task: Task, step_name: str) -> StepStatus | None:
-    for step in task.steps:
-        if step.name == step_name:
-            return step.status
-    return None
 
 def _processing_seconds_for_task(task: Task) -> int | None:
     # Sum each step's own duration rather than the span from the first step's
@@ -301,8 +241,6 @@ def serialize_task(
         queue_position=queue_position,
         queue=queue,
         capabilities={
-            "can_restart_summary": can_restart_summary_task(task),
-            "can_restart_final_summary": can_restart_final_summary_task(task),
             "can_resolve_speakers": can_resolve_speakers_task(task),
         },
         options=options,
@@ -369,8 +307,6 @@ def serialize_task_compact(
         queue_position=queue_position,
         queue=queue,
         capabilities={
-            "can_restart_summary": can_restart_summary_task(task),
-            "can_restart_final_summary": can_restart_final_summary_task(task),
             "can_resolve_speakers": can_resolve_speakers_task(task),
         },
         failure_code=classify_failure_code(task.error_message),

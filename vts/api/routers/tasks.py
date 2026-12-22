@@ -1,15 +1,14 @@
 """Task lifecycle: create, list, inspect, mutate, and the live event stream.
 
 The core of the API — creating tasks from a URL or an uploaded file, paging
-the task list, and the batch transitions (pause / resume / delete / archive /
-restart summary). `/api/events` lives here too: it is the SSE channel over
+the task list, and the batch transitions (pause / resume / delete / archive). `/api/events` lives here too: it is the SSE channel over
 task state.
 
 Split out of `vts.api.main.create_app()` — see docs/plans/main-py-split.md.
 Handler bodies are unchanged.
 
-This is the most connected router: it leans on 19 shared helpers
-(`serialize_task`, the summary-reset family, the queue-position cache, ...).
+This is the most connected router: it leans on many shared helpers
+(`serialize_task`, the queue-position cache, ...).
 They live in `vts.api._helpers` rather than here because other routers need
 them too — four of them render tasks.
 
@@ -46,10 +45,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
 from vts import __version__
-from vts.api._helpers.artifact_store import _archive_task_artifacts, _reset_final_summary_artifacts, _reset_final_summary_step
+from vts.api._helpers.artifact_store import _archive_task_artifacts
 from vts.api._helpers.recording_content import recording_for_task_or_404, recording_result
 from vts.api._helpers.recordings import AnnouncedRun, announce_archived, announce_deleted, announce_paused, announce_queued, archive_blocking_run, archive_recording, cancel_and_delete_run, finish_requested_delete, recording_runs, rename_recording_for_task
-from vts.api._helpers.serialization import can_pause_task, can_restart_final_summary_task, can_restart_summary_task, can_resume_task, load_recording_tags, serialize_task, serialize_task_compact, tag_outs
+from vts.api._helpers.serialization import can_pause_task, can_resume_task, load_recording_tags, serialize_task, serialize_task_compact, tag_outs
 from vts.api._helpers.task_input import _ALLOWED_UPLOAD_SUFFIXES, _enqueue_uploaded_task, _get_cached_queue_positions, _get_lane_positions, _normalize_delivery_json, _normalize_prompts_json, normalize_display_name, stage_dependencies_or_422, tag_filter_or_none, tag_names_from_form, tag_names_or_422
 from vts.api.deps import (
     get_current_user,
@@ -64,8 +63,6 @@ from vts.api.schemas import (
     EditLockReleaseIn,
     EditLockRenewedOut,
     EditLockTokenIn,
-    MessageOut,
-    RestartSummaryRequest,
     TagNamesIn,
     TagOut,
     TaskCompactOut,
@@ -88,13 +85,10 @@ from vts.services.reprocess import (
     defers_delete,
     lock_run_for_delete,
     on_rerun_retry,
-    refuse_if_being_deleted,
     request_delete,
     undo_failed_retry,
     unfinished_run_guard,
 )
-from vts.services.summary_restart import WORKER_HELD_STATUSES as _WORKER_HELD_STATUSES
-from vts.services.summary_restart import reset_task_for_summary_restart
 from vts.services.task_progress import summary_progress_for_task
 
 logger = logging.getLogger(__name__)
@@ -600,105 +594,6 @@ async def set_task_tags(
     return tag_outs(tags)
 
 
-@router.post("/api/tasks/{task_id}/restart_summary", response_model=MessageOut)
-async def restart_summary_task(
-    task_id: uuid.UUID,
-    request: RestartSummaryRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
-    session: AsyncSession = Depends(get_session_dep),
-    redis: Redis = Depends(get_redis),
-    settings: Settings = Depends(get_settings_dep),
-) -> MessageOut:
-    repo = Repo(session)
-    task = await repo.get_task_for_user(uuid.UUID(user.id), task_id)
-    if task is None:
-        raise HTTPException(status_code=404, detail="Task not found")
-    # Only the run whose results the recording shows may restart them. An
-    # older run's restart would clear the current results without keeping
-    # them in a version (vts-6ybt).
-    # A run whose delete was requested is not queued again (vts-6ybt).
-    try:
-        await refuse_if_being_deleted(session, task)
-    except ReprocessRefused as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.reason) from exc
-    recording = await repo.recording_for_task(task.id)
-    if recording is not None and recording.source_task_id != task.id:
-        raise HTTPException(status_code=409, detail="not_current_run")
-    bus = RedisBus(redis, settings)
-    from vts.services.prompt_results import downgrade_system_summary_entry
-
-    # Callables, not coroutines: they run only once the task is queued.
-    artifact_resets: list = []
-    if request.mode == "final_only":
-        if not can_restart_final_summary_task(task):
-            raise HTTPException(
-                status_code=409,
-                detail=f"cannot_restart_final:{task.status.value}",
-            )
-        # A failed rerun gets its own results back first, as on Retry
-        # (vts-6ybt); the resets below then apply to them.
-        await on_rerun_retry(session, task, settings=settings)
-        if request.prompts is not None:
-            # New-set restart: every prompt re-run at once. Shared with the
-            # MCP summary view's regenerate (vts-vtma.8).
-            from vts.services.summary_restart import restart_final_with_prompts
-
-            status = await restart_final_with_prompts(
-                repo, task, [{"source": p.source, "id": p.id} for p in request.prompts], bus
-            )
-            return MessageOut(status=status)
-        else:
-            _reset_final_summary_step(task)
-            recording = await repo.recording_for_task(task.id)
-            if recording is not None:
-                await repo.set_task_prompt_results(
-                    task, downgrade_system_summary_entry(recording.prompt_results)
-                )
-            artifact_resets.append(lambda: asyncio.to_thread(_reset_final_summary_artifacts, task))
-    else:
-        if not can_restart_summary_task(task):
-            raise HTTPException(
-                status_code=409,
-                detail=f"cannot_restart:{task.status.value}",
-            )
-        if task.status in _WORKER_HELD_STATUSES:
-            # A worker still holds this task, so resetting the artefacts here
-            # would race the step writing to them. Flag the restart, cancel
-            # the task, and return: the worker resets once it has reaped it
-            # (WorkerPool._restart_if_requested). Returning "restarting"
-            # rather than "queued" keeps the response honest — the task is
-            # not queued yet, and will not be for a second or two.
-            #
-            # Only these statuses defer. `paused` looks like it belongs here
-            # and does not: the worker does NOT hold a paused task — it is
-            # absent from WorkerPool._active, which is the only thing `reap`
-            # iterates — so the deferred reset would never run and the task
-            # would sit paused forever behind a "restarting" reply. With no
-            # worker holding it there is no race to avoid either, so it takes
-            # the synchronous path below like any other idle task (vts-gouq).
-            await bus.request_restart(task.id)
-            await bus.request_cancel(task.id)
-            return MessageOut(status="restarting")
-        # A paused task carries the pause flag, and a task canceled earlier may
-        # still carry the cancel flag; either would make `admit` divert the
-        # task we are about to queue. Clear both before queuing it.
-        await bus.clear_pause_request(task.id)
-        await bus.clear_cancel_request(task.id)
-        await reset_task_for_summary_restart(repo, task)
-        await bus.notify_queued()
-        return MessageOut(status="queued")
-    await repo.set_task_content(task, summary_path=None)
-    await repo.set_task_summary_progress(task, 0, 0)
-    # The restart is the user's latest word over an edit left pending.
-    task.pending_edit = None
-    async with unfinished_run_guard(session):
-        await repo.set_task_status(task, TaskStatus.queued)
-    await asyncio.gather(*(reset() for reset in artifact_resets))
-    await session.commit()
-    await bus.notify_queued()
-    return MessageOut(status="queued")
-
-
 @router.post("/api/tasks/pause", response_model=BatchResultOut)
 async def pause_tasks(
     request: TaskIdsRequest,
@@ -830,10 +725,9 @@ async def _resume_run(
         # cancel flag first and diverts the task straight to `canceled`
         # without ever starting it, logging only "skipping canceled task
         # before start" — so a resume of a task that carries a stale cancel
-        # flag reads to the user as a silent delete. A stale restart flag is
-        # just as bad the other way: reap would reset the artefacts of a task
-        # the user asked to carry on with. Resume means "run this task as it
-        # is", so it withdraws every pending request against it (vts-gouq).
+        # flag reads to the user as a silent delete. Resume means "run this
+        # task as it is", so it withdraws every pending request against it
+        # (vts-gouq).
         #
         # Last before the commit, under the run's lock: from the commit on a
         # worker may take the run, and a flag that could not be cleared would
@@ -841,7 +735,6 @@ async def _resume_run(
         # Should the commit fail instead, the run stays stopped without its
         # requests, which are requests to stop it.
         await bus.clear_cancel_request(task_id)
-        await bus.clear_restart_request(task_id)
         await bus.clear_pause_request(task_id)
         await session.commit()
     return result, run

@@ -1,9 +1,8 @@
 """Leaf helpers with no dependencies of their own.
 
 Kept separate so the other helper modules can layer on top without importing
-each other: `SUMMARY_STEP_NAMES` is needed by both the serialization and the
-artifact-filesystem helpers, and `_find_media_file` by serialization, artifacts
-and the routers.
+each other: `_find_media_file` is needed by serialization, artifacts and the
+routers.
 """
 
 from __future__ import annotations
@@ -12,16 +11,6 @@ import logging
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
-
-SUMMARY_STEP_NAMES = frozenset(
-    {
-        "prepare_llama_model",
-        "prepare_summary_chunks",
-        "summarize_windows",
-        "pack_window_notes",
-        "summarize_final",
-    }
-)
 
 def _is_path_within(root: Path, path: Path) -> bool:
     try:

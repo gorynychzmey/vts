@@ -100,9 +100,6 @@ class _Bus:
     async def clear_cancel_request(self, task_id) -> None:
         return None
 
-    async def clear_restart_request(self, task_id) -> None:
-        return None
-
     async def notify_queued(self) -> None:
         self.queued += 1
         # admit parks a dequeued run whose pause flag is still up.
@@ -210,7 +207,7 @@ def _redis_bus(fake):
 
 
 def _flags(fake, run_id) -> set[str]:
-    """Which of pause / cancel / restart are up for the run."""
+    """Which of pause / cancel are up for the run."""
     prefix = f"{_flag_prefix()}task:{run_id}:"
     return {key[len(prefix):] for key in fake.store if key.startswith(prefix)}
 
@@ -536,10 +533,9 @@ async def test_edit_paused_run_earlier_stage_restarts_from_it(
     base = (await _run(factory, run_id)).options["base_version"]
     held = await _lock(client, run_id)
     assert held["mode"] == "paused"
-    # Stale requests against the run: a Start withdraws them, as Resume does
+    # A stale request against the run: a Start withdraws it, as Resume does
     # (a cancel flag would make the worker cancel the edited run unseen).
-    for kind in ("cancel", "restart"):
-        redis.store[f"{_flag_prefix()}task:{run_id}:{kind}"] = b"1"
+    redis.store[f"{_flag_prefix()}task:{run_id}:cancel"] = b"1"
 
     resp = await _edit(
         client, rec_id, token=held["token"],
@@ -1304,9 +1300,6 @@ async def test_applied_edit_withdraws_flags_only_after_its_commit(
         async def clear_cancel_request(self, task_id) -> None:
             seen.append(("cancel", (await _run(factory, task_id)).status.value))
 
-        async def clear_restart_request(self, task_id) -> None:
-            seen.append(("restart", (await _run(factory, task_id)).status.value))
-
     from vts.services import edit_lock
 
     async with factory() as session:
@@ -1321,7 +1314,7 @@ async def test_applied_edit_withdraws_flags_only_after_its_commit(
             resend=True, lock_token=held.token,
         )
 
-    assert sorted(seen) == [("cancel", "queued"), ("pause", "queued"), ("restart", "queued")]
+    assert sorted(seen) == [("cancel", "queued"), ("pause", "queued")]
 
 
 # --- the worker lets go with an edit pending (fix round 1, item 4) ------------
@@ -1602,22 +1595,6 @@ async def test_resume_with_an_edit_pending_applies_it_at_the_first_boundary(
     assert stored.status == TaskStatus.queued
     assert stored.options["prompts"] == WITH_NOTE
     assert await _pending_edit_is_sql_null(factory, run_id)
-
-
-@pytest.mark.asyncio
-async def test_a_summary_restart_drops_a_pending_edit(authed_app, tmp_path):
-    from vts.services.summary_restart import reset_task_for_summary_restart
-
-    _app, factory = authed_app
-    first_id, _rec = await _seed(factory, tmp_path / "art")
-    await _set(factory, first_id, pending_edit={
-        "options": BASE_OPTIONS, "start_stage": "prompts", "resend": True,
-    })
-    async with factory() as session:
-        repo = Repo(session)
-        await reset_task_for_summary_restart(repo, await repo.lock_task(first_id))
-
-    assert await _pending_edit_is_sql_null(factory, first_id)
 
 
 # --- the pipeline's options write (carry 5) ------------------------------------
