@@ -58,7 +58,6 @@ function fillRow(row, delivery) {
     return el;
   };
   row.dataset.state = delivery.state;
-  row.dataset.targetId = delivery.target_id || "";
   const name = targetName(delivery);
   put(".about-delivery-name", name);
   put(".about-delivery-state", t(`delivery.state.${delivery.state}`));
@@ -96,7 +95,7 @@ export function renderDeliveries(about, deliveries) {
 
 // The failures that still stand: the newest delivery of one result to one
 // destination, over all runs (`runs` is newest first), failed and can be tried
-// again. Each: {runId, targetId, name, reason}.
+// again. Each: {runId, id, name, reason}.
 export function standingFailures(runs) {
   const seen = new Set();
   const failed = [];
@@ -106,27 +105,26 @@ export function standingFailures(runs) {
       newestHere.set(`${delivery.target_id}\n${delivery.variant}`, delivery);
     }
     for (const [key, delivery] of newestHere) {
-      const targetId = delivery.target_id;
-      if (!targetId || seen.has(key)) continue;
+      if (!delivery.target_id || seen.has(key)) continue;
       seen.add(key);
       if (delivery.state === "failed" && delivery.retryable) {
-        failed.push({ runId: String(run.id), targetId, name: targetName(delivery), reason: deliveryReason(delivery) });
+        failed.push({ runId: String(run.id), id: delivery.id, name: targetName(delivery), reason: deliveryReason(delivery) });
       }
     }
   }
   return failed;
 }
 
-// Try the failed deliveries again ({runId, targetId}), then re-read the page.
+// Try the failed deliveries again ({runId, id}), then re-read the page. Each is
+// named by itself: another result that failed on its way to the same
+// destination may have arrived with a later run.
 export async function retryDeliveries(ctx, deliveries) {
   try {
-    // A retry revives every failed delivery of a run to a destination.
-    const calls = new Map(deliveries.map((d) => [`${d.runId}\n${d.targetId}`, d]));
-    for (const { runId, targetId } of calls.values()) {
+    for (const { runId, id } of deliveries) {
       await api(`/api/tasks/${encodeURIComponent(runId)}/deliveries/retry`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target_id: targetId }),
+        body: JSON.stringify({ delivery_id: id }),
       });
     }
   } catch (err) {

@@ -174,7 +174,11 @@ class DeliveryOut(BaseModel):
 
 
 class DeliveryRetryRequest(BaseModel):
+    """Which failed deliveries of the task to try again: all of them, those to
+    one destination, or one delivery."""
+
     target_id: UUID | None = None
+    delivery_id: UUID | None = None
 
 
 class DeliveryAdapterOut(BaseModel):

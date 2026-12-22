@@ -20,15 +20,15 @@ from tests.test_rerun_lifecycle import (  # noqa: F401 - autouse fixtures
     _targets,
     _wire_redis,
 )
-from vts.db.models import DeliveryAttempt, utcnow
+from vts.db.models import DeliveryAttempt, Task, TaskStatus, User, utcnow
 from vts.db.repo import Repo
 
 
-async def _attempt(factory, run_id, target_id, **outcome) -> uuid.UUID:
+async def _attempt(factory, run_id, target_id, *, variant="summary", **outcome) -> uuid.UUID:
     async with factory() as session:
         repo = Repo(session)
         row = await repo.create_delivery_attempt(
-            task_id=run_id, target_id=target_id, adapter="webhook", variant="summary",
+            task_id=run_id, target_id=target_id, adapter="webhook", variant=variant,
             max_attempts=3, next_attempt_at=datetime.now(timezone.utc),
         )
         if outcome.get("delivered"):
@@ -119,6 +119,82 @@ async def test_retry_announces_the_change_to_open_pages(client, authed_app, tmp_
         "user_id": str(USER_ID), "task_id": str(run_id), "event": "delivery",
         "data": {"recording_id": str(rec_id)},
     }]
+
+
+async def _two_failed_results(factory, run_id, target_id) -> dict[str, uuid.UUID]:
+    """The summary and the raw text, both failed on the way to one destination."""
+    return {
+        variant: await _attempt(factory, run_id, target_id, variant=variant,
+                                error="DeliveryError: x", dead=True)
+        for variant in ("summary", "raw")
+    }
+
+
+async def _statuses(factory, ids: dict[str, uuid.UUID]) -> dict[str, str]:
+    async with factory() as session:
+        return {
+            variant: (await session.get(DeliveryAttempt, row_id)).status.value
+            for variant, row_id in ids.items()
+        }
+
+
+@pytest.mark.asyncio
+async def test_a_retry_can_name_one_delivery(client, authed_app, tmp_path, redis):
+    """Another result to the same destination may have arrived with a later run
+    by now: trying one again must not send that one twice."""
+    _app, factory = authed_app
+    run_id, _rec_id = await _seed(factory, tmp_path / "art")
+    ids = await _targets(factory, ["Wiki"])
+    rows = await _two_failed_results(factory, run_id, ids["Wiki"])
+
+    resp = await client.post(
+        f"/api/tasks/{run_id}/deliveries/retry", json={"delivery_id": str(rows["raw"])}
+    )
+
+    assert (resp.status_code, resp.json()) == (200, {"reset": 1})
+    assert await _statuses(factory, rows) == {"summary": "dead", "raw": "pending"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named", [False, True], ids=["whole task", "destination"])
+async def test_the_wider_retries_still_work(client, authed_app, tmp_path, redis, named):
+    _app, factory = authed_app
+    run_id, _rec_id = await _seed(factory, tmp_path / "art")
+    ids = await _targets(factory, ["Wiki"])
+    rows = await _two_failed_results(factory, run_id, ids["Wiki"])
+
+    resp = await client.post(
+        f"/api/tasks/{run_id}/deliveries/retry",
+        json={"target_id": str(ids["Wiki"])} if named else {},
+    )
+
+    assert (resp.status_code, resp.json()) == (200, {"reset": 2})
+    assert await _statuses(factory, rows) == {"summary": "pending", "raw": "pending"}
+
+
+@pytest.mark.asyncio
+async def test_a_delivery_of_another_task_is_not_retried(client, authed_app, tmp_path, redis):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    run_id, _rec_id = await _seed(factory, root)
+    ids = await _targets(factory, ["Wiki"])
+    async with factory() as session:
+        stranger = User(id=uuid.uuid4(), username="stranger")
+        session.add(stranger)
+        await session.flush()
+        other = Task(id=uuid.uuid4(), user_id=stranger.id, source_url="http://x", options={},
+                     artifact_dir=str(root / "other"), status=TaskStatus.completed)
+        session.add(other)
+        await session.commit()
+    row = await _attempt(factory, other.id, ids["Wiki"], error="DeliveryError: x", dead=True)
+
+    resp = await client.post(
+        f"/api/tasks/{run_id}/deliveries/retry", json={"delivery_id": str(row)}
+    )
+
+    assert (resp.status_code, resp.json()) == (200, {"reset": 0})
+    assert await _statuses(factory, {"other": row}) == {"other": "dead"}
+    assert redis.events() == []
 
 
 @pytest.mark.asyncio

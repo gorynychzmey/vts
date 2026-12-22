@@ -836,7 +836,8 @@ class _RepoDeliveryStatusLike(Protocol):
     async def get_task_for_user(self, user_id: uuid.UUID, task_id: uuid.UUID) -> Any | None: ...
     async def list_deliveries_for_task(self, task_id: uuid.UUID) -> list[Any]: ...
     async def reset_delivery_for_retry(
-        self, task_id: uuid.UUID, target_id: uuid.UUID | None, now: Any
+        self, task_id: uuid.UUID, target_id: uuid.UUID | None, now: Any,
+        *, delivery_id: uuid.UUID | None = None,
     ) -> int: ...
 
 
@@ -872,6 +873,7 @@ async def get_delivery_status(
 
 async def retry_delivery(
     *, repo: _RepoDeliveryStatusLike, task: Any, target_id: str | None = None,
+    delivery_id: str | None = None,
 ) -> dict:
     """Revive dead deliveries of `task`, which the caller got from
     `owned_task_or_404`.
@@ -882,13 +884,18 @@ async def retry_delivery(
     """
     from vts.db.models import utcnow
 
-    tid = None
-    if target_id:
+    def _uuid(name: str, value: str | None) -> uuid.UUID | None:
+        if not value:
+            return None
         try:
-            tid = uuid.UUID(target_id)
+            return uuid.UUID(value)
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail="target_id must be a UUID") from exc
-    reset = await repo.reset_delivery_for_retry(task.id, tid, utcnow())
+            raise HTTPException(status_code=422, detail=f"{name} must be a UUID") from exc
+
+    reset = await repo.reset_delivery_for_retry(
+        task.id, _uuid("target_id", target_id), utcnow(),
+        delivery_id=_uuid("delivery_id", delivery_id),
+    )
     return {"reset": reset}
 
 

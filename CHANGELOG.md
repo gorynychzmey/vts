@@ -12,6 +12,11 @@ All notable changes to this project are documented in this file.
 - Security: the queue positions the page polls named every queued task on the
   server by its id. They name your own tasks only; the place in the queue still
   counts everybody's.
+- "Retry" for a result that could not be delivered sends only that result. If
+  another result had failed on its way to the same destination and arrived with
+  a later run, it was sent there a second time. `POST
+  /api/tasks/{id}/deliveries/retry` and the MCP tool `retry_delivery` take an
+  optional `delivery_id` for this; calls without it work as before.
 - "Don't stop for review" is honoured for a file upload, not only for a link: the
   page did not send it and the upload endpoints did not read it. (vts-j7f6)
 - An mp3 fetched from a link is kept as .mp3 (stream copy, not re-encoded)

@@ -13,7 +13,13 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
 import vts.mcp.tools_registry.delivery as delivery_mod
-from tests.test_delivery_outcome_on_recording import _attempt, _Bus, _nothing
+from tests.test_delivery_outcome_on_recording import (
+    _attempt,
+    _Bus,
+    _nothing,
+    _statuses,
+    _two_failed_results,
+)
 from tests.test_rerun_lifecycle import (  # noqa: F401 - autouse fixtures
     USER_ID,
     _no_embeddings,
@@ -113,3 +119,22 @@ async def test_the_owner_still_reads_the_status(authed_app, tmp_path, act_as):
     assert (row["id"], row["status"], row["last_error"]) == (
         str(delivery_id), "dead", "DeliveryError: private words",
     )
+
+
+@pytest.mark.asyncio
+async def test_retry_can_name_one_delivery(authed_app, tmp_path, act_as):
+    _app, factory = authed_app
+    run_id, _rec_id = await _seed(factory, tmp_path / "art")
+    ids = await _targets(factory, ["Wiki"])
+    rows = await _two_failed_results(factory, run_id, ids["Wiki"])
+    act_as(USER_ID)
+
+    async with Client(build_mcp_server()) as mcp:
+        answer = await mcp.call_tool(
+            "retry_delivery", {"task_id": str(run_id), "delivery_id": str(rows["raw"])}
+        )
+        assert answer.structured_content == {"reset": 1}
+        assert await _statuses(factory, rows) == {"summary": "dead", "raw": "pending"}
+
+        with pytest.raises(ToolError, match="delivery_id must be a UUID"):
+            await mcp.call_tool("retry_delivery", {"task_id": str(run_id), "delivery_id": "raw"})

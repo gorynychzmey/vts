@@ -5,7 +5,7 @@
 //  b. About processing lists every delivery with its state and, where there is
 //     something to say, a sentence; never the adapter's text.
 //  c. "Try again" (reached with the keyboard) posts the retry for that
-//     destination; the row and the notice follow, and focus stays on the row.
+//     delivery; the row and the notice follow, and focus stays on the row.
 //  d. A later delivery to the same destination settles the earlier failure.
 //  e. One waiting for its adapter is not a failure: no notice, no button.
 //  f. A javascript: address from an adapter is no link.
@@ -50,7 +50,7 @@ async function startServer(runs) {
         s.retries.push([retry[1], body]);
         s.runs = s.runs.map((run) => ({
           ...run,
-          deliveries: run.deliveries.map((d) => (run.id === retry[1] && d.target_id === body.target_id
+          deliveries: run.deliveries.map((d) => (run.id === retry[1] && d.id === body.delivery_id
             ? { ...d, state: "retrying", retryable: false } : d)),
         }));
         return json(res, { reset: 1 });
@@ -119,7 +119,7 @@ async function walk(browser, width) {
     await page.keyboard.press("Enter");
     const after = ["Notes app | Trying again | The last try failed: Could not authenticate — check the token.", ...rows.slice(1)];
     eq(await waitFor(() => rowsOf(page), after), after, "after the retry");
-    eq(s.retries, [[RUN, { target_id: "d1" }]], "the retry requests");
+    eq(s.retries, [[RUN, { delivery_id: FAILED.id }]], "the retry requests");
     eq(await noticeOf(page), null, "the notice after the retry");
     eq(await page.evaluate(() => document.activeElement?.querySelector?.(".about-delivery-name")?.textContent), "Notes app", "where focus is after the retry");
 
@@ -141,6 +141,39 @@ async function walk(browser, width) {
     await page.close();
   } finally {
     stub.close();
+  }
+  return failures;
+}
+
+// Both results failed on their way to one destination; a later run delivered
+// the summary. Only the raw text is still missing there, so only it is sent
+// again, from the notice and from its row.
+async function onlyWhatIsMissing(browser) {
+  const failures = [];
+  const raw = { ...FAILED, id: "del-raw", variant: "raw" };
+  const runs = [runOf(LATER, [delivery("d1", "Notes app", "delivered")]), runOf(RUN, [FAILED, raw])];
+  const places = {
+    notice: (page) => page.locator("#record-notice .record-notice-action"),
+    row: async (page) => {
+      await page.getByRole("tab", { name: "About processing" }).click();
+      await page.locator(`details.record-run[data-task-id="${RUN}"] > summary`).click();
+      return page.locator('.about-delivery[data-id="del-raw"] .about-delivery-retry');
+    },
+  };
+  for (const [place, find] of Object.entries(places)) {
+    const { stub, s } = await startServer(runs);
+    try {
+      const { page } = await openRecordPage(browser, `${stub.baseUrl}/r/${REC_ID}`);
+      await (await find(page)).click({ timeout: 5000 });
+      await waitFor(() => s.retries.length, 1);
+      const got = JSON.stringify(s.retries);
+      if (got !== JSON.stringify([[RUN, { delivery_id: raw.id }]])) failures.push(`${place}: Retry for the raw text asked for ${got}`);
+      await page.close();
+    } catch (err) {
+      failures.push(`${place}: ${String(err).split("\n")[0]}`);
+    } finally {
+      stub.close();
+    }
   }
   return failures;
 }
@@ -184,6 +217,7 @@ export async function run() {
   const failures = [];
   try {
     for (const width of [1100, 375]) failures.push(...(await walk(browser, width)));
+    failures.push(...(await onlyWhatIsMissing(browser)));
     failures.push(...(await notices(browser)));
   } finally {
     await browser.close();

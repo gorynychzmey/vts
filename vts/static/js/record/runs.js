@@ -62,7 +62,7 @@ async function retryRow(panelEl, event) {
   const runId = button.closest("details.record-run").dataset.taskId;
   // Not `disabled`, which would drop the focus before the answer.
   button.setAttribute("aria-disabled", "true");
-  await retryDeliveries(panelEl._runs.ctx, [{ runId, targetId: row.dataset.targetId }]);
+  await retryDeliveries(panelEl._runs.ctx, [{ runId, id: row.dataset.id }]);
   button.removeAttribute("aria-disabled");
   if (button.hidden && (document.activeElement === button || document.activeElement === document.body)) row.focus();
 }

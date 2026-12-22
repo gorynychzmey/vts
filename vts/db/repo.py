@@ -1916,14 +1916,19 @@ class Repo:
         return result.rowcount or 0
 
     async def reset_delivery_for_retry(
-        self, task_id: uuid.UUID, target_id: uuid.UUID | None, now: datetime
+        self, task_id: uuid.UUID, target_id: uuid.UUID | None, now: datetime,
+        *, delivery_id: uuid.UUID | None = None,
     ) -> int:
+        """Revive the task's failed deliveries: all, those to one target, or
+        one. A `delivery_id` of another task matches nothing."""
         # RETRYABLE_STATUSES is the single source of "what retry revives" — it
         # deliberately excludes waiting_adapter, which is not stuck but waiting.
         conds = [DeliveryAttempt.task_id == task_id,
                  DeliveryAttempt.status.in_(sorted(RETRYABLE_STATUSES))]
         if target_id is not None:
             conds.append(DeliveryAttempt.target_id == target_id)
+        if delivery_id is not None:
+            conds.append(DeliveryAttempt.id == delivery_id)
         stmt = (update(DeliveryAttempt).where(*conds)
                 .values(status=DeliveryStatus.pending, next_attempt_at=now))
         result = await self.session.execute(stmt)

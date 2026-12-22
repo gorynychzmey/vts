@@ -192,10 +192,14 @@ def register(mcp: FastMCP) -> None:
             return await get_delivery_status(user=user, repo=Repo(session), task_id=task_id)
 
     @mcp.tool(name="retry_delivery", annotations=DELIVER)
-    async def _retry_delivery(task_id: uuid.UUID, target_id: str | None = None) -> dict[str, Any]:
-        """Retry a task's dead deliveries (optionally just one target's).
+    async def _retry_delivery(
+        task_id: uuid.UUID, target_id: str | None = None, delivery_id: str | None = None
+    ) -> dict[str, Any]:
+        """Retry a task's dead deliveries: all, one target's, or a single one.
 
-        Returns how many were revived. Deliveries waiting on a missing adapter
+        One target can be sent several results (a summary and the raw text);
+        pass `delivery_id`, the `id` get_delivery_status gives, to resend only
+        that one. Returns how many were revived. Deliveries waiting on a missing adapter
         are left alone — they retry themselves when the plugin returns.
         """
         session_factory = get_db_session_factory()
@@ -204,7 +208,9 @@ def register(mcp: FastMCP) -> None:
             repo = Repo(session)
             task = await owned_task_or_404(user=user, repo=repo, task_id=task_id)
             run = AnnouncedRun.of(task)
-            result = await retry_delivery(repo=repo, task=task, target_id=target_id)
+            result = await retry_delivery(
+                repo=repo, task=task, target_id=target_id, delivery_id=delivery_id
+            )
             await session.commit()
             redis = make_redis(settings.redis_url)
             try:

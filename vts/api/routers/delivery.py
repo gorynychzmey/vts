@@ -103,8 +103,10 @@ async def retry_task_deliveries_endpoint(
     repo = Repo(session)
     task = await _owned_task_or_404(repo, task_id, user)
     run = AnnouncedRun.of(task)
-    target_id = payload.target_id if payload else None
-    reset = await repo.reset_delivery_for_retry(task_id, target_id, _utcnow())
+    wanted = payload or DeliveryRetryRequest()
+    reset = await repo.reset_delivery_for_retry(
+        task_id, wanted.target_id, _utcnow(), delivery_id=wanted.delivery_id
+    )
     await session.commit()
     await after_retry(redis, get_settings(), run, reset)
     return {"reset": reset}
