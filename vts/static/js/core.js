@@ -353,6 +353,27 @@ function applyI18nToPage() {
   }
 }
 
+// Show one line at the foot of the window for a few seconds (#app-toast). As
+// a popover it goes to the top layer, or an open dialog would cover it;
+// a browser without popovers shows it as a fixed element.
+const TOAST_MS = 6000;
+
+function showToast(text) {
+  const el = document.getElementById("app-toast");
+  if (!el) return;
+  const layered = typeof el.showPopover === "function";
+  // Shown again it goes above a dialog opened since.
+  if (layered && el.matches(":popover-open")) el.hidePopover();
+  el.hidden = false;
+  if (layered) el.showPopover();
+  el.textContent = text;
+  clearTimeout(showToast.timer);
+  showToast.timer = setTimeout(() => {
+    if (layered) el.hidePopover();
+    el.hidden = true;
+  }, TOAST_MS);
+}
+
 function setVersionLabel(version) {
   if (!appVersionLabel) {
     return;

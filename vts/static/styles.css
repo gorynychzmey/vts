@@ -6615,14 +6615,16 @@ dialog:not([open]) {
   display: none;
 }
 
-/* "Changes will apply after the current step": a short note over the page
-   after the dialog closed. */
-.reprocess-toast {
+/* A line for a few seconds (showToast() in core.js). `inset` whole: the
+   browser's own popover style sets all four sides. */
+.app-toast {
   position: fixed;
-  left: 50%;
-  bottom: 1.25rem;
+  inset: auto auto 1.25rem 50%;
   transform: translateX(-50%);
   z-index: 60;
+  box-sizing: border-box;
+  /* From left: 50%, a width of its own would be half the window at most. */
+  width: max-content;
   max-width: calc(100vw - 2rem);
   margin: 0;
   padding: 0.65rem 1rem;
@@ -6634,7 +6636,7 @@ dialog:not([open]) {
   font-size: 0.9rem;
 }
 
-.reprocess-toast[hidden] {
+.app-toast[hidden] {
   display: none;
 }
 

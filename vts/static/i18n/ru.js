@@ -71,6 +71,7 @@ window.__VTS_I18N.ru = {
 "reprocess.error.run_in_progress": "Запись уже обрабатывается.",
 "reprocess.error.being_edited": "Эту задачу уже редактируют в другом окне.",
 "reprocess.error.lock_lost": "Сеанс редактирования истёк",
+"reprocess.error.run_gone": "Задача удалена. Закройте этот диалог.",
 "reprocess.error.lock_required": "Задача обрабатывается. Откройте диалог заново, чтобы изменить её настройки.",
 "reprocess.error.pausing": "Задача ставится на паузу. Попробуйте ещё раз через мгновение.",
 "reprocess.error.being_deleted": "Задача удаляется.",

@@ -3,8 +3,8 @@
 // ES module. It uses the classic scripts' globals: ensureFormData,
 // applyPresetOptions, matchPresetToForm, composerSnapshot, restoreComposer,
 // selectedPromptRefs, currentFormOptions, setPromptPopoverOpen,
-// closePresetMenu, statusPred, api, apiStatus, apiErrorDetail, apiErrorText
-// and t — all defined by the time a module runs.
+// closePresetMenu, statusPred, api, apiStatus, apiErrorDetail, apiErrorText,
+// showToast and t — all defined by the time a module runs.
 //
 // The settings panel IS the new-task form: #task-form itself moves into the
 // dialog's slot and is marked .reprocess-mode, which hides what belongs to a
@@ -21,8 +21,11 @@
 // An unfinished run is edited under its edit lock (vts/services/edit_lock.py):
 // a running one asks first (it will restart), then the dialog takes the lock,
 // renews it every 30 s while it is open, and gives it back when it closes or
-// the page goes away. A Start uses the lock up (the server releases it). A
-// finished recording takes no lock.
+// the page goes away. A Start uses the lock up (the server releases it), so
+// nothing gives it back while one is under way: the dialog may be closed
+// meanwhile, and the Start's answer is then told by a toast. The page names
+// the lock's token itself, so a lock whose answer never came can be given back
+// too. A finished recording takes no lock.
 
 const dialog = document.getElementById("reprocess-dialog");
 const slot = document.getElementById("reprocess-form-slot");
@@ -31,10 +34,10 @@ const startBtn = document.getElementById("reprocess-start-btn");
 const resendRow = document.getElementById("reprocess-resend-row");
 const resendBox = document.getElementById("reprocess-resend");
 const errorLine = document.getElementById("reprocess-error");
-const toast = document.getElementById("reprocess-toast");
 
 const PREVIEW_DEBOUNCE_MS = 250;
-const TOAST_MS = 6000;
+// A keepalive request's body may be 64 KB at most; the rest is headroom.
+const KEEPALIVE_BODY_MAX = 60 * 1024;
 // The server's HEARTBEAT_EVERY; the lock lives EDIT_LOCK_TTL = 120 s.
 const HEARTBEAT_MS = 30_000;
 
@@ -42,6 +45,9 @@ const HEARTBEAT_MS = 30_000;
 let borrowed = null;
 // An open in progress (it waits for the form's data).
 let opening = false;
+// The lock an open is asking for, until the session takes it over or the
+// server refuses it: a page that goes away meanwhile gives it back.
+let acquiring = null;
 // The open dialog's state: what it was opened for, the edit lock it holds on
 // an unfinished run, the last preview, the stage the user picked, and whether
 // a start is under way, the lock was refused, lost, used up or given back.
@@ -136,7 +142,7 @@ function formOptions() {
 
 // A refusal code from the preview or the start, as a sentence; a broken
 // setting dependency comes worded already.
-function refusalText(code) {
+export function refusalText(code) {
   const key = `reprocess.error.${code}`;
   const text = t(key);
   return text === key ? String(code) : text;
@@ -145,13 +151,6 @@ function refusalText(code) {
 function showError(text) {
   errorLine.textContent = text || "";
   errorLine.hidden = !text;
-}
-
-function showToast(text) {
-  toast.textContent = text;
-  toast.hidden = false;
-  clearTimeout(showToast.timer);
-  showToast.timer = setTimeout(() => { toast.hidden = true; }, TOAST_MS);
 }
 
 // ---- the footer ----
@@ -271,20 +270,22 @@ async function start() {
   updateStart();
   showError("");
   const rid = encodeURIComponent(s.ctx.recording.id);
+  const body = JSON.stringify({
+    options: s.previewed,
+    start_stage: stageSelect.value,
+    resend: resendBox.checked,
+    lock_token: s.lockToken,
+  });
   let answer = null;
   try {
     answer = await api(`/api/recordings/${rid}/reprocess`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        options: s.previewed,
-        start_stage: stageSelect.value,
-        resend: resendBox.checked,
-        lock_token: s.lockToken,
-      }),
+      body,
+      // A page left right after the click still starts.
+      keepalive: new Blob([body]).size <= KEEPALIVE_BODY_MAX,
     });
   } catch (err) {
-    if (session !== s) return;
     s.starting = false;
     const status = apiStatus(err);
     const code = status === 409 || status === 422 ? apiErrorDetail(err) : "";
@@ -292,7 +293,16 @@ async function start() {
       s.lockLost = true;
       stopHeartbeat(s);
     }
-    showError(code ? refusalText(code) : t("reprocess.error.failed", { message: apiErrorText(err) }));
+    const message = code ? refusalText(code) : t("reprocess.error.failed", { message: apiErrorText(err) });
+    if (session !== s) {
+      // The dialog was closed meanwhile: the lock goes back now.
+      releaseLock(s);
+      showToast(message);
+      return;
+    }
+    // A page put away and brought back during the Start stopped it.
+    if (s.lockToken && !s.lockLost && !s.beat) startHeartbeat(s);
+    showError(message);
     updateStart();
     return;
   }
@@ -301,7 +311,8 @@ async function start() {
   s.consumed = true;
   stopHeartbeat(s);
   const pending = Boolean(answer && answer.pending === true);
-  await closeDialog();
+  // Closed meanwhile, the dialog may be open again for something else.
+  if (session === s) await closeDialog();
   if (pending) showToast(t("reprocess.pending_toast"));
   // The page follows the run: the new one, or the edited one.
   await reread(s.ctx);
@@ -313,16 +324,38 @@ function lockPath(s) {
   return `/api/tasks/${encodeURIComponent(s.run.id)}/edit-lock`;
 }
 
-// Take the lock on `run`: {token} or {refusal} (the sentence to show).
+// A random UUID (v4). crypto.randomUUID exists only on a secure origin.
+function newLockToken() {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+}
+
+// Take the lock on `run` under a token of the page's own making. Answers the
+// lock ({run, lockToken, mode, refusal}): `refusal` is the sentence to show,
+// with no token then; `mode` is the run's state as the server found it.
 async function acquireLock(run) {
+  const lock = { run, lockToken: newLockToken(), mode: "", refusal: "" };
+  acquiring = lock;
   try {
-    const answer = await api(`/api/tasks/${encodeURIComponent(run.id)}/edit-lock`, { method: "POST" });
-    return { token: answer.token };
+    const answer = await api(lockPath(lock), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: lock.lockToken }),
+    });
+    lock.lockToken = answer.token;
+    lock.mode = String(answer.mode || "");
   } catch (err) {
     const status = apiStatus(err);
     const code = status === 409 || status === 422 ? apiErrorDetail(err) : "";
-    return { refusal: code ? refusalText(code) : apiErrorText(err) };
+    lock.lockToken = null;
+    lock.refusal = code ? refusalText(code) : apiErrorText(err);
+    acquiring = null;
   }
+  return lock;
 }
 
 function startHeartbeat(s) {
@@ -334,8 +367,10 @@ function stopHeartbeat(s) {
   s.beat = null;
 }
 
-// Renew the lock. Only the server's lock_lost ends it; a network blip or a
-// server error leaves it to the next beat (the lock outlives three misses).
+// Renew the lock. Only the server's lock_lost, or the run being gone (404),
+// ends it; a network blip or a server error leaves it to the next beat (the
+// lock outlives three misses). While a Start is under way, which uses the lock
+// up, neither says anything: the Start's own answer does.
 async function heartbeat(s) {
   if (!s.lockToken || s.consumed || s.lockLost || s.released) return;
   try {
@@ -345,26 +380,28 @@ async function heartbeat(s) {
       body: JSON.stringify({ token: s.lockToken }),
     });
   } catch (err) {
-    if (apiStatus(err) !== 409 || apiErrorDetail(err) !== "lock_lost") {
+    const gone = apiStatus(err) === 404;
+    if (!gone && (apiStatus(err) !== 409 || apiErrorDetail(err) !== "lock_lost")) {
       console.warn("renewing the edit lock failed", err);
       return;
     }
-    if (s.consumed || s.released) return;
+    if (s.starting || s.consumed || s.released) return;
     s.lockLost = true;
     stopHeartbeat(s);
     if (session === s) {
-      showError(refusalText("lock_lost"));
+      showError(refusalText(gone ? "run_gone" : "lock_lost"));
       updateStart();
     }
   }
 }
 
 // Give the lock back, once: nothing changed (a Start would have used it up).
-// A lock that was refused, lost or used up is not this dialog's to release.
+// A lock that was refused, lost or used up is not this dialog's to release,
+// nor one a Start under way is using (its refusal releases it).
 // `keepalive` lets the request outlive a page that is going away.
 function releaseLock(s, { keepalive = false } = {}) {
   stopHeartbeat(s);
-  if (!s.lockToken || s.consumed || s.lockLost || s.released) return;
+  if (!s.lockToken || s.starting || s.consumed || s.lockLost || s.released) return;
   s.released = true;
   api(lockPath(s), {
     method: "DELETE",
@@ -378,31 +415,40 @@ function releaseLock(s, { keepalive = false } = {}) {
 
 // Open the dialog for `ctx.recording`, or for the unfinished `run` it shows,
 // which it edits under the run's edit lock. A running run asks first; when
-// the user declines, nothing is opened or locked. A second call while one is
-// open (or opening) does nothing.
+// the user declines, nothing is opened or locked. A run the page did not know
+// to be running asks once the lock says so. A second call while one is open
+// (or opening) does nothing.
 export async function openReprocessDialog(ctx, { run = null } = {}) {
   if (!dialog || !slot || opening || borrowed) return;
-  if (run && statusPred.isActive(String(run.status || "")) && !window.confirm(t("reprocess.confirm_running"))) return;
+  const asks = Boolean(run) && statusPred.isActive(String(run.status || ""));
+  if (asks && !window.confirm(t("reprocess.confirm_running"))) return;
   opening = true;
-  let lock = { token: null, refusal: "" };
+  let lock = { run, lockToken: null, mode: "", refusal: "" };
   try {
     // Without its prompts and destinations the form would show (and a start
     // would send) settings that drop them: no Start then, only the reason.
     const dataLoaded = (await ensureFormData()) !== false;
-    if (run) lock = { token: null, refusal: "", ...(await acquireLock(run)) };
+    if (run && dataLoaded) lock = await acquireLock(run);
+    // The page went away meanwhile and gave the lock back (it is back from
+    // the page cache now): there is nothing to edit under.
+    if (lock.released) return;
+    if (lock.mode === "running" && !asks && !window.confirm(t("reprocess.confirm_running"))) {
+      releaseLock(lock);
+      return;
+    }
     borrowForm();
     const options = startingOptions(ctx, run);
     offerLanguage(options.language);
     applyPresetOptions(options, { tags: false });
     matchPresetToForm();
     session = {
-      ctx, run, lockToken: lock.token, seq: 0, timer: null, beat: null, pending: false, preview: null,
+      ctx, run, lockToken: lock.lockToken, seq: 0, timer: null, beat: null, pending: false, preview: null,
       previewed: null, userPick: null, starting: false, lockLost: false, consumed: false,
       released: false, lockRefused: Boolean(lock.refusal), dataFailed: !dataLoaded,
     };
     resetFooter();
     dialog.showModal();
-    if (lock.token) startHeartbeat(session);
+    if (lock.lockToken) startHeartbeat(session);
     if (lock.refusal) {
       showError(lock.refusal);
       updateStart();
@@ -414,13 +460,13 @@ export async function openReprocessDialog(ctx, { run = null } = {}) {
     }
   } catch (err) {
     // A lock taken for a dialog that never opened goes back at once.
-    if (session) releaseLock(session);
-    else if (lock.token) releaseLock({ run, lockToken: lock.token });
+    releaseLock(session || lock);
     session = null;
     returnForm();
     throw err;
   } finally {
     opening = false;
+    acquiring = null;
   }
 }
 
@@ -436,11 +482,12 @@ dialog?.addEventListener("close", () => {
   returnForm();
 });
 
-// A tab closed or navigated away while the dialog is open: the lock goes
-// back with a request that outlives the page. Back from the page cache, the
-// dialog no longer holds it and closes.
+// A tab closed or navigated away while the dialog is open, or while it is
+// asking for the lock: the lock goes back with a request that outlives the
+// page. Back from the page cache, the dialog no longer holds it and closes.
 window.addEventListener("pagehide", () => {
-  if (session) releaseLock(session, { keepalive: true });
+  const held = session || acquiring;
+  if (held) releaseLock(held, { keepalive: true });
 });
 window.addEventListener("pageshow", (event) => {
   if (event.persisted && session && session.released && dialog.open) dialog.close();

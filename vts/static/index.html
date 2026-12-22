@@ -1449,9 +1449,10 @@
         </div>
       </div>
     </dialog>
-    <!-- "Changes will apply after the current step": a Start the worker
-         applies at its next step boundary (record/reprocess-dialog.js). -->
-    <p id="reprocess-toast" class="reprocess-toast" role="status" hidden></p>
+    <!-- One line that answers something the user did, or that happened to it,
+         for a few seconds: showToast() in core.js. A popover, so that it
+         shows above an open dialog. -->
+    <p id="app-toast" class="app-toast" role="status" popover="manual" hidden></p>
 
     <!-- One run's About block on the recording page ("About processing",
          record/runs.js): the files it was built from, one flat key/value

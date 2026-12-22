@@ -439,7 +439,7 @@ export async function run() {
       if (!closed200) fail("f: a 200 did not close the dialog");
       const reread200 = await page.waitForFunction((n) => window.__refreshes === n + 1, refreshesBefore, { timeout: 2000 }).then(() => true, () => false);
       if (!reread200) fail("f: a 200 did not re-read the page once");
-      if (await page.evaluate(() => !document.getElementById("reprocess-toast").hidden)) fail("f: a 200 showed the pending toast");
+      if (await page.evaluate(() => !document.getElementById("app-toast").hidden)) fail("f: a 200 showed the pending toast");
       if (errors.length) fail(`en: ${errors.join("; ")}`);
       await page.close();
     }
@@ -475,7 +475,7 @@ export async function run() {
       startAnswer = [202, { applied: false, pending: true }];
       await page.click("#reprocess-start-btn");
       const toast = await page.waitForFunction(() => {
-        const el = document.getElementById("reprocess-toast");
+        const el = document.getElementById("app-toast");
         return el && !el.hidden && el.textContent.trim();
       }, null, { timeout: 3000 }).then((h) => h.jsonValue(), () => "");
       if (toast !== TOAST[locale]) fail(`e ${locale}: the toast reads ${JSON.stringify(toast)}`);

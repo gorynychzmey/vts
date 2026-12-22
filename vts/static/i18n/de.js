@@ -71,6 +71,7 @@ window.__VTS_I18N.de = {
 "reprocess.error.run_in_progress": "Die Aufnahme wird bereits verarbeitet.",
 "reprocess.error.being_edited": "Diese Aufgabe wird gerade in einem anderen Fenster bearbeitet.",
 "reprocess.error.lock_lost": "Die Bearbeitungssitzung ist abgelaufen.",
+"reprocess.error.run_gone": "Die Aufgabe wurde gelöscht. Schließen Sie diesen Dialog.",
 "reprocess.error.lock_required": "Die Aufgabe wird verarbeitet. Öffnen Sie den Dialog erneut, um ihre Einstellungen zu ändern.",
 "reprocess.error.pausing": "Die Aufgabe wird angehalten. Versuchen Sie es gleich noch einmal.",
 "reprocess.error.being_deleted": "Die Aufgabe wird gelöscht.",
