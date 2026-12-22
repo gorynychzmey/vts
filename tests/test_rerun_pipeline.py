@@ -1010,3 +1010,39 @@ async def test_a_first_run_waiting_for_names_keeps_every_voice_in_its_transcript
     assert _spoken(root) == ["one", "echo"]
     assert (root / "outputs/transcript.txt").read_text(encoding="utf-8") == text
     assert events == []
+
+
+@pytest.mark.asyncio
+async def test_a_step_repeated_after_a_crash_before_its_commit_still_updates_search(
+    authed_app, tmp_path, monkeypatch,
+):
+    """The transcript was written, the decisions and the index were not. The
+    repeated step finds the text as it wants it, and must index it all the
+    same: search would go on answering with the old names."""
+    from vts.pipeline.steps import speaker_match
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, *_people = await _four_voices(factory, root)
+    carol = await _person(factory, "Carol", CAROL_VOICE)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("speaker_matching"))
+    indexed: list[str] = []
+    crash = {"now": True}
+
+    async def _reindex(session, task, settings) -> None:
+        if crash["now"]:
+            raise RuntimeError("the worker died")
+        indexed.append((root / "outputs/transcript.txt").read_text(encoding="utf-8"))
+
+    monkeypatch.setattr(speaker_match, "reindex_task", _reindex)
+    with pytest.raises(RuntimeError):
+        await MatchSpeakersStep().run(_match_ctx(factory), _match_state(run, root, rec_id))
+    written = (root / "outputs/transcript.txt").read_text(encoding="utf-8")
+    assert "Carol: three" in written
+    assert "SPEAKER_03" not in await _bindings(factory, rec_id)
+
+    crash["now"] = False
+    await MatchSpeakersStep().run(_match_ctx(factory), _match_state(run, root, rec_id))
+
+    assert (await _bindings(factory, rec_id))["SPEAKER_03"][1] == carol
+    assert indexed == [written]

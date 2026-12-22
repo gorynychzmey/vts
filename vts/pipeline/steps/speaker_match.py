@@ -230,7 +230,11 @@ class MatchSpeakersStep(Step):
                     task, session, language=language, keep_shown=not (decided or recorded),
                 )
                 changed = transcript_txt.exists() and transcript_txt.read_bytes() != before
-                if changed:
+                # Also when the text is as it should be already: a step
+                # that died between the write and the commit left the file new
+                # and the index old, and its decisions, rolled back, are
+                # recorded again here.
+                if changed or recorded:
                     await reindex_task(session, task, ctx.settings)
             if not recorded and not changed:
                 return
