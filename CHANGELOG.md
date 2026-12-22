@@ -8,7 +8,9 @@ All notable changes to this project are documented in this file.
   "Summary" prompt as the new-task form orders it had no tab on the recording
   page, and so no Copy, Save or Share. MCP and a delivery of "summary" did not
   find it either, and now do. Existing recordings are fixed without a
-  migration. (vts-6ybt)
+  migration. A client that asks explicitly for `system:summary` gets exactly
+  that result when a recording has two, and the current one is under
+  `summary`. (vts-6ybt)
 - A personal API token (`vts_…`) works on `/mcp` when login is on, as
   `docs/AUTH.md` promised; it was refused with 401. The web pages open for a
   valid token too.

@@ -160,6 +160,11 @@ def read_config(env: Mapping[str, str]) -> Config:
             output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         except OSError as exc:
             raise Misconfigured("VTS_LIVE_CHECK_OUTPUT_DIR to be a writable directory", str(exc)) from exc
+    # As a browser writes an origin: lower-case host, no default port. The UI
+    # walk compares it with `new URL(request.url).origin`.
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    default = {"http": 80, "https": 443}[parts.scheme]
+    base_url = f"{parts.scheme}://{host}" + (f":{parts.port}" if parts.port not in (None, default) else "")
     return Config(
         base_url=base_url, token=value("TOKEN"), user=value("USER").lower(), link=value("LINK"),
         file=file, timeout=int(timeout), output_dir=output_dir,

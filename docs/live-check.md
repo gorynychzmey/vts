@@ -124,8 +124,6 @@ TimeoutStartSec=2h
 # it: the browser is its child and is stopped by it.
 TimeoutStopSec=180
 KillMode=mixed
-# "Not finished in time" is not a failure of the server.
-SuccessExitStatus=3
 ```
 
 and `~/.config/systemd/user/vts-live-check.timer`:
@@ -151,6 +149,7 @@ loginctl enable-linger            # so that it runs while you are signed out
 journalctl --user -u vts-live-check
 ```
 
-A failed unit is what to alert on. If the check ends with 3 week after week,
-look at the queue: with `SuccessExitStatus=3` that is visible only in the
-journal.
+A failed unit is what to alert on. Exit code 3 also makes the unit fail, and
+that is meant: it needs a look too, because it is either a long queue or a
+worker that takes nothing, and a unit that treated it as success would stay
+green every week with a dead worker.

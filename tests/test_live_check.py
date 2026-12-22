@@ -297,3 +297,15 @@ async def test_the_api_does_not_follow_a_redirect(config):
 def test_wrong_settings_end_with_exit_code_2(change, capsys):
     assert live_check.main(ENV | change) == 2
     assert "something-secret" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("written", "origin"), [
+    ("HTTPS://VTS.Example", "https://vts.example"),
+    ("https://vts.example:443", "https://vts.example"),
+    ("http://VTS.example:80/", "http://vts.example"),
+    ("https://Vts.Example:8443", "https://vts.example:8443"),
+    ("http://[::1]:80", "http://[::1]"),
+])
+def test_the_origin_is_the_one_a_browser_reports(written, origin):
+    # The UI walk compares it with `new URL(...).origin` of each request.
+    assert live_check.read_config(ENV | {"VTS_LIVE_CHECK_URL": written}).origin == origin
