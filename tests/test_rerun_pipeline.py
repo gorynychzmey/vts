@@ -20,7 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from tests.test_reprocess_start import (
     BASE_OPTIONS,
@@ -884,3 +884,129 @@ async def test_a_failed_rerun_from_speaker_matching_restores_the_automatic_rows(
         await on_rerun_failed(session, failed)
 
     assert await _bindings(factory, rec_id) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("no_stop", [False, True])
+async def test_an_edit_in_place_from_speaker_matching_drops_a_name_not_recognised_now(
+    authed_app, tmp_path, no_stop,
+):
+    """A first run, paused after matching bound Bob automatically; Bob's
+    samples were removed since. Its options name no start stage, so the step
+    must see from the transcript itself that a name in it has no binding: the
+    summaries are made from that text."""
+    from vts.db.models import Step, StepStatus, TaskStatus, VoiceSample
+    from vts.pipeline.processor import TaskAwaitingInput
+    from vts.services.reprocess import PendingEdit, apply_pending_edit
+
+    class _Bus:
+        async def notify_queued(self) -> None:
+            return None
+
+        async def publish_event(self, **kwargs) -> None:
+            return None
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first_id, rec_id = await _seed(factory, root)
+    bob = await _person(factory, "Bob", BOB_VOICE)
+    entries = [
+        {"start": 0.0, "end": 5.0, "speaker": "SPEAKER_00", "text": "one"},
+        {"start": 5.0, "end": 9.0, "speaker": "SPEAKER_01", "text": "two"},
+    ]
+    embeddings = {"SPEAKER_00": BOB_VOICE, "SPEAKER_01": NOBODY_VOICE}
+    if not no_stop:
+        # A noise voice, left out of the text already: it stays out.
+        entries.append({"start": 9.0, "end": 9.2, "speaker": "SPEAKER_02", "text": "echo"})
+        embeddings["SPEAKER_02"] = [0.1, 1.0] + [0.0] * 254
+    (root / "outputs/diarization.json").write_text(json.dumps({
+        "embedding_model": "ecapa",
+        "embeddings": embeddings,
+        "segments": [{k: e[k] for k in ("start", "end", "speaker")} for e in entries],
+    }), encoding="utf-8")
+    (root / "outputs/transcript.json").write_text(json.dumps({
+        "text": "Bob: one\n\nГолос 2: two", "entries": entries[:2], "all_entries": entries,
+    }), encoding="utf-8")
+    (root / "outputs/transcript.txt").write_text(
+        "Bob: one\n\nГолос 2: two", encoding="utf-8",
+    )
+    options = {**BASE_OPTIONS, "speaker_no_manual_stop": no_stop}
+    async with factory() as session:
+        row = await session.scalar(
+            select(MatchDecision).where(MatchDecision.recording_id == rec_id)
+        )
+        row.speaker_id, row.outcome = bob, "auto_matched"
+        run = await session.get(Task, first_id)
+        run.status = TaskStatus.paused
+        run.pending_edit = PendingEdit(options, _stage("speaker_matching"), True).to_json()
+        for step in (await session.scalars(select(Step).where(Step.task_id == first_id))).all():
+            if step.name.startswith(("summarize", "finalize")):
+                step.status = StepStatus.pending
+        for sample in (await session.scalars(select(VoiceSample))).all():
+            await session.delete(sample)
+        await session.commit()
+        assert await apply_pending_edit(session, _Bus(), first_id, requeue=True) == "applied"
+    async with factory() as session:
+        run = await session.get(Task, first_id)
+    assert "start_stage" not in run.options
+
+    step = MatchSpeakersStep().run(_match_ctx(factory), _match_state(run, root, rec_id))
+    if no_stop:
+        assert await step is True
+    else:
+        with pytest.raises(TaskAwaitingInput):
+            await step
+
+    payload = json.loads((root / "outputs/transcript.json").read_text(encoding="utf-8"))
+    text = (root / "outputs/transcript.txt").read_text(encoding="utf-8")
+    assert "Bob" not in text and "Bob" not in payload["text"]
+    assert _spoken(root) == ["one", "two"]
+    assert text == "Голос 1: one\n\nГолос 2: two"
+
+
+@pytest.mark.asyncio
+async def test_a_first_run_waiting_for_names_keeps_every_voice_in_its_transcript(
+    authed_app, tmp_path,
+):
+    """Nobody has decided anything: a voice matching only suspects of being
+    noise stays in the text until someone does, and an unchanged text is not
+    indexed or announced again."""
+    from vts.pipeline.processor import TaskAwaitingInput
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first_id, rec_id = await _seed(factory, root)
+    async with factory() as session:
+        await session.execute(delete(MatchDecision))
+        await session.commit()
+        run = await session.get(Task, first_id)
+    entries = [
+        {"start": 0.0, "end": 5.0, "speaker": "SPEAKER_00", "text": "one"},
+        {"start": 5.0, "end": 5.2, "speaker": "SPEAKER_01", "text": "echo"},
+    ]
+    (root / "outputs/diarization.json").write_text(json.dumps({
+        "embedding_model": "ecapa",
+        "embeddings": {"SPEAKER_00": BOB_VOICE, "SPEAKER_01": [0.1, 1.0] + [0.0] * 254},
+        "segments": [{k: e[k] for k in ("start", "end", "speaker")} for e in entries],
+    }), encoding="utf-8")
+    text = "Голос 1: one\n\nГолос 2: echo"
+    (root / "outputs/transcript.json").write_text(json.dumps({
+        "text": text, "entries": entries, "all_entries": entries,
+    }), encoding="utf-8")
+    (root / "outputs/transcript.txt").write_text(text, encoding="utf-8")
+    events: list[dict] = []
+
+    class _Bus:
+        async def publish_event(self, **kwargs) -> None:
+            events.append(kwargs)
+
+    ctx = _match_ctx(factory)
+    ctx.bus = _Bus()
+    with pytest.raises(TaskAwaitingInput):
+        await MatchSpeakersStep().run(ctx, _match_state(run, root, rec_id))
+
+    matches = json.loads((root / "outputs/speaker_matches.json").read_text(encoding="utf-8"))
+    assert matches["SPEAKER_01"]["noise"] is True
+    assert _spoken(root) == ["one", "echo"]
+    assert (root / "outputs/transcript.txt").read_text(encoding="utf-8") == text
+    assert events == []

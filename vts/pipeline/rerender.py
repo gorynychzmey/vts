@@ -35,7 +35,9 @@ def resolve_noise_labels(
     return {label for label, m in matches.items() if isinstance(m, dict) and m.get("noise")}
 
 
-async def rerender_transcript(task, session, *, language: str | None) -> None:
+async def rerender_transcript(
+    task, session, *, language: str | None, keep_shown: bool = False,
+) -> None:
     """Re-render transcript.json/.txt, excluding noise labels and substituting
     registry names.
 
@@ -48,6 +50,9 @@ async def rerender_transcript(task, session, *, language: str | None) -> None:
 
     Genuinely idempotent, and genuinely undoable: the same marks give the same
     result, and removing a mark brings that speaker's lines back.
+
+    `keep_shown` refreshes the names only: the voices in the text now stay
+    the ones in it. For matching that leaves the noise marks to a human.
     """
     outputs = Path(task.artifact_dir) / "outputs"
     transcript_json = outputs / "transcript.json"
@@ -88,6 +93,8 @@ async def rerender_transcript(task, session, *, language: str | None) -> None:
     noise = resolve_noise_labels(matches, decision_noise, has_decisions=has_decisions)
 
     kept = [e for e in entries if str(e.get("speaker")) not in noise]
+    if keep_shown and isinstance(payload.get("entries"), list):
+        kept = payload["entries"]
     if not kept:
         _log.warning(
             "rerender_transcript: all speakers flagged noise for task %s; "

@@ -184,9 +184,6 @@ class MatchSpeakersStep(Step):
         """
         task_id = st.task_id if isinstance(st.task_id, uuid.UUID) else uuid.UUID(str(st.task_id))
         user_id = uuid.UUID(str(st.user_id))
-        # A start at this stage dropped the automatic bindings and kept the
-        # transcript, which may still name people by them.
-        kept_transcript = st.task_options.get("start_stage") == "speaker_matching"
         transcript_txt = st.dirs["outputs"] / "transcript.txt"
         async with ctx.session_factory() as session:
             repo = Repo(session)
@@ -197,8 +194,6 @@ class MatchSpeakersStep(Step):
                 await repo.decisions_for_recording(user_id, recording_id)
                 if recording_id is not None else {}
             )
-            if waits and not decided and not kept_transcript:
-                return
             recorded = False
             for label, match in matches.items():
                 noise = bool(match.get("noise", False))
@@ -220,17 +215,25 @@ class MatchSpeakersStep(Step):
                     is_noise=noise,
                 )
                 recorded = True
-            if not recorded and not kept_transcript:
-                return
+            # Always rendered again, whatever was recorded: a start at this
+            # stage dropped the automatic bindings and kept the transcript,
+            # which may name a person nothing binds any more, and an edit in
+            # place leaves no other trace of such a start (vts-6ybt). Without
+            # any decision nobody has judged the noise marks yet: only the
+            # names are refreshed then.
             task = await repo.get_task_by_id(task_id)
+            changed = False
             if task is not None:
                 before = transcript_txt.read_bytes() if transcript_txt.exists() else None
                 language = effective_language(st.task_options, st.dirs)
-                await rerender_transcript(task, session, language=language)
+                await rerender_transcript(
+                    task, session, language=language, keep_shown=not (decided or recorded),
+                )
                 changed = transcript_txt.exists() and transcript_txt.read_bytes() != before
-                if not recorded and not changed:
-                    return
-                await reindex_task(session, task, ctx.settings)
+                if changed:
+                    await reindex_task(session, task, ctx.settings)
+            if not recorded and not changed:
+                return
             await session.commit()
         bus = getattr(ctx, "bus", None)
         if bus is not None:
