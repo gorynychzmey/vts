@@ -17,6 +17,7 @@ from vts.core.failures import classify_failure_code
 from vts.db.models import Recording, StepStatus, Tag, Task, TaskStatus
 from vts.services import task_status as _ts
 from vts.services.recording_artifacts import _artifact_path, recording_result_entries
+from vts.services.recording_state import EDIT_ID_KEY
 from vts.services.media import probe_duration
 from vts.services.task_progress import selected_prompt_refs
 
@@ -290,6 +291,7 @@ def serialize_task(
     # prompt results come from the recording; any key an old task row still
     # carries is overridden, never shown.
     options = {**(task.options or {}), "prompt_results": recording_result_entries(recording)}
+    options.pop(EDIT_ID_KEY, None)
     return TaskOut(
         id=task.id,
         source_url=task.source_url,

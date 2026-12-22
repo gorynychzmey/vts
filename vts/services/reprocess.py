@@ -51,7 +51,7 @@ from vts.pipeline.steps.transcription import normalize_language
 from vts.services.prompt_registry import ref_key, unknown_prompt_error
 from vts.services.delivery_submit import DeliveryValidationError, validate_delivery_refs
 from vts.services.recording_meta import ORDER_OPTION_KEYS, RUN_INPUT_KEYS
-from vts.services.recording_state import is_parked_rerun_options, is_rerun_options
+from vts.services.recording_state import EDIT_ID_KEY, is_parked_rerun_options, is_rerun_options
 from vts.services.redis_bus import AnnouncedRun, announce_status, task_status_data
 from vts.services import task_status
 from vts.services.recording_versions import (
@@ -1642,24 +1642,20 @@ async def _editable_run(
 
 
 async def _edit_committed(
-    session: AsyncSession, run_id: uuid.UUID, lock_token: uuid.UUID | None,
+    session: AsyncSession, run_id: uuid.UUID, edit_id: str,
 ) -> bool | None:
     """Whether an edit whose commit raised went through all the same (the
     connection broke after the server had committed), read in a fresh
     transaction. None when the database cannot say, or the run is gone.
 
-    The commit is what takes the dialog's lock (`lock_token`), or without one
-    the pending edit, off the run. The row lock waits for a commit the server
-    is still working on."""
+    `edit_id` is on the run only if this edit's commit put it there. The
+    dialog's lock or the pending edit would not tell: another page may have
+    changed either since. The row lock waits for a commit the server is still
+    working on."""
     try:
         await session.rollback()
         run = await Repo(session).lock_task(run_id)
-        if run is None:
-            committed = None
-        elif lock_token is not None:
-            committed = run.edit_lock_token != lock_token
-        else:
-            committed = run.pending_edit is None
+        committed = None if run is None else (run.options or {}).get(EDIT_ID_KEY) == edit_id
         await session.commit()
     except Exception:  # noqa: BLE001 - logged
         logger.exception("could not tell whether the edit of run %s committed", run_id)
@@ -1712,7 +1708,7 @@ async def apply_edit(
     what the database holds (`_edit_committed`): an edit that went through
     stands, its files stay cleared; one that did not is undone like any other
     failure. When the database cannot say, the files are put back and the
-    versions stay. Without `lock_token` the run must have the edit pending.
+    versions stay.
     """
     from vts.services import edit_lock
 
@@ -1727,6 +1723,7 @@ async def apply_edit(
     run_id, owner_id, announced = locked.id, locked.user_id, AnnouncedRun.of(locked)
     parked_base = locked.options.get("base_version") if is_parked(locked) else None
     made: list[str] = []
+    edit_id = str(uuid.uuid4())
     committing = False
     try:
         if was_status is TaskStatus.failed:
@@ -1782,7 +1779,7 @@ async def apply_edit(
             )
         else:
             await _reset_steps(session, locked, edited, None)
-        locked.options = edited
+        locked.options = {**edited, EDIT_ID_KEY: edit_id}
         locked.pending_edit = None
         locked.paused_for_edit = False
         if requeue and was_status is not TaskStatus.queued:
@@ -1798,7 +1795,7 @@ async def apply_edit(
                 await session.commit()
     except BaseException as exc:
         committed = (
-            await _edit_committed(session, run_id, lock_token) if committing else False
+            await _edit_committed(session, run_id, edit_id) if committing else False
         )
         if committed is not True:
             try:

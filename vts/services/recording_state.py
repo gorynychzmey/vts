@@ -26,9 +26,12 @@ _STATUS_TO_STATE: dict[TaskStatus, RecordingState | None] = {
 
 # The options a rerun's lifecycle writes (vts-6ybt). They are only ever
 # written on a freshly locked row (`Repo.merge_task_options`), and a writer
-# holding an older copy of the options never writes them back.
+# holding an older copy of the options never writes them back. `edit_id` is
+# the last edit in place that was applied to the run, a rerun or not
+# (`reprocess.apply_edit`); it is in no API answer.
+EDIT_ID_KEY = "edit_id"
 RUN_MARKER_KEYS: tuple[str, ...] = (
-    "partial_version", "base_restored", "rerun_completed", "delete_requested",
+    "partial_version", "base_restored", "rerun_completed", "delete_requested", EDIT_ID_KEY,
 )
 
 

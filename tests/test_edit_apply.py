@@ -2055,3 +2055,102 @@ async def test_a_donor_clone_leaves_only_the_donors_files(authed_app, tmp_path):
         p.name for p in (tmp_path / "donor").iterdir()
     )
     assert (await _run(factory, run_id)).status == TaskStatus.completed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path, committed", [("dialog", False), ("worker", True)])
+async def test_what_others_do_to_the_run_does_not_say_whether_the_edit_committed(
+    authed_app, redis, tmp_path, path, committed,
+):
+    """Between the commit that raised and the look at the database another
+    page acts on the run. The dialog's lock was released though its edit did
+    not commit: the files must come back. A new edit is pending though this
+    one did commit: the files must stay cleared."""
+    from vts.services import edit_lock
+    from vts.services.reprocess import apply_edit
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _rec_id, run_id = await _paused_rerun_from_transcription(factory, root)
+    files, versions = _files(root), [p.name for p in _versions(root)]
+    edit = {
+        "options": {**BASE_OPTIONS, "language": "en"}, "start_stage": "transcription",
+        "resend": True,
+    }
+    later = {**edit, "options": {**BASE_OPTIONS, "language": "de"}}
+    token = None
+    if path == "dialog":
+        async with factory() as session:
+            held = await edit_lock.acquire(
+                session, None, await session.get(Task, run_id), now=utcnow(),
+            )
+            await session.commit()
+            token = held.token
+    else:
+        await _set(factory, run_id, pending_edit=edit)
+
+    async with factory() as session:
+        real_commit = session.commit
+        broken = {"left": 1}
+
+        async def _commit():
+            if not broken["left"]:
+                return await real_commit()
+            broken["left"] -= 1
+            if committed:
+                await real_commit()
+                await _set(factory, run_id, pending_edit=later)
+            else:
+                await session.rollback()
+                await _set(factory, run_id, edit_lock_token=None, edit_lock_until=None)
+            raise ConnectionError("connection lost during commit")
+
+        session.commit = _commit
+        call = apply_edit(
+            session, _Bus(), await session.get(Task, run_id),
+            options=dict(edit["options"]), start_stage=_stage("transcription"),
+            resend=True, lock_token=token,
+        )
+        if committed:
+            await call
+        else:
+            with pytest.raises(ConnectionError):
+                await call
+
+    stored = await _run(factory, run_id)
+    if committed:
+        assert stored.options["language"] == "en"
+        assert stored.pending_edit == later
+        assert not (root / "asr/segments_raw.json").exists()
+        assert len(_versions(root)) == len(versions) + 1
+    else:
+        assert stored.options["language"] is None
+        assert _files(root) == files
+        assert [p.name for p in _versions(root)] == versions
+
+
+@pytest.mark.asyncio
+async def test_the_mark_of_an_edit_stays_on_the_run(authed_app, client, redis, tmp_path):
+    """A bookkeeping id: in no answer and not in the recording's order."""
+    from vts.services.recording_meta import recording_options_snapshot
+
+    _app, factory = authed_app
+    rec_id, run_id = await _paused_rerun_from_transcription(factory, tmp_path / "art")
+    held = await _lock(client, run_id)
+    resp = await _edit(
+        client, rec_id, token=held["token"],
+        options={**BASE_OPTIONS, "language": "en"}, start_stage="transcription",
+    )
+    assert resp.status_code == 200, resp.text
+
+    options = (await _run(factory, run_id)).options
+    mark = options["edit_id"]
+    assert uuid.UUID(mark)
+    assert "edit_id" not in recording_options_snapshot(options)
+    for url in (
+        f"/api/tasks/{run_id}", "/api/tasks", f"/api/recordings/{rec_id}",
+        f"/api/recordings/{rec_id}/runs",
+    ):
+        answer = await client.get(url)
+        assert answer.status_code == 200, url
+        assert mark not in answer.text and "edit_id" not in answer.text
