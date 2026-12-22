@@ -170,6 +170,8 @@ def load_frontend_calls() -> set[str]:
     for item in raw:
         path = re.sub(r"\$\{[^}]*\}", "{}", item)
         path = path.split("?")[0].rstrip("/") or "/"
+        # A placeholder glued to a word (`/offset${at}`) holds the query string.
+        path = re.sub(r"(?<=[^/])\{\}$", "", path)
         calls.add(path)
     return calls
 

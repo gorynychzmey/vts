@@ -285,7 +285,7 @@ Routes not claimed by any capability above (each is a documentation gap):
 
 Frontend call sites with no matching route (would be a bug):
 
-- `/api/uploads/{}/offset{}`
+- none
 
 ## Schema history
 
