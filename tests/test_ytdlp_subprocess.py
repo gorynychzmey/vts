@@ -21,7 +21,8 @@ from pathlib import Path
 import pytest
 
 from vts.core.failures import classify_failure_code
-from vts.services.downloader import _run_download, kill_active_downloads
+from vts.services.child_process import ProcessStopped
+from vts.services.downloader import _run_download
 
 
 FAKE_YTDLP = """
@@ -80,7 +81,9 @@ def fake_ytdlp_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return _make
 
 
-def _run(url: str, tmp_path: Path) -> list[tuple[str, dict]]:
+def _run(
+    url: str, tmp_path: Path, stop: threading.Event | None = None,
+) -> list[tuple[str, dict]]:
     events: list[tuple[str, dict]] = []
 
     def progress_cb(phase: str, payload: dict) -> None:
@@ -93,6 +96,7 @@ def _run(url: str, tmp_path: Path) -> list[tuple[str, dict]]:
         phase="video",
         progress_cb=progress_cb,
         logger=logging.getLogger("test-ytdlp"),
+        stop=stop,
     )
     return events
 
@@ -139,23 +143,19 @@ def test_child_error_text_survives_for_failure_classification(
     assert classify_failure_code(str(excinfo.value)) == "download_live_not_started"
 
 
-def test_cancelling_the_task_does_not_leave_the_download_running(
+def test_stopping_a_download_kills_its_child(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A cancelled task must stop downloading, not just stop waiting.
-
-    asyncio.to_thread cancellation abandons only the await — the worker thread
-    runs on. That was invisible while yt-dlp was a thread; as a process it is
-    an orphan that keeps using bandwidth and writing into the media dir until
-    it finishes. kill_active_downloads() is what actually stops it, so assert
-    the process is gone rather than that cancel() returned.
-    """
+    """The child stalls in silence: neither a progress line nor the end of its
+    output is needed for `stop` to be noticed."""
     stub_dir = tmp_path / "slow"
     stub_dir.mkdir()
     (stub_dir / "yt_dlp.py").write_text(
         textwrap.dedent(
             """
+            import os
             import time
+            from pathlib import Path
 
 
             class YoutubeDL:
@@ -169,42 +169,39 @@ def test_cancelling_the_task_does_not_leave_the_download_running(
                     return False
 
                 def download(self, urls):
+                    here = Path(__file__).parent
+                    (here / "tmp").write_text(str(os.getpid()))
+                    (here / "tmp").rename(here / "pid")
                     time.sleep(120)
             """
         )
     )
     repo_root = Path(__file__).resolve().parents[1]
     monkeypatch.setenv("PYTHONPATH", f"{stub_dir}:{repo_root}")
+    stop = threading.Event()
+    ended: list[BaseException] = []
 
-    thread = threading.Thread(target=lambda: _swallow(lambda: _run(
-        "https://example.com/slow", tmp_path)), daemon=True)
+    def _target() -> None:
+        try:
+            _run("https://example.com/slow", tmp_path, stop)
+        except BaseException as exc:  # noqa: BLE001 - asserted below
+            ended.append(exc)
+
+    thread = threading.Thread(target=_target, daemon=True)
     thread.start()
-
     deadline = time.monotonic() + 10
-    while not _live_children() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert _live_children(), "download child never started"
+    while not (stub_dir / "pid").exists():
+        assert time.monotonic() < deadline, "download child never started"
+        time.sleep(0.02)
+    pid = int((stub_dir / "pid").read_text())
 
-    stopped = kill_active_downloads()
-    assert stopped >= 1
-
+    stop.set()
     thread.join(timeout=15)
+
     assert not thread.is_alive(), "worker thread stayed blocked after the child was killed"
-    assert not _live_children(), "download child survived cancellation"
-
-
-def _swallow(fn) -> None:
-    try:
-        fn()
-    except Exception:
-        pass
-
-
-def _live_children() -> list:
-    from vts.services import downloader
-
-    with downloader._CHILDREN_LOCK:
-        return [p for p in downloader._CHILDREN if p.poll() is None]
+    assert [type(exc) for exc in ended] == [ProcessStopped]
+    # Reaped, not only signalled.
+    assert not Path(f"/proc/{pid}").exists()
 
 
 def test_runner_failure_without_protocol_error_still_raises(
@@ -282,9 +279,11 @@ def test_verbose_child_stderr_does_not_deadlock_the_download(
     done = threading.Event()
     error: list[BaseException] = []
 
+    stop = threading.Event()
+
     def target() -> None:
         try:
-            _run("https://example.com/hls-live", tmp_path)
+            _run("https://example.com/hls-live", tmp_path, stop)
         except BaseException as exc:  # noqa: BLE001 — reported, not swallowed
             error.append(exc)
         finally:
@@ -296,7 +295,8 @@ def test_verbose_child_stderr_does_not_deadlock_the_download(
 
     if not finished:
         # Leave nothing running for the rest of the suite.
-        kill_active_downloads(logging.getLogger("test-ytdlp"))
+        stop.set()
+        worker.join(timeout=10)
         pytest.fail(
             "the download never returned: the child filled its stderr pipe and "
             "blocked, so stdout never closed and the parent read it forever"

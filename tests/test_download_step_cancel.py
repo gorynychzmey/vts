@@ -1,23 +1,17 @@
 """Cancelling a task must stop the download, not just stop waiting for it (vts-jb2u).
 
-kill_active_downloads() already existed and already worked — but nothing in the
-production code ever called it, so the behaviour it provides was unreachable:
-the processor only tests for cancellation BETWEEN steps, and a download is one
+The processor only tests for cancellation BETWEEN steps, and a download is one
 of the two steps long enough for that to matter (diarization, which solved the
 same problem in vts-hv7, is the other).
 
 So these drive the real DownloadStep against a real child process and assert
-the process is gone — not that a helper returned a number. A test that called
-kill_active_downloads() itself would pass just as well with the wiring absent,
-which is exactly the bug being fixed here.
+the process is gone — not that a helper returned a number.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import textwrap
-import time
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,7 +26,9 @@ from vts.pipeline.steps.media import DownloadCancelled, DownloadStep
 # lands. Progress is emitted first: the cancel check rides the progress
 # callback, which is the only code of ours that runs during a download.
 SLOW_YTDLP = """
+import os
 import time
+from pathlib import Path
 
 
 class YoutubeDL:
@@ -46,6 +42,7 @@ class YoutubeDL:
         return False
 
     def download(self, urls):
+        Path(__file__).with_name("pid").write_text(str(os.getpid()))
         for hook in self.options.get("progress_hooks", []):
             hook({
                 "status": "downloading",
@@ -138,20 +135,20 @@ def _state(tmp_path: Path, dirs: dict[str, Path]) -> StepState:
     )
 
 
-def _live_children() -> list:
-    from vts.services import downloader
-
-    with downloader._CHILDREN_LOCK:
-        return [p for p in downloader._CHILDREN if p.poll() is None]
+def _child_is_gone(stub_dir: Path) -> bool:
+    """Ended and reaped. The child has run: it noted its pid."""
+    pid = int((stub_dir / "pid").read_text())
+    return not Path(f"/proc/{pid}").exists()
 
 
 @pytest.fixture
-def slow_ytdlp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def slow_ytdlp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     stub_dir = tmp_path / "slow-stub"
     stub_dir.mkdir(exist_ok=True)
     (stub_dir / "yt_dlp.py").write_text(textwrap.dedent(SLOW_YTDLP))
     repo_root = Path(__file__).resolve().parents[1]
     monkeypatch.setenv("PYTHONPATH", f"{stub_dir}:{repo_root}")
+    return stub_dir
 
 
 @pytest.mark.asyncio
@@ -159,9 +156,7 @@ async def test_cancel_during_download_kills_the_child(tmp_path: Path, slow_ytdlp
     """The step itself must stop the download when the task is cancelled.
 
     Asserted on the child process, because that is the thing that keeps using
-    bandwidth and writing into the media dir. `stopped >= 1` from the helper
-    would be satisfied by a test that called the helper directly; a dead
-    process can only happen if the step actually reached for it.
+    bandwidth and writing into the media dir.
     """
     dirs = _dirs(tmp_path)
     bus = _FakeBus(cancel=True)
@@ -170,12 +165,7 @@ async def test_cancel_during_download_kills_the_child(tmp_path: Path, slow_ytdlp
     with pytest.raises(DownloadCancelled):
         await DownloadStep().run(_ctx(bus), st)
 
-    # The kill is synchronous inside the callback, so by the time the exception
-    # surfaces the child is already reaped.
-    deadline = time.monotonic() + 10
-    while _live_children() and time.monotonic() < deadline:
-        await asyncio.sleep(0.05)
-    assert not _live_children(), "the download child survived the cancel"
+    assert _child_is_gone(slow_ytdlp), "the download child survived the cancel"
 
 
 @pytest.mark.asyncio
@@ -241,7 +231,7 @@ async def test_download_runs_to_completion_when_not_cancelled(
 
     await DownloadStep().run(_ctx(bus), st)
 
-    assert not _live_children(), "a completed download left a child behind"
+    assert [p.name for p in dirs["media"].iterdir()] == ["audio.original.m4a"]
     assert bus.events, "no progress was published during a normal download"
 
 
@@ -268,7 +258,4 @@ async def test_pause_during_download_kills_the_child(tmp_path: Path, slow_ytdlp)
     with pytest.raises(TaskPaused):
         await DownloadStep().run(_ctx(bus), st)
 
-    deadline = time.monotonic() + 10
-    while _live_children() and time.monotonic() < deadline:
-        await asyncio.sleep(0.05)
-    assert not _live_children(), "the download child survived the pause"
+    assert _child_is_gone(slow_ytdlp), "the download child survived the pause"

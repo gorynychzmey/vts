@@ -379,6 +379,7 @@ def test_step_segment_audio_publishes_progress_events(
         segment_dir: Path,
         log_path: Path,
         progress_cb: object = None,
+        **_kwargs: object,
     ) -> list[dict[str, object]]:
         specs: list[dict[str, object]] = []
         total = len(segments)

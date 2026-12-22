@@ -3,10 +3,17 @@ from __future__ import annotations
 import json
 import re
 import shutil
-import subprocess
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, TypedDict
+
+from vts.services.child_process import run_child
+from vts.services.storage import pending_output
+
+# `stop`, wherever a function here takes one: set by another thread, it kills
+# the ffmpeg or ffprobe in hand, starts no further one, and the call raises
+# ProcessStopped. No output is left under its final name.
 
 
 class SegmentSpec(TypedDict):
@@ -16,8 +23,10 @@ class SegmentSpec(TypedDict):
     file: str
 
 
-def run_ffmpeg(command: list[str], log_path: Path | None = None) -> None:
-    proc = subprocess.run(command, capture_output=True, text=True, check=False)
+def run_ffmpeg(
+    command: list[str], log_path: Path | None = None, *, stop: threading.Event | None = None,
+) -> None:
+    proc = run_child(command, stop=stop)
     if log_path:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open("a", encoding="utf-8") as f:
@@ -34,7 +43,7 @@ def run_ffmpeg(command: list[str], log_path: Path | None = None) -> None:
         raise RuntimeError(f"ffmpeg failed: {' '.join(command)}{detail}")
 
 
-def probe_duration(path: Path) -> float:
+def probe_duration(path: Path, *, stop: threading.Event | None = None) -> float:
     cmd = [
         "ffprobe",
         "-v",
@@ -45,7 +54,7 @@ def probe_duration(path: Path) -> float:
         "json",
         str(path),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    proc = run_child(cmd, stop=stop)
     if proc.returncode != 0:
         raise RuntimeError(f"ffprobe failed for {path}")
     payload = json.loads(proc.stdout)
@@ -84,7 +93,7 @@ class MediaProbe:
         return (self.audio_codec, self.sample_rate, self.channels)
 
 
-def probe_media(path: Path) -> MediaProbe:
+def probe_media(path: Path, *, stop: threading.Event | None = None) -> MediaProbe:
     """Inspect `path` with a single ffprobe call.
 
     Raises RuntimeError when ffprobe cannot read the file — the caller turns
@@ -96,7 +105,7 @@ def probe_media(path: Path) -> MediaProbe:
                          ":stream=codec_type,codec_name,width,height,r_frame_rate,sample_rate,channels",
         "-of", "json", str(path),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    proc = run_child(cmd, stop=stop)
     if proc.returncode != 0:
         tail = "\n".join((proc.stderr or "").strip().splitlines()[-3:])
         raise RuntimeError(f"ffprobe failed for {path.name}{': ' + tail if tail else ''}")
@@ -133,24 +142,27 @@ def probe_media(path: Path) -> MediaProbe:
     )
 
 
-def extract_audio_16k_mono(input_file: Path, output_wav: Path, log_path: Path) -> None:
+def extract_audio_16k_mono(
+    input_file: Path, output_wav: Path, log_path: Path, *, stop: threading.Event | None = None,
+) -> None:
     if output_wav.exists():
         return
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-i",
-        str(input_file),
-        "-vn",
-        "-ac",
-        "1",
-        "-ar",
-        "16000",
-        "-c:a",
-        "pcm_s16le",
-        str(output_wav),
-    ]
-    run_ffmpeg(cmd, log_path)
+    with pending_output(output_wav) as pending:
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(input_file),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-c:a",
+            "pcm_s16le",
+            str(pending),
+        ]
+        run_ffmpeg(cmd, log_path, stop=stop)
 
 
 def trim_initial_silence(
@@ -161,39 +173,45 @@ def trim_initial_silence(
     threshold_db: float,
     min_duration_sec: float,
     max_trim_seconds: float,
+    stop: threading.Event | None = None,
 ) -> float:
-    input_duration = probe_duration(input_wav)
+    input_duration = probe_duration(input_wav, stop=stop)
     if output_wav.exists():
-        output_duration = probe_duration(output_wav)
+        output_duration = probe_duration(output_wav, stop=stop)
         return max(0.0, input_duration - output_duration)
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-i",
-        str(input_wav),
-        "-af",
-        (
-            "silenceremove="
-            f"start_periods=1:start_duration={min_duration_sec}:start_threshold={threshold_db}dB:start_mode=all"
-        ),
-        "-ac",
-        "1",
-        "-ar",
-        "16000",
-        "-c:a",
-        "pcm_s16le",
-        str(output_wav),
-    ]
-    run_ffmpeg(cmd, log_path)
-    output_duration = probe_duration(output_wav)
-    trimmed = max(0.0, input_duration - output_duration)
-    if output_duration <= 0.0 or trimmed > max_trim_seconds:
-        shutil.copy2(input_wav, output_wav)
-        return 0.0
+    # Moved into place only once judged: a cut that took too much must not lie
+    # there for the repeated step to take over.
+    with pending_output(output_wav) as pending:
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(input_wav),
+            "-af",
+            (
+                "silenceremove="
+                f"start_periods=1:start_duration={min_duration_sec}:start_threshold={threshold_db}dB:start_mode=all"
+            ),
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-c:a",
+            "pcm_s16le",
+            str(pending),
+        ]
+        run_ffmpeg(cmd, log_path, stop=stop)
+        output_duration = probe_duration(pending, stop=stop)
+        trimmed = max(0.0, input_duration - output_duration)
+        if output_duration <= 0.0 or trimmed > max_trim_seconds:
+            shutil.copy2(input_wav, pending)
+            trimmed = 0.0
     return trimmed
 
 
-def detect_silence_points(audio_wav: Path, log_path: Path, search_window: int) -> list[float]:
+def detect_silence_points(
+    audio_wav: Path, log_path: Path, search_window: int, *, stop: threading.Event | None = None,
+) -> list[float]:
     cmd = [
         "ffmpeg",
         "-i",
@@ -204,7 +222,7 @@ def detect_silence_points(audio_wav: Path, log_path: Path, search_window: int) -
         "null",
         "-",
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    proc = run_child(cmd, stop=stop)
     with log_path.open("a", encoding="utf-8") as logf:
         if proc.stderr:
             logf.write(proc.stderr + "\n")
@@ -262,6 +280,8 @@ def export_segments(
     segment_dir: Path,
     log_path: Path,
     progress_cb: Callable[[int, int], None] | None = None,
+    *,
+    stop: threading.Event | None = None,
 ) -> list[SegmentSpec]:
     segment_dir.mkdir(parents=True, exist_ok=True)
     specs: list[SegmentSpec] = []
@@ -269,24 +289,25 @@ def export_segments(
     for idx, (start, end) in enumerate(segments, start=1):
         segment_file = segment_dir / f"{idx:04d}.wav"
         if not segment_file.exists():
-            cmd = [
-                "ffmpeg",
-                "-y",
-                "-i",
-                str(audio_wav),
-                "-ss",
-                str(start),
-                "-to",
-                str(end),
-                "-ac",
-                "1",
-                "-ar",
-                "16000",
-                "-c:a",
-                "pcm_s16le",
-                str(segment_file),
-            ]
-            run_ffmpeg(cmd, log_path)
+            with pending_output(segment_file) as pending:
+                cmd = [
+                    "ffmpeg",
+                    "-y",
+                    "-i",
+                    str(audio_wav),
+                    "-ss",
+                    str(start),
+                    "-to",
+                    str(end),
+                    "-ac",
+                    "1",
+                    "-ar",
+                    "16000",
+                    "-c:a",
+                    "pcm_s16le",
+                    str(pending),
+                ]
+                run_ffmpeg(cmd, log_path, stop=stop)
         specs.append(
             SegmentSpec(
                 segment_index=idx,
@@ -310,8 +331,13 @@ def _write_concat_list(inputs: list[Path], list_path: Path) -> None:
     list_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+# The three joins below write `output` directly: their caller gives them a name
+# in its work directory and moves the file into place itself.
+
+
 def concat_to_audio_16k_mono(
-    inputs: list[Path], output_wav: Path, log_path: Path, work_dir: Path
+    inputs: list[Path], output_wav: Path, log_path: Path, work_dir: Path,
+    *, stop: threading.Event | None = None,
 ) -> list[float]:
     """Normalise each input to 16 kHz mono PCM, then join in the given order.
 
@@ -329,9 +355,9 @@ def concat_to_audio_16k_mono(
     for index, item in enumerate(inputs):
         target = work_dir / f"norm_{index:03d}.wav"
         if not target.exists():
-            extract_audio_16k_mono(item, target, log_path)
+            extract_audio_16k_mono(item, target, log_path, stop=stop)
         normalized.append(target)
-        durations.append(probe_duration(target))
+        durations.append(probe_duration(target, stop=stop))
 
     if len(normalized) == 1:
         shutil.copyfile(normalized[0], output_wav)
@@ -342,13 +368,14 @@ def concat_to_audio_16k_mono(
     run_ffmpeg(
         ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(list_path),
          "-c", "copy", str(output_wav)],
-        log_path,
+        log_path, stop=stop,
     )
     return durations
 
 
 def concat_video_stream_copy(
-    inputs: list[Path], output: Path, log_path: Path, work_dir: Path
+    inputs: list[Path], output: Path, log_path: Path, work_dir: Path,
+    *, stop: threading.Event | None = None,
 ) -> None:
     """Join video parts without re-encoding.
 
@@ -362,7 +389,9 @@ def concat_video_stream_copy(
 
     work_dir.mkdir(parents=True, exist_ok=True)
     if len(inputs) == 1:
-        run_ffmpeg(["ffmpeg", "-y", "-i", str(inputs[0]), "-c", "copy", str(output)], log_path)
+        run_ffmpeg(
+            ["ffmpeg", "-y", "-i", str(inputs[0]), "-c", "copy", str(output)], log_path, stop=stop,
+        )
         return
 
     list_path = work_dir / "concat_video.txt"
@@ -370,12 +399,13 @@ def concat_video_stream_copy(
     run_ffmpeg(
         ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(list_path),
          "-c", "copy", str(output)],
-        log_path,
+        log_path, stop=stop,
     )
 
 
 def concat_audio_stream_copy(
-    inputs: list[Path], output: Path, log_path: Path, work_dir: Path
+    inputs: list[Path], output: Path, log_path: Path, work_dir: Path,
+    *, stop: threading.Event | None = None,
 ) -> None:
     """Join audio parts without re-encoding, preserving the original quality.
 
@@ -402,7 +432,7 @@ def concat_audio_stream_copy(
     if not inputs:
         raise RuntimeError("No input files to concatenate")
 
-    codecs = [(item, probe_media(item).audio_codec) for item in inputs]
+    codecs = [(item, probe_media(item, stop=stop).audio_codec) for item in inputs]
     first_name, first_codec = codecs[0]
     for name, codec in codecs[1:]:
         if codec != first_codec:
@@ -421,5 +451,5 @@ def concat_audio_stream_copy(
     run_ffmpeg(
         ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(list_path),
          "-c", "copy", str(output)],
-        log_path,
+        log_path, stop=stop,
     )

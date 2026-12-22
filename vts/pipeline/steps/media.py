@@ -9,7 +9,8 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 from vts.db.repo import Repo
-from vts.services.downloader import download_video_and_audio, kill_active_downloads
+from vts.services.child_process import ProcessStopped
+from vts.services.downloader import download_video_and_audio
 from vts.services.media import (
     build_segments,
     concat_audio_stream_copy,
@@ -23,7 +24,7 @@ from vts.services.media import (
 )
 from vts.services.source_timeline import source_offset
 from vts.services.storage import task_log_path, write_json
-from vts.pipeline.steps.base import Step, StepState, run_in_thread
+from vts.pipeline.steps.base import Step, StepState, run_in_thread, run_stoppable
 
 if TYPE_CHECKING:
     from vts.pipeline.context import PipelineContext
@@ -36,10 +37,6 @@ _CANCEL_POLL_INTERVAL_S = 1.0
 
 class DownloadCancelled(Exception):
     """The task was cancelled while its download was still running."""
-
-
-class _CutStopped(Exception):
-    """Raised in the segment cutter's thread once its run was interrupted."""
 
 
 # Progress callbacks below run on a worker thread (asyncio.to_thread) and hand
@@ -116,14 +113,15 @@ class DownloadStep(Step):
             st.logger.info("using saved yt-dlp youtube client for user: %s", preferred_youtube_client)
         loop = asyncio.get_running_loop()
         captured_title: list[str] = []
-        # Set from the loop, read from the download's worker thread. A plain
-        # flag is enough: it only ever goes False->True, and a check that is one
-        # progress tick late costs nothing.
-        cancel_seen = threading.Event()
-        # Pause gets its own flag rather than reusing cancel_seen: the two lead
-        # to different outcomes for the task (discarded vs resumable), and only
-        # the flag tells them apart by the time the exception is caught.
-        pause_seen = threading.Event()
+        # Set from the loop, read by the download's worker thread, which then
+        # kills this download's child and no other run's (vts-efd0): by a
+        # cancel or a pause noticed below, or when the worker interrupts the
+        # step. asyncio.to_thread abandons only the await, so killing the
+        # child is what actually stops it.
+        stop = threading.Event()
+        # A pause leads to another outcome for the task than a cancel
+        # (resumable, not discarded).
+        paused = False
         # yt-dlp fires progress hooks many times a second and the publish
         # throttle does not cover this path, so the Redis lookup is rate-limited
         # here instead. A cancel noticed up to a second late is still orders of
@@ -131,40 +129,19 @@ class DownloadStep(Step):
         last_cancel_poll = 0.0
 
         async def _poll_cancel() -> None:
+            nonlocal paused
             if await ctx.bus.is_cancel_requested(st.task_id):
-                cancel_seen.set()
+                stop.set()
             elif await ctx.bus.is_pause_requested(st.task_id):
-                pause_seen.set()
+                paused = True
+                stop.set()
 
         def sync_progress(phase: str, payload: dict[str, Any]) -> None:
             # Cancellation is checked here for the same reason diarization
             # checks it in its own progress callback: the processor only tests
             # between steps, and a download is the other step long enough to be
-            # worth interrupting. Killing the child is what actually stops it —
-            # asyncio.to_thread abandons only the await, so without this the
-            # download runs to completion with nobody left to want the file.
-            if cancel_seen.is_set():
-                kill_active_downloads(st.logger)
-                raise DownloadCancelled
-            # A pause must kill the child for the same reason a cancel does.
-            # The worker pool's atask.cancel() cannot: yt-dlp runs under
-            # asyncio.to_thread, which abandons only the await, so without this
-            # the download keeps running — and downloading — for a task nobody
-            # is waiting on. Killing it is what actually stops it.
-            #
-            # Deliberately NOT DownloadCancelled: that exception means the user
-            # discarded the task and the processor exits quietly without
-            # writing any status, which for a pause would leave the row stuck
-            # in `running`. TaskPaused carries the outcome the user asked for,
-            # and the partial download is discarded either way — the step has
-            # no resume point, so a resumed task re-downloads from scratch.
-            if pause_seen.is_set():
-                from vts.pipeline.processor import TaskPaused
-
-                kill_active_downloads(st.logger)
-                raise TaskPaused()
-            # is_cancel_requested is async and this runs off-loop, so the check
-            # is one tick behind: ask now, act on the answer next time round.
+            # worth interrupting. is_cancel_requested is async and this runs
+            # off-loop, so it is only asked for here; the answer sets `stop`.
             nonlocal last_cancel_poll
             now = time.monotonic()
             if now - last_cancel_poll >= _CANCEL_POLL_INTERVAL_S:
@@ -197,24 +174,36 @@ class DownloadStep(Step):
                 ),
             )
 
-        _, _, selected_youtube_client = await run_in_thread(
-            download_video_and_audio,
-            source_url=source_url,
-            media_dir=st.dirs["media"],
-            progress_cb=sync_progress,
-            phase_cb=sync_phase,
-            logger=st.logger,
-            audio_only=audio_only,
-            preferred_youtube_client=preferred_youtube_client,
-            ytdlp_cookies_file=ctx.settings.ytdlp_cookies_file,
-            ytdlp_cookies_from_browser=ctx.settings.ytdlp_cookies_from_browser,
-            ytdlp_youtube_player_client=ctx.settings.ytdlp_youtube_player_client,
-            ytdlp_youtube_po_token=ctx.settings.ytdlp_youtube_po_token,
-            ytdlp_verbose=ctx.settings.ytdlp_verbose,
-            # Interrupted by the worker: the next progress callback kills
-            # the child, as for a cancel noticed through the flag.
-            on_cancel=cancel_seen.set,
-        )
+        try:
+            _, _, selected_youtube_client = await run_in_thread(
+                download_video_and_audio,
+                source_url=source_url,
+                media_dir=st.dirs["media"],
+                progress_cb=sync_progress,
+                phase_cb=sync_phase,
+                logger=st.logger,
+                audio_only=audio_only,
+                preferred_youtube_client=preferred_youtube_client,
+                ytdlp_cookies_file=ctx.settings.ytdlp_cookies_file,
+                ytdlp_cookies_from_browser=ctx.settings.ytdlp_cookies_from_browser,
+                ytdlp_youtube_player_client=ctx.settings.ytdlp_youtube_player_client,
+                ytdlp_youtube_po_token=ctx.settings.ytdlp_youtube_po_token,
+                ytdlp_verbose=ctx.settings.ytdlp_verbose,
+                stop=stop,
+                on_cancel=stop.set,
+            )
+        except ProcessStopped:
+            # Deliberately NOT DownloadCancelled for a pause: that exception
+            # means the user discarded the task and the processor exits quietly
+            # without writing any status, which for a pause would leave the row
+            # stuck in `running`. TaskPaused carries the outcome the user asked
+            # for; the step has no resume point, so a resumed task runs it from
+            # its start.
+            if paused:
+                from vts.pipeline.processor import TaskPaused
+
+                raise TaskPaused() from None
+            raise DownloadCancelled from None
         if selected_youtube_client and selected_youtube_client != preferred_youtube_client:
             await ctx.set_user_preferred_ytdlp_client(user_uuid, selected_youtube_client)
             st.logger.info("saved yt-dlp youtube client for user: %s", selected_youtube_client)
@@ -280,7 +269,7 @@ class ExtractAudioStep(Step):
                 # marker in the stem instead (a ".pending" suffix breaks
                 # ffmpeg's muxer auto-detection).
                 pending_audio = work / "pending.audio_16k.wav"
-                durations = await run_in_thread(
+                durations = await run_stoppable(
                     concat_to_audio_16k_mono, parts, pending_audio, log_path, work
                 )
 
@@ -304,7 +293,7 @@ class ExtractAudioStep(Step):
                     # one part. Build into a pending name in the same dir so
                     # the final os.replace below is atomic.
                     pending_video = work / "pending.video.mkv"
-                    await run_in_thread(
+                    await run_stoppable(
                         concat_video_stream_copy, parts, pending_video, log_path, work
                     )
                     os.replace(pending_video, st.dirs["media"] / "video.mkv")
@@ -333,7 +322,7 @@ class ExtractAudioStep(Step):
                     suffix = parts[0].suffix.lower()
                     pending_combined = work / f"pending.audio.combined{suffix}"
                     try:
-                        await run_in_thread(
+                        await run_stoppable(
                             concat_audio_stream_copy,
                             parts, pending_combined, log_path, work,
                         )
@@ -371,7 +360,7 @@ class ExtractAudioStep(Step):
         audio_file = next(st.dirs["media"].glob("audio.original.*"), None)
         if not audio_file:
             raise RuntimeError("Missing downloaded audio file")
-        await run_in_thread(
+        await run_stoppable(
             extract_audio_16k_mono,
             audio_file,
             output,
@@ -409,7 +398,7 @@ class TrimInitialSilenceStep(Step):
         if not source.exists():
             raise RuntimeError("Missing extracted WAV")
 
-        trimmed_seconds = await run_in_thread(
+        trimmed_seconds = await run_stoppable(
             trim_initial_silence,
             source,
             output,
@@ -459,8 +448,8 @@ class SegmentAudioStep(Step):
         if not audio_wav.exists():
             raise RuntimeError("Missing extracted WAV")
 
-        duration = await run_in_thread(probe_duration, audio_wav)
-        silence_points = await run_in_thread(
+        duration = await run_stoppable(probe_duration, audio_wav)
+        silence_points = await run_stoppable(
             detect_silence_points,
             audio_wav,
             task_log_path(st.dirs["logs"], st.task_id, st.task_options),
@@ -481,13 +470,8 @@ class SegmentAudioStep(Step):
             data={"current": 0, "total": total_segments},
         )
         loop = asyncio.get_running_loop()
-        # Set when the run is interrupted: the cut stops after the segment in
-        # hand rather than going on cutting into the directory (vts-6ybt).
-        stop = threading.Event()
 
         def sync_segment_progress(current: int, total: int) -> None:
-            if stop.is_set():
-                raise _CutStopped
             _publish_soon(
                 loop,
                 lambda current=int(current), total=int(total): ctx.bus.publish_event(
@@ -499,14 +483,13 @@ class SegmentAudioStep(Step):
                 ),
             )
 
-        specs = await run_in_thread(
+        specs = await run_stoppable(
             export_segments,
             audio_wav,
             segments,
             st.dirs["segments"],
             task_log_path(st.dirs["logs"], st.task_id, st.task_options),
             sync_segment_progress,
-            on_cancel=stop.set,
         )
         st.logger.info("segmentation finished with %s segments", len(specs))
         write_json(manifest_path, {"segments": specs})

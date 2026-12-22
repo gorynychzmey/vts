@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from vts.pipeline.steps.base import Step, StepState, run_in_thread
+from vts.pipeline.steps.base import Step, StepState, run_stoppable
 from vts.services.media import probe_duration, run_ffmpeg
 from vts.services.source_timeline import shift_spans, source_offset
-from vts.services.storage import write_json
+from vts.services.storage import pending_output, write_json
 
 if TYPE_CHECKING:
     from vts.pipeline.context import PipelineContext
@@ -66,29 +67,32 @@ def select_preview_spans(
     return spans[:count]
 
 
-def _cut_wav(src: Path, dst: Path, start: float, end: float) -> None:
+def _cut_wav(
+    src: Path, dst: Path, start: float, end: float, *, stop: threading.Event | None = None,
+) -> None:
     """Cut a preview clip from `src` into `dst` via ffmpeg.
 
     Re-encodes (not `-c copy`): a stream copy at an arbitrary cut point on wav
     PCM data is not guaranteed to land on a clean sample boundary.
     """
     duration = max(0.0, end - start)
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-i",
-        str(src),
-        "-ss",
-        str(start),
-        "-t",
-        str(duration),
-        "-ar",
-        "16000",
-        "-ac",
-        "1",
-        str(dst),
-    ]
-    run_ffmpeg(cmd)
+    with pending_output(dst) as pending:
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(src),
+            "-ss",
+            str(start),
+            "-t",
+            str(duration),
+            "-ar",
+            "16000",
+            "-ac",
+            "1",
+            str(pending),
+        ]
+        run_ffmpeg(cmd, stop=stop)
 
 
 class DiarizeStep(Step):
@@ -182,13 +186,13 @@ class DiarizeStep(Step):
             # ends at the last speech, which is shorter than the audio whenever
             # a recording ends in silence — that would flatter the RTF.
             # In a thread, like every other call to it (media.py, and _cut_wav
-            # below): probe_duration is subprocess.run, so calling it here
+            # below): probe_duration waits for a child, so calling it here
             # directly forked ffprobe on the event loop and stalled every other
             # task in flight — progress reports, heartbeat, SSE. A metric must
             # not be the reason a step fails, and no more may it be the reason
             # its neighbours stop (vts-p0mv).
             try:
-                _di_audio_s = await run_in_thread(probe_duration, audio_path)
+                _di_audio_s = await run_stoppable(probe_duration, audio_path)
             except Exception:  # noqa: BLE001 - a metric must not fail the step
                 _di_audio_s = 0.0
             _di_rtf = (
@@ -247,7 +251,9 @@ class DiarizeStep(Step):
             clips = []
             for i, span in enumerate(spans):
                 clip_path = st.dirs["outputs"] / f"preview_{label}_{i}.wav"
-                await run_in_thread(_cut_wav, audio_path, clip_path, span["start"], span["end"])
+                await run_stoppable(
+                    _cut_wav, audio_path, clip_path, span["start"], span["end"],
+                )
                 clips.append({"path": str(clip_path), "start": span["start"], "end": span["end"]})
             previews[str(label)] = clips
         write_json(st.dirs["outputs"] / "speaker_previews.json", previews)

@@ -505,7 +505,7 @@ def test_ffmpeg_failure_includes_stderr_tail():
         args=["ffmpeg"], returncode=1, stdout="",
         stderr="line1\nline2\nline3\nline4\nline5\nline6\nNo such file or directory",
     )
-    with patch("subprocess.run", return_value=completed):
+    with patch("vts.services.media.run_child", return_value=completed):
         with pytest.raises(RuntimeError) as excinfo:
             run_ffmpeg(["ffmpeg", "-i", "missing.mp4"])
 
@@ -524,7 +524,7 @@ def test_ffmpeg_failure_without_stderr_still_raises():
     completed = subprocess.CompletedProcess(
         args=["ffmpeg"], returncode=1, stdout="", stderr=""
     )
-    with patch("subprocess.run", return_value=completed):
+    with patch("vts.services.media.run_child", return_value=completed):
         with pytest.raises(RuntimeError, match="ffmpeg failed"):
             run_ffmpeg(["ffmpeg", "-i", "x.mp4"])
 

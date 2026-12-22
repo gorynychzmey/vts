@@ -5,6 +5,8 @@ import json
 import os
 import tempfile
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +79,20 @@ def write_json_atomic(path: Path, payload: Any) -> None:
         except FileNotFoundError:
             pass
         raise
+
+
+@contextmanager
+def pending_output(final: Path) -> Iterator[Path]:
+    """A name beside `final` to write a file under. It becomes `final` when
+    the block ends, and is removed when the block raises: a step reads its
+    output's presence as "done", so a writer that is killed must leave nothing
+    there. A prefix, because ffmpeg takes the format from the extension."""
+    pending = final.with_name(f"pending.{final.name}")
+    try:
+        yield pending
+        os.replace(pending, final)
+    finally:
+        pending.unlink(missing_ok=True)
 
 
 def cow_copy_dir(src: Path, dst: Path, *, skip: frozenset[str] = frozenset()) -> None:

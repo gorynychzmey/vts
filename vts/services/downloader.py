@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 import logging
+import queue
 import re
 import subprocess
 import sys
 import threading
+import time
 from collections import deque
 from collections.abc import Callable
 from pathlib import Path
@@ -13,21 +15,22 @@ from typing import Any
 from urllib.parse import urlparse
 
 from vts.core.failures import classify_failure_code
+from vts.services.child_process import STOP_POLL_S, ProcessStopped, kill_child, run_child
+from vts.services.storage import pending_output
 
 
 ProgressCallback = Callable[[str, dict[str, Any]], None]
 PhaseCallback = Callable[[str, str], None]
 # The dict yt-dlp hands its progress hooks; now rebuilt from the child process.
 ProgressHook = Callable[[dict[str, Any]], None]
-# Grace period for the download child to exit before escalating SIGTERM->SIGKILL.
+# How long the download child has to exit once it has closed its output.
 _CHILD_EXIT_TIMEOUT = 10.0
+# And its pipes to reach their end once it is gone.
+_READER_EXIT_TIMEOUT = 2.0
 # How many trailing stderr lines to keep for the failure message. Bounded
 # because ffmpeg can write megabytes there on a long HLS download (vts-u9ap),
 # and only the tail ever reaches a human.
 _STDERR_TAIL_LINES = 200
-# Live download children, so a cancelled task can actually stop the download.
-_CHILDREN: set[subprocess.Popen[str]] = set()
-_CHILDREN_LOCK = threading.Lock()
 # "default" is yt-dlp's own client set, which each release adjusts to what
 # YouTube currently serves; it goes first. The named clients after it are
 # fallbacks seen to return formats when the default set did not (vts-fv6c).
@@ -79,6 +82,7 @@ def _run_download(
     phase: str,
     progress_cb: ProgressCallback,
     logger: logging.Logger,
+    stop: threading.Event | None = None,
 ) -> None:
     def hook(data: dict[str, Any]) -> None:
         status = data.get("status", "")
@@ -115,6 +119,7 @@ def _run_download(
         phase=phase,
         hook=hook,
         logger=logger,
+        stop=stop,
     )
 
 
@@ -126,6 +131,7 @@ def _run_download_subprocess(
     phase: str,
     hook: ProgressHook,
     logger: logging.Logger,
+    stop: threading.Event | None = None,
 ) -> None:
     """Run yt-dlp in a child process, replaying its progress and logs here.
 
@@ -134,7 +140,13 @@ def _run_download_subprocess(
     The child is otherwise ordinary: same options, same progress hook, same
     exception text, so _run_download_with_client_resolution above keeps
     classifying failures exactly as before.
+
+    Setting `stop` kills this child (and an ffmpeg it started), whether or not
+    it is saying anything, and raises ProcessStopped (vts-efd0).
     """
+    stop = stop or threading.Event()
+    if stop.is_set():
+        raise ProcessStopped("yt-dlp")
     request = json.dumps(
         {
             "url": url,
@@ -152,9 +164,29 @@ def _run_download_subprocess(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        # A group of its own, so that the ffmpeg yt-dlp starts dies with it.
+        start_new_session=True,
     )
     assert proc.stdin is not None and proc.stdout is not None
-    _register_child(proc)
+    stdout_stream = proc.stdout
+
+    # stdout too is read on a thread of its own: a stalled download says
+    # nothing, and a thread blocked in reading could not notice `stop`.
+    # None ends the queue.
+    lines: queue.SimpleQueue[str | None] = queue.SimpleQueue()
+
+    def _read_stdout() -> None:
+        try:
+            for out_line in stdout_stream:
+                lines.put(out_line)
+        except (ValueError, OSError):
+            # Closed from under us while the child was being killed.
+            pass
+        finally:
+            lines.put(None)
+
+    stdout_reader = threading.Thread(target=_read_stdout, name="ytdlp-stdout", daemon=True)
+    stdout_reader.start()
 
     # Drain stderr on its own thread rather than after the stdout loop (vts-u9ap).
     # stderr is a ~64KB pipe. yt-dlp's own logger is captured into the stdout
@@ -188,8 +220,16 @@ def _run_download_subprocess(
         proc.stdin.close()
         # Read as it arrives rather than communicate(): progress must reach SSE
         # while the download runs, not after it ends.
-        for line in proc.stdout:
-            line = line.strip()
+        while True:
+            if stop.is_set():
+                raise ProcessStopped("yt-dlp")
+            try:
+                received = lines.get(timeout=STOP_POLL_S)
+            except queue.Empty:
+                continue
+            if received is None:
+                break
+            line = received.strip()
             if not line:
                 continue
             try:
@@ -204,33 +244,35 @@ def _run_download_subprocess(
                 _log_from_child(logger, message)
             elif kind == "error":
                 failure = str(message.get("message") or "yt-dlp failed")
+        # The child has closed stdout, so this ends promptly.
+        deadline = time.monotonic() + _CHILD_EXIT_TIMEOUT
+        while proc.poll() is None:
+            if stop.is_set():
+                raise ProcessStopped("yt-dlp")
+            if time.monotonic() > deadline:
+                logger.warning("yt-dlp runner did not exit after stdout closed; killing")
+                kill_child(proc)
+                break
+            try:
+                proc.wait(timeout=STOP_POLL_S)
+            except subprocess.TimeoutExpired:
+                continue
     except BaseException:
-        # Covers the parent dying mid-read (broken pipe, worker shutdown), NOT
-        # task cancellation: measured, asyncio.to_thread only abandons the
-        # await, so nothing is ever raised in here when a task is cancelled.
-        # Stopping a cancelled download is kill_active_downloads()'s job.
-        _terminate(proc, logger)
+        # `stop`, or a callback that raised, or the parent dying mid-read.
+        kill_child(proc)
         raise
     finally:
-        # Normal path: the child has closed stdout, so this returns promptly.
-        # Cancellation path: _terminate already reaped it, and wait() is a no-op.
-        try:
-            proc.wait(timeout=_CHILD_EXIT_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            logger.warning("yt-dlp runner did not exit after stdout closed; killing")
-            _terminate(proc, logger)
-        # The child has exited by now, so its end of the pipe is closed and the
-        # reader is at EOF; the timeout is only a backstop so a wedged reader
-        # cannot pin the worker thread.
-        if stderr_reader is not None:
-            stderr_reader.join(timeout=_CHILD_EXIT_TIMEOUT)
-        if proc.stderr:
-            try:
-                proc.stderr.close()
-            except OSError:
-                pass
+        # The child has exited by now, so its end of the pipes is closed and
+        # the readers are at EOF; the timeout is only a backstop so a wedged
+        # reader cannot pin the worker thread. Such a pipe is left open:
+        # closing it would wait for the reader.
+        for reader, stream in ((stdout_reader, stdout_stream), (stderr_reader, proc.stderr)):
+            if reader is None or stream is None:
+                continue
+            reader.join(timeout=_READER_EXIT_TIMEOUT)
+            if not reader.is_alive():
+                stream.close()
         stderr_tail = "".join(stderr_tail_lines).strip()
-        _unregister_child(proc)
 
     if failure is not None:
         # Re-raised as a plain RuntimeError carrying the child's message: the
@@ -239,58 +281,6 @@ def _run_download_subprocess(
     if proc.returncode != 0:
         detail = stderr_tail[-500:] if stderr_tail else f"exit code {proc.returncode}"
         raise RuntimeError(f"yt-dlp runner failed: {detail}")
-
-
-def _register_child(proc: subprocess.Popen[str]) -> None:
-    with _CHILDREN_LOCK:
-        _CHILDREN.add(proc)
-
-
-def _unregister_child(proc: subprocess.Popen[str]) -> None:
-    with _CHILDREN_LOCK:
-        _CHILDREN.discard(proc)
-
-
-def kill_active_downloads(logger: logging.Logger | None = None) -> int:
-    """Kill any yt-dlp child still running, returning how many were stopped.
-
-    Cancelling the asyncio task is not enough on its own: asyncio.to_thread
-    only abandons the *await*, and the worker thread runs to completion (this
-    was equally true when yt-dlp ran inline as a thread — a cancelled download
-    kept downloading, just invisibly). Now that it is a process, cancellation
-    finally has something it can act on, but somebody has to pull the trigger.
-
-    Called from the cancel path in the worker, which owns the decision; this
-    module only knows how to stop what it started.
-    """
-    log = logger or logging.getLogger(__name__)
-    with _CHILDREN_LOCK:
-        victims = list(_CHILDREN)
-    stopped = 0
-    for proc in victims:
-        if proc.poll() is None:
-            _terminate(proc, log)
-            stopped += 1
-    return stopped
-
-
-def _terminate(proc: subprocess.Popen[str], logger: logging.Logger) -> None:
-    """Stop the child, escalating to SIGKILL if it ignores SIGTERM."""
-    if proc.poll() is not None:
-        return
-    proc.terminate()
-    try:
-        proc.wait(timeout=_CHILD_EXIT_TIMEOUT)
-        return
-    except subprocess.TimeoutExpired:
-        logger.warning("yt-dlp runner ignored SIGTERM; sending SIGKILL")
-    proc.kill()
-    try:
-        proc.wait(timeout=_CHILD_EXIT_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        # Unkillable means stuck in uninterruptible I/O; nothing more to do
-        # here, and blocking the worker thread forever would be worse.
-        logger.error("yt-dlp runner survived SIGKILL")
 
 
 def _rehydrate_progress(payload: dict[str, Any]) -> dict[str, Any]:
@@ -378,6 +368,7 @@ def _run_download_with_client_resolution(
     logger: logging.Logger,
     preferred_youtube_client: str | None,
     configured_youtube_client: str | None,
+    stop: threading.Event | None = None,
 ) -> str | None:
     if not _is_youtube_url(url):
         _run_download(
@@ -387,6 +378,7 @@ def _run_download_with_client_resolution(
             phase=phase,
             progress_cb=progress_cb,
             logger=logger,
+            stop=stop,
         )
         return None
 
@@ -406,8 +398,12 @@ def _run_download_with_client_resolution(
                 phase=phase,
                 progress_cb=progress_cb,
                 logger=logger,
+                stop=stop,
             )
             return candidate
+        except ProcessStopped:
+            # Not a failure of this client: there is nothing to try next.
+            raise
         except Exception as exc:
             last_error = exc
             failure_code = classify_failure_code(str(exc))
@@ -449,8 +445,10 @@ def _build_ytdlp_base_opts(
     return opts
 
 
-def _run_process(command: list[str], logger: logging.Logger) -> None:
-    proc = subprocess.run(command, capture_output=True, text=True, check=False)
+def _run_process(
+    command: list[str], logger: logging.Logger, *, stop: threading.Event | None = None,
+) -> None:
+    proc = run_child(command, stop=stop)
     if proc.stdout:
         for line in proc.stdout.splitlines():
             if line.strip():
@@ -470,7 +468,7 @@ def _find_single(media_dir: Path, pattern: str) -> Path:
     return matches[-1]
 
 
-def _probe_audio_codec(path: Path) -> str:
+def _probe_audio_codec(path: Path, *, stop: threading.Event | None = None) -> str:
     cmd = [
         "ffprobe",
         "-v",
@@ -483,7 +481,7 @@ def _probe_audio_codec(path: Path) -> str:
         "default=noprint_wrappers=1:nokey=1",
         str(path),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    proc = run_child(cmd, stop=stop)
     if proc.returncode != 0:
         raise RuntimeError(f"ffprobe failed for {path}")
     codec = proc.stdout.strip().splitlines()
@@ -519,7 +517,13 @@ def download_video_and_audio(
     ytdlp_youtube_player_client: str | None = None,
     ytdlp_youtube_po_token: str | None = None,
     ytdlp_verbose: bool = False,
+    stop: threading.Event | None = None,
 ) -> tuple[Path | None, Path, str | None]:
+    """Download `source_url` into `media_dir`. Setting `stop` kills the child
+    in hand, yt-dlp or ffmpeg, and raises ProcessStopped. It is this call's
+    own: other runs' downloads go on (vts-efd0). The sources downloaded so far
+    stay (`*.source.*`); `video.mkv` and `audio.original.*`, which mean "done",
+    appear only complete."""
     media_dir.mkdir(parents=True, exist_ok=True)
     video_source_out = media_dir / "video.source.%(ext)s"
     audio_source_out = media_dir / "audio.source.%(ext)s"
@@ -546,27 +550,30 @@ def download_video_and_audio(
             logger=logger,
             preferred_youtube_client=preferred_youtube_client,
             configured_youtube_client=ytdlp_youtube_player_client,
+            stop=stop,
         )
         phase_cb("audio", "done")
         audio_source = _find_single(media_dir, "audio.source.*")
         phase_cb("postprocess", "running")
-        codec = _probe_audio_codec(audio_source)
+        codec = _probe_audio_codec(audio_source, stop=stop)
         audio_original = media_dir / f"audio.original.{_codec_extension(codec)}"
-        _run_process(
-            [
-                "ffmpeg",
-                "-y",
-                "-i",
-                str(audio_source),
-                "-vn",
-                "-map",
-                "0:a:0",
-                "-c",
-                "copy",
-                str(audio_original),
-            ],
-            logger,
-        )
+        with pending_output(audio_original) as pending:
+            _run_process(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-i",
+                    str(audio_source),
+                    "-vn",
+                    "-map",
+                    "0:a:0",
+                    "-c",
+                    "copy",
+                    str(pending),
+                ],
+                logger,
+                stop=stop,
+            )
         phase_cb("postprocess", "done")
         audio_source.unlink(missing_ok=True)
         return None, audio_original, selected_client
@@ -585,6 +592,7 @@ def download_video_and_audio(
         logger=logger,
         preferred_youtube_client=preferred_youtube_client,
         configured_youtube_client=ytdlp_youtube_player_client,
+        stop=stop,
     )
     phase_cb("video", "done")
 
@@ -602,6 +610,7 @@ def download_video_and_audio(
         logger=logger,
         preferred_youtube_client=selected_video_client or preferred_youtube_client,
         configured_youtube_client=ytdlp_youtube_player_client,
+        stop=stop,
     )
     phase_cb("audio", "done")
 
@@ -610,45 +619,49 @@ def download_video_and_audio(
 
     phase_cb("merge", "running")
     logger.info("merging downloaded streams into %s", video_merged.name)
-    _run_process(
-        [
-            "ffmpeg",
-            "-y",
-            "-i",
-            str(video_source),
-            "-i",
-            str(audio_source),
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a:0",
-            "-c",
-            "copy",
-            str(video_merged),
-        ],
-        logger,
-    )
+    with pending_output(video_merged) as pending:
+        _run_process(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(video_source),
+                "-i",
+                str(audio_source),
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+                "-c",
+                "copy",
+                str(pending),
+            ],
+            logger,
+            stop=stop,
+        )
     phase_cb("merge", "done")
 
     phase_cb("postprocess", "running")
-    codec = _probe_audio_codec(video_merged)
+    codec = _probe_audio_codec(video_merged, stop=stop)
     audio_original = media_dir / f"audio.original.{_codec_extension(codec)}"
     logger.info("extracting original audio stream with copy codec -> %s", audio_original.name)
-    _run_process(
-        [
-            "ffmpeg",
-            "-y",
-            "-i",
-            str(video_merged),
-            "-vn",
-            "-map",
-            "0:a:0",
-            "-c",
-            "copy",
-            str(audio_original),
-        ],
-        logger,
-    )
+    with pending_output(audio_original) as pending:
+        _run_process(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(video_merged),
+                "-vn",
+                "-map",
+                "0:a:0",
+                "-c",
+                "copy",
+                str(pending),
+            ],
+            logger,
+            stop=stop,
+        )
     phase_cb("postprocess", "done")
 
     video_source.unlink(missing_ok=True)

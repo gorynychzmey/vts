@@ -424,7 +424,7 @@ async def test_the_duration_probe_leaves_the_event_loop_alive(
 ) -> None:
     """vts-p0mv: probe_duration ran synchronously inside an async step.
 
-    It is `subprocess.run` — fork+exec of ffprobe — so for its whole duration
+    It waits for a child — fork+exec of ffprobe — so for its whole duration
     the worker's event loop served nothing: not the progress reports of
     neighbouring tasks, not the heartbeat, not SSE. Everywhere else in the
     pipeline the same function is called through asyncio.to_thread
@@ -444,7 +444,7 @@ async def test_the_duration_probe_leaves_the_event_loop_alive(
     probed: list[Path] = []
     starved: list[str] = []
 
-    def _fake_probe(path):
+    def _fake_probe(path, **_kwargs):
         probed.append(path)
         if not released.wait(timeout=5.0):
             # Recorded, not raised: the step wraps this call in `except

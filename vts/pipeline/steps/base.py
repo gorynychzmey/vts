@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Callable
@@ -55,6 +56,14 @@ async def run_in_thread(
             # "never retrieved".
             future.exception()
         raise
+
+
+async def run_stoppable(func: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
+    """`run_in_thread` for a function that takes a `stop` event (those that
+    run ffmpeg): cancelling the caller sets it, which kills the child in hand,
+    so the caller returns within moments (vts-efd0)."""
+    stop = threading.Event()
+    return await run_in_thread(func, *args, stop=stop, on_cancel=stop.set, **kwargs)
 
 
 @dataclass
