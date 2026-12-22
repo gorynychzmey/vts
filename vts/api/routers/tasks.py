@@ -89,6 +89,7 @@ from vts.services.reprocess import (
     on_rerun_retry,
     refuse_if_being_deleted,
     request_delete,
+    undo_failed_retry,
     unfinished_run_guard,
 )
 from vts.services.summary_restart import WORKER_HELD_STATUSES as _WORKER_HELD_STATUSES
@@ -752,30 +753,32 @@ async def resume_tasks(
     settings: Settings = Depends(get_settings_dep),
 ) -> BatchResultOut:
     repo = Repo(session)
-    tasks = await repo.get_tasks_for_user(uuid.UUID(user.id), request.task_ids)
-    task_map = {task.id: task for task in tasks}
+    owned = {task.id for task in await repo.get_tasks_for_user(uuid.UUID(user.id), request.task_ids)}
     results: dict[str, str] = {}
     announced: list[AnnouncedRun] = []
     bus = RedisBus(redis, settings)
-    # Runs are locked one at a time, in id order, so two concurrent resumes
-    # of overlapping sets cannot deadlock.
-    for task_id in sorted(request.task_ids, key=str):
+    # One run at a time, in id order, each in a transaction of its own: a
+    # Retry swaps the recording's files at once, so what it did must be
+    # committed before the next run can fail (vts-6ybt). A failure is that
+    # run's result, and the runs queued before it stay queued and are told.
+    for task_id in sorted(set(request.task_ids), key=str):
         tid = str(task_id)
-        task = task_map.get(task_id)
-        if task is None:
+        if task_id not in owned:
             results[tid] = "not_found"
             continue
-        # Read afresh under a lock: a run whose delete was requested is not
-        # queued again, and its pending requests stay (vts-6ybt).
-        if await repo.lock_task(task.id) is None:
-            results[tid] = "not_found"
+        try:
+            results[tid], run = await _resume_run(session, repo, task_id, settings=settings)
+        except ReprocessRefused as exc:
+            await session.rollback()
+            results[tid] = f"cannot_resume:{exc.reason}"
             continue
-        if (task.options or {}).get("delete_requested"):
-            results[tid] = "cannot_resume:being_deleted"
+        except Exception:  # noqa: BLE001 - reported as this run's result
+            logger.exception("resuming task_id=%s failed", task_id)
+            run = await _settle_failed_resume(session, task_id)
+            results[tid] = "queued" if run is not None else "error"
+        if run is None:
             continue
-        if not can_resume_task(task.status):
-            results[tid] = f"cannot_resume:{task.status.value}"
-            continue
+        announced.append(run)
         # Clearing the pause flag alone is not enough. `admit` checks the
         # cancel flag first and diverts the task straight to `canceled`
         # without ever starting it, logging only "skipping canceled task
@@ -784,36 +787,66 @@ async def resume_tasks(
         # just as bad the other way: reap would reset the artefacts of a task
         # the user asked to carry on with. Resume means "run this task as it
         # is", so it withdraws every pending request against it (vts-gouq).
+        # Only for a run that is queued: one that is not keeps its requests.
         await bus.clear_pause_request(task_id)
         await bus.clear_cancel_request(task_id)
         await bus.clear_restart_request(task_id)
-        # A failed rerun gets its partial results back and the recording
-        # follows it again (vts-6ybt). A restore that raises fails the
-        # request, so the run is not queued over the previous version.
-        try:
-            await on_rerun_retry(session, task, settings=settings)
-        except ReprocessRefused as exc:
-            # Refused before it changed anything.
-            results[tid] = f"cannot_resume:{exc.reason}"
-            continue
-        # Every resumable status is already unfinished, so the run was the
-        # recording's one unfinished run before and stays it; guarded so a
-        # violation could only ever read as 409, never as a 500.
-        async with unfinished_run_guard(session):
-            await repo.set_task_status(task, TaskStatus.queued)
-        # Resumed by the user: no dialog's release may unpause it later.
-        task.paused_for_edit = False
-        results[tid] = "queued"
-        announced.append(AnnouncedRun(str(task.user_id), tid, task.recording_id))
-    async with unfinished_run_guard(session):
-        await session.commit()
-    if any(v == "queued" for v in results.values()):
+    if announced:
         await bus.notify_queued()
     # Announced at once: a Retry of a parked rerun has just put the run's
     # partial results back, and the Library row must not keep saying the
     # reprocessing failed until a worker picks the run up (vts-6ybt).
     await announce_queued(bus, announced)
     return BatchResultOut(results=results)
+
+
+async def _resume_run(
+    session: AsyncSession, repo: Repo, task_id: uuid.UUID, *, settings: Settings,
+) -> tuple[str, AnnouncedRun | None]:
+    """Queue one run again, and COMMIT. Returns its result, and the run to
+    announce when it was queued."""
+    # Read afresh under a lock: a run whose delete was requested is not
+    # queued again, and its pending requests stay (vts-6ybt).
+    task = await repo.lock_task(task_id)
+    result = "queued"
+    if task is None:
+        result = "not_found"
+    elif (task.options or {}).get("delete_requested"):
+        result = "cannot_resume:being_deleted"
+    elif not can_resume_task(task.status):
+        result = f"cannot_resume:{task.status.value}"
+    if task is None or result != "queued":
+        await session.commit()
+        return result, None
+    # A failed rerun gets its partial results back and the recording follows
+    # it again (vts-6ybt). A restore that raises leaves the run unqueued, so
+    # it never runs over the previous version.
+    await on_rerun_retry(session, task, settings=settings)
+    # Resumed by the user: no dialog's release may unpause it later.
+    task.paused_for_edit = False
+    run = AnnouncedRun(str(task.user_id), str(task_id), task.recording_id)
+    # Every resumable status is already unfinished, so the run was the
+    # recording's one unfinished run before and stays it; guarded so a
+    # violation could only ever read as a refusal, never as an error.
+    async with unfinished_run_guard(session):
+        await repo.set_task_status(task, TaskStatus.queued)
+        await session.commit()
+    return result, run
+
+
+async def _settle_failed_resume(session: AsyncSession, task_id: uuid.UUID) -> AnnouncedRun | None:
+    """`_resume_run` raised. Puts the recording's files back where its rows
+    are (`undo_failed_retry`), and returns the run when it is queued all the
+    same: the commit itself raised, after the server had committed."""
+    try:
+        run = await undo_failed_retry(session, task_id)
+    except Exception:  # noqa: BLE001 - the run stays failed; the next Retry restores again
+        logger.exception("settling the failed resume of task_id=%s", task_id)
+        await session.rollback()
+        return None
+    if run is None or run.status != TaskStatus.queued:
+        return None
+    return AnnouncedRun(str(run.user_id), str(run.id), run.recording_id)
 
 
 async def _task_or_404(repo: Repo, user: AuthenticatedUser, task_id: uuid.UUID) -> Task:

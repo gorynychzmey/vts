@@ -1061,6 +1061,20 @@ async def on_rerun_retry(session: AsyncSession, run: Task, *, settings: Any = No
     await session.flush()
 
 
+async def undo_failed_retry(session: AsyncSession, run_id: uuid.UUID) -> Task | None:
+    """A Retry (`on_rerun_retry` up to its commit) raised: roll it back and,
+    when the run still reads as parked, put the base's files back, which the
+    Retry may have replaced already (`_restore_parked_files`). Decided on the
+    row read afresh: a commit that raised may have gone through, and then the
+    run's own files stay. Commits; returns the run as it is, or None."""
+    await session.rollback()
+    run = await _lock_run(session, run_id)
+    if run is not None and is_parked(run) and TaskStatus(run.status) is TaskStatus.failed:
+        await _restore_parked_files(session, run)
+    await session.commit()
+    return run
+
+
 async def on_rerun_deleted(session: AsyncSession, run: Task, *, settings: Any = None) -> bool:
     """A rerun is about to be deleted: show the recording's base again.
 

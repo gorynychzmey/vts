@@ -3018,3 +3018,136 @@ async def test_deleting_a_parked_rerun_keeps_files_rewritten_while_it_was_parked
 
     assert resp.json()["results"] == {str(run_id): "deleted"}
     assert _files(root) == edited
+
+
+# --- a batch of retries (vts-zyhw) ---------------------------------------------
+
+
+async def _two_parked_reruns(authed_app, tmp_path, monkeypatch):
+    """Two recordings, each with a parked rerun; ordered as a batch takes them
+    (by id). Returns (factory, [(rec_id, run_id, root), …])."""
+    parked = []
+    for name in ("one", "two"):
+        home = tmp_path / name
+        home.mkdir()
+        factory, root, rec_id, run_id, _before, _calls, _proc = (
+            await _fail_a_rerun_from_transcription(authed_app, home, monkeypatch)
+        )
+        parked.append((rec_id, run_id, root))
+    return factory, sorted(parked, key=lambda item: str(item[1]))
+
+
+def _flags_redis(authed_app, run_ids):
+    """A Redis that keeps flags, with every request flag up for the runs."""
+    from tests.test_edit_lock import _CapturingRedis
+    from vts.core.config import get_settings
+
+    app, _factory = authed_app
+    redis = app.state.redis = _CapturingRedis()
+    prefix = get_settings().redis_prefix
+    for run_id in run_ids:
+        for flag in ("pause", "cancel"):
+            redis.store[f"{prefix}task:{run_id}:{flag}"] = b"1"
+    return redis, lambda run_id: sorted(
+        key.rsplit(":", 1)[1] for key in redis.store if f":{run_id}:" in key
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails_at", ["restore", "commit"])
+async def test_a_batch_retry_that_fails_on_one_run_keeps_the_others(
+    authed_app, client, tmp_path, monkeypatch, fails_at,
+):
+    """The first run's files were swapped, then the second one failed: the
+    first is queued with its own results, the second still failed under its
+    previous version, files included, and each says so in the answer."""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from vts.services import reprocess
+
+    factory, [(rec_a, run_a, root_a), (rec_b, run_b, root_b)] = await _two_parked_reruns(
+        authed_app, tmp_path, monkeypatch,
+    )
+    redis, flags = _flags_redis(authed_app, [run_a, run_b])
+    shown_b = (_files(root_b), await _recording_state(factory, rec_b), await _rows(factory, rec_b))
+    real_restore = reprocess.restore_version
+    real_commit = AsyncSession.commit
+    broken = {"now": False}
+
+    async def _restore(session, recording, version_id, **kwargs):
+        await real_restore(session, recording, version_id, **kwargs)
+        if recording.id == rec_b:
+            if fails_at == "restore":
+                raise OSError("disk full")
+            broken["now"] = True
+
+    async def _commit(self):
+        if broken["now"]:
+            broken["now"] = False
+            raise ConnectionError("database went away")
+        await real_commit(self)
+
+    monkeypatch.setattr(reprocess, "restore_version", _restore)
+    monkeypatch.setattr(AsyncSession, "commit", _commit)
+
+    resp = await client.post(
+        "/api/tasks/resume", json={"task_ids": [str(run_b), str(run_a)]},
+    )
+
+    assert resp.status_code == 200
+    assert resp.json()["results"] == {str(run_a): "queued", str(run_b): "error"}
+    # The first: queued, its own results in rows and files.
+    stored_a = await _run(factory, run_a)
+    assert stored_a.status == TaskStatus.queued
+    assert "base_restored" not in stored_a.options and "partial_version" not in stored_a.options
+    assert (await _recording_state(factory, rec_a))["source_task_id"] == run_a
+    assert (root_a / "outputs/transcript.txt").read_text() == "new words"
+    # The second: as it was.
+    stored_b = await _run(factory, run_b)
+    assert stored_b.status == TaskStatus.failed
+    assert stored_b.options["base_restored"] is True and stored_b.options["partial_version"]
+    assert (root_b / "outputs/transcript.txt").read_text() == "original words"
+    assert (
+        _files(root_b), await _recording_state(factory, rec_b), await _rows(factory, rec_b),
+    ) == shown_b
+    # Only the queued run's requests are withdrawn, and only it is announced.
+    assert flags(run_a) == []
+    assert flags(run_b) == ["cancel", "pause"]
+    assert redis.status_events() == [
+        (str(run_a), {"status": "queued", "recording_id": str(rec_a)}),
+    ]
+    assert redis.queue_notifies() == 1
+
+
+@pytest.mark.asyncio
+async def test_a_retry_whose_commit_raised_after_committing_is_reported_queued(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from vts.services import reprocess
+
+    factory, root, rec_id, run_id, _before, _calls, _proc = await _fail_a_rerun_from_transcription(
+        authed_app, tmp_path, monkeypatch,
+    )
+    real_restore, real_commit = reprocess.restore_version, AsyncSession.commit
+    broken = {"now": False}
+
+    async def _restore(*args, **kwargs):
+        await real_restore(*args, **kwargs)
+        broken["now"] = True
+
+    async def _commit(self):
+        await real_commit(self)
+        if broken["now"]:
+            broken["now"] = False
+            raise ConnectionError("connection lost during commit")
+
+    monkeypatch.setattr(reprocess, "restore_version", _restore)
+    monkeypatch.setattr(AsyncSession, "commit", _commit)
+
+    resp = await client.post("/api/tasks/resume", json={"task_ids": [str(run_id)]})
+
+    assert resp.json()["results"] == {str(run_id): "queued"}
+    assert (await _run(factory, run_id)).status == TaskStatus.queued
+    assert (root / "outputs/transcript.txt").read_text() == "new words"
