@@ -23,7 +23,7 @@ def _make_request(headers: dict[str, str] | None = None, query: str = "") -> Req
 
 
 class _FakeSession:
-    """Async-ish stub satisfying just what _resolve_via_api_token uses:
+    """Async-ish stub satisfying just what check_api_token uses:
        - session.get(User, user_id) → returns the configured User row or None
        - session.commit() → no-op
        Repo() is constructed with this session but we monkey-patch Repo entirely.
@@ -72,7 +72,7 @@ class _FakeRepo:
 
 @pytest.fixture(autouse=True)
 def _reset_repo_state(monkeypatch):
-    # Patch the Repo symbol used inside services.auth so both _resolve_via_api_token
+    # Patch the Repo symbol used inside services.auth so both check_api_token
     # and _materialize_user see the same fake.
     monkeypatch.setattr(auth_mod, "Repo", _FakeRepo)
     _FakeRepo.instances.clear()

@@ -7,6 +7,7 @@ from typing import Any
 from fastmcp import FastMCP
 
 from vts.core.config import get_settings
+from vts.mcp.auth import OAuthOrApiTokenAuth
 from vts.mcp.tools_registry import apps, delivery, presets, prompts, recordings, search, tasks
 from vts.services.auth_providers import oauth_client_secret
 
@@ -119,7 +120,7 @@ def build_mcp_server() -> FastMCP:
         # existing store stays readable and nobody is logged out by the switch.
         client_storage = _persistent_oauth_storage(settings)
 
-        auth_provider = build_mcp_auth_provider(settings, client_storage)
+        auth_provider = OAuthOrApiTokenAuth(build_mcp_auth_provider(settings, client_storage))
     mcp = FastMCP(name="vts", auth=auth_provider)
 
     # Tool bodies live in vts/mcp/tools_registry/, one module per domain.

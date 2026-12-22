@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 
 from fastapi import Depends, HTTPException, status
 from fastmcp.server.dependencies import get_access_token
@@ -68,10 +67,11 @@ async def resolve_user_from_request(
     """
     auth_header = request.headers.get("authorization", "")
     if auth_header.lower().startswith("bearer "):
-        from vts.services.api_tokens import hash_token, looks_like_api_token
+        from vts.services.api_tokens import looks_like_api_token
         raw = auth_header.split(" ", 1)[1].strip()
         if looks_like_api_token(raw):
-            return await _resolve_via_api_token(raw, request, session, settings, hash_token)
+            user = await check_api_token(raw, session, settings)
+            return await _materialize_user(user.username, request, session, settings)
 
     if not settings.oauth_enabled:
         email = request.headers.get("x-forwarded-user", "").strip()
@@ -180,22 +180,24 @@ def _prune_token_touches(now: float) -> None:
 _TOKEN_TOUCH_CACHE_HIGH_WATER = 256
 
 
-async def _resolve_via_api_token(
-    raw_token: str,
-    request: Request,
-    session: AsyncSession,
-    settings: Settings,
-    hash_fn: Any,
-) -> AuthenticatedUser:
-    """vts-nuu: bearer auth via personal API token (vts_<...> prefix).
+async def check_api_token(raw_token: str, session: AsyncSession, settings: Settings) -> User:
+    """The owner of a personal API token (vts_<...>), or HTTPException.
 
-    Works in any oauth mode — token ownership is the auth, not a Google
-    session. When oauth is on, the allow-list is still re-checked so
-    removing the user from oauth_allowed_* also disables their tokens.
+    The one check of these tokens: 401 for an unknown or revoked one, 403 for
+    an owner the allow-list no longer admits. Works in any oauth mode: owning
+    the token is the authentication, not a login session. With oauth on the
+    allow-list is still re-checked, so removing the user from oauth_allowed_*
+    also disables their tokens.
+
+    The caller commits: the last_used_at write is part of the caller's
+    transaction.
     """
     import time as _time
+
+    from vts.services.api_tokens import hash_token
+
     repo = Repo(session)
-    token_row = await repo.get_active_api_token_by_hash(hash_fn(raw_token))
+    token_row = await repo.get_active_api_token_by_hash(hash_token(raw_token))
     if token_row is None:
         raise HTTPException(status_code=401, detail="Invalid or revoked API token")
     user = await session.get(User, token_row.user_id)
@@ -226,7 +228,7 @@ async def _resolve_via_api_token(
         _token_last_touched[token_key] = now
         await repo.touch_api_token_last_used(token_row.id)
 
-    return await _materialize_user(user.username, request, session, settings)
+    return user
 
 
 async def _materialize_user(

@@ -211,6 +211,8 @@ def test_build_mcp_server_entra_builds_azure_provider(monkeypatch, tmp_path) -> 
     class _Capture:
         def __init__(self, **kw):
             captured.update(kw)
+            self.base_url = self.resource_base_url = kw["base_url"]
+            self.required_scopes = kw["required_scopes"]
 
     monkeypatch.setattr("fastmcp.server.auth.providers.azure.AzureProvider", _Capture)
     _entra_env(monkeypatch, VTS_MCP_OAUTH_STATE_DIR=str(tmp_path))
@@ -223,7 +225,9 @@ def test_build_mcp_server_entra_builds_azure_provider(monkeypatch, tmp_path) -> 
     ):
         monkeypatch.setattr(domain, "register", lambda mcp: None)
     mcp = server.build_mcp_server()
-    assert isinstance(mcp.auth, _Capture)
+    # Wrapped so that personal API tokens are accepted beside it.
+    assert isinstance(mcp.auth.server, _Capture)
+    assert mcp.auth.required_scopes == ["vts"]
     assert captured["client_id"] == "e-id"
     assert captured["required_scopes"] == ["vts"]
     assert captured["client_storage"] is not None  # keyed off the Entra secret, not Google's

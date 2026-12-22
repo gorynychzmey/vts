@@ -286,9 +286,16 @@ path matching. See
 [`build_mcp_app_with_wellknown`](../vts/mcp/server.py) and the mount logic
 in [`vts/api/main.py`](../vts/api/main.py).
 
-The single resolver handles both paths: if `Authorization: Bearer …` is
-present it calls FastMCP's `get_access_token()` and reads the `email`
-claim; otherwise it follows the cookie path.
+The single resolver handles every path: a `Bearer vts_…` header is looked up
+as a personal API token; any other bearer is an OAuth token, whose `email`
+claim it reads through FastMCP's `get_access_token()`; without a bearer it
+follows the cookie path.
+
+On `/mcp` FastMCP's own bearer check runs before any tool.
+[`OAuthOrApiTokenAuth`](../vts/mcp/auth.py) hands `vts_…` tokens to the same
+check the resolver uses (`check_api_token`) and every other token to the login
+provider. An unknown or revoked API token, or one whose owner the allow-list no
+longer admits, is refused with 401 on every request.
 
 **MCP rejects cookie auth.** Requests under `mcp_path` (default `/mcp`)
 must carry `Authorization: Bearer …` — either a personal API token
