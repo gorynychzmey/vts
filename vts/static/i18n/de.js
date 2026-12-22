@@ -64,7 +64,7 @@ window.__VTS_I18N.de = {
 "reprocess.stage.speaker_matching": "Stimmenabgleich",
 "reprocess.stage.clean_text": "Bereinigter Text",
 "reprocess.stage.prompts": "Prompts",
-"reprocess.stage.delivery": "Versand",
+"reprocess.stage.delivery": "Zustellung",
 "reprocess.pending_toast": "Änderungen gelten nach dem aktuellen Schritt",
 "reprocess.error.archived": "Die Aufnahme ist archiviert: ihre Mediendatei wurde gelöscht.",
 "reprocess.error.no_media": "Die Mediendatei der Aufnahme fehlt, es gibt nichts erneut zu verarbeiten.",

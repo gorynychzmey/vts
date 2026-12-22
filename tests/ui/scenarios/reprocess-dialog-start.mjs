@@ -45,8 +45,8 @@ const REC_DELIVERED = "0d0d0d0d-4444-4222-8333-000000000004";
 const STAGES = ["download", "transcription", "diarization", "speaker_matching", "clean_text", "prompts", "delivery"];
 const LABELS = {
   en: ["Download", "Transcription", "Speakers", "Voice matching", "Clean text", "Prompts", "Delivery"],
-  ru: ["Загрузка", "Транскрипция", "Спикеры", "Сопоставление голосов", "Чистый текст", "Промпты", "Отправка"],
-  de: ["Download", "Transkription", "Sprecher", "Stimmenabgleich", "Bereinigter Text", "Prompts", "Versand"],
+  ru: ["Загрузка", "Транскрипция", "Спикеры", "Сопоставление голосов", "Очищенный текст", "Промпты", "Доставка"],
+  de: ["Download", "Transkription", "Sprecher", "Stimmenabgleich", "Bereinigter Text", "Prompts", "Zustellung"],
 };
 const TOAST = {
   en: "Changes will apply after the current step",
