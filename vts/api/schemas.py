@@ -684,7 +684,11 @@ class RecordingOut(BaseModel):
     # The processed transcript — its own artifact, and its own tab. Absent from
     # the payload before, so the tab was dead even where the file existed.
     has_redacted: bool = False
+    # A finished summary is there, whichever ref of the vendor prompt made it.
     has_summary: bool = False
+    # Which prompt result that summary is ({source, id}): the entry of
+    # `prompt_results` with this ref is the summary, not a result beside it.
+    summary_ref: dict | None = None
     # Whether the recording HAS media, which is not the same as media having
     # been deleted: most recordings never had any on their own.
     has_media: bool = False

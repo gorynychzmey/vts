@@ -46,7 +46,7 @@ def test_raw_reads_the_recordings_transcript(tmp_path):
 def test_summary_reads_the_recordings_summary(tmp_path):
     p = tmp_path / "summary.md"; p.write_text("# sum")
     r = _fake_recording(tmp_path, summary_path=str(p))
-    assert resolve_variant(_fake_task(tmp_path), "summary", r).content == "# sum"
+    assert resolve_variant(_fake_task(tmp_path), "summary", r, vendor_prompt=None).content == "# sum"
 
 
 def test_task_and_recording_disagree_the_recording_wins(tmp_path):
@@ -85,7 +85,9 @@ def test_a_null_stored_path_is_unavailable_even_with_a_default_named_file(tmp_pa
     (tmp_path / "outputs").mkdir()
     (tmp_path / "outputs" / default_name).write_text("stale")
     with pytest.raises(VariantUnavailable):
-        resolve_variant(_fake_task(tmp_path), variant, _fake_recording(tmp_path))
+        resolve_variant(
+            _fake_task(tmp_path), variant, _fake_recording(tmp_path), vendor_prompt=None,
+        )
 
 
 def test_language_is_an_iso_code_even_from_the_task_fallback(tmp_path):

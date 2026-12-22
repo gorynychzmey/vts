@@ -406,6 +406,7 @@ async def uploads_finalize(
             existing, queue_positions, asr_progress, summary_progress, lane_positions,
             existing_recording,
             tags=await load_recording_tags(existing_repo, existing_recording),
+            vendor_prompt=await existing_repo.vendor_prompt_id(existing.user_id),
         )
 
     uid, meta = _load_owned_session(settings, user, upload_id)

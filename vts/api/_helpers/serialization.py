@@ -16,7 +16,12 @@ from vts.api.schemas import TagOut, TaskCompactOut, TaskOut
 from vts.core.failures import classify_failure_code
 from vts.db.models import Recording, Tag, Task, TaskStatus
 from vts.services import task_status as _ts
-from vts.services.recording_artifacts import _artifact_path, recording_result_entries
+from vts.services.recording_artifacts import (
+    VENDOR_PROMPT_UNSET,
+    _artifact_path,
+    recording_result_entries,
+    recording_summary,
+)
 from vts.services.recording_state import EDIT_ID_KEY
 from vts.services.media import probe_duration
 
@@ -93,25 +98,31 @@ def _text_length_from_path(path_value: str | Path | None, *, prefer_json_text_fi
 
     return len(text_value.strip())
 
-def _content_fields(recording: Recording | None) -> tuple[str | None, str | None, str | None]:
+def _content_fields(
+    recording: Recording | None, vendor_prompt: uuid.UUID | None,
+) -> tuple[str | None, str | None, str | None]:
     """(transcript_path, summary_path, redacted_path) a card shows.
 
     The recording owns these (vts-lzad): a task without one (its recording was
     deleted) shows no content. `redacted_path` is reported only when the file
-    exists, as before.
+    exists, as before. `summary_path` is the summary's file whichever ref made
+    it (`recording_summary`), not the column.
     """
     if recording is None:
         return None, None, None
     redacted = _artifact_path(recording, "redacted")
+    summary = recording_summary(recording, vendor_prompt)
     return (
         recording.transcript_path,
-        recording.summary_path,
+        str(summary.path) if summary is not None else None,
         str(redacted) if redacted is not None and redacted.exists() else None,
     )
 
 
-def _task_stats_for_serialization(task: Task, recording: Recording | None = None) -> dict[str, int | None]:
-    transcript_path, summary_path, redacted_path = _content_fields(recording)
+def _task_stats_for_serialization(
+    task: Task, recording: Recording | None, vendor_prompt: uuid.UUID | None,
+) -> dict[str, int | None]:
+    transcript_path, summary_path, redacted_path = _content_fields(recording, vendor_prompt)
     media_file = _find_media_file(task.artifact_dir)
     media_bytes: int | None = None
     media_seconds: int | None = None
@@ -212,7 +223,10 @@ def serialize_task(
     recording: Recording | None = None,
     *,
     tags: list[Tag] | None = None,
+    vendor_prompt: uuid.UUID | None = VENDOR_PROMPT_UNSET,
 ) -> TaskOut:
+    """A task as a card shows it. With a `recording`, `vendor_prompt` (the
+    owner's `Repo.vendor_prompt_id`) is required: its summary is found by it."""
     queue: str | None = None
     queue_position: int | None = None
     if task.status == TaskStatus.waiting and lane_positions is not None and task.id in lane_positions:
@@ -226,7 +240,7 @@ def serialize_task(
     if summary_progress is not None:
         summary_current, summary_total = summary_progress.get(task.id, (0, 0))
     failure_code = classify_failure_code(task.error_message)
-    transcript_path, summary_path, redacted_path = _content_fields(recording)
+    transcript_path, summary_path, redacted_path = _content_fields(recording, vendor_prompt)
     # Output only: a new dict, so the task's own JSON column is untouched. The
     # prompt results come from the recording; any key an old task row still
     # carries is overridden, never shown.
@@ -269,7 +283,7 @@ def serialize_task(
             "transcribe": {"current": transcribe_current, "total": transcribe_total},
             "summary": {"current": summary_current, "total": summary_total},
         },
-        stats=_task_stats_for_serialization(task, recording),
+        stats=_task_stats_for_serialization(task, recording, vendor_prompt),
         tags=tag_outs(tags),
     )
 
@@ -282,6 +296,7 @@ def serialize_task_compact(
     recording: Recording | None = None,
     *,
     tags: list[Tag] | None = None,
+    vendor_prompt: uuid.UUID | None = VENDOR_PROMPT_UNSET,
 ) -> "TaskCompactOut":
     """Compact serializer for list views. Drops steps/options/paths/error
     message — see TaskCompactOut docstring for the rationale."""
@@ -316,6 +331,6 @@ def serialize_task_compact(
             "transcribe": {"current": transcribe_current, "total": transcribe_total},
             "summary": {"current": summary_current, "total": summary_total},
         },
-        stats=_task_stats_for_serialization(task, recording),
+        stats=_task_stats_for_serialization(task, recording, vendor_prompt),
         tags=tag_outs(tags),
     )

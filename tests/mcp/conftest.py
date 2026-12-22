@@ -106,6 +106,11 @@ class FakeRepo:
         self.speakers: dict[uuid.UUID, Any] = {}
         self.recordings: dict[uuid.UUID, Any] = {}
 
+    async def vendor_prompt_id(self, user_id: uuid.UUID) -> uuid.UUID | None:
+        return next(
+            (p.id for p in self.prompts.values() if p.user_id == user_id and p.is_system), None
+        )
+
     async def create_task(
         self,
         user_id: uuid.UUID,

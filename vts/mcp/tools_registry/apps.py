@@ -115,15 +115,32 @@ def _summary_text(recording: Any, people: list[str], blocks: list[dict[str, Any]
     return " ".join(parts)
 
 
-def prompt_results_index(recording: Any) -> list[dict[str, str]]:
+def prompt_results_index(
+    recording: Any, vendor_prompt: uuid.UUID | None,
+) -> list[dict[str, str]]:
     """The prompt results a recording has, as [{ref, name}], for the view's
     switcher. Only completed ones whose file is there: a pending entry has no
     text to show, and a vanished file would open as an error (vts-lzad). The
     summary file of an old recording (before results were recorded
-    as results) counts as "system:summary"."""
+    as results) counts as "system:summary". A result of the vendor prompt
+    that is not the recording's summary (it has two refs, and both may have
+    one) is named "Another summary", so the two can be told apart."""
     from pathlib import Path
 
-    from vts.services.recording_artifacts import readable_result_entries
+    from vts.services.recording_artifacts import (
+        is_vendor_ref,
+        readable_result_entries,
+        recording_summary,
+    )
+
+    current = recording_summary(recording, vendor_prompt)
+
+    def name_of(source: str, ident: str, name: str | None) -> str:
+        if not is_vendor_ref(source, ident, vendor_prompt):
+            return name or ref_key(source, ident)
+        if current is not None and (current.source, current.id) != (source, ident):
+            return "Another summary"
+        return name or "Summary"
 
     out: list[dict[str, str]] = []
     seen: set[str] = set()
@@ -134,10 +151,11 @@ def prompt_results_index(recording: Any) -> list[dict[str, str]]:
         if ref in seen or ref == ":":
             continue
         seen.add(ref)
-        out.append({"ref": ref, "name": str(entry.get("name") or ref)})
+        name = str(entry["name"]) if entry.get("name") else None
+        out.append({"ref": ref, "name": name_of(str(entry["source"]), str(entry["id"]), name)})
     summary = getattr(recording, "summary_path", None)
     if "system:summary" not in seen and summary and Path(summary).exists():
-        out.insert(0, {"ref": "system:summary", "name": "Summary"})
+        out.insert(0, {"ref": "system:summary", "name": name_of("system", "summary", None)})
     return out
 
 
@@ -439,18 +457,24 @@ def register(mcp: FastMCP) -> None:
         annotations=READ_ONLY,
         app=AppConfig(resource_uri=SUMMARY_URI),
     )
-    async def _show_summary(recording_id: uuid.UUID, ref: str = "system:summary") -> ToolResult:
+    async def _show_summary(recording_id: uuid.UUID, ref: str = "summary") -> ToolResult:
         """Show a recording's summary to the user in the VTS summary view,
         with a switcher to the recording's other prompt results (memos, custom
         prompts).
 
-        `ref` picks the result shown first: "system:summary" (default) or
+        `ref` picks the result shown first: "summary" (default) or
         "user:<prompt-uuid>". The text answer names the recording and the
         results it has, not their text; to read or quote a result yourself,
         use `get_recording_prompt_result`.
         """
         from vts.mcp.tools_registry.recordings import recording_prompt_result
-        from vts.services.recording_artifacts import recording_result_entries
+        from vts.services.recording_artifacts import (
+            SUMMARY_WORD,
+            is_summary_request,
+            is_vendor_ref,
+            recording_result_entries,
+            recording_summary,
+        )
 
         factory = get_db_session_factory()
         async with factory() as session:
@@ -466,9 +490,10 @@ def register(mcp: FastMCP) -> None:
             unfinished=TaskStatus(unfinished.status) if unfinished is not None else None,
             vendor_prompt=vendor_prompt,
         )
-        index = prompt_results_index(recording)
+        index = prompt_results_index(recording, vendor_prompt)
+        summary = recording_summary(recording, vendor_prompt)
         try:
-            result = recording_prompt_result(recording, ref)
+            result = recording_prompt_result(recording, ref, vendor_prompt=vendor_prompt)
             wanted, markdown = ref_key(result.source, result.id), result.content
         except HTTPException as exc:
             # A result the recording knows of but cannot serve yet — a
@@ -476,8 +501,9 @@ def register(mcp: FastMCP) -> None:
             # still opens the view, empty, with its regenerate state, so the
             # user sees the work under way instead of an error (vts-lzad).
             # A ref the recording never had stays an error naming what exists.
-            wanted = (ref or "").strip() or "system:summary"
-            known = wanted == "system:summary" or any(
+            wanted = (ref or "").strip() or SUMMARY_WORD
+            source, _, ident = wanted.partition(":")
+            known = is_summary_request(ref) or is_vendor_ref(source, ident, vendor_prompt) or any(
                 ref_key(e.get("source", ""), e.get("id", "")) == wanted
                 for e in recording_result_entries(recording)
             )
@@ -497,6 +523,8 @@ def register(mcp: FastMCP) -> None:
                 "recording_id": str(recording.id),
                 "title": recording.title,
                 "ref": wanted,
+                # Which of the results is the summary; null while there is none.
+                "summary_ref": ref_key(summary.source, summary.id) if summary else None,
                 "markdown": markdown,
                 "results": index,
                 "regenerate": regenerate,

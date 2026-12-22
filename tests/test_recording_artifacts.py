@@ -110,7 +110,7 @@ async def test_a_transcript_still_reads_after_the_task_is_gone(factory, tmp_path
 async def test_a_summary_reads_from_the_recording(factory, tmp_path):
     async with factory() as session:
         recording = await _recording(session, tmp_path)
-        assert "Итог" in read_recording_transcript(recording, "summary")
+        assert "Итог" in read_recording_transcript(recording, "summary", vendor_prompt=None)
 
 
 @pytest.mark.asyncio
@@ -355,4 +355,4 @@ def test_raw_and_summary_never_fall_back_to_the_default_name(tmp_path, kind, def
     (tmp_path / "outputs").mkdir()
     (tmp_path / "outputs" / default_name).write_text("stale")
     with pytest.raises(RecordingArtifactMissing):
-        read_recording_transcript(_Rec(tmp_path), kind)
+        read_recording_transcript(_Rec(tmp_path), kind, vendor_prompt=None)

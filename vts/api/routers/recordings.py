@@ -67,35 +67,53 @@ from vts.services.redis_bus import RedisBus
 from vts.services.corpus_search import search_corpus
 from vts.services.media_kind import media_kind
 from vts.services.speaker_resolution import recording_speakers_view
+from vts.services.prompt_registry import ref_to_dict
 from vts.services.recording_artifacts import (
     RecordingArtifactMissing,
+    RecordingSummary,
     _artifact_path,
     read_recording_transcript,
     readable_result_entries,
     recording_result_entries,
+    recording_summary,
     recording_transcript_entries,
 )
 
 router = APIRouter()
 
 
-def _listed_prompt_results(recording: Recording) -> list[dict]:
+def _listed_prompt_results(recording: Recording, summary: RecordingSummary | None) -> list[dict]:
     """The results a library card shows as tabs, as a task card does: every
     unfinished entry (pending, failed) stays, so a Memo tab survives a
     regeneration as a disabled tab instead of vanishing; a COMPLETED entry
     whose file is gone is dropped, since it would only open as a 404
-    (vts-lzad)."""
+    (vts-lzad).
+
+    The oldest recordings keep a {system, summary} result in `summary_path`
+    alone. When the summary shown is the one of the user's own row, that
+    result is listed here, or nothing would lead to it."""
     readable = {id(e) for e in readable_result_entries(recording)}
-    return [
+    listed = [
         e for e in recording_result_entries(recording)
         if e.get("status") not in (None, "completed") or id(e) in readable
     ]
+    old = recording.summary_path
+    if (
+        old and summary is not None and summary.source != "system" and Path(old).is_file()
+        and not any((e.get("source"), e.get("id")) == ("system", "summary") for e in listed)
+    ):
+        listed.append({
+            "source": "system", "id": "summary", "name": "Summary", "path": old,
+            "status": "completed",
+        })
+    return listed
 
 
 def _serialize(
     recording: Recording, tags: list[Tag] | None = None,
     speaker_names: list[str] | None = None,
     newest_run: tuple[uuid.UUID, Any, bool] | None = None,
+    *, vendor_prompt: uuid.UUID | None,
 ) -> RecordingOut:
     """A recording as the library shows it.
 
@@ -106,7 +124,8 @@ def _serialize(
     precisely because they must survive the files.
     """
     transcript = recording.transcript_path
-    summary = recording.summary_path
+    summary = recording_summary(recording, vendor_prompt)
+    has_summary = summary is not None and summary.path.exists()
     # No directory means no artifacts, full stop. `Path("")` is `Path(".")`, so
     # the probe below used to read ./outputs/... — relative to wherever the
     # process was started, which is not a property of the recording at all
@@ -128,10 +147,11 @@ def _serialize(
         has_transcript=bool(transcript and Path(transcript).exists()),
         state=recording.state.value,
         has_redacted=bool(redacted and redacted.exists()),
-        has_summary=bool(summary and Path(summary).exists()),
+        has_summary=has_summary,
+        summary_ref=ref_to_dict(summary.source, summary.id) if has_summary else None,
         has_media=media_file is not None,
         media_kind=media_kind(media_file) if media_file is not None else None,
-        prompt_results=_listed_prompt_results(recording),
+        prompt_results=_listed_prompt_results(recording, summary),
         options=recording.options,
         recorded_at=recording.recorded_at,
         created_at=recording.created_at,
@@ -157,6 +177,7 @@ async def _serialize_one(repo: Repo, recording: Recording) -> RecordingOut:
     newest = await repo.newest_runs_for_recordings(recording.user_id, [recording.id])
     return _serialize(
         recording, await load_recording_tags(repo, recording), newest_run=newest.get(recording.id),
+        vendor_prompt=await repo.vendor_prompt_id(recording.user_id),
     )
 
 
@@ -217,9 +238,13 @@ async def list_recordings(
     tags = await repo.tags_for_recordings(ids)
     names = await repo.speaker_names_for_recordings(user_id, ids)
     newest = await repo.newest_runs_for_recordings(user_id, ids)
+    vendor_prompt = await repo.vendor_prompt_id(user_id)
     return RecordingListOut(
         items=[
-            _serialize(r, tags.get(r.id), names.get(r.id), newest.get(r.id)) for r in items
+            _serialize(
+                r, tags.get(r.id), names.get(r.id), newest.get(r.id), vendor_prompt=vendor_prompt,
+            )
+            for r in items
         ],
         total=int(total or 0),
     )
@@ -269,7 +294,8 @@ async def get_recording_runs(
     user_id = uuid.UUID(user.id)
     recording = await recording_for_user_or_404(repo, user_id, recording_id)
     runs = await repo.tasks_for_recording(user_id, recording_id, load_steps=True)
-    return [serialize_task(run, recording=recording) for run in runs]
+    vendor_prompt = await repo.vendor_prompt_id(user_id)
+    return [serialize_task(run, recording=recording, vendor_prompt=vendor_prompt) for run in runs]
 
 
 @router.post(
@@ -337,7 +363,9 @@ async def reprocess_recording_endpoint(
     )
     await session.refresh(run, attribute_names=["steps"])
     recording = await repo.get_recording_for_user(user_id, recording_id)
-    return serialize_task(run, recording=recording)
+    return serialize_task(
+        run, recording=recording, vendor_prompt=await repo.vendor_prompt_id(user_id),
+    )
 
 
 @router.post(
@@ -709,7 +737,9 @@ async def get_recording_transcript_endpoint(
             recording_id=recording.id,
             title=recording.title,
             variant=kind,
-            content=read_recording_transcript(recording, kind),
+            content=read_recording_transcript(
+                recording, kind, vendor_prompt=await repo.vendor_prompt_id(recording.user_id),
+            ),
         )
     except RecordingArtifactMissing as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -752,8 +782,12 @@ async def get_recording_text(
     """A recording's raw transcript, processed transcript (`redacted`) or
     summary as text, sliceable like the task routes. Works after the
     originating task has been deleted."""
-    recording = await recording_for_user_or_404(Repo(session), uuid.UUID(user.id), recording_id)
-    return serve_recording_text(recording, variant, request=request, offset=offset, limit=limit)
+    repo = Repo(session)
+    recording = await recording_for_user_or_404(repo, uuid.UUID(user.id), recording_id)
+    return serve_recording_text(
+        recording, variant, request=request, offset=offset, limit=limit,
+        vendor_prompt=await repo.vendor_prompt_id(recording.user_id),
+    )
 
 
 @router.get("/api/recordings/{recording_id}/entries", include_in_schema=False)
@@ -802,5 +836,8 @@ async def get_recording_result(
 ) -> PlainTextResponse:
     """The text of one prompt result, e.g. `system/summary` or `user/<id>`,
     as listed in the recording's `prompt_results`."""
-    recording = await recording_for_user_or_404(Repo(session), uuid.UUID(user.id), recording_id)
-    return recording_result(recording, source, ref)
+    repo = Repo(session)
+    recording = await recording_for_user_or_404(repo, uuid.UUID(user.id), recording_id)
+    return recording_result(
+        recording, source, ref, vendor_prompt=await repo.vendor_prompt_id(recording.user_id),
+    )

@@ -67,7 +67,9 @@ function remember(recordingId, name) {
 // The summary tab exists once there is a summary, or while a task runs that
 // will write one (its prompts include the vendor summary) is not finished.
 // The recording's summary during a run is the run's own: a rerun that
-// recomputes it starts without one.
+// recomputes it starts without one. The server says which prompt result the
+// summary is (summary_ref): the vendor prompt has two refs, and a summary made
+// under either is this one tab (vts-6ybt).
 function wantsSummary(ctx) {
   if (ctx.recording.has_summary) return true;
   if (!taskUnfinished(ctx)) return false;
@@ -89,24 +91,33 @@ function tabSpecs(ctx) {
   // (a parked rerun's recording shows the previous version's results).
   const running = taskUnfinished(ctx);
   const runRefs = running ? selectedPromptRefs(ctx.task.options || {}) : [];
+  const summaryRef = rec.has_summary ? rec.summary_ref : null;
+  const isSummary = (ref) => Boolean(summaryRef) && summaryRef.source === ref.source && summaryRef.id === ref.id;
   const runNames = new Set(runRefs.map((ref) => promptTabName(ref)));
   const seen = new Set();
-  const addPrompt = (source, id, name) => {
+  const addPrompt = (source, id, name, done = false) => {
     const ref = { source, id };
-    // The vendor summary is the Summary tab, not a second tab beside it.
-    // A prompt without a result yet is told apart and named through the
-    // prompt list, which the page loads with the user context.
-    if (isSystemPromptRef(ref)) return;
+    // The recording's summary is the Summary tab, not a second tab beside it.
+    if (isSummary(ref)) return;
+    // Another result of the vendor prompt is only one made under its other
+    // ref: with a text it gets a tab that says so, without one the Summary
+    // tab already stands for it. A prompt without a result yet is told apart
+    // and named through the prompt list, which the page loads with the user
+    // context.
+    const vendor = isSystemPromptRef(ref);
+    if (vendor && !(done && summaryRef)) return;
     const tabName = promptTabName(ref);
     if (seen.has(tabName) || (running && !runNames.has(tabName))) return;
     seen.add(tabName);
-    const label = name ? promptDisplayName({ source, id, name }) : aboutResolvePromptName(source, id);
+    const label = vendor ? t("record.tab.another_summary") : name ? promptDisplayName({ source, id, name }) : aboutResolvePromptName(source, id);
     specs.push({ name: tabName, kind: "prompt", ref, label });
   };
   for (const entry of Array.isArray(rec.prompt_results) ? rec.prompt_results : []) {
     const source = String((entry && entry.source) || "");
     const id = String((entry && entry.id) || "");
-    if (source && id) addPrompt(source, id, entry.name ? String(entry.name) : "");
+    if (source && id) {
+      addPrompt(source, id, entry.name ? String(entry.name) : "", !entry.status || entry.status === "completed");
+    }
   }
   for (const ref of runRefs) {
     if (ref.source && ref.id) addPrompt(String(ref.source), String(ref.id), "");

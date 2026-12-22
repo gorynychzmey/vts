@@ -131,7 +131,7 @@
   if (window.ResizeObserver) new ResizeObserver(reportSize).observe(document.body);
 
   function label(result) {
-    return result.ref === "system:summary" ? msgs.summary : result.name;
+    return result.ref === data.summary_ref ? msgs.summary : result.name;
   }
 
   function renderSwitcher() {

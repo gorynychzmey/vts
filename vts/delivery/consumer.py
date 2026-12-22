@@ -48,7 +48,10 @@ async def process_one_delivery(session_factory, settings, attempt_id) -> None:
                 if recording is not None
                 else []
             )
-            payload = resolve_variant(task, attempt.variant, recording, tags)
+            payload = resolve_variant(
+                task, attempt.variant, recording, tags,
+                vendor_prompt=await repo.vendor_prompt_id(task.user_id),
+            )
             target = (
                 await repo.get_delivery_target(task.user_id, attempt.target_id)
                 if attempt.target_id

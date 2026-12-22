@@ -370,6 +370,7 @@ window.__VTS_I18N.ru = {
 "record.tab.transcript": "Транскрипт",
 "record.tab.redacted": "Очищенный текст",
 "record.tab.summary": "Сводка",
+"record.tab.another_summary": "Другая сводка",
 "record.tab.processing": "Об обработке",
 "record.run_heading": "Запуск {date}",
 "record.run_work_time": "Время обработки",

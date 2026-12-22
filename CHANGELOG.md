@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+- A finished summary is shown again. Since 1.15.0 a summary made by the
+  "Summary" prompt as the new-task form orders it had no tab on the recording
+  page, and so no Copy, Save or Share. MCP and a delivery of "summary" did not
+  find it either, and now do. Existing recordings are fixed without a
+  migration. (vts-6ybt)
+
 ## 1.15.1 — Kept versions expire and lose their audio (vts-wzoc)
 
 - The previous results a reprocessing keeps are removed 60 days after they

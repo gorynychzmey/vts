@@ -190,6 +190,7 @@ async def _enqueue_uploaded_task(task, repo, redis, settings) -> "TaskOut":
     return serialize_task(
         task, queue_positions, asr_progress, summary_progress, lane_positions, recording,
         tags=await load_recording_tags(repo, recording),
+        vendor_prompt=await repo.vendor_prompt_id(task.user_id),
     )
 
 _QUEUE_POS_CACHE_SUFFIX = "cache:queue_positions"

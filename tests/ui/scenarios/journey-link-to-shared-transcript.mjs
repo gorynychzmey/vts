@@ -25,6 +25,9 @@ export const name = "journey-link-to-shared-transcript";
 
 const REC_ID = "0a0a0a0a-1111-4000-8000-000000000001";
 const TASK_ID = "0a0a0a0a-1111-4000-8000-0000000000a1";
+// The user's own row of the vendor prompt: what the new-task form ticks, and
+// so what an ordinary recording's summary is stored under (vts-6ybt).
+const VENDOR_REF = { source: "user", id: "0a0a0a0a-1111-4000-8000-0000000000f1" };
 const LINK = "https://www.youtube.com/watch?v=journeyAAA1";
 const TITLE = "Quarterly planning call";
 const FILE_ID = "0a0a0a0a-111"; // the recording id as file names take it (12 characters)
@@ -72,18 +75,23 @@ function spies() {
 async function startServer() {
   const task = (status, extra = {}) => ({
     id: TASK_ID, source_url: LINK, source_title: status === "completed" ? TITLE : null, status,
-    queue: null, queue_position: null, options: { transcript: true, prompts: [] }, steps: [],
+    queue: null, queue_position: null, options: { transcript: true, prompts: [VENDOR_REF] }, steps: [],
     capabilities: {}, progress: {}, stats: {},
     created_at: "2026-12-22T10:00:00Z", updated_at: "2026-12-22T10:00:00Z", recording_id: REC_ID, ...extra,
   });
   const live = { task: null, listed: false, posts: [] };
   const rec = recording(REC_ID, {
-    source_task_id: TASK_ID, title: TITLE, source_url: LINK, has_summary: true, has_media: true,
+    source_task_id: TASK_ID, title: TITLE, source_url: LINK, has_media: true,
+    // As the server answers for that summary: the result is an entry of
+    // prompt_results, and summary_ref names it.
+    has_summary: true, summary_ref: VENDOR_REF,
+    prompt_results: [{ ...VENDOR_REF, name: "Summary", path: "results/user.md", status: "completed" }],
     listed_at: "2026-12-22T10:05:00Z", recorded_at: "2026-12-22T10:00:00Z", seen_at: null,
     speaker_names: ["Alice", "Bob"],
   });
   const api = recordApi([rec], { [REC_ID]: BLOCKS });
   Object.assign(api, {
+    "/api/prompts": [{ ...VENDOR_REF, name: "Summary", is_system: true, editable: true }],
     "/api/presets": [], "/api/me/default_preset": {}, "/api/delivery-adapters": { adapters: [] },
     "/api/delivery-credentials": [], "/api/delivery-targets": [], "/api/speakers": [],
     "/api/status-config": { status_flags: statusFlags(), tasks_page_size: 10 },
@@ -156,6 +164,8 @@ async function walk(browser, width) {
     const row = page.locator("#task-list .task").filter({ hasText: "youtube.com" });
     await row.first().waitFor({ timeout: 5000 }).catch(() => fail("no row for the link appeared in Processing"));
     if (live.posts.length !== 1 || live.posts[0].url !== LINK) fail(`the link was not sent as given: ${JSON.stringify(live.posts)}`);
+    const ordered = JSON.stringify(((live.posts[0] || {}).options || live.posts[0] || {}).prompts);
+    if (ordered !== JSON.stringify([VENDOR_REF])) fail(`the form did not order the user's own Summary prompt: ${ordered}`);
 
     // The server takes the task through to the end.
     stub.push("task_status", { task_id: TASK_ID, data: { status: "running" } });
@@ -231,7 +241,9 @@ async function walk(browser, width) {
     };
     await stage("Transcript", TRANSCRIPT, `transcript-${FILE_ID}.txt`, "Verbatim transcript");
 
-    await tab.getByRole("tab", { name: "Summary" }).click();
+    const summaries = await tab.getByRole("tab", { name: "Summary" }).count();
+    if (summaries !== 1) fail(`${summaries} Summary tabs instead of one`);
+    await tab.getByRole("tab", { name: "Summary" }).first().click();
     await tab.waitForFunction(
       () => document.getElementById("record-panel-summary")?.textContent.includes("The budget is approved."),
       null, { timeout: 5000 },

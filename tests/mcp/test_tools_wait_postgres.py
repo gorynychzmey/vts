@@ -54,7 +54,7 @@ async def test_a_later_commit_reaches_the_waiting_session(factory, tmp_path, unt
         repo = Repo(session)
         task = await repo.get_task_for_user(_USER, task_id)
         recording = await repo.recording_for_task(task_id)
-        assert not tools_mod._wait_condition_met(task, until, recording)
+        assert not tools_mod._wait_condition_met(task, until, recording, None)
 
         # A worker commits from another session.
         async with factory() as other:
@@ -69,7 +69,7 @@ async def test_a_later_commit_reaches_the_waiting_session(factory, tmp_path, unt
         tools_mod._forget_loaded_rows(repo)
         task = await repo.get_task_for_user(_USER, task_id)
         recording = await repo.recording_for_task(task_id)
-        assert tools_mod._wait_condition_met(task, until, recording)
+        assert tools_mod._wait_condition_met(task, until, recording, None)
 
 
 async def test_wait_for_task_notices_a_commit_made_while_waiting(factory, tmp_path, monkeypatch):

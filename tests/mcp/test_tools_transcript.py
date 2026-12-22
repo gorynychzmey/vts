@@ -187,5 +187,5 @@ async def test_recording_prompt_result_ignores_a_stale_default_summary(tmp_path:
         artifact_dir=str(tmp_path), summary_path=None, prompt_results=[],
     )
     with pytest.raises(HTTPException) as exc:
-        recording_prompt_result(recording, "system:summary")
+        recording_prompt_result(recording, "system:summary", vendor_prompt=None)
     assert exc.value.status_code == 404

@@ -355,6 +355,6 @@ def test_recording_info_carries_archived_at(tmp_path) -> None:
         id=uuid.uuid4(), user_id=uuid.uuid4(), artifact_dir=str(tmp_path),
         state=RecordingState.complete, created_at=stamp, archived_at=stamp,
     )
-    assert _info(recording).archived_at == stamp
+    assert _info(recording, vendor_prompt=None).archived_at == stamp
     recording.archived_at = None
-    assert _info(recording).archived_at is None
+    assert _info(recording, vendor_prompt=None).archived_at is None

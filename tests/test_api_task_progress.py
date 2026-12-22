@@ -159,7 +159,7 @@ def test_serialize_task_includes_completed_stats(tmp_path: Path) -> None:
         prompt_results=[],
     )
 
-    payload = serialize_task(task, recording=recording)
+    payload = serialize_task(task, recording=recording, vendor_prompt=None)
 
     assert payload.stats.processing_seconds == 125
     assert payload.stats.transcript_chars == len(transcript_text)

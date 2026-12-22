@@ -380,7 +380,7 @@ async def test_serializing_never_mutates_the_tasks_options(authed_app, tmp_path)
         task = await repo.get_task_by_id(task_id)
         recording = await repo.recording_for_task(task_id)
         before = {k: v for k, v in task.options.items()}
-        out = serialize_task(task, recording=recording)
+        out = serialize_task(task, recording=recording, vendor_prompt=None)
         assert out.options["prompt_results"] != task.options["prompt_results"]
         assert task.options == before
         assert out.options is not task.options

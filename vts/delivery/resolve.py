@@ -8,10 +8,12 @@ from __future__ import annotations
 
 from vts.delivery.contract import DeliveryPayload, TaskMeta
 from vts.services.recording_artifacts import (
+    VENDOR_PROMPT_UNSET,
     RecordingArtifactMissing,
     _artifact_path,
     read_recording_result,
     read_recording_transcript,
+    resolve_result_ref,
 )
 from vts.services.recording_meta import language_code
 
@@ -41,7 +43,9 @@ def _task_meta(task, recording, tags=()) -> TaskMeta:
     )
 
 
-def _resolve_prompt_variant(task, variant: str, recording, tags=()) -> DeliveryPayload:
+def _resolve_prompt_variant(
+    task, variant: str, recording, tags=(), *, vendor_prompt,
+) -> DeliveryPayload:
     """Deliver the rendered output of one prompt run against this recording.
 
     Reuses the addressing the MCP/REST result endpoints already use, so a
@@ -58,7 +62,9 @@ def _resolve_prompt_variant(task, variant: str, recording, tags=()) -> DeliveryP
     # run for this recording (it was deselected, or it predates the prompt).
     # VariantUnavailable is what the consumer already handles.
     try:
-        content = read_recording_result(recording, source, ref_id)
+        content = read_recording_result(
+            recording, *resolve_result_ref(recording, source, ref_id, vendor_prompt)
+        )
     except RecordingArtifactMissing as exc:
         raise VariantUnavailable(f"{variant}: {exc}") from exc
     return DeliveryPayload(
@@ -82,20 +88,25 @@ def is_prompt_variant(variant: str) -> bool:
     return isinstance(variant, str) and ":" in variant
 
 
-def resolve_variant(task, variant: str, recording, tags=()) -> DeliveryPayload:
+def resolve_variant(
+    task, variant: str, recording, tags=(), *, vendor_prompt=VENDOR_PROMPT_UNSET,
+) -> DeliveryPayload:
     """`tags` are the recording's Tag rows (anything with `name` and
-    `name_key`), loaded by the caller: resolving stays free of database access."""
+    `name_key`), loaded by the caller: resolving stays free of database access.
+    `vendor_prompt` (`Repo.vendor_prompt_id`) is required for the summary."""
     if is_prompt_variant(variant):
         if recording is None:
             raise VariantUnavailable(f"{variant}: the task has no recording")
-        return _resolve_prompt_variant(task, variant, recording, tags)
+        return _resolve_prompt_variant(
+            task, variant, recording, tags, vendor_prompt=vendor_prompt,
+        )
     if variant not in VALID_VARIANTS:
         raise VariantUnavailable(f"unknown variant: {variant}")
     if recording is None:
         raise VariantUnavailable(f"{variant}: the task has no recording")
 
     try:
-        content = read_recording_transcript(recording, variant)
+        content = read_recording_transcript(recording, variant, vendor_prompt=vendor_prompt)
     except RecordingArtifactMissing as exc:
         raise VariantUnavailable(f"{variant}: {exc}") from exc
     if variant == "raw":

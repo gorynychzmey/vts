@@ -114,7 +114,9 @@ export async function run() {
   const regenOk = { available: true, reason: null, current: ["system:summary", "user:m1"], poll_sec: 0.05 };
   const result = (ref, markdown, list, regenerate = { available: false, reason: "no_media", current: [], poll_sec: 5 }) => ({
     content: [{ type: "text", text: "s" }], structuredContent: {
-      recording_id: REC, title: "Weekly call", ref, markdown, results: list, regenerate } });
+      recording_id: REC, title: "Weekly call", ref, markdown, results: list, regenerate,
+      // As show_summary answers: which of the results is the summary.
+      summary_ref: (list.find((r) => r.name === "Summary") || { ref: null }).ref } });
   const prompts = [
     { source: "system", id: "summary", name: "Summary", editable: false },
     { source: "user", id: "m1", name: "Memo", editable: true },
@@ -378,6 +380,21 @@ export async function run() {
       await frame.waitForFunction((w) => document.querySelector("[data-status]").textContent === w, want, { timeout: 3000 }).catch(() => {});
       const shown = await frame.evaluate(() => document.querySelector("[data-status]").textContent);
       if (shown !== want) fail(`refusal ${JSON.stringify(code)} (${locale}): ${JSON.stringify(shown)}`);
+      await page.close();
+    }
+
+    // --- The summary made by the user's own row of the vendor prompt (vts-6ybt):
+    // it is the one called "summary", the older one under the historical ref is not. ---
+    {
+      const { page, frame } = await start({
+        result: result("user:v1", "Current", [{ ref: "system:summary", name: "Another summary" }, { ref: "user:v1", name: "Summary" }]),
+        results: {},
+        hostContext: { locale: "ru" },
+      });
+      const buttons = await frame.$$eval("[data-switcher] button", (els) => els.map((b) => [b.textContent, b.getAttribute("aria-pressed")]));
+      if (JSON.stringify(buttons) !== JSON.stringify([["Another summary", "false"], ["Саммари", "true"]])) {
+        fail(`own-row summary: switcher ${JSON.stringify(buttons)}`);
+      }
       await page.close();
     }
 

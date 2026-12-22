@@ -370,6 +370,7 @@ window.__VTS_I18N.en = {
 "record.tab.transcript": "Transcript",
 "record.tab.redacted": "Clean text",
 "record.tab.summary": "Summary",
+"record.tab.another_summary": "Another summary",
 "record.tab.processing": "About processing",
 "record.run_heading": "Run of {date}",
 "record.run_work_time": "Work time",

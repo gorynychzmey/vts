@@ -24,9 +24,11 @@ from vts.api.schemas import TextSliceOut
 from vts.db.models import Recording
 from vts.db.repo import Repo
 from vts.services.recording_artifacts import (
+    VENDOR_PROMPT_UNSET,
     RecordingArtifactMissing,
     _artifact_path,
     read_recording_result,
+    resolve_result_ref,
 )
 from vts.services.subtitles import render_webvtt
 
@@ -138,13 +140,15 @@ def _serve_text(
     )
 
 
-def _text_path_and_media_type(recording: Recording, variant: TextVariant) -> tuple[Path, str]:
+def _text_path_and_media_type(
+    recording: Recording, variant: TextVariant, vendor_prompt: uuid.UUID | None,
+) -> tuple[Path, str]:
     """Where a text variant lives and the media type it is served as, or 404
     with the message the task routes have always used."""
     # One rule for every reader: `_artifact_path` decides where each variant
-    # lives, including that a NULL summary_path (a regeneration under way) must
-    # not fall back to a stale outputs/summary.md.
-    path = _artifact_path(recording, variant)
+    # lives, including which of the two refs made the summary, and that one
+    # being made again must not fall back to a stale outputs/summary.md.
+    path = _artifact_path(recording, variant, vendor_prompt=vendor_prompt)
     if variant == "redacted":
         # A missing file reads as "not ready", as it always has.
         if path is None or not path.exists():
@@ -173,9 +177,11 @@ def serve_recording_text(
     request: Request,
     offset: int | None,
     limit: int | None,
+    vendor_prompt: uuid.UUID | None = VENDOR_PROMPT_UNSET,
 ) -> Response:
-    """One text variant of a recording, with the plain/JSON/Range negotiation."""
-    path, media_type = _text_path_and_media_type(recording, variant)
+    """One text variant of a recording, with the plain/JSON/Range negotiation.
+    The summary needs `vendor_prompt` (`Repo.vendor_prompt_id`)."""
+    path, media_type = _text_path_and_media_type(recording, variant, vendor_prompt)
     return _serve_text(
         path.read_text(encoding="utf-8"),
         media_type,
@@ -198,10 +204,14 @@ async def recording_subtitles(recording: Recording, session: AsyncSession) -> Re
     return Response(content=render_webvtt(blocks), media_type="text/vtt; charset=utf-8")
 
 
-def recording_result(recording: Recording, source: str, ref: str) -> PlainTextResponse:
-    """One prompt result's text, read from the recording's own files."""
+def recording_result(
+    recording: Recording, source: str, ref: str, *, vendor_prompt: uuid.UUID | None,
+) -> PlainTextResponse:
+    """One prompt result's text, read from the recording's own files. A ref of
+    the vendor prompt without a result means the summary (`resolve_result_ref`)."""
     try:
-        return PlainTextResponse(read_recording_result(recording, source, ref))
+        found = resolve_result_ref(recording, source, ref, vendor_prompt)
+        return PlainTextResponse(read_recording_result(recording, *found))
     except RecordingArtifactMissing as exc:
         raise HTTPException(status_code=404, detail="Result not found") from exc
 

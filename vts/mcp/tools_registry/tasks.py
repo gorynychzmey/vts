@@ -287,11 +287,11 @@ def register(mcp: FastMCP) -> None:
             return await get_transcript(task_id=task_id, variant=variant, user=user, repo=Repo(session))
 
     @mcp.tool(name="get_prompt_result", annotations=READ_ONLY)
-    async def _get_prompt_result(task_id: uuid.UUID, ref: str = "system:summary") -> PromptResult:
+    async def _get_prompt_result(task_id: uuid.UUID, ref: str = "summary") -> PromptResult:
         """Fetch the rendered text for one prompt result of a task.
 
-        ref is a "source:id" string, e.g. "system:summary" (the default,
-        which returns the markdown summary) or "user:<prompt-uuid>".
+        ref is "summary" (the default: the markdown summary) or a "source:id"
+        string for another prompt, e.g. "user:<prompt-uuid>".
         """
         session_factory = get_db_session_factory()
         async with session_factory() as session:

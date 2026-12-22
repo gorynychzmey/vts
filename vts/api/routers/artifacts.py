@@ -155,8 +155,13 @@ async def get_summary(
     user: AuthenticatedUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_session_dep),
 ) -> Response:
-    recording = await recording_for_task_or_404(Repo(session), uuid.UUID(user.id), task_id)
-    return serve_recording_text(recording, "summary", request=request, offset=offset, limit=limit)
+    repo = Repo(session)
+    user_id = uuid.UUID(user.id)
+    recording = await recording_for_task_or_404(repo, user_id, task_id)
+    return serve_recording_text(
+        recording, "summary", request=request, offset=offset, limit=limit,
+        vendor_prompt=await repo.vendor_prompt_id(user_id),
+    )
 
 
 @router.get(

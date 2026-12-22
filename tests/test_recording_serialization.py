@@ -52,7 +52,7 @@ def test_a_recording_without_an_artifact_dir_reports_no_redacted_transcript(
     (tmp_path / "outputs" / "redacted_transcript.txt").write_text("x", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
 
-    payload = _serialize(_recording(artifact_dir=""))
+    payload = _serialize(_recording(artifact_dir=""), vendor_prompt=None)
 
     assert payload.has_redacted is False
     # The sibling flags are unaffected and must stay honest.
@@ -67,7 +67,7 @@ def test_a_real_artifact_dir_is_still_probed(tmp_path: Path) -> None:
     outputs.mkdir()
     (outputs / "redacted_transcript.txt").write_text("redacted", encoding="utf-8")
 
-    payload = _serialize(_recording(artifact_dir=str(tmp_path)))
+    payload = _serialize(_recording(artifact_dir=str(tmp_path)), vendor_prompt=None)
 
     assert payload.has_redacted is True
 
@@ -75,7 +75,7 @@ def test_a_real_artifact_dir_is_still_probed(tmp_path: Path) -> None:
 def test_serialized_recording_carries_state() -> None:
     """vts-lzad: the library tells a client whether the text is final."""
     for state in RecordingState:
-        assert _serialize(_recording(state=state)).state == state.value
+        assert _serialize(_recording(state=state), vendor_prompt=None).state == state.value
 
 
 def test_prompt_results_and_redacted_flag_come_from_the_recording_columns(tmp_path: Path) -> None:
@@ -92,7 +92,7 @@ def test_prompt_results_and_redacted_flag_come_from_the_recording_columns(tmp_pa
         prompt_results=[real],
         meta={"prompt_results": [{"source": "user", "id": "stale"}]},
     )
-    out = _serialize(rec)
+    out = _serialize(rec, vendor_prompt=None)
     assert out.prompt_results == [real]
     # The default-named file does not exist; the column points elsewhere.
     assert out.has_redacted is True
@@ -119,7 +119,7 @@ def test_prompt_results_list_only_results_whose_file_is_there(tmp_path: Path) ->
             failed,
         ],
     )
-    assert _serialize(rec).prompt_results == [present, pending, failed]
+    assert _serialize(rec, vendor_prompt=None).prompt_results == [present, pending, failed]
 
 
 def test_media_kind_is_the_kind_of_the_file_the_server_serves(tmp_path: Path) -> None:
@@ -132,11 +132,11 @@ def test_media_kind_is_the_kind_of_the_file_the_server_serves(tmp_path: Path) ->
     media.mkdir()
     page_url = "https://www.youtube.com/watch?v=abc"
 
-    assert _serialize(_recording(artifact_dir=str(tmp_path), source_url=page_url)).media_kind is None
+    assert _serialize(_recording(artifact_dir=str(tmp_path), source_url=page_url), vendor_prompt=None).media_kind is None
 
     (media / "audio.original.mp3").write_bytes(b"x")
-    assert _serialize(_recording(artifact_dir=str(tmp_path), source_url=page_url)).media_kind == "audio"
+    assert _serialize(_recording(artifact_dir=str(tmp_path), source_url=page_url), vendor_prompt=None).media_kind == "audio"
 
     (media / "video.mkv").write_bytes(b"x")
-    out = _serialize(_recording(artifact_dir=str(tmp_path), source_url="file://call.m4a"))
+    out = _serialize(_recording(artifact_dir=str(tmp_path), source_url="file://call.m4a"), vendor_prompt=None)
     assert out.media_kind == "video"

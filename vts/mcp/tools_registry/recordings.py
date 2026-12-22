@@ -46,23 +46,27 @@ from vts.api._helpers.artifact_store import recording_label_language
 from vts.api._helpers.recordings import rename_recording
 from vts.api._helpers.task_input import tag_filter_or_none, tag_names_lenient, tag_names_or_422
 from vts.services.recording_artifacts import (
+    SUMMARY_WORD,
     RecordingArtifactMissing,
     read_recording_result,
     read_recording_transcript,
     recording_result_entries,
+    recording_summary,
     recording_transcript_entries,
+    requested_result_ref,
 )
 
 
 def _info(
-    recording: Recording, *, people: list[str] | None = None, tags: list[str] | None = None,
+    recording: Recording, *, vendor_prompt: uuid.UUID | None,
+    people: list[str] | None = None, tags: list[str] | None = None,
 ) -> RecordingInfo:
     from pathlib import Path
 
     from vts.api._helpers.base import _find_media_file
 
     transcript = recording.transcript_path
-    summary = recording.summary_path
+    summary = recording_summary(recording, vendor_prompt)
     return RecordingInfo(
         id=recording.id,
         source_task_id=recording.source_task_id,
@@ -72,7 +76,7 @@ def _info(
         duration_sec=recording.duration_sec,
         language=recording.language,
         has_transcript=bool(transcript and Path(transcript).exists()),
-        has_summary=bool(summary and Path(summary).exists()),
+        has_summary=summary is not None and summary.path.exists(),
         has_media=_find_media_file(recording.artifact_dir) is not None,
         state=recording.state.value,
         created_at=recording.created_at,
@@ -84,14 +88,17 @@ def _info(
 logger = logging.getLogger(__name__)
 
 
-def recording_prompt_result(recording: Recording, ref: str) -> PromptResult:
-    """One prompt result of a recording (a summary, a memo), by "source:id".
+def recording_prompt_result(
+    recording: Recording, ref: str, *, vendor_prompt: uuid.UUID | None,
+) -> PromptResult:
+    """One prompt result of a recording: "summary" (or nothing) is its summary,
+    whichever ref of the vendor prompt made it; another one goes by "source:id".
+    The answer names the ref the text came from.
 
     Shared by `get_recording_prompt_result` and the MCP Apps summary view
     (vts-vtma.5). Raises 404 naming the refs that do exist.
     """
-    wanted = (ref or "").strip() or "system:summary"
-    source, _, ident = wanted.partition(":")
+    wanted = (ref or "").strip() or SUMMARY_WORD
     # The entry stores a PATH, not the text: a reader looking for a "text" key
     # returned 200 with empty content once, and a caller cannot tell an empty
     # summary from a broken reader. The oldest recordings have no entry for the
@@ -99,6 +106,7 @@ def recording_prompt_result(recording: Recording, ref: str) -> PromptResult:
     # means "not ready", as over HTTP: a default-named outputs/summary.md left
     # behind by a restart is the summary being replaced (vts-lzad).
     try:
+        source, ident = requested_result_ref(recording, wanted, vendor_prompt)
         content = read_recording_result(recording, source, ident)
     except RecordingArtifactMissing:
         content = None
@@ -307,10 +315,12 @@ def register(mcp: FastMCP) -> None:
                 user_id, [r.id for r in items]
             )
             tags_by_recording = await repo.tags_for_recordings([r.id for r in items])
+            vendor_prompt = await repo.vendor_prompt_id(user_id)
             return RecordingList(
                 items=[
                     _info(
                         r,
+                        vendor_prompt=vendor_prompt,
                         people=people.get(r.id, []),
                         tags=[t.name for t in tags_by_recording.get(r.id, [])],
                     )
@@ -396,7 +406,7 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(name="get_recording_prompt_result", annotations=READ_ONLY)
     async def _get_recording_prompt_result(
-        recording_id: uuid.UUID, ref: str = "system:summary",
+        recording_id: uuid.UUID, ref: str = "summary",
     ) -> PromptResult:
         """Read one prompt result (a summary, a memo) of a RECORDING.
 
@@ -405,18 +415,19 @@ def register(mcp: FastMCP) -> None:
         recording, so they survive the deletion of the job that produced them,
         while the task-scoped tool 404s once the task is gone.
 
-        `ref` is a "source:id" string — "system:summary" for the markdown
-        summary, or "user:<prompt-uuid>" for a custom prompt.
+        `ref` is "summary" (the default: the markdown summary) or a
+        "source:id" string, e.g. "user:<prompt-uuid>" for a custom prompt.
         """
         session_factory = get_db_session_factory()
         async with session_factory() as session:
             user, _settings = await mcp_authenticate(session)
-            recording = await Repo(session).get_recording_for_user(
-                uuid.UUID(user.id), recording_id
-            )
+            repo = Repo(session)
+            recording = await repo.get_recording_for_user(uuid.UUID(user.id), recording_id)
             if recording is None:
                 raise HTTPException(status_code=404, detail="Recording not found")
-            return recording_prompt_result(recording, ref)
+            return recording_prompt_result(
+                recording, ref, vendor_prompt=await repo.vendor_prompt_id(uuid.UUID(user.id)),
+            )
 
     @mcp.tool(name="reprocess_recording", annotations=REPROCESS)
     async def _reprocess_recording(
@@ -592,7 +603,10 @@ def register(mcp: FastMCP) -> None:
             await session.commit()
             await session.refresh(recording)
             tags = (await repo.tags_for_recordings([recording.id])).get(recording.id, [])
-            return _info(recording, tags=[t.name for t in tags])
+            return _info(
+                recording, vendor_prompt=await repo.vendor_prompt_id(recording.user_id),
+                tags=[t.name for t in tags],
+            )
 
     @mcp.tool(name="get_recording_transcript", annotations=READ_ONLY)
     async def _get_recording_transcript(
@@ -700,7 +714,10 @@ def register(mcp: FastMCP) -> None:
                     recording_id=recording.id,
                     title=recording.title,
                     variant=kind,
-                    content=read_recording_transcript(recording, kind),
+                    content=read_recording_transcript(
+                        recording, kind,
+                        vendor_prompt=await repo.vendor_prompt_id(uuid.UUID(user.id)),
+                    ),
                 )
             except RecordingArtifactMissing as exc:
                 # 404 with the reason: "archived away" and "never produced" are

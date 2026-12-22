@@ -43,8 +43,11 @@ from vts.services.source_url import InvalidSourceUrl, validate_source_url
 from vts.services.recording_artifacts import (
     RecordingArtifactMissing,
     _artifact_path,
+    is_summary_request,
     read_recording_result,
     read_recording_transcript,
+    recording_summary,
+    requested_result_ref,
 )
 from vts.services.storage import task_dir
 from vts.services.tags import keep_own_tags, preset_tag_ids, visible_preset_options
@@ -488,6 +491,7 @@ def _stage_label(task: Any) -> str | None:
 class _RepoStatusLike(Protocol):
     async def get_task_for_user(self, user_id: uuid.UUID, task_id: uuid.UUID) -> Any | None: ...
     async def recording_for_task(self, task_id: uuid.UUID) -> Any | None: ...
+    async def vendor_prompt_id(self, user_id: uuid.UUID) -> uuid.UUID | None: ...
     async def get_asr_progress_for_tasks(
         self, task_ids: list[uuid.UUID]
     ) -> dict[uuid.UUID, tuple[int, int]]: ...
@@ -544,11 +548,14 @@ async def get_prompt_result(
 ) -> PromptResult:
     """Fetch the rendered text for one prompt result of a task.
 
-    ``ref`` is a "source:id" string (e.g. "system:summary" or
-    "user:<uuid>"). 404 when the task is unknown or the result is missing.
+    ``ref`` is "summary" (the recording's summary, whichever ref of the vendor
+    prompt made it) or a "source:id" string ("user:<uuid>"). The answer names
+    the ref the text came from. 404 when the task is unknown or the result is
+    missing.
     """
     try:
-        source, ref_id = parse_ref(ref)
+        if not is_summary_request(ref):
+            parse_ref(ref)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     task = await repo.get_task_for_user(uuid.UUID(user.id), task_id)
@@ -559,6 +566,9 @@ async def get_prompt_result(
     if recording is None:
         raise HTTPException(status_code=404, detail="Result not found")
     try:
+        source, ref_id = requested_result_ref(
+            recording, ref, await repo.vendor_prompt_id(uuid.UUID(user.id)),
+        )
         content = read_recording_result(recording, source, ref_id)
     except RecordingArtifactMissing as exc:
         raise HTTPException(status_code=404, detail="Result not found") from exc
@@ -1139,15 +1149,17 @@ _TERMINAL = {s.value for s in task_status.TERMINAL_FOR_WAIT_STATUSES}
 _WAIT_POLL_INTERVAL_SECONDS = 5.0  # seconds between DB re-checks when no event arrives
 
 
-def _wait_condition_met(task: Any, until: str, recording: Any | None) -> bool:
+def _wait_condition_met(
+    task: Any, until: str, recording: Any | None, vendor_prompt: uuid.UUID | None,
+) -> bool:
     if str(task.status) in _TERMINAL:
         return True
-    # Readiness is the recording's: it owns the transcript and summary paths
+    # Readiness is the recording's: it owns the transcript and the summary
     # (vts-lzad). No recording yet means nothing is ready.
     if until == "transcript":
         return bool(recording and recording.transcript_path)
     if until == "summary":
-        return bool(recording and recording.summary_path)
+        return bool(recording) and recording_summary(recording, vendor_prompt) is not None
     return False  # until == "done" already handled by terminal check
 
 
@@ -1224,7 +1236,10 @@ async def wait_for_task(
         task = await repo.get_task_for_user(uuid.UUID(user.id), task_id)
         if task is None:
             raise HTTPException(status_code=404, detail="Task not found")
-        if _wait_condition_met(task, until, await repo.recording_for_task(task.id)):
+        if _wait_condition_met(
+            task, until, await repo.recording_for_task(task.id),
+            await repo.vendor_prompt_id(uuid.UUID(user.id)),
+        ):
             return WaitResult(
                 task_id=task.id, status=str(task.status), reached=True,
                 stage=None, updated_at=task.updated_at,
@@ -1244,7 +1259,8 @@ async def wait_for_task(
                 if task is None:
                     raise _deleted_while_waiting()
                 if _wait_condition_met(
-                    task, until, await repo.recording_for_task(task.id)
+                    task, until, await repo.recording_for_task(task.id),
+                    await repo.vendor_prompt_id(uuid.UUID(user.id)),
                 ):
                     return WaitResult(
                         task_id=task.id, status=str(task.status), reached=True,

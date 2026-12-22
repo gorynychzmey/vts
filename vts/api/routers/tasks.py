@@ -224,7 +224,7 @@ async def create_task(
     summary_progress = {task.id: summary_progress_for_task(task)}
     return serialize_task(
         task, queue_positions, asr_progress, summary_progress, lane_positions, recording,
-        tags=tags,
+        tags=tags, vendor_prompt=await repo.vendor_prompt_id(task.user_id),
     )
 
 
@@ -237,8 +237,12 @@ async def get_prompt_result(
     session: AsyncSession = Depends(get_session_dep),
 ) -> PlainTextResponse:
     # An adapter since vts-lzad: the recording owns the results.
-    recording = await recording_for_task_or_404(Repo(session), uuid.UUID(user.id), task_id)
-    return recording_result(recording, source, ref)
+    repo = Repo(session)
+    user_id = uuid.UUID(user.id)
+    recording = await recording_for_task_or_404(repo, user_id, task_id)
+    return recording_result(
+        recording, source, ref, vendor_prompt=await repo.vendor_prompt_id(user_id),
+    )
 
 
 @router.post("/api/tasks/upload", response_model=TaskOut)
@@ -421,6 +425,7 @@ async def list_tasks(
     asr_progress = await repo.get_asr_progress_for_tasks(task_ids)
     summary_progress = {task.id: summary_progress_for_task(task) for task in tasks}
     recordings = await repo.recordings_for_tasks(task_ids)
+    vendor_prompt = await repo.vendor_prompt_id(uuid.UUID(user.id))
     # One query for the page's tags, keyed by recording id.
     tags_by_recording = await repo.tags_for_recordings([r.id for r in recordings.values()])
 
@@ -436,7 +441,7 @@ async def list_tasks(
         compact_rows = [
             serialize_task_compact(
                 task, queue_positions, asr_progress, summary_progress, lane_positions,
-                recordings.get(task.id), tags=_tags(task),
+                recordings.get(task.id), tags=_tags(task), vendor_prompt=vendor_prompt,
             )
             for task in tasks
         ]
@@ -446,7 +451,7 @@ async def list_tasks(
     rows = [
         serialize_task(
             task, queue_positions, asr_progress, summary_progress, lane_positions,
-            recordings.get(task.id), tags=_tags(task),
+            recordings.get(task.id), tags=_tags(task), vendor_prompt=vendor_prompt,
         )
         for task in tasks
     ]
@@ -532,6 +537,7 @@ async def get_task(
     out = serialize_task(
         task, queue_positions, asr_progress, summary_progress, lane_positions, recording,
         tags=await load_recording_tags(repo, recording),
+        vendor_prompt=await repo.vendor_prompt_id(task.user_id),
     )
     out.unresolved_voices = (
         await unresolved_voices_by_task(
@@ -567,6 +573,7 @@ async def update_task(
     out = serialize_task(
         task, queue_positions, asr_progress, summary_progress, lane_positions, recording,
         tags=await load_recording_tags(repo, recording),
+        vendor_prompt=await repo.vendor_prompt_id(task.user_id),
     )
     out.unresolved_voices = (
         await unresolved_voices_by_task(

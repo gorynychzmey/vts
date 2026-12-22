@@ -59,7 +59,7 @@ export async function run() {
   const api = recordApi(
     [
       recording(REC_ID, {
-        has_summary: true, has_redacted: true,
+        has_summary: true, has_redacted: true, summary_ref: { source: "user", id: VENDOR_ID },
         prompt_results: [done("user", VENDOR_ID, "Summary"), done("user", "u1", "Memo")],
       }),
       recording(EVIL_ID, { prompt_results: [done("user", "evil", EVIL_NAME)] }),
