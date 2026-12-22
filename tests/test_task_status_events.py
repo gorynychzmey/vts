@@ -267,10 +267,18 @@ async def test_worker_announces_a_pause_with_the_recording(authed_app, tmp_path,
             return False
 
         async def run(self, ctx, st):
+            # The user's pause, as the step finds it: its flag is up.
+            asked.append(st.task_id)
             raise TaskPaused()
+
+    asked: list = []
+
+    async def _requested(task_id) -> bool:
+        return task_id in asked
 
     monkeypatch.setattr("vts.pipeline.processor.resolve_step", lambda name: _Pauses())
     proc = _processor(factory, tmp_path, monkeypatch)
+    monkeypatch.setattr(proc.bus, "is_pause_requested", _requested)
 
     await proc.process_task(run.id)
 
