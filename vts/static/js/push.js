@@ -72,12 +72,18 @@ async function loadProgressWeights() {
   }
 }
 
-async function loadUploadConfig() {
-  try {
-    uploadConfig = await api("/api/uploads/config");
-  } catch {
-    uploadConfig = null; // fall back to single-shot for all sizes
-  }
+// The reading under way or done: a press that sends a file waits for it.
+let uploadConfigLoad = null;
+
+function loadUploadConfig() {
+  uploadConfigLoad = (async () => {
+    try {
+      uploadConfig = await api("/api/uploads/config");
+    } catch {
+      uploadConfig = null; // fall back to single-shot for all sizes
+    }
+  })();
+  return uploadConfigLoad;
 }
 
 async function subscribeToPush() {

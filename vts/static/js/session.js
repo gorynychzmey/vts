@@ -186,7 +186,7 @@ async function refreshAll() {
     // It reads the delivery data and the tags loaded above.
     composer = finishComposerLoad(gate, deliveryLoaded);
   } catch (err) {
-    gate.settle({ missing: ["prompts", "delivery", "presets"] });
+    gate.settle();
     throw err;
   }
   await loadTasks();

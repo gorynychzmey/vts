@@ -32,6 +32,14 @@ All notable changes to this project are documented in this file.
   joining them, is finished with every part under its own name when the parts
   differ in size. Otherwise the page asks to upload them again: the parts could
   be joined in a wrong order.
+- Pressing "Create task" again while the task is being sent no longer creates a
+  second one, for a link as for files. The form says that it is sending until
+  the server has answered.
+- The new-task form no longer waits for ever for a setting that never loads:
+  after 15 seconds it says what is missing, and the next press sends without it.
+  A link does not wait for the upload settings.
+- After switching to another user, a late answer for the previous one no longer
+  fills the tags, connections and destinations.
 - "Don't stop for review" is honoured for a file upload, not only for a link: the
   page did not send it and the upload endpoints did not read it. (vts-j7f6)
 - An mp3 fetched from a link is kept as .mp3 (stream copy, not re-encoded)

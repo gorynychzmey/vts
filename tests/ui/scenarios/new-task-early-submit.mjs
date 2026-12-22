@@ -3,6 +3,10 @@
 // "Create task" before that used to send `prompts: []` (no summary), and the
 // arriving data wiped typed tags and overwrote chosen settings.
 //
+// Then the sending itself: pressing again while the request is under way must
+// not create a second task, and one hung request must not hold the form for
+// ever. And what was asked for one user must not fill the form of the next.
+//
 // Every case holds some API answers until the case releases them; "nothing was
 // sent yet" is judged once the page says it is waiting, never after a sleep.
 import { launch } from "../harness.mjs";
@@ -20,9 +24,11 @@ const PRESET_OPTIONS = {
 };
 const PRESET = { source: "user", id: "pr1", name: "Meetings", editable: true, options: PRESET_OPTIONS };
 const WAITING = "#task-form-status:not(.hidden)";
+const CLIP = { name: "clip.mp4", mimeType: "video/mp4", buffer: Buffer.from("0123456789") };
 
 async function startServer({ fail = [], admin = false } = {}) {
-  const state = { held: new Map(), posts: [], fail: new Set(fail) };
+  // Keys are a path, or "<user> <path>" for what one user is answered.
+  const state = { held: new Map(), posts: [], fail: new Set(fail), answers: new Map() };
   const stub = await startRecordServer({
     api: {
       "/api/me": { requested_by: "tester", acting_as: "tester", is_admin: admin },
@@ -38,6 +44,8 @@ async function startServer({ fail = [], admin = false } = {}) {
       "/api/uploads/config": { chunked_threshold_bytes: 1000000, chunk_bytes: 8388608, max_upload_bytes: 2147483648 },
     },
     async onRequest(req, res, { path }) {
+      const user = new URL(req.url, "http://x").searchParams.get("as_user") || "tester";
+      const own = `${user} ${path}`;
       if (path === "/_share_inbox") {
         res.setHeader("Content-Type", "audio/mp4");
         res.setHeader("X-Share-Filename", "shared.m4a");
@@ -48,11 +56,12 @@ async function startServer({ fail = [], admin = false } = {}) {
         let body = "";
         for await (const chunk of req) body += chunk;
         state.posts.push({ path, type: req.headers["content-type"] || "", body });
-        return json(res, {});
       }
-      const gate = state.held.get(path);
+      const gate = state.held.get(path) || state.held.get(own);
       if (gate) await gate.promise;
-      if (state.fail.has(path)) return json(res, { detail: "boom" }, 500);
+      if (state.fail.has(path) || state.fail.has(own)) return json(res, { detail: "boom" }, 500);
+      if (req.method === "POST" && path.startsWith("/api/")) return json(res, {});
+      if (state.answers.has(own)) return json(res, state.answers.get(own));
       return false;
     },
   });
@@ -87,7 +96,181 @@ async function waits(page, state, fail) {
   return said;
 }
 
+const presetShown = (page) => page.waitForFunction(() => document.getElementById("preset-pill-label").textContent === "Meetings", null, { timeout: 5000 });
+const chooseFile = async (page) => {
+  await page.getByText("File", { exact: true }).first().click();
+  await page.setInputFiles("#file-input", CLIP);
+};
+const switchTo = async (page, user) => {
+  await page.selectOption("#admin-user-select", user);
+  await page.locator("#admin-apply-btn").click();
+};
+
+// Presses once, then again while the answer is held, by button and by Enter's
+// way (an upload disables the button, not the form).
+async function pressTwice(page, state, fail, path) {
+  const before = orders(state).length;
+  const release = state.hold(path);
+  await pressCreate(page);
+  if (!(await waitUntil(() => orders(state).length > before, 5000))) fail("the first press sent nothing");
+  const said = await page.locator(WAITING).textContent({ timeout: 2000 }).catch(() => null);
+  if (said !== "Sending the task…") fail(`while sending the form says ${JSON.stringify(said)}`);
+  if ((await page.getAttribute("#submit-btn", "aria-busy")) !== "true") fail("the button is not busy while sending");
+  await page.evaluate(() => { document.getElementById("submit-btn").click(); form.requestSubmit(); });
+  return async () => {
+    release();
+    await page.waitForFunction(() => document.getElementById("submit-btn").getAttribute("aria-busy") === "false", null, { timeout: 5000 })
+      .catch(() => fail("the button stays busy after the answer"));
+    if (await page.locator(WAITING).count()) fail("still says it is sending after the answer");
+  };
+}
+
 const CASES = {
+  async "a second press while the task is being sent does nothing"(browser, stub, state, fail) {
+    const { page, errors } = await open(browser, stub);
+    await presetShown(page);
+    await page.fill("#url", "https://example.com/first");
+    await (await pressTwice(page, state, fail, "/api/tasks"))();
+    // A later press counts again, and shows that no other one was under way.
+    await page.waitForFunction(() => form.url.value === "");
+    await page.fill("#url", "https://example.com/second");
+    await pressCreate(page);
+    await waitUntil(() => orders(state).some((p) => p.body.includes("second")), 5000);
+    const urls = orders(state).map((p) => JSON.parse(p.body).url);
+    if (JSON.stringify(urls) !== JSON.stringify(["https://example.com/first", "https://example.com/second"])) fail(`ordered ${JSON.stringify(urls)}`);
+    return errors;
+  },
+
+  async "a second press while a file is being sent does nothing, a failed one can be repeated"(browser, stub, state, fail) {
+    const { page } = await open(browser, stub, "", () => true);
+    await presetShown(page);
+    await chooseFile(page);
+    state.fail.add("/api/tasks/upload");
+    await (await pressTwice(page, state, fail, "/api/tasks/upload"))();
+    await page.waitForSelector("#task-form-error:not(.hidden)", { timeout: 4000 }).catch(() => fail("the failure is not told"));
+    if (orders(state).length !== 1) fail(`${orders(state).length} uploads for one task`);
+    state.fail.clear();
+    await pressCreate(page);
+    await waitUntil(() => orders(state).length > 1, 5000);
+    if (orders(state).length !== 2) fail(`${orders(state).length} uploads after pressing again`);
+  },
+
+  async "a request that never answers does not hold the form for ever"(browser, stub, state, fail) {
+    const release = state.hold("/api/prompts");
+    const { page, errors } = await open(browser, stub);
+    await page.clock.install();
+    await page.fill("#url", "https://example.com/video");
+    await pressCreate(page);
+    await waits(page, state, fail);
+    await page.clock.fastForward(60_000);
+    const said = await page.locator("#task-form-error:not(.hidden)").textContent({ timeout: 4000 }).catch(() => "");
+    for (const part of ["your prompts", "your destinations", "your presets", "Press “Create task” again"]) {
+      if (!said.includes(part)) fail(`the message lacks ${JSON.stringify(part)}: ${JSON.stringify(said)}`);
+    }
+    if (await page.locator(WAITING).count()) fail("still says it is waiting");
+    if (orders(state).length) fail("sent without saying anything first");
+    await pressCreate(page);
+    await waitUntil(() => orders(state).length > 0, 4000);
+    const [post] = orders(state);
+    if (!post) fail("the second press sent nothing");
+    else if ("prompts" in JSON.parse(post.body)) fail(`prompts ${post.body}`);
+    release();
+    return errors;
+  },
+
+  async "what arrives after the limit is used after all"(browser, stub, state, fail) {
+    const release = state.hold("/api/prompts");
+    const { page, errors } = await open(browser, stub);
+    await page.clock.install();
+    await page.fill("#url", "https://example.com/video");
+    await pressCreate(page);
+    await waits(page, state, fail);
+    await page.clock.fastForward(60_000);
+    await page.locator("#task-form-error:not(.hidden)").waitFor({ timeout: 4000 }).catch(() => fail("nothing says what is missing"));
+    release();
+    await presetShown(page).catch(() => fail("the preset never arrived"));
+    await pressCreate(page);
+    await waitUntil(() => orders(state).length > 0, 4000);
+    const [post] = orders(state);
+    if (!post) return fail("the second press sent nothing");
+    const body = JSON.parse(post.body);
+    if (JSON.stringify(body.prompts) !== JSON.stringify([{ source: "user", id: "u1" }])) fail(`prompts ${JSON.stringify(body.prompts)}`);
+    return errors;
+  },
+
+  async "a link does not wait for the upload settings"(browser, stub, state, fail) {
+    const release = state.hold("/api/uploads/config");
+    const { page, errors } = await open(browser, stub);
+    await presetShown(page);
+    await page.fill("#url", "https://example.com/video");
+    await pressCreate(page);
+    if (!(await waitUntil(() => orders(state).length > 0, 3000))) fail("the link waits for the upload settings");
+    release();
+    return errors;
+  },
+
+  async "a file goes out although the upload settings never answer"(browser, stub, state, fail) {
+    const release = state.hold("/api/uploads/config");
+    const { page, errors } = await open(browser, stub);
+    await presetShown(page);
+    await page.clock.install();
+    await chooseFile(page);
+    await pressCreate(page);
+    await waits(page, state, fail);
+    await page.clock.fastForward(60_000);
+    await waitUntil(() => orders(state).length > 0, 4000);
+    if (orders(state)[0]?.path !== "/api/tasks/upload") fail(`sent ${JSON.stringify(orders(state).map((p) => p.path))}`);
+    release();
+    return errors;
+  },
+
+  async "switching user while a task is being sent leaves the new user's form alone"(browser, stub, state, fail) {
+    const { page, errors } = await open(browser, stub);
+    await presetShown(page);
+    await page.fill("#url", "https://example.com/first");
+    const release = state.hold("tester /api/tasks");
+    await pressCreate(page);
+    await waitUntil(() => orders(state).length > 0, 5000);
+    await switchTo(page, "other");
+    await page.waitForFunction(() => state.actingAs === "other" && composerGate.done, null, { timeout: 5000 });
+    await page.fill("#url", "https://example.com/second");
+    release();
+    await page.waitForFunction(() => document.getElementById("submit-btn").getAttribute("aria-busy") === "false", null, { timeout: 5000 })
+      .catch(() => fail("the button stays busy"));
+    const url = await page.inputValue("#url");
+    if (url !== "https://example.com/second") fail(`the link typed for the new user became ${JSON.stringify(url)}`);
+    return errors;
+  },
+
+  async "switching: a late answer for the previous user is ignored, also a failed one"(browser, stub, state, fail) {
+    const PATHS = ["/api/tags", "/api/delivery-adapters", "/api/delivery-credentials", "/api/delivery-targets"];
+    state.answers.set("other /api/tags", [{ id: "t9", name: "Other's", count: 1 }, { id: "t1", name: "Work", count: 1 }]);
+    state.answers.set("other /api/delivery-adapters", { adapters: [], incompatible: {}, variants: ["other-variant"] });
+    state.answers.set("other /api/delivery-credentials", [{ id: "c9", name: "Other's", adapter: "x", config: {} }]);
+    state.answers.set("other /api/delivery-targets", [{ id: "d9", name: "Other's", adapter: "x", credential_id: "c9", config: {} }]);
+    const { page } = await open(browser, stub, "", () => true);
+    const seen = () => page.evaluate(() => [
+      tagsCache.map((x) => x.id), deliveryState.variants, deliveryState.credentials.map((x) => x.id), deliveryState.targets.map((x) => x.id),
+    ]);
+    const want = JSON.stringify([["t9", "t1"], ["other-variant"], ["c9"], ["d9"]]);
+    for (const failed of [false, true]) {
+      await switchTo(page, "tester");
+      await page.waitForFunction(() => !state.actingAs && composerGate.done, null, { timeout: 5000 });
+      const release = state.hold(...PATHS.map((p) => `tester ${p}`));
+      if (failed) PATHS.forEach((p) => state.fail.add(`tester ${p}`));
+      await page.evaluate(() => { window.late = Promise.all([loadTags(), loadDeliveryAdapters(), loadDeliveryEntities()]); });
+      await switchTo(page, "other");
+      await page.waitForFunction(() => state.actingAs === "other" && composerGate.done, null, { timeout: 5000 });
+      const before = JSON.stringify(await seen());
+      if (before !== want) fail(`the new user's own data reads ${before}`);
+      release();
+      await page.evaluate(() => window.late);
+      const after = JSON.stringify(await seen());
+      if (after !== want) fail(`after the ${failed ? "failed " : ""}late answer: ${after}`);
+      state.fail.clear();
+    }
+  },
+
   async "a URL pressed early is sent once, complete, with what was typed and chosen"(browser, stub, state, fail) {
     const release = state.hold("/api/prompts");
     const { page, errors } = await open(browser, stub);

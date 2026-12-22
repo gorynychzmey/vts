@@ -24,38 +24,51 @@ function isFileReadError(err) {
 }
 
 const taskFormStatus = document.getElementById("task-form-status");
-let submitWaiting = false;
+// From a press on "Create task" until the task is made or has failed. A second
+// press meanwhile does nothing: it would make a second task.
+let submitBusy = false;
 
-function setSubmitWaiting(on) {
-  submitWaiting = on;
+// `what`: the text key of what is going on, "" when nothing is.
+function showSubmitState(what) {
   const button = document.getElementById("submit-btn");
-  button?.classList.toggle("is-waiting", on);
-  button?.setAttribute("aria-busy", String(on));
+  button?.classList.toggle("is-waiting", Boolean(what));
+  button?.setAttribute("aria-busy", String(Boolean(what)));
   if (!taskFormStatus) return;
-  taskFormStatus.textContent = on ? t("new_task.waiting") : "";
-  taskFormStatus.classList.toggle("hidden", !on);
+  taskFormStatus.textContent = what ? t(what) : "";
+  taskFormStatus.classList.toggle("hidden", !what);
+}
+
+// Waits for `promise` (what the form is still loading); says so, and that the
+// press is dropped when the user was switched meanwhile.
+async function waitBeforeSending(gate, promise) {
+  showSubmitState("new_task.waiting");
+  if (await waitForComposer(gate, promise)) return true;
+  showTaskFormError(t("new_task.load_switched"));
+  return false;
 }
 
 // Whether a press may send now. Before the form's data has arrived it waits
 // for it; when some of it could not be read, the first press only says what,
 // and the next one sends without it.
-async function formReadyToSend() {
-  const gate = composerGate;
+async function formReadyToSend(gate) {
+  let waited = false;
   if (!gate.done) {
-    setSubmitWaiting(true);
-    const result = await gate.promise;
-    setSubmitWaiting(false);
-    if (result.cancelled) {
-      showTaskFormError(t("new_task.load_switched"));
-      return false;
-    }
-    // The person may have edited the form while it waited.
-    if (!form.reportValidity()) return false;
+    waited = true;
+    if (!(await waitBeforeSending(gate, gate.promise))) return false;
+    // It took too long: what has not arrived counts as missing.
+    if (!gate.done) gate.settle();
   }
+  // Without them every file goes out in one piece, as when reading them fails.
+  if (getSourceType() === "file" && !uploadConfig) {
+    waited = true;
+    if (!(await waitBeforeSending(gate, uploadConfigLoad || loadUploadConfig()))) return false;
+  }
+  // The person may have edited the form while it waited.
+  if (waited && !form.reportValidity()) return false;
   if (!gate.missing.length || gate.told) return true;
   gate.told = true;
   const what = gate.missing.map((key) => t(`new_task.missing.${key}`)).join(", ");
-  showTaskFormError(t("new_task.load_failed", { what }));
+  showTaskFormError(t("new_task.load_failed", { what, button: t("action.create") }));
   return false;
 }
 
@@ -64,9 +77,21 @@ async function createTask(event) {
   // In the reprocess dialog the form holds a recording's settings; it never
   // creates a task from there (record/reprocess-dialog.js also stops it).
   if (form.classList.contains("reprocess-mode")) return;
-  if (submitWaiting) return;
+  if (submitBusy) return;
+  submitBusy = true;
   clearTaskFormError();
-  if (!(await formReadyToSend())) return;
+  try {
+    const gate = composerGate;
+    if (await formReadyToSend(gate)) await sendTask(gate);
+  } finally {
+    submitBusy = false;
+    showSubmitState("");
+  }
+}
+
+// Sends what the form holds. `gate` tells whose form that is.
+async function sendTask(gate) {
+  showSubmitState("new_task.sending");
   const isFile = getSourceType() === "file";
   const fileInput = document.getElementById("file-input");
   let created = null;
@@ -171,6 +196,8 @@ async function createTask(event) {
     }
     return;
   }
+  // The user was switched meanwhile: the form and the lists are another's now.
+  if (gate !== composerGate) return;
   form.reset();
   composerTouched.clear();
   composerGate.told = false;

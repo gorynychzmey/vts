@@ -247,9 +247,13 @@ function readSchemaFields(container) {
   return { config, secrets };
 }
 
+// Both loaders drop an answer, and a failure, that was asked for another user
+// (vts-kmkv): the new user's own load fills the state.
 async function loadDeliveryAdapters() {
+  const gate = composerGate;
   try {
     const body = await api("/api/delivery-adapters");
+    if (gate !== composerGate) return false;
     deliveryState.adapters = body.adapters || [];
     deliveryState.incompatible = body.incompatible || {};
     // Offered by the core, not by any adapter (vts-6fya) — includes this
@@ -258,6 +262,7 @@ async function loadDeliveryAdapters() {
     return true;
   } catch (err) {
     console.error("Failed to load delivery adapters", err);
+    if (gate !== composerGate) return false;
     deliveryState.adapters = [];
     deliveryState.incompatible = {};
     // Cleared with the rest, and for a stronger reason: `variants` is PERSONAL
@@ -270,11 +275,13 @@ async function loadDeliveryAdapters() {
 }
 
 async function loadDeliveryEntities() {
+  const gate = composerGate;
   try {
     const [credentials, targets] = await Promise.all([
       api("/api/delivery-credentials"),
       api("/api/delivery-targets"),
     ]);
+    if (gate !== composerGate) return false;
     // Array.isArray, not `|| []`: api() returns a STRING for a non-JSON
     // response, and a string is truthy — it would survive the fallback and
     // then blow up in `for...of` / `.some()` at the call sites.
@@ -283,6 +290,7 @@ async function loadDeliveryEntities() {
     return true;
   } catch (err) {
     console.error("Failed to load delivery settings", err);
+    if (gate !== composerGate) return false;
     deliveryState.credentials = [];
     deliveryState.targets = [];
     return false;

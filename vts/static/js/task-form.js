@@ -609,23 +609,58 @@ function applyLoadedPreset(ref) {
   recomputePresetDirty();
 }
 
-// One gate per user whose data the form is waiting for. `missing` names what
-// could not be read; `told` that the person has been told.
+// How long a press on "Create task" waits for one thing to load: a request that
+// never answers must not hold the form for ever.
+const COMPOSER_WAIT_MS = 15_000;
+
+// One gate per user whose data the form is waiting for. `loaded` says what has
+// been read so far, `missing` names what has not once the gate is open; `told`
+// that the person has been told. `left` resolves when another user takes over.
 function newComposerGate() {
-  let resolve;
+  let open;
+  let leave;
   const gate = {
-    promise: new Promise((r) => { resolve = r; }),
+    promise: new Promise((r) => { open = r; }),
+    left: new Promise((r) => { leave = r; }),
     done: false,
+    loaded: { delivery: false, presets: false },
     missing: [],
     told: false,
-    settle(result) {
-      if (gate.done) return;
+    // Called again when the data arrives after all: then less is missing.
+    settle() {
       gate.done = true;
-      gate.missing = result.missing || [];
-      resolve(result);
+      gate.missing = missingComposerData(gate);
+      open();
+    },
+    leave() {
+      leave();
+      open();
     },
   };
   return gate;
+}
+
+function missingComposerData(gate) {
+  const missing = [];
+  if (!promptsLoadedOk) missing.push("prompts");
+  if (!gate.loaded.delivery) missing.push("delivery");
+  if (!gate.loaded.presets) missing.push("presets");
+  const presetTags = findPreset(selectedPresetRef)?.options?.tags;
+  if (!tagsLoadedOk && presetTags && presetTags.length) missing.push("tags");
+  return missing;
+}
+
+// Waits for `promise`, but no longer than the limit and not past a user switch.
+// Returns false when the user was switched.
+async function waitForComposer(gate, promise) {
+  let timer;
+  await Promise.race([
+    promise,
+    gate.left,
+    new Promise((resolve) => { timer = setTimeout(resolve, COMPOSER_WAIT_MS); }),
+  ]);
+  clearTimeout(timer);
+  return gate === composerGate;
 }
 
 let composerGate = newComposerGate();
@@ -633,23 +668,23 @@ let defaultPresetFailed = false;
 
 // The last step of refreshAll()'s form data; opens the gate.
 async function finishComposerLoad(gate, deliveryLoaded) {
-  const [presetsLoaded] = await Promise.all([loadPresets(), loadUploadConfig()]);
+  gate.loaded.delivery = !deliveryLoaded.includes(false);
+  // Only a file needs these, and a press that sends one waits for them itself.
+  void loadUploadConfig();
+  const presetsLoaded = await loadPresets();
+  if (gate !== composerGate) return;
+  gate.loaded.presets = presetsLoaded !== false && !defaultPresetFailed;
   // The composer is filled: the reprocess dialog must not load it again.
   markFormDataLoaded();
-  const missing = [];
-  if (!promptsLoadedOk) missing.push("prompts");
-  if (deliveryLoaded.includes(false)) missing.push("delivery");
-  if (presetsLoaded === false || defaultPresetFailed) missing.push("presets");
-  const presetTags = findPreset(selectedPresetRef)?.options?.tags;
-  if (!tagsLoadedOk && presetTags && presetTags.length) missing.push("tags");
-  gate.settle({ missing });
+  gate.settle();
 }
 
 // Another user: nothing of the previous one's stays, and a press still waiting
 // for their data is dropped.
 function resetComposerForUserSwitch() {
-  composerGate.settle({ cancelled: true });
+  const previous = composerGate;
   composerGate = newComposerGate();
+  previous.leave();
   composerTouched.clear();
   promptsCache = [];
   promptsLoadedOk = false;

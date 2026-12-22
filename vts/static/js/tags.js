@@ -20,8 +20,11 @@ const TAG_NAME_MAX = 64;
 /** Refresh tagsCache. Suggestions are a convenience, so a failed or odd answer
  *  keeps the previous list instead of reporting anything. */
 async function loadTags() {
+  // An answer that was asked for another user is dropped (vts-kmkv).
+  const gate = composerGate;
   try {
     const list = await api("/api/tags");
+    if (gate !== composerGate) return tagsCache;
     if (Array.isArray(list)) {
       tagsCache = list.filter((tag) => tag && tag.id && typeof tag.name === "string");
       tagsLoadedOk = true;
