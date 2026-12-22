@@ -30,6 +30,7 @@ import logging
 import re
 import shutil
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -277,6 +278,14 @@ def settle_version(recording: Any, version_id: str) -> None:
         _write_manifest(directory, {**manifest, "pending_move": False})
 
 
+def annotate_version(recording: Any, version_id: str, **entries: Any) -> None:
+    """Set entries of a published version's manifest."""
+    _write_manifest(
+        _versions_root(recording) / version_id,
+        {**version_manifest(recording, version_id), **entries},
+    )
+
+
 def settle_version_dir(directory: Path) -> None:
     manifest = json.loads((directory / _MANIFEST).read_text(encoding="utf-8"))
     if manifest.get("pending_move"):
@@ -352,7 +361,8 @@ def version_manifest(recording: Any, version_id: str) -> dict:
 
 
 async def restore_version(
-    session: AsyncSession, recording: Any, version_id: str, *, settings: Any = None
+    session: AsyncSession, recording: Any, version_id: str, *, settings: Any = None,
+    before_swap: Callable[[], None] | None = None,
 ) -> None:
     """Make a version the recording's current results again.
 
@@ -373,7 +383,8 @@ async def restore_version(
     rejected write leaves the files as they were. A failure while swapping the
     files raises before the caller commits, so the rows roll back; the files
     the swap already wrote are the version's, which is still on disk and can
-    be restored again.
+    be restored again. `before_swap` is called between the two: a caller that
+    must know later whether the files were touched leaves its mark there.
     """
     source = _versions_root(recording) / version_id
     manifest = version_manifest(recording, version_id)
@@ -446,6 +457,8 @@ async def restore_version(
             ))
         await session.flush()
 
+    if before_swap is not None:
+        before_swap()
     _swap_files(root, source, current_files, manifest)
 
     await _reindex_restored(session, recording, settings)

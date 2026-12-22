@@ -3266,3 +3266,153 @@ async def test_a_redis_error_in_a_batch_resume_is_one_runs_own(
         (str(run_b), {"status": "queued", "recording_id": str(rec_b)}),
     ]
     assert redis.queue_notifies() == 1
+
+
+# --- a failed Retry puts back exactly what it replaced ---------------------------
+
+
+async def _parked_with_edits(authed_app, tmp_path, monkeypatch):
+    """A parked rerun whose restored recording the user has worked on since:
+    voices named, so the transcript differs from the base version's. Returns
+    (factory, root, rec_id, run_id, files)."""
+    factory, root, rec_id, run_id, _before, _calls, _proc = await _fail_a_rerun_from_transcription(
+        authed_app, tmp_path, monkeypatch,
+    )
+    _write(root, "outputs/transcript.txt", "original words, voices named")
+    return factory, root, rec_id, run_id, _files(root)
+
+
+async def _resume(client, run_id) -> str:
+    resp = await client.post("/api/tasks/resume", json={"task_ids": [str(run_id)]})
+    assert resp.status_code == 200, resp.text
+    return resp.json()["results"][str(run_id)]
+
+
+def _failing_restore(monkeypatch, *, swaps: bool):
+    """Retry's restore of the partial version raises, once: after it swapped
+    the files, or before."""
+    from vts.services import reprocess
+
+    real = reprocess.restore_version
+
+    async def _restore(*args, **kwargs):
+        monkeypatch.setattr(reprocess, "restore_version", real)
+        if swaps:
+            await real(*args, **kwargs)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(reprocess, "restore_version", _restore)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_retry_keeps_files_rewritten_while_parked(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    _factory, root, _rec, run_id, edited = await _parked_with_edits(
+        authed_app, tmp_path, monkeypatch,
+    )
+    _failing_restore(monkeypatch, swaps=True)
+
+    assert await _resume(client, run_id) == "error"
+    assert _files(root) == edited
+
+    # And it can still be retried: the run's own results come back.
+    assert await _resume(client, run_id) == "queued"
+    assert (root / "outputs/transcript.txt").read_text() == "new words"
+
+
+@pytest.mark.asyncio
+async def test_a_retry_that_failed_before_its_swap_touches_no_file(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    """An earlier Retry swapped, failed and was undone. The user went on
+    working. The next Retry fails while still taking its own copy: nothing of
+    the earlier one may be put back."""
+    from vts.services import reprocess
+
+    _factory, root, _rec, run_id, _edited = await _parked_with_edits(
+        authed_app, tmp_path, monkeypatch,
+    )
+    _failing_restore(monkeypatch, swaps=True)
+    assert await _resume(client, run_id) == "error"
+    _write(root, "outputs/transcript.txt", "original words, voices named twice")
+    later = _files(root)
+    real_snapshot = reprocess.snapshot_version
+
+    async def _no_snapshot(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(reprocess, "snapshot_version", _no_snapshot)
+    assert await _resume(client, run_id) == "error"
+    assert _files(root) == later
+    monkeypatch.setattr(reprocess, "snapshot_version", real_snapshot)
+
+    # Nor when it fails between its copy and the swap, nor on a delete after.
+    _failing_restore(monkeypatch, swaps=False)
+    assert await _resume(client, run_id) == "error"
+    assert _files(root) == later
+    resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+    assert resp.json()["results"] == {str(run_id): "deleted"}
+    assert _files(root) == later
+
+
+@pytest.mark.asyncio
+async def test_a_retry_after_one_that_died_mid_way_starts_from_the_original_files(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    """The process died after the swap, before the commit: the partial's
+    files lie under the base's rows. The next Retry's own copy must be of the
+    original files, so that its failure brings those back."""
+    from vts.services.reprocess import on_rerun_retry
+
+    factory, root, _rec, run_id, edited = await _parked_with_edits(
+        authed_app, tmp_path, monkeypatch,
+    )
+    async with factory() as session:
+        await on_rerun_retry(session, await session.get(Task, run_id))
+        await session.rollback()
+    assert _files(root) != edited
+
+    _failing_restore(monkeypatch, swaps=True)
+    assert await _resume(client, run_id) == "error"
+    assert _files(root) == edited
+
+
+@pytest.mark.asyncio
+async def test_a_failed_edit_of_a_parked_run_puts_every_file_back(
+    authed_app, tmp_path, monkeypatch,
+):
+    """The edit starts earlier than the run did, so it clears files the run's
+    base version never held; then it fails."""
+    from vts.services import reprocess
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    _write(root, "summary/final.md", "# partial")
+    async with factory() as session:
+        (await session.get(Task, run.id)).status = TaskStatus.failed
+        await session.commit()
+        await reprocess.on_rerun_failed(session, await session.get(Task, run.id))
+    assert (await _run(factory, run.id)).options["base_restored"] is True
+    _write(root, "outputs/transcript.txt", "original words, voices named")
+    files, rows = _files(root), await _rows(factory, rec_id)
+    real_clear = reprocess.clear_results_from_stage
+
+    async def _clear_then_fail(*args, **kwargs):
+        await real_clear(*args, **kwargs)
+        raise RuntimeError("disk gone")
+
+    monkeypatch.setattr(reprocess, "clear_results_from_stage", _clear_then_fail)
+    async with factory() as session:
+        with pytest.raises(RuntimeError):
+            await reprocess.apply_edit(
+                session, _ProcBus(), await session.get(Task, run.id),
+                options={**BASE_OPTIONS, "language": "de"},
+                start_stage=_stage("transcription"), resend=True,
+            )
+
+    assert _files(root) == files
+    assert await _rows(factory, rec_id) == rows
+    assert (await _run(factory, run.id)).options["base_restored"] is True

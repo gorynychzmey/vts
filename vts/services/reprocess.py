@@ -55,6 +55,7 @@ from vts.services.recording_state import EDIT_ID_KEY, is_parked_rerun_options, i
 from vts.services.redis_bus import AnnouncedRun, announce_status, task_status_data
 from vts.services import task_status
 from vts.services.recording_versions import (
+    annotate_version,
     VERSIONS_DIR,
     is_unpublished_version_dir,
     publish_version_dir,
@@ -1088,6 +1089,40 @@ async def recover_failed_reruns(session: AsyncSession, *, settings: Any = None) 
     return finished
 
 
+# In the manifest of a `retry-<run id>` version: the partial version whose files
+# the Retry was about to put in place of the ones this version holds. A Retry
+# that commits consumes that partial version (a later failure makes another),
+# so the entry naming the run's current one means a Retry that did not commit.
+SWAPPED_FOR = "swapped_for"
+
+
+def _undo_retry_swap(recording: Any, run_id: uuid.UUID, options: dict) -> bool:
+    """Put back the files a Retry of the parked run replaced without
+    committing, exactly as they were: the base version's, stage media
+    included, then the Retry's own copy over them, which holds what the user
+    changed while the run was parked. Nothing is touched when no Retry got
+    that far (`SWAPPED_FOR`). `options` are the parked run's. Returns whether
+    there was anything to undo."""
+    partial = options.get("partial_version")
+    root = Path(recording.artifact_dir) / VERSIONS_DIR
+    if not partial or not root.is_dir():
+        return False
+    for directory in root.iterdir():
+        if is_unpublished_version_dir(directory):
+            continue
+        manifest = _read_manifest(directory)
+        if (
+            isinstance(manifest, dict)
+            and manifest.get("reason") == f"retry-{run_id}"
+            and manifest.get(SWAPPED_FOR) == partial
+        ):
+            restore_version_files(recording, options["base_version"])
+            restore_version_files(recording, directory.name)
+            annotate_version(recording, directory.name, **{SWAPPED_FOR: None})
+            return True
+    return False
+
+
 async def on_rerun_retry(session: AsyncSession, run: Task, *, settings: Any = None) -> None:
     """A failed rerun is queued again: bring its partial results back.
 
@@ -1116,10 +1151,17 @@ async def on_rerun_retry(session: AsyncSession, run: Task, *, settings: Any = No
     if partial:
         # The recording's own results and rows only: the stage's media and
         # derived files are in the base version already.
-        await snapshot_version(
+        if is_parked(locked):
+            # A Retry that died after its swap: its copy, not the files it
+            # left, is what the recording's rows describe.
+            _undo_retry_swap(recording, run.id, options)
+        kept = await snapshot_version(
             session, recording, reason=f"retry-{run.id}", include_asr=False,
         )
-        await restore_version(session, recording, partial, settings=settings)
+        await restore_version(
+            session, recording, partial, settings=settings,
+            before_swap=lambda: annotate_version(recording, kept, **{SWAPPED_FOR: partial}),
+        )
     options.pop("partial_version", None)
     options.pop("base_restored", None)
     locked.options = options
@@ -1129,8 +1171,8 @@ async def on_rerun_retry(session: AsyncSession, run: Task, *, settings: Any = No
 
 async def undo_failed_retry(session: AsyncSession, run_id: uuid.UUID) -> Task | None:
     """A Retry (`on_rerun_retry` up to its commit) raised: roll it back and,
-    when the run still reads as parked, put the base's files back, which the
-    Retry may have replaced already (`_restore_parked_files`). Decided on the
+    when the run still reads as parked, put back the files the Retry may have
+    replaced already (`_restore_parked_files`). Decided on the
     row read afresh: a commit that raised may have gone through, and then the
     run's own files stay. Commits; returns the run as it is, or None."""
     await session.rollback()
@@ -1151,8 +1193,8 @@ async def on_rerun_deleted(session: AsyncSession, run: Task, *, settings: Any = 
     What the run had transcribed is first kept as `deleted-<run id>`, ASR
     included (unless a failure already kept it). A completed rerun changes
     nothing (its results are current). A parked one has its base back
-    already; only the base's files are put back again, in case a Retry that
-    failed to commit left another version's files (`_restore_parked_files`).
+    already; only the files a Retry that failed to commit replaced are put
+    back (`_restore_parked_files`).
 
     Returns whether the recording's state was settled here; the caller then
     skips the generic state rule for deleted runs. Whatever the run's state,
@@ -1189,13 +1231,10 @@ async def on_rerun_deleted(session: AsyncSession, run: Task, *, settings: Any = 
 
 
 async def _restore_parked_files(session: AsyncSession, run: Task) -> None:
-    """A parked run goes: put its base version's files back again.
-
-    Its rows are the base's, but a Retry that restored the partial version
-    and then failed to commit left the partial's files on disk; nothing else
-    would ever put the base's back. Files only: the rows, and any edit made
-    to them while the run was parked, stay. In the usual case the files are
-    the base's already, and nothing is copied (`_retry_swapped_since_parking`)."""
+    """Undo what a Retry of the parked run did to the recording's files
+    without committing (`_undo_retry_swap`): the rows rolled back, and
+    nothing else would ever put the files back. In the usual case there is
+    nothing to undo, and no file is touched."""
     repo = Repo(session)
     recording = await repo.recording_for_task(run.id)
     if recording is None or recording.archived_at is not None:
@@ -1203,31 +1242,7 @@ async def _restore_parked_files(session: AsyncSession, run: Task) -> None:
     newest = await repo.latest_task_for_recording(recording.user_id, recording.id)
     if newest is None or newest.id != run.id:
         return
-    if not _retry_swapped_since_parking(recording, run):
-        # Files rewritten while the run was parked (voices named on the
-        # restored recording re-render its transcript) are the recording's.
-        return
-    restore_version_files(recording, run.options["base_version"])
-
-
-def _retry_swapped_since_parking(recording: Any, run: Task) -> bool:
-    """Whether a Retry of the parked run reached its swap since the run was
-    parked: its `retry-<run id>` version sorts after the run's
-    `partial_version` (versions are numbered in order). A Retry that
-    committed consumed that partial version, and a later failure made a
-    newer one, so only a Retry whose commit failed leaves this."""
-    partial = run.options.get("partial_version")
-    root = Path(recording.artifact_dir) / VERSIONS_DIR
-    if not partial or not root.is_dir():
-        return False
-    reason = f"retry-{run.id}"
-    for directory in root.iterdir():
-        if is_unpublished_version_dir(directory) or directory.name <= partial:
-            continue
-        manifest = _read_manifest(directory)
-        if isinstance(manifest, dict) and manifest.get("reason") == reason:
-            return True
-    return False
+    _undo_retry_swap(recording, run.id, run.options)
 
 
 def defers_delete(run: Any, *, pause_requested: bool = False) -> bool:
@@ -1564,21 +1579,21 @@ async def _lock_recording(session: AsyncSession, recording_id: uuid.UUID) -> Any
 
 
 def _undo_edit_files(
-    recording: Any, *, parked_base: str | None, edit_version: str | None,
+    recording: Any, run_id: uuid.UUID, *, parked: dict | None, edit_version: str | None,
 ) -> bool:
     """An edit failed before its commit; its rows rolled back. Put back the
-    files those rows describe: the base version's for a run that was parked
-    (a Retry's restore had replaced them), else the edit's own version.
-    Returns whether the files are back (trivially, when nothing was moved)."""
-    version = parked_base or edit_version
-    if version is None:
-        return True
+    files those rows describe, undoing in reverse: what the edit cleared (its
+    own version), then for a run that was parked (`parked`: its options) what
+    the Retry's restore had replaced. Returns whether the files are back
+    (trivially, when nothing was moved)."""
     try:
-        restore_version_files(recording, version)
-    except Exception:  # noqa: BLE001 - the version still holds the files
+        if edit_version is not None:
+            restore_version_files(recording, edit_version)
+        if parked is not None:
+            _undo_retry_swap(recording, run_id, parked)
+    except Exception:  # noqa: BLE001 - the versions still hold the files
         logger.exception(
-            "an edit of recording %s failed and its files could not be put back from %s",
-            recording.id, version,
+            "an edit of recording %s failed and its files could not be put back", recording.id,
         )
         return False
     return True
@@ -1721,7 +1736,7 @@ async def apply_edit(
 
     was_status = TaskStatus(locked.status)
     run_id, owner_id, announced = locked.id, locked.user_id, AnnouncedRun.of(locked)
-    parked_base = locked.options.get("base_version") if is_parked(locked) else None
+    parked = dict(locked.options) if is_parked(locked) else None
     made: list[str] = []
     edit_id = str(uuid.uuid4())
     committing = False
@@ -1804,7 +1819,7 @@ async def apply_edit(
             except Exception:  # noqa: BLE001 - the files are put back regardless
                 logger.exception("rolling back an edit of run %s", run_id)
             files_back = _undo_edit_files(
-                recording, parked_base=parked_base, edit_version=made[0] if made else None,
+                recording, run_id, parked=parked, edit_version=made[0] if made else None,
             )
             if files_back and committed is False:
                 _remove_versions(recording, made)
