@@ -2,6 +2,32 @@
 
 All notable changes to this project are documented in this file.
 
+## 1.15.0 — Processing, Library and processing again (vts-6ybt)
+
+- **Two tabs.** *Processing* is the current queue; a recording that is done
+  moves to the *Library* and is marked *New* until you open it. Rows no longer
+  expand: a row opens the recording's page, which has the steps and the log.
+- **Process again.** A finished recording can be processed again with other
+  settings, from the stage you choose. The previous results are kept as a
+  version and come back in full if the new run fails or is cancelled. An
+  unfinished run can be changed in place with "Change settings…". This replaces
+  "Restart summary" and "Apply a prompt…".
+- **MCP:** `reprocess_recording` replaces `regenerate_summary`.
+- Archive is an action of the recording: it frees the media and keeps the text
+  and results. Media is no longer deleted after a while.
+
+Worth knowing when upgrading:
+
+- With "no manual stop", recognised voices are bound to their people even when
+  another voice stays unknown. Before, one unknown voice left all of them
+  unnamed.
+- During a first run the prompt tabs are already there and say when their
+  result appears.
+- Every reprocessing keeps the previous version on disk, and Archive does not
+  free those versions.
+- Run exactly one worker. A deployment with separate web and worker units
+  stops the worker before it upgrades.
+
 ## Unreleased notes (1.2 → 1.6)
 
 Releases between 1.2 and 1.6 were shipped without individual entries here;
