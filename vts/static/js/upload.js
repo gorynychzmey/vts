@@ -74,7 +74,8 @@ async function sendFileChunks(gate, file, uploadId, index, chunkSize, onOffset) 
       stalled = 0;
     } else {
       if (stalled >= CHUNK_RETRY_PAUSES_MS.length) throw failure || new Error(t("error.network"));
-      await new Promise((resolve) => setTimeout(resolve, CHUNK_RETRY_PAUSES_MS[stalled]));
+      const pause = new Promise((resolve) => setTimeout(resolve, CHUNK_RETRY_PAUSES_MS[stalled]));
+      await Promise.race([pause, gate.left]);
       stalled += 1;
       stopIfSwitched(gate);
     }
@@ -136,6 +137,7 @@ async function uploadFileChunked(gate, file, fields) {
   const fill = ring && ring.querySelector(".submit-progress-fill");
   const circumference = 56.55;
   const setProgress = (r) => {
+    if (gate !== composerGate) return;
     if (fill) fill.style.strokeDashoffset = circumference * (1 - r);
     // One file: the files bar is hidden by `.single`; the byte progress goes
     // on the per-file bar under the filename.
@@ -214,7 +216,7 @@ async function uploadFilesChunked(gate, files, fields) {
   // instead of restarting at 0 each time a file finishes (vts-vm0).
   const grandTotal = files.reduce((sum, f) => sum + f.size, 0);
   let sentBefore = 0; // bytes confirmed sent for files completed so far
-  const setProgress = (r) => { if (fill) fill.style.strokeDashoffset = circumference * (1 - r); };
+  const setProgress = (r) => { if (fill && gate === composerGate) fill.style.strokeDashoffset = circumference * (1 - r); };
   // The toast's two bars. `done` is how many files are fully sent; the top bar
   // still advances by BYTES, so it keeps moving through a single large file
   // instead of freezing between whole-file steps.

@@ -683,7 +683,10 @@ async function finishComposerLoad(gate, deliveryLoaded) {
 }
 
 // Another user: nothing of the previous one's stays, and a press still waiting
-// for their data is dropped.
+// for their data is dropped. The link and the listed files do stay: they are
+// what the person at the keyboard put in, not data read for that user, and a
+// press dropped by the switch has to be repeatable. What did go out is taken
+// out once the server has answered (task-submit.js, dropWhatWasSent).
 function resetComposerForUserSwitch() {
   const previous = composerGate;
   composerGate = newComposerGate();

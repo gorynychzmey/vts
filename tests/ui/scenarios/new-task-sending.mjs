@@ -114,8 +114,10 @@ const holdReads = (page) => page.evaluate(() => {
   window.releaseReads = () => waiting.splice(0).forEach((resolve) => resolve());
 });
 
+// The message marks the end of the dropped send: the button is free at the
+// switch already.
 async function switchedIsTold(page, state, fail, before) {
-  await page.waitForFunction(BUSY_DONE, null, { timeout: 5000 }).catch(() => fail("the button stays busy"));
+  await page.locator("#task-form-error:not(.hidden)").waitFor({ timeout: 5000 }).catch(() => fail("nothing is said"));
   await page.waitForTimeout(300);
   if (said(state).length !== before) fail(`sent after the switch: ${JSON.stringify(said(state).slice(before))}`);
   const message = await errorText(page);
@@ -155,11 +157,12 @@ const switchDuringRequest = (files, held) => async (browser, stub, state, fail) 
 };
 
 // Presses with a chunked upload and lets the pauses between tries pass.
-async function runToTheEnd(page, state, fail, done, rounds = 40) {
+async function runToTheEnd(page, state, fail, done) {
   await page.clock.install();
   await chooseFiles(page, CLIP);
   await pressCreate(page);
-  for (let i = 0; i < rounds && !(await done()); i += 1) {
+  const deadline = Date.now() + 25_000;
+  while (Date.now() < deadline && !(await done())) {
     await page.waitForTimeout(100);
     await page.clock.fastForward(31_000);
   }
@@ -193,12 +196,31 @@ const CASES = {
   "an upload that gets nowhere ends and frees the form": [{ config: CHUNKS }, async (browser, stub, state, fail) => {
     state.fault = (method) => (method === "PATCH" ? 500 : null);
     const { page } = await open(browser, stub);
-    await runToTheEnd(page, state, fail, ended(page), 15);
+    await runToTheEnd(page, state, fail, ended(page));
     const tries = count(state, "PATCH", "/api/uploads/u-1");
-    if (tries < 3 || tries > 12) fail(`${tries} tries`);
+    // The first try and one after each of the seven pauses.
+    if (tries !== 8) fail(`${tries} tries`);
     const message = await errorText(page);
     if (message !== "Could not create the task: Server error (500). Please try again later.") fail(`the message reads ${JSON.stringify(message)}`);
     if (!(await formIsFree(page))) fail("the form is not free");
+  }],
+
+  "switching during a pause between tries is told at once": [{ config: CHUNKS }, async (browser, stub, state, fail) => {
+    state.fault = (method) => (method === "PATCH" ? 500 : null);
+    const { page } = await open(browser, stub);
+    await page.clock.install();
+    await chooseFiles(page, CLIP);
+    await pressCreate(page);
+    if (!(await waitUntil(() => count(state, "GET", "/api/uploads/u-1/offset") > 0, 5000))) return fail("never tried");
+    await page.waitForTimeout(200);
+    // The clock stands still, so the pause cannot end by itself.
+    await page.clock.pauseAt(Date.now() + 500);
+    const tries = count(state, "PATCH", "/api/uploads/u-1");
+    await page.selectOption("#admin-user-select", "other");
+    await page.locator("#admin-apply-btn").click();
+    const message = await errorText(page);
+    if (message !== "You switched users, so the task was not created.") fail(`the message reads ${JSON.stringify(message)}`);
+    if (count(state, "PATCH", "/api/uploads/u-1") !== tries) fail("tried again after the switch");
   }],
 
   "progress starts the count of tries again": [{ config: CHUNKS }, async (browser, stub, state, fail) => {
