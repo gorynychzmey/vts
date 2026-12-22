@@ -15,9 +15,9 @@ All notable changes to this project are documented in this file.
 - yt-dlp 2026.12.12 (fixes "cannot access local variable 'new_player_ytcfg'").
 - Processing again from Download no longer hands the audio's `.probe.json`
   file to ffmpeg.
-- A download whose fragment cannot be fetched now fails instead of leaving a
-  silent hole in the recording: the next YouTube client is tried, then the step
-  fails with the error. Leftovers of an earlier attempt are cleared first.
+- A part of a video that cannot be fetched is tried again and then fails the
+  download, instead of being left out silently. A download that is restarted
+  begins from the start.
 
 Worth knowing when upgrading:
 

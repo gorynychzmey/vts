@@ -65,6 +65,18 @@ def _jsonable(value: Any) -> Any:
     return str(value)
 
 
+# yt-dlp's command line retries by default; its Python API does not (every one
+# of these is None there), so a single hiccup would fail the whole attempt.
+_FRAGMENT_RETRIES = 3
+_HTTP_RETRIES = 3
+_SOCKET_TIMEOUT_SEC = 20
+
+
+def _retry_sleep(n: int) -> float:
+    """Seconds to wait before retry number `n` (from 0): 1, 2, 4, 8, then 10."""
+    return min(2**n, 10)
+
+
 def run(request: dict[str, Any]) -> int:
     # Imported here, not at module scope: the parent imports nothing from this
     # module, and keeping yt-dlp out of the import path until it is actually
@@ -78,6 +90,12 @@ def run(request: dict[str, Any]) -> int:
     # A fragment that cannot be fetched fails the download; yt-dlp's default
     # would skip it and report success, leaving holes in the media.
     options["skip_unavailable_fragments"] = False
+    options["fragment_retries"] = _FRAGMENT_RETRIES
+    options["retries"] = _HTTP_RETRIES
+    options["socket_timeout"] = _SOCKET_TIMEOUT_SEC
+    options["retry_sleep_functions"] = {
+        "fragment": lambda n: _retry_sleep(n), "http": lambda n: _retry_sleep(n),
+    }
 
     def hook(data: dict[str, Any]) -> None:
         # Mirrors the parent's hook, but ships the raw fields instead of the

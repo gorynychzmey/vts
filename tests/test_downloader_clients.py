@@ -1,8 +1,10 @@
 import logging
+from pathlib import Path
 
 import pytest
 
 from vts.services.downloader import (
+    _is_partial_download,
     _build_youtube_client_candidates,
     _extract_download_progress,
     _is_youtube_url,
@@ -236,3 +238,85 @@ def test_leftovers_of_an_earlier_attempt_are_cleared_before_each_attempt(
         # Nothing of audio.source's partials at the start of any attempt; the
         # video stream's partial and a finished audio file are not touched.
         assert names == ["audio.source.m4a", "video.source.mp4.part"]
+
+
+# ---- yt-dlp itself, against a local HLS server (vts-6ybt) ----
+
+
+def _hls_server(failures: dict[str, int]):
+    """Serve a playlist of three segments; `failures[path]` first requests of
+    that path answer 503. Returns (server, base_url, requests seen)."""
+    import http.server
+    import threading
+
+    seen: list[str] = []
+    bodies = {f"/seg{n}.ts": f"[segment {n}]".encode() for n in (1, 2, 3)}
+    playlist = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n"
+    playlist += "".join(f"#EXTINF:4,\nseg{n}.ts\n" for n in (1, 2, 3)) + "#EXT-X-ENDLIST\n"
+    bodies["/v.m3u8"] = playlist.encode()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - the base class names it
+            seen.append(self.path)
+            if failures.get(self.path, 0) > 0:
+                failures[self.path] -= 1
+                self.send_error(503)
+                return
+            body = bodies.get(self.path)
+            if body is None:
+                self.send_error(404)
+                return
+            kind = "application/vnd.apple.mpegurl" if self.path.endswith("m3u8") else "video/mp2t"
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_port}", seen
+
+
+def _run_hls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failures: dict[str, int]):
+    from vts.services import ytdlp_runner
+
+    monkeypatch.setattr(ytdlp_runner, "_retry_sleep", lambda n: 0)
+    server, base, seen = _hls_server(failures)
+    try:
+        code = ytdlp_runner.run({
+            "url": f"{base}/v.m3u8", "phase": "audio",
+            "outtmpl": str(tmp_path / "audio.source.%(ext)s"),
+            "ydl_opts": {"quiet": True, "fixup": "never"},
+        })
+    finally:
+        server.shutdown()
+    return code, seen
+
+
+def test_a_fragment_that_fails_once_is_fetched_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    code, seen = _run_hls(tmp_path, monkeypatch, {"/seg2.ts": 1})
+    assert code == 0
+    assert [p.read_bytes() for p in tmp_path.iterdir()] == [b"[segment 1][segment 2][segment 3]"]
+    assert seen.count("/seg2.ts") == 2
+
+
+def test_a_fragment_that_never_comes_fails_the_download(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    code, seen = _run_hls(tmp_path, monkeypatch, {"/seg2.ts": 99})
+    assert code == 1
+    assert seen.count("/seg2.ts") == 4  # the first request and three retries
+    assert "/seg3.ts" not in seen
+    assert [p.name for p in tmp_path.iterdir() if not _is_partial_download(p)] == []
+
+
+def test_the_pause_between_retries_grows_and_is_capped() -> None:
+    from vts.services.ytdlp_runner import _retry_sleep
+
+    assert [_retry_sleep(n) for n in range(5)] == [1, 2, 4, 8, 10]
