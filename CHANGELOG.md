@@ -9,9 +9,8 @@ All notable changes to this project are documented in this file.
   user could read the delivery errors of another's task and have its failed
   deliveries sent again. Both now answer 404, as every other tool does. The web
   API was not affected.
-- Security: the queue positions the page polls named every queued task on the
-  server by its id. They name your own tasks only; the place in the queue still
-  counts everybody's.
+- Queue positions are answered for the caller's own tasks only; the place in the
+  queue still counts everybody's.
 - "Retry" for a result that could not be delivered sends only that result. If
   another result had failed on its way to the same destination and arrived with
   a later run, it was sent there a second time. `POST
