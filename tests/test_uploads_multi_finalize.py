@@ -5,6 +5,7 @@ probing and where video compatibility is enforced.
 """
 from __future__ import annotations
 
+import json
 import subprocess
 import uuid
 from pathlib import Path
@@ -574,3 +575,177 @@ async def test_a_set_order_survives_a_finalize_that_is_retried(client, tmp_path,
 
     assert r.status_code == 200, r.text
     _assert_joined_as(r.json(), files, ["c.m4a", "a.m4a", "b.m4a"])
+
+
+# ---- a sidecar of the version before `reorder_staged` ----
+
+
+async def _interrupted_by_the_previous_version(client, monkeypatch, files, renames):
+    """Uploads `files`, then leaves what the previous version left when it died
+    after `renames` renames: the order is decided, and nothing says how far the
+    renaming got. Returns (upload id, media directory)."""
+    from vts.api.routers import uploads
+
+    upload_id = await _upload_set(client, files)
+
+    def _die(*_args):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(uploads, "_rename_to_concat_order", _die)
+    with pytest.raises(RuntimeError, match="boom"):
+        await client.post(f"/api/uploads/{upload_id}/finalize", headers=_HEADERS)
+    monkeypatch.undo()
+
+    [sidecar] = Path(get_settings().artifacts_root).glob(f"*/{upload_id}/upload.json")
+    meta = json.loads(sidecar.read_text())
+    meta.pop("reorder_staged", None)
+    sidecar.write_text(json.dumps(meta))
+    media = sidecar.parent / "media"
+    order = [item["index"] for item in meta["resolved_order"]["ordered"]]
+    moves = [
+        (f"audio.original.{index:03d}.m4a", f"ordered.{position:03d}.m4a")
+        for position, index in enumerate(order)
+    ] + [
+        (f"ordered.{position:03d}.m4a", f"audio.original.{position:03d}.m4a")
+        for position in range(len(order))
+    ]
+    for source, target in moves[:renames]:
+        assert not (media / target).exists()
+        (media / source).rename(media / target)
+    return upload_id, media
+
+
+def _contents(media: Path) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in media.iterdir() if not p.name.endswith(".probe.json")}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("renames", range(7))
+async def test_a_reorder_the_previous_version_left_half_done_is_finished(
+    client, tmp_path, monkeypatch, renames
+):
+    monkeypatch.setenv("VTS_ARTIFACTS_ROOT", str(tmp_path))
+    by_name = {
+        name: _make_audio(tmp_path / name, seconds, 440, creation=f"2026-08-01T10:0{n}:00.000000Z")
+        for n, (name, seconds) in enumerate([("a.m4a", 1), ("b.m4a", 2), ("c.m4a", 3)])
+    }
+    assert len({len(data) for data in by_name.values()}) == 3
+    with monkeypatch.context() as patch:
+        upload_id, media = await _interrupted_by_the_previous_version(
+            client, patch, [(n, by_name[n]) for n in ("c.m4a", "a.m4a", "b.m4a")], renames
+        )
+
+    r = await client.post(f"/api/uploads/{upload_id}/finalize", headers=_HEADERS)
+
+    assert r.status_code == 200, r.text
+    assert [f["name"] for f in r.json()["options"]["source_files"]] == ["a.m4a", "b.m4a", "c.m4a"]
+    assert _contents(media) == {
+        f"audio.original.{n:03d}.m4a": by_name[name]
+        for n, name in enumerate(("a.m4a", "b.m4a", "c.m4a"))
+    }
+
+
+def _same_size_set(tmp_path) -> list[tuple[str, bytes]]:
+    """c, a, b as selected; their sizes do not tell them apart."""
+    made = {
+        name: _make_audio(tmp_path / name, 1, freq, creation=f"2026-08-01T10:0{n}:00.000000Z")
+        for n, (name, freq) in enumerate([("a.m4a", 330), ("b.m4a", 550), ("c.m4a", 770)])
+    }
+    size = max(map(len, made.values())) + 16
+    # A trailing "free" box: valid mp4, ignored by every reader.
+    padded = {
+        name: data + (size - len(data)).to_bytes(4, "big") + b"free" + bytes(size - len(data) - 8)
+        for name, data in made.items()
+    }
+    return [(name, padded[name]) for name in ("c.m4a", "a.m4a", "b.m4a")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("renames", [0, 2, 4, 6])
+async def test_parts_that_cannot_be_told_apart_are_asked_for_again(
+    client, tmp_path, monkeypatch, renames
+):
+    monkeypatch.setenv("VTS_ARTIFACTS_ROOT", str(tmp_path))
+    with monkeypatch.context() as patch:
+        upload_id, media = await _interrupted_by_the_previous_version(
+            client, patch, _same_size_set(tmp_path), renames
+        )
+    before = _contents(media)
+    assert len(before) == 3
+
+    for _ in range(2):
+        r = await client.post(f"/api/uploads/{upload_id}/finalize", headers=_HEADERS)
+        assert r.status_code == 409, r.text
+        assert "Please upload them again" in r.json()["detail"]
+        assert _contents(media) == before
+
+
+@pytest.mark.asyncio
+async def test_equal_sizes_do_not_matter_when_the_order_was_kept(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("VTS_ARTIFACTS_ROOT", str(tmp_path))
+    files = sorted(_same_size_set(tmp_path))
+    with monkeypatch.context() as patch:
+        upload_id, media = await _interrupted_by_the_previous_version(client, patch, files, 2)
+
+    r = await client.post(f"/api/uploads/{upload_id}/finalize", headers=_HEADERS)
+
+    assert r.status_code == 200, r.text
+    assert _contents(media) == {f"audio.original.{n:03d}.m4a": data for n, (_, data) in enumerate(files)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("crash_at", range(1, 10))
+async def test_finishing_such_a_reorder_can_itself_be_interrupted(
+    client, tmp_path, monkeypatch, crash_at
+):
+    monkeypatch.setenv("VTS_ARTIFACTS_ROOT", str(tmp_path))
+    by_name = {
+        name: _make_audio(tmp_path / name, seconds, 440, creation=f"2026-08-01T10:0{n}:00.000000Z")
+        for n, (name, seconds) in enumerate([("a.m4a", 1), ("b.m4a", 2), ("c.m4a", 3)])
+    }
+    with monkeypatch.context() as patch:
+        upload_id, media = await _interrupted_by_the_previous_version(
+            client, patch, [(n, by_name[n]) for n in ("c.m4a", "a.m4a", "b.m4a")], 4
+        )
+    real_rename, done = Path.rename, []
+
+    def _rename(self, target):
+        if len(done) == crash_at - 1:
+            raise RuntimeError("boom")
+        done.append(target)
+        return real_rename(self, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", _rename)
+        with pytest.raises(RuntimeError, match="boom"):
+            await client.post(f"/api/uploads/{upload_id}/finalize", headers=_HEADERS)
+    assert sorted(_contents(media).values()) == sorted(by_name.values())
+
+    r = await client.post(f"/api/uploads/{upload_id}/finalize", headers=_HEADERS)
+
+    assert r.status_code == 200, r.text
+    assert _contents(media) == {
+        f"audio.original.{n:03d}.m4a": by_name[name]
+        for n, name in enumerate(("a.m4a", "b.m4a", "c.m4a"))
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_order_and_how_far_the_renaming_got_are_written_together(
+    client, tmp_path, monkeypatch
+):
+    from vts.api.routers import uploads
+
+    upload_id = await _upload_set(client, _three_files(tmp_path))
+
+    def _die(*_args):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(uploads, "_rename_to_concat_order", _die)
+    with pytest.raises(RuntimeError, match="boom"):
+        await client.post(f"/api/uploads/{upload_id}/finalize", headers=_HEADERS)
+
+    [sidecar] = Path(get_settings().artifacts_root).glob(f"*/{upload_id}/upload.json")
+    meta = json.loads(sidecar.read_text())
+    assert meta["resolved_order"]["ordered"]
+    assert meta["reorder_staged"] is False

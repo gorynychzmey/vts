@@ -268,6 +268,48 @@ def _rename_to_concat_order(
             staging.rename(final)
 
 
+def _identify_parts(media_dir: Path, entries: list[dict], ordered: list[dict]) -> None:
+    """Bring the parts of a reorder that a version without `reorder_staged` was
+    interrupted in to their `ordered.NNN.*` names, whatever names it left them
+    under.
+
+    Such a sidecar does not say whose bytes an `audio.original.NNN.*` file
+    holds, so each file is known by its size, declared at init. Where sizes do
+    not tell the parts apart nothing is moved and the person is asked to upload
+    again: a guess would put one file's bytes under another's name. The move
+    goes through names nothing else uses, so that no file is renamed over
+    another and an interrupted one can be repeated.
+    """
+    position_of = {item["index"]: position for position, item in enumerate(ordered)}
+    wanted = {
+        (entry["total_size"], entry["suffix"]): position_of[entry["index"]] for entry in entries
+    }
+    found = {
+        path: (path.stat().st_size, path.suffix)
+        for prefix in ("audio.original", "ordered", "identified")
+        for path in media_dir.glob(f"{prefix}.*")
+        if not path.name.endswith((".probe.json", ".part"))
+    }
+    if len(wanted) != len(entries) or sorted(found.values()) != sorted(wanted):
+        logger.warning(
+            "an interrupted reorder cannot be finished: declared=%s on disk=%s",
+            [(entry["filename"], entry["total_size"]) for entry in entries],
+            {path.name: size for path, (size, _) in found.items()},
+        )
+        raise HTTPException(
+            status_code=409,
+            detail="Joining these files was interrupted, and they can no longer be told apart."
+            " Please upload them again.",
+        )
+    for prefix in ("identified", "ordered"):
+        for path, (size, suffix) in list(found.items()):
+            target = media_dir / f"{prefix}.{wanted[size, suffix]:03d}{suffix}"
+            if path != target:
+                path.rename(target)
+            del found[path]
+            found[target] = (size, suffix)
+
+
 async def _lock_upload(session: AsyncSession, upload_id: uuid.UUID) -> None:
     """Serialize work for one upload_id across concurrent requests and
     workers (vts-hh1).
@@ -382,7 +424,8 @@ async def uploads_finalize(
     #    pair) gets that task back, not a primary-key crash. Checked under the
     #    lock, so it cannot change while we look.
     # 2. `reorder_staged` in the sidecar -> pass 1 of the reorder finished, so
-    #    only pass 2 may run (see _rename_to_concat_order).
+    #    only pass 2 may run (see _rename_to_concat_order). A sidecar of an
+    #    earlier version has no such field: see _identify_parts.
     # 3. `resolved_order` persisted in the sidecar (`already_resolved`) -> a
     #    previous attempt got as far as deciding the concat order. That
     #    decision is made exactly ONCE and written before any rename touches
@@ -570,10 +613,20 @@ async def uploads_finalize(
                 _update_sidecar,
                 UploadSession.meta_path(settings.artifacts_root, user.username, uid),
                 resolved_order=resolved,
+                reorder_staged=False,
             )
 
         ordered = resolved["ordered"]
         order_source = resolved["order_source"]
+
+        # A decided order without `reorder_staged` is of an earlier version.
+        # Where it changes no name there is nothing to tell apart.
+        if (
+            already_resolved
+            and "reorder_staged" not in meta
+            and any(item["index"] != position for position, item in enumerate(ordered))
+        ):
+            await asyncio.to_thread(_identify_parts, media_dir, meta["files"], ordered)
 
         await asyncio.to_thread(
             _rename_to_concat_order,

@@ -28,6 +28,10 @@ All notable changes to this project are documented in this file.
 - A YouTube video is no longer stored as a recording without video because the
   first player client that answered served audio formats only: the other clients
   are asked first.
+- A set of files whose upload the previous version was interrupted in, while
+  joining them, is finished with every part under its own name when the parts
+  differ in size. Otherwise the page asks to upload them again: the parts could
+  be joined in a wrong order.
 - "Don't stop for review" is honoured for a file upload, not only for a link: the
   page did not send it and the upload endpoints did not read it. (vts-j7f6)
 - An mp3 fetched from a link is kept as .mp3 (stream copy, not re-encoded)
