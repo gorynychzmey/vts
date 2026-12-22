@@ -349,6 +349,13 @@ class Repo:
             for rec_id, run_id, status, options in rows.all()
         }
 
+    async def vendor_prompt_id(self, user_id: uuid.UUID) -> uuid.UUID | None:
+        """The user's copy of the vendor prompt (`Prompt.is_system`), if made.
+        An order names that prompt by this id or as {system, summary}."""
+        return await self.session.scalar(
+            select(Prompt.id).where(Prompt.user_id == user_id, Prompt.is_system)
+        )
+
     async def unfinished_run_for_recording(
         self, user_id: uuid.UUID, recording_id: uuid.UUID
     ) -> Task | None:

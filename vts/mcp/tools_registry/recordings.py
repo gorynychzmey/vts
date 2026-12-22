@@ -171,20 +171,10 @@ def _run_in_progress_text(run: Task) -> str:
     )
 
 
-async def _effective_options(
-    repo: Repo, user_id: uuid.UUID, recording: Recording,
-    given: ReprocessOptionsIn | None, *, validate: bool = True,
-) -> tuple[dict, dict, list[str]]:
-    """`(effective, order, dropped)`: the recording's own order overlaid with
-    the settings given, in the shape the web API's reprocess takes.
-
-    Delivery given in the call is validated and refused when a target is gone.
-    Inherited delivery is filtered to the targets that still exist: the dead
-    ones are dropped and named in `dropped`, so an old order never blocks a
-    reprocess. `order` is `effective` with the inherited delivery as it was,
-    which is what changed settings are judged by."""
+def _requested_options(recording: Recording, given: ReprocessOptionsIn | None) -> dict:
+    """The recording's own order overlaid with the settings given, in the
+    shape the web API's reprocess takes."""
     from vts.api.schemas import TaskOptionsIn
-    from vts.services.delivery_submit import DeliveryValidationError, validate_delivery_refs
     from vts.services.prompt_registry import parse_ref
     from vts.services.recording_meta import ORDER_OPTION_KEYS
 
@@ -207,39 +197,7 @@ async def _effective_options(
             if ref not in refs:
                 refs.append(ref)
         merged["prompts"] = refs
-    effective = TaskOptionsIn.model_validate(merged).model_dump()
-    order = copy.deepcopy(effective)
-    dropped: list[str] = []
-    if not validate:
-        return effective, order, dropped
-    # Validated as REST does; the stored shape has no empty keys.
-    if changes.get("delivery") is not None:
-        try:
-            effective["delivery"] = await validate_delivery_refs(
-                repo, user_id, effective.get("delivery")
-            )
-        except DeliveryValidationError as exc:
-            raise ToolError(str(exc)) from None
-        return effective, copy.deepcopy(effective), dropped
-    # Only a target that no longer exists is dropped. One whose adapter is
-    # not loaded right now stays: its delivery parks in `waiting_adapter`
-    # until the plugin is back, as for any delivery that was not given.
-    kept: list[dict] = []
-    for entry in effective.get("delivery") or []:
-        target = None
-        try:
-            target = await repo.get_delivery_target(user_id, uuid.UUID(str(entry.get("deliver_to"))))
-        except ValueError:
-            pass
-        if target is None:
-            dropped.append(str(entry.get("deliver_to")))
-            continue
-        kept_entry = {"deliver_to": str(target.id)}
-        if entry.get("variant"):
-            kept_entry["variant"] = str(entry["variant"])
-        kept.append(kept_entry)
-    effective["delivery"] = kept
-    return effective, order, dropped
+    return TaskOptionsIn.model_validate(merged).model_dump()
 
 
 def register(mcp: FastMCP) -> None:
@@ -502,10 +460,10 @@ def register(mcp: FastMCP) -> None:
         from vts.services.reprocess import (
             ReprocessRefused,
             RunInProgress,
-            base_run_options,
             check_recording_state,
             check_start,
-            preview_reprocess,
+            prepare_options,
+            preview_new_run,
             start_reprocess,
         )
 
@@ -529,19 +487,24 @@ def register(mcp: FastMCP) -> None:
 
             settings_error: str | None = None
             try:
-                effective, order, dropped = await _effective_options(
-                    repo, user_id, recording, options
-                )
+                requested = _requested_options(recording, options)
             except ToolError as exc:
                 if not dry_run:
                     raise
                 # A dry run reports it; the stages shown are those of the
                 # recording's own order.
                 settings_error = str(exc)
-                effective, order, dropped = await _effective_options(
-                    repo, user_id, recording, None, validate=False
-                )
-            preview = preview_reprocess(recording, order, await base_run_options(repo, recording))
+                requested = _requested_options(recording, None)
+            # A target the call names must exist; the recording's own that no
+            # longer do are dropped and named.
+            prepared = await prepare_options(
+                repo, user_id, recording, requested,
+                inherited_delivery=options is None or options.delivery is None
+                or settings_error is not None,
+            )
+            settings_error = settings_error or prepared.delivery_error
+            effective, dropped = prepared.options, prepared.dropped_delivery
+            preview = await preview_new_run(repo, recording, user_id, effective)
             start = start_stage or preview.first_changed
 
             refusal: str | None = state_refusal or settings_error
@@ -550,7 +513,7 @@ def register(mcp: FastMCP) -> None:
                     refusal = _NOTHING_CHANGED
                 else:
                     try:
-                        await check_start(repo, recording, user_id, effective, start, order)
+                        await check_start(repo, recording, user_id, effective, start)
                     except ReprocessRefused as exc:
                         refusal = _refusal_text(exc)
                     else:
@@ -582,7 +545,7 @@ def register(mcp: FastMCP) -> None:
                 run = await start_reprocess(
                     session, RedisBus(redis, settings), user_id=user_id,
                     recording_id=recording_id, options=effective, start_stage=start,
-                    resend=resend, order_options=order,
+                    resend=resend,
                 )
             except RunInProgress:
                 # Lost the race to another start: name the run that won.

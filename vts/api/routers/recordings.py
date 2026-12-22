@@ -292,11 +292,10 @@ async def reprocess_recording_endpoint(
     """
     # vts-6ybt. The docstring is the OpenAPI description, capped at 300
     # characters for ChatGPT Actions.
-    from vts.services.delivery_submit import DeliveryValidationError, validate_delivery_refs
     from vts.services.edit_lock import NotEditable
     from vts.services.reprocess import (
         ReprocessRefused,
-        align_options,
+        prepare_options,
         start_reprocess,
         submit_edit,
     )
@@ -304,19 +303,14 @@ async def reprocess_recording_endpoint(
     repo = Repo(session)
     user_id = uuid.UUID(user.id)
     recording = await recording_for_user_or_404(repo, user_id, recording_id)
-    options = payload.options.model_dump()
-    try:
-        options["delivery"] = await validate_delivery_refs(repo, user_id, options.get("delivery"))
-    except DeliveryValidationError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
     bus = RedisBus(redis, settings)
     unfinished = await repo.unfinished_run_for_recording(user_id, recording_id)
-    # Spelt as the order this start continues spells it (the vendor prompt
-    # has two refs), so its results stay keyed as they are.
-    options = await align_options(
-        repo, user_id, unfinished.options if unfinished is not None else recording.options,
-        options,
+    prepared = await prepare_options(
+        repo, user_id, recording, payload.options.model_dump(), run=unfinished,
     )
+    if prepared.delivery_error is not None:
+        raise HTTPException(status_code=422, detail=prepared.delivery_error)
+    options = prepared.options
     if unfinished is not None:
         # The dialog edits the run in place, under its lock (Stage 3b).
         if payload.lock_token is None:
@@ -358,29 +352,24 @@ async def preview_reprocess_endpoint(
     recording.
     """
     # vts-6ybt. The docstring is the OpenAPI description (300 characters).
-    from vts.services.delivery_submit import DeliveryValidationError, validate_delivery_refs
-    from vts.services.reprocess import align_options, preview_for_dialog
+    from vts.services.reprocess import prepare_options, preview_for_dialog
 
     repo = Repo(session)
     user_id = uuid.UUID(user.id)
     recording = await recording_for_user_or_404(repo, user_id, recording_id)
-    options = payload.options.model_dump()
-    # The start refuses a destination first (422, as POST /api/tasks words it).
-    delivery_error: str | None = None
-    try:
-        options["delivery"] = await validate_delivery_refs(repo, user_id, options.get("delivery"))
-    except DeliveryValidationError as exc:
-        delivery_error = str(exc)
     # An unfinished run is edited in place: its own options are what the
     # dialog shows and what a change is measured against.
     unfinished = await repo.unfinished_run_for_recording(user_id, recording_id)
-    order = unfinished.options if unfinished is not None else recording.options
-    options = await align_options(repo, user_id, order, options)
-    preview = await preview_for_dialog(
-        repo, recording, user_id, options, run=unfinished, lock_token=payload.lock_token,
+    prepared = await prepare_options(
+        repo, user_id, recording, payload.options.model_dump(), run=unfinished,
     )
-    if delivery_error is not None:
-        return preview.model_copy(update={"error": delivery_error})
+    preview = await preview_for_dialog(
+        repo, recording, user_id, prepared.options, run=unfinished,
+        lock_token=payload.lock_token,
+    )
+    if prepared.delivery_error is not None:
+        # The start refuses a destination first (422, as POST /api/tasks words it).
+        return preview.model_copy(update={"error": prepared.delivery_error})
     return preview
 
 

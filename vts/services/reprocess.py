@@ -16,6 +16,7 @@ import shutil
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +34,6 @@ from vts.api._helpers.artifact_store import (
 from vts.api._helpers.base import _find_media_file, _is_path_within
 from vts.api.schemas import ReprocessPreview, ReprocessStageOut, stage_dependency_error
 from vts.db.models import (
-    Prompt,
     Recording,
     AsrSegment,
     MatchDecision,
@@ -49,6 +49,7 @@ from vts.db.repo import Repo
 from vts.pipeline.types import build_dag_steps
 from vts.pipeline.steps.transcription import normalize_language
 from vts.services.prompt_registry import ref_key, unknown_prompt_error
+from vts.services.delivery_submit import DeliveryValidationError, validate_delivery_refs
 from vts.services.recording_meta import ORDER_OPTION_KEYS, RUN_INPUT_KEYS
 from vts.services.recording_state import is_parked_rerun_options, is_rerun_options
 from vts.services.redis_bus import task_status_data
@@ -209,6 +210,20 @@ def preview_reprocess(
     )
 
 
+async def preview_new_run(
+    repo: Repo, recording: Any, user_id: uuid.UUID, options: dict,
+) -> ReprocessPreview:
+    """What a new run with `options` (`prepare_options`) may start from,
+    compared with the recording's order as `check_start` compares them. The
+    dialog and the MCP dry run show this same answer."""
+    return preview_reprocess(
+        recording, await comparable_order(repo, user_id, options),
+        await base_run_options(repo, recording),
+        order_options=await comparable_order(repo, user_id, recording.options),
+        in_place=False,
+    )
+
+
 async def preview_for_dialog(
     repo: Repo, recording: Any, user_id: uuid.UUID, options: dict, *,
     run: Task | None, lock_token: uuid.UUID | None,
@@ -230,12 +245,7 @@ async def preview_for_dialog(
     """
     refusal: str | None = None
     if run is None:
-        preview = preview_reprocess(
-            recording, await comparable_order(repo, user_id, options),
-            await base_run_options(repo, recording),
-            order_options=await comparable_order(repo, user_id, recording.options),
-            in_place=False,
-        )
+        preview = await preview_new_run(repo, recording, user_id, options)
         if lock_token is not None:
             # The dialog thought it was editing a run that has finished.
             refusal = "not_editable"
@@ -289,13 +299,6 @@ async def _delivery_target_exists(repo: Repo, user_id: uuid.UUID, ref: Any) -> b
     return await repo.get_delivery_target(user_id, target_id) is not None
 
 
-async def _vendor_prompt_id(repo: Repo, user_id: uuid.UUID) -> uuid.UUID | None:
-    """The user's copy of the vendor prompt (`Prompt.is_system`), if made."""
-    return await repo.session.scalar(
-        select(Prompt.id).where(Prompt.user_id == user_id, Prompt.is_system)
-    )
-
-
 async def comparable_order(repo: Repo, user_id: uuid.UUID, order: Any) -> Any:
     """`order` as the dialog can show it, for judging what changed; applied
     to both sides of a comparison.
@@ -307,7 +310,7 @@ async def comparable_order(repo: Repo, user_id: uuid.UUID, order: Any) -> Any:
     if not isinstance(order, dict):
         return order
     out = dict(order)
-    vendor = await _vendor_prompt_id(repo, user_id)
+    vendor = await repo.vendor_prompt_id(user_id)
     vendor_key = ref_key("user", str(vendor)) if vendor is not None else None
     refs = selected_prompt_refs(order)
     kept: list[dict] = []
@@ -345,7 +348,7 @@ async def align_options(repo: Repo, user_id: uuid.UUID, order: Any, options: dic
     Returns a new dict; `options` is not changed.
     """
     out = dict(options)
-    vendor = await _vendor_prompt_id(repo, user_id)
+    vendor = await repo.vendor_prompt_id(user_id)
     prompts = options.get("prompts")
     if vendor is not None and isinstance(prompts, list):
         row = ref_key("user", str(vendor))
@@ -380,6 +383,61 @@ async def align_options(repo: Repo, user_id: uuid.UUID, order: Any, options: dic
             for entry in delivery
         ]
     return out
+
+
+@dataclass(frozen=True)
+class PreparedOptions:
+    """Requested settings, ready for a preview or a start (`prepare_options`)."""
+
+    options: dict
+    # Inherited delivery targets that no longer exist, left out of `options`.
+    dropped_delivery: list[str]
+    # Why the delivery given cannot be honoured; the start refuses with it.
+    delivery_error: str | None = None
+
+
+async def prepare_options(
+    repo: Repo, user_id: uuid.UUID, recording: Any, requested: dict, *,
+    run: Task | None = None, inherited_delivery: bool = False,
+) -> PreparedOptions:
+    """The one way from requested settings (`TaskOptionsIn`, dumped) to the
+    options a reprocess is previewed and started with; for the web API and MCP.
+
+    Delivery is validated as POST /api/tasks validates it. With
+    `inherited_delivery` the caller did not ask for it: it is the recording's
+    own, so the targets that no longer exist are dropped and named rather
+    than refused, and one whose adapter is not loaded right now stays (its
+    delivery parks in `waiting_adapter` until the plugin is back). Then the
+    settings are spelt as the order they continue spells them
+    (`align_options`): the options of the unfinished `run` when it is edited
+    in place, else the recording's.
+    """
+    options = dict(requested)
+    dropped: list[str] = []
+    error: str | None = None
+    if inherited_delivery:
+        kept: list[dict] = []
+        for entry in options.get("delivery") or []:
+            if not await _delivery_target_exists(repo, user_id, entry.get("deliver_to")):
+                dropped.append(str(entry.get("deliver_to")))
+                continue
+            kept_entry = {"deliver_to": str(uuid.UUID(str(entry["deliver_to"])))}
+            if entry.get("variant"):
+                kept_entry["variant"] = str(entry["variant"])
+            kept.append(kept_entry)
+        options["delivery"] = kept
+    else:
+        try:
+            options["delivery"] = await validate_delivery_refs(
+                repo, user_id, options.get("delivery")
+            )
+        except DeliveryValidationError as exc:
+            error = str(exc)
+    order = run.options if run is not None else recording.options
+    return PreparedOptions(
+        options=await align_options(repo, user_id, order, options),
+        dropped_delivery=dropped, delivery_error=error,
+    )
 
 
 def _prompt_keys(options: Any) -> set[str]:
@@ -615,7 +673,6 @@ def check_recording_state(recording: Any) -> None:
 
 async def check_start(
     repo: Repo, recording: Any, user_id: uuid.UUID, options: dict, start_stage: Stage,
-    order_options: dict | None = None,
 ) -> tuple[Stage | None, dict]:
     """Every refusal a start can meet before it writes anything, in the order
     `start_reprocess` applies them. Returns `(first_changed, base_options)`.
@@ -629,7 +686,7 @@ async def check_start(
         raise ReprocessRefused(422, error)
     first = first_changed_stage(
         await comparable_order(repo, user_id, recording.options),
-        await comparable_order(repo, user_id, order_options or options),
+        await comparable_order(repo, user_id, options),
     )
     if first is not None and start_stage > first:
         raise ReprocessRefused(422, "stage_after_change")
@@ -652,16 +709,11 @@ async def start_reprocess(
     options: dict,
     start_stage: Stage,
     resend: bool,
-    order_options: dict | None = None,
 ) -> Task:
     """Start a new run of a finished recording from `start_stage`.
 
-    `order_options`, when given, are what the settings are compared with the
-    recording's order by (default `options`): a caller that dropped inherited
-    delivery targets that no longer exist passes the settings as they were
-    before, so the drop does not count as a changed setting.
-    `options` are the run's settings as they will be stored (delivery already
-    validated). Raises ReprocessRefused: 404 for another user's recording, 409
+    `options` are the run's settings as they will be stored
+    (`prepare_options`). Raises ReprocessRefused: 404 for another user's recording, 409
     `archived` / `no_media`, 422 for a broken stage dependency or a start
     after the first changed stage, and RunInProgress (409) while the recording
     has an unfinished run.
@@ -677,9 +729,7 @@ async def start_reprocess(
     recording = await repo.get_recording_for_user(user_id, recording_id)
     if recording is None:
         raise ReprocessRefused(404, "Recording not found")
-    first, base_options = await check_start(
-        repo, recording, user_id, options, start_stage, order_options
-    )
+    first, base_options = await check_start(repo, recording, user_id, options, start_stage)
     gone = await _gone_prompts(repo, user_id, recording, recording.options)
     to_clear, removed_prompts = _prompts_to_compute(
         recording.options, options, start_stage, first, gone,

@@ -59,6 +59,9 @@ class _Repo:
     async def unfinished_run_for_recording(self, user_id, recording_id):
         return None  # no run in progress unless a test says otherwise
 
+    async def vendor_prompt_id(self, user_id):
+        return None
+
 
 def _blocks(n):
     return [

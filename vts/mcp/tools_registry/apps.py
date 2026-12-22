@@ -223,21 +223,29 @@ def resolution_for_choice(
 REGENERATE_POLL_SEC = 5
 
 
-def regenerate_state(recording: Any, *, unfinished: TaskStatus | None) -> dict[str, Any]:
+def regenerate_state(
+    recording: Any, *, unfinished: TaskStatus | None, vendor_prompt: uuid.UUID | None = None,
+) -> dict[str, Any]:
     """Whether the view may offer to re-run the prompts, and with which set
     preselected. Computed from the recording: it needs media, must not be
     archived and must have no unfinished run (the one run `reprocess_recording`
     would refuse). `unfinished` is that run's status: a run that has stopped
     (failed, paused, waiting for the user) reads `run_<status>`, one that goes
-    on by itself `run_in_progress`."""
+    on by itself `run_in_progress`. `vendor_prompt` is the id of the user's
+    row of the vendor prompt: an order may name the summary by it, while the
+    view's boxes (`list_prompts`) name it system:summary."""
     from vts.api._helpers.base import _find_media_file
 
     options = recording.options if isinstance(recording.options, dict) else {}
-    current = [
-        ref_key(p.get("source", ""), p.get("id", ""))
-        for p in options.get("prompts") or []
-        if isinstance(p, dict)
-    ]
+    current: list[str] = []
+    for p in options.get("prompts") or []:
+        if not isinstance(p, dict):
+            continue
+        ref = ref_key(p.get("source", ""), p.get("id", ""))
+        if vendor_prompt is not None and ref == ref_key("user", str(vendor_prompt)):
+            ref = "system:summary"
+        if ref not in current:
+            current.append(ref)
     if recording.archived_at is not None:
         reason: str | None = "archived"
     elif _find_media_file(recording.artifact_dir) is None:
@@ -452,9 +460,11 @@ def register(mcp: FastMCP) -> None:
             if recording is None:
                 raise HTTPException(status_code=404, detail="Recording not found")
             unfinished = await repo.unfinished_run_for_recording(uuid.UUID(user.id), recording.id)
+            vendor_prompt = await repo.vendor_prompt_id(uuid.UUID(user.id))
         regenerate = regenerate_state(
             recording,
             unfinished=TaskStatus(unfinished.status) if unfinished is not None else None,
+            vendor_prompt=vendor_prompt,
         )
         index = prompt_results_index(recording)
         try:

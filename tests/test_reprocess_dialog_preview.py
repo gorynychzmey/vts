@@ -474,3 +474,145 @@ async def test_a_deleted_prompts_result_outlives_a_failed_rerun_and_its_retry(
         assert run.status == TaskStatus.queued
         assert "partial_version" not in run.options
     await _assert_ghost_kept(factory, root, rec_id)
+
+
+# --- MCP judges and stores the settings as the web app does (vts-jfc6) -----------
+
+VENDOR_ORDER = {
+    **BASE_OPTIONS,
+    "prompts": [{"source": "user", "id": VENDOR}, {"source": "user", "id": MEMO}],
+}
+
+
+@pytest.fixture
+def mcp(authed_app, monkeypatch):
+    """Calls an MCP tool against the same database the web client uses."""
+    from types import SimpleNamespace
+
+    from fastmcp import Client
+
+    import vts.mcp.tools_registry.apps as apps_mod
+    import vts.mcp.tools_registry.recordings as rec_mod
+    import vts.services.redis_client as redis_client
+    from tests.mcp.test_reprocess_recording import _FakeRedis
+    from vts.core.config import Settings
+    from vts.mcp.server import build_mcp_server
+
+    _app, factory = authed_app
+
+    async def _auth(_session):
+        return SimpleNamespace(id=str(USER_ID), username="owner"), Settings()
+
+    for mod in (apps_mod, rec_mod):
+        monkeypatch.setattr(mod, "mcp_authenticate", _auth)
+        monkeypatch.setattr(mod, "get_db_session_factory", lambda: factory)
+    monkeypatch.setattr(redis_client, "make_redis", lambda _url: _FakeRedis())
+    server = Client(build_mcp_server())
+
+    async def call(tool: str, **args) -> dict:
+        async with server:
+            return (await server.call_tool(tool, args)).structured_content
+
+    return call
+
+
+async def _destination(factory, monkeypatch) -> str:
+    import vts.delivery.registry as registry
+
+    monkeypatch.setattr(registry, "get_adapter", lambda name: object())
+    async with factory() as session:
+        repo = Repo(session)
+        cred = await repo.create_delivery_credential(
+            USER_ID, name="conn", adapter="rec", config={}, secrets_enc=b"",
+        )
+        target = await repo.create_delivery_target(
+            USER_ID, name="out", adapter="rec", credential_id=cred.id, config={},
+        )
+        await session.commit()
+        return str(target.id)
+
+
+@pytest.mark.asyncio
+async def test_mcp_summary_ref_over_a_vendor_row_order_is_no_change(
+    authed_app, mcp, tmp_path,
+):
+    """The web form stored the summary under its row; list_prompts offers it
+    as system:summary. Naming it so changes nothing, and the run keeps the
+    order's spelling, which its result is stored under."""
+    _app, factory = authed_app
+    rec_id = await _seeded(factory, tmp_path / "art", options=VENDOR_ORDER)
+    refs = {"prompts": ["system:summary", f"user:{MEMO}"]}
+
+    dry = await mcp("reprocess_recording", recording_id=str(rec_id), options=refs, dry_run=True)
+    assert dry["first_changed"] is None
+    assert dry["error"] == "nothing_changed: pass start_stage to recompute unchanged settings"
+
+    started = await mcp(
+        "reprocess_recording", recording_id=str(rec_id), options=refs, start_stage="prompts",
+    )
+    async with factory() as session:
+        run = await session.get(Task, uuid.UUID(started["task_id"]))
+    assert run.options["prompts"] == [
+        {"source": "user", "id": VENDOR}, {"source": "user", "id": MEMO},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_summary_view_preselects_a_summary_stored_under_its_row(
+    authed_app, mcp, tmp_path,
+):
+    """Its boxes carry list_prompts' refs, where the summary is system:summary."""
+    _app, factory = authed_app
+    rec_id = await _seeded(factory, tmp_path / "art", options=VENDOR_ORDER)
+
+    shown = await mcp("show_summary", recording_id=str(rec_id))
+
+    assert shown["regenerate"]["current"] == ["system:summary", f"user:{MEMO}"]
+
+
+@pytest.mark.asyncio
+async def test_mcp_delivery_without_a_variant_keeps_the_orders(
+    authed_app, mcp, tmp_path, monkeypatch,
+):
+    _app, factory = authed_app
+    target = await _destination(factory, monkeypatch)
+    rec_id = await _seeded(factory, tmp_path / "art", options={
+        **BASE_OPTIONS, "delivery": [{"deliver_to": target, "variant": "redacted"}],
+    })
+    given = {"delivery": [{"deliver_to": target}]}
+
+    dry = await mcp("reprocess_recording", recording_id=str(rec_id), options=given, dry_run=True)
+    assert dry["first_changed"] is None
+
+    started = await mcp(
+        "reprocess_recording", recording_id=str(rec_id), options=given, start_stage="delivery",
+    )
+    async with factory() as session:
+        run = await session.get(Task, uuid.UUID(started["task_id"]))
+    assert run.options["delivery"] == [{"deliver_to": target, "variant": "redacted"}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mcp_options", "web_options", "first"), [
+    ({}, VENDOR_ORDER, None),
+    ({"prompts": ["system:summary"]},
+     {**VENDOR_ORDER, "prompts": [{"source": "system", "id": "summary"}]}, "prompts"),
+    ({"diarize": False}, {**VENDOR_ORDER, "diarize": False}, "diarization"),
+    ({"delivery": [{"deliver_to": GHOST_TARGET}]},
+     {**VENDOR_ORDER, "delivery": [{"deliver_to": GHOST_TARGET}]}, None),
+])
+async def test_mcp_dry_run_shows_what_the_web_preview_shows(
+    authed_app, client, mcp, tmp_path, mcp_options, web_options, first,
+):
+    _app, factory = authed_app
+    rec_id = await _seeded(factory, tmp_path / "art", options=VENDOR_ORDER)
+
+    web = await _preview(client, rec_id, web_options)
+    dry = await mcp(
+        "reprocess_recording", recording_id=str(rec_id), options=mcp_options,
+        start_stage="download", dry_run=True,
+    )
+
+    assert dry["first_changed"] == web["first_changed"] == first
+    assert dry["stages"] == web["stages"]
+    assert dry["error"] == web["error"]
