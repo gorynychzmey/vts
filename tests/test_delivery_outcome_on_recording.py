@@ -281,6 +281,44 @@ async def test_the_consumer_announces_the_outcome(authed_app, tmp_path):
     }]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", ["publishing", "reading the run"])
+async def test_a_failed_announcement_does_not_strand_the_rest_of_the_batch(
+    authed_app, tmp_path, monkeypatch, broken
+):
+    """The whole batch is claimed before the first row is worked on. A row left
+    behind would stay "delivering" until the reaper finds it."""
+    from vts.core.config import get_settings
+    from vts.delivery import consumer
+
+    _app, factory = authed_app
+    run_id, _rec_id = await _seed(factory, tmp_path / "art")
+    ids = await _targets(factory, ["Wiki"])
+    # No "webhook" adapter is installed: each row that is worked on parks.
+    rows = {
+        variant: await _attempt(factory, run_id, ids["Wiki"], variant=variant)
+        for variant in ("summary", "raw", "redacted")
+    }
+    bus = _RecordingBus()
+
+    async def away(**_kwargs):
+        raise ConnectionError("redis is away")
+
+    def unreadable(_task):
+        raise RuntimeError("the run cannot be read")
+
+    if broken == "publishing":
+        monkeypatch.setattr(bus, "publish_event", away)
+    else:
+        monkeypatch.setattr(consumer.AnnouncedRun, "of", unreadable)
+
+    ran = await consumer.delivery_tick(factory, get_settings(), datetime.now(timezone.utc), bus)
+
+    assert ran == 3
+    assert await _statuses(factory, rows) == dict.fromkeys(rows, "waiting_adapter")
+    assert bus.events == []
+
+
 class _RecordingBus:
     def __init__(self) -> None:
         self.events: list[dict] = []
