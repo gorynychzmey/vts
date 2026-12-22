@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -50,6 +51,12 @@ def _git(root: Path, *args: str) -> None:
 
 @pytest.fixture
 def repo(tmp_path):
+    if shutil.which("git") is None:
+        # The release build runs this suite inside the application image, which
+        # has no git. The CI job that has the history must never skip.
+        if os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"):
+            pytest.fail("git is not installed in CI: the history cannot be checked")
+        pytest.skip("git is not installed")
     _git(tmp_path, "init", "-q")
     return tmp_path
 
