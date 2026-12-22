@@ -2079,7 +2079,13 @@ async def settle_paused_pending_edits(
     await session.commit()
     applied: list[uuid.UUID] = []
     for run_id in candidates:
-        if await settle_pending_edit(session, bus, run_id, settings=settings) == "applied":
+        try:
+            outcome = await settle_pending_edit(session, bus, run_id, settings=settings)
+        except Exception:  # noqa: BLE001 - one run must not stop the others
+            logger.exception("settling the pending edit of %s failed", run_id)
+            await session.rollback()
+            continue
+        if outcome == "applied":
             applied.append(run_id)
     return applied
 

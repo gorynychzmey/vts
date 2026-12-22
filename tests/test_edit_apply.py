@@ -1650,6 +1650,38 @@ async def test_worker_start_up_settles_an_edit_left_on_a_paused_run(
 
 
 @pytest.mark.asyncio
+async def test_start_up_settling_goes_on_after_one_run_fails(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    import vts.services.reprocess as reprocess
+    from vts.services.reprocess import settle_paused_pending_edits
+
+    _app, factory = authed_app
+    edit = {
+        "options": {**BASE_OPTIONS, "prompts": WITH_NOTE}, "start_stage": "prompts", "resend": True,
+    }
+    _rec_a, broken = await _paused_rerun_from_transcription(factory, tmp_path / "art-a")
+    _rec_b, healthy = await _paused_rerun_from_transcription(factory, tmp_path / "art-b")
+    for run_id in (broken, healthy):
+        await _set(factory, run_id, pending_edit=edit)
+    real = reprocess.settle_pending_edit
+
+    async def _fails_for_the_first(session, bus, run_id, **kwargs):
+        if run_id == broken:
+            raise RuntimeError("boom")
+        return await real(session, bus, run_id, **kwargs)
+
+    monkeypatch.setattr(reprocess, "settle_pending_edit", _fails_for_the_first)
+
+    async with factory() as session:
+        settled = await settle_paused_pending_edits(session, _redis_bus(redis))
+
+    assert settled == [healthy]
+    assert (await _run(factory, healthy)).options["prompts"] == WITH_NOTE
+    assert await _pending_edit_is_sql_null(factory, healthy)
+
+
+@pytest.mark.asyncio
 async def test_resume_with_an_edit_pending_applies_it_at_the_first_boundary(
     authed_app, client, redis, tmp_path, monkeypatch,
 ):
