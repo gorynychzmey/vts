@@ -17,6 +17,11 @@ All notable changes to this project are documented in this file.
   a later run, it was sent there a second time. `POST
   /api/tasks/{id}/deliveries/retry` and the MCP tool `retry_delivery` take an
   optional `delivery_id` for this; calls without it work as before.
+- A preset keeps "Don't stop for review": saving one dropped the choice without a
+  word, and so did creating a task from a preset over `POST /api/tasks` or the
+  MCP tool `submit_video`, which now takes `speaker_no_manual_stop` as well. In
+  a preset saved before this version the box has to be ticked once more.
+  (vts-64a9)
 - "Don't stop for review" is honoured for a file upload, not only for a link: the
   page did not send it and the upload endpoints did not read it. (vts-j7f6)
 - An mp3 fetched from a link is kept as .mp3 (stream copy, not re-encoded)

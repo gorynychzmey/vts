@@ -202,3 +202,29 @@ async def test_without_a_preset_the_rules_still_refuse_the_request(client):
     assert resp.status_code == 422, resp.text
     messages = [e["msg"] for e in resp.json()["detail"]]
     assert messages == ["Value error, speaker_no_manual_stop requires diarize"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "sent", "expected"),
+    [
+        ({"diarize": True, "speaker_no_manual_stop": True}, {}, True),
+        # The preset form keeps the choice while speakers are switched off. It
+        # counts again once the caller asks for speakers, and not before.
+        ({"diarize": False, "speaker_no_manual_stop": True}, {}, False),
+        ({"diarize": False, "speaker_no_manual_stop": True}, {"diarize": True}, True),
+        ({"diarize": True, "speaker_no_manual_stop": True}, {"diarize": False}, False),
+        (
+            {"diarize": True, "speaker_no_manual_stop": True},
+            {"speaker_no_manual_stop": False},
+            False,
+        ),
+    ],
+)
+async def test_a_preset_keeps_its_dont_stop_for_review(client, stored, sent, expected):
+    preset = await _preset(client, **stored)
+
+    resp = await _submit(client, preset=preset, **sent)
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["options"]["speaker_no_manual_stop"] is expected

@@ -108,6 +108,7 @@ async def submit_video(
     audio_only: bool = False,
     transcript: bool = True,
     diarize: bool = False,
+    speaker_no_manual_stop: bool = False,
     prompts: list[dict] | None = None,
     preset: dict | None = None,
     delivery: list[dict] | None = None,
@@ -135,6 +136,8 @@ async def submit_video(
         else preset's.
       - diarize: caller wins if `diarize is True` (non-default), else
         preset's.
+      - speaker_no_manual_stop: caller wins if True (non-default), else
+        preset's, when the task diarizes.
       - prompts: caller wins if `prompts is not None`, else preset's.
       - delivery: caller wins if `delivery is not None`, else preset's.
     With no preset, behaviour is unchanged.
@@ -201,6 +204,8 @@ async def submit_video(
             transcript = bool(base["transcript"])
         if diarize is False:
             diarize = bool(base["diarize"])
+        if speaker_no_manual_stop is False:
+            speaker_no_manual_stop = diarize and base["speaker_no_manual_stop"]
         if prompts is None:
             norm = list(base["prompts"])
         else:
@@ -239,7 +244,7 @@ async def submit_video(
     stage_error = stage_dependency_error(
         transcript=transcript,
         diarize=diarize,
-        speaker_no_manual_stop=False,
+        speaker_no_manual_stop=speaker_no_manual_stop,
         prompts=[ref_key(p.get("source"), p.get("id")) for p in norm],
         delivery_variants=[
             None if d.get("variant") is None else str(d.get("variant"))
@@ -257,6 +262,7 @@ async def submit_video(
         "audio_only": audio_only,
         "transcript": transcript,
         "diarize": diarize,
+        "speaker_no_manual_stop": speaker_no_manual_stop,
         "prompts": norm,
         "delivery": delivery_refs,
     }

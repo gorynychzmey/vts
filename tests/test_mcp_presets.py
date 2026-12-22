@@ -124,6 +124,7 @@ async def test_submit_video_no_preset_unchanged(
         "audio_only": False,
         "transcript": True,
         "diarize": False,
+        "speaker_no_manual_stop": False,
         "prompts": [{"source": "system", "id": "summary"}],
         "delivery": [],
     }
@@ -274,3 +275,26 @@ async def test_set_default_preset_user_not_found(fake_user: FakeUser) -> None:
             source="user", id=str(uuid.uuid4()), user=fake_user, repo=repo
         )
     assert exc.value.status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("stored", "sent", "expected"),
+    [
+        ({"diarize": True, "speaker_no_manual_stop": True}, {}, True),
+        ({"diarize": True}, {"speaker_no_manual_stop": True}, True),
+        ({"diarize": False, "speaker_no_manual_stop": True}, {}, False),
+        ({"diarize": False, "speaker_no_manual_stop": True}, {"diarize": True}, True),
+    ],
+)
+async def test_submit_video_keeps_a_presets_dont_stop_for_review(
+    fake_user: FakeUser, fake_bus: FakeBus, tmp_path: Path, stored, sent, expected
+) -> None:
+    repo = FakeRepo()
+    preset = await repo.create_preset(
+        uuid.UUID(fake_user.id), "meeting", {"transcript": True, **stored}
+    )
+    await tools.submit_video(
+        url="https://example.com/y", user=fake_user, repo=repo, bus=fake_bus,
+        artifacts_root=tmp_path, preset={"source": "user", "id": str(preset.id)}, **sent,
+    )
+    assert repo.last_options["speaker_no_manual_stop"] is expected

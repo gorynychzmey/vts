@@ -145,6 +145,10 @@ async def _apply_preset(
     for field in _PRESET_FIELDS:
         if field not in sent:
             merged[field] = base[field]
+    if "speaker_no_manual_stop" not in sent:
+        merged["speaker_no_manual_stop"] = (
+            bool(merged["diarize"]) and base["speaker_no_manual_stop"]
+        )
     delivery_from_preset = "delivery" not in sent
     if delivery_from_preset:
         merged["delivery"] = base["delivery"]

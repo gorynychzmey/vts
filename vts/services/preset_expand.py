@@ -59,6 +59,9 @@ def expand_preset_options(options: dict, valid_user_prompt_ids: set[str]) -> dic
         "audio_only": bool(o.get("audio_only", False)),
         "transcript": bool(o.get("transcript", True)),
         "diarize": bool(o.get("diarize", False)),
+        # As stored: a preset keeps it while its speakers are off, so the
+        # caller applies it only when the task does diarize.
+        "speaker_no_manual_stop": bool(o.get("speaker_no_manual_stop", False)),
         "prompts": filter_prompt_refs(o.get("prompts", []), valid_user_prompt_ids),
         # NOTE: this dict is an allowlist — a field absent here is silently
         # dropped from every preset-driven submit. Adding `delivery` to the

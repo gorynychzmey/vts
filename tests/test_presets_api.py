@@ -40,3 +40,14 @@ async def test_preset_crud_and_default_endpoints(client):
     # delete the default preset -> default falls back to system
     assert (await client.delete(f"/api/presets/{pid}")).status_code == 204
     assert (await client.get("/api/me/default_preset")).json() == {"source":"system","id":"default"}
+
+
+@pytest.mark.asyncio
+async def test_a_preset_keeps_dont_stop_for_review(client):
+    created = await client.post("/api/presets", json={
+        "name": "Meeting", "options": {"diarize": True, "speaker_no_manual_stop": True}})
+    assert created.status_code == 200, created.text
+    assert created.json()["options"]["speaker_no_manual_stop"] is True
+
+    [stored] = [p for p in (await client.get("/api/presets")).json() if p["id"] == created.json()["id"]]
+    assert stored["options"]["speaker_no_manual_stop"] is True

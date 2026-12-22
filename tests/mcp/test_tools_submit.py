@@ -4,6 +4,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 
 from tests.mcp.conftest import FakeBus, FakeRepo, FakeUser
 from vts.mcp.tools import submit_video
@@ -91,6 +92,7 @@ async def test_submit_video_defaults_match_web_pipeline(tmp_path: Path) -> None:
         "audio_only": False,
         "transcript": True,
         "diarize": False,
+        "speaker_no_manual_stop": False,
         "prompts": [{"source": "system", "id": "summary"}],
         "delivery": [],
     }
@@ -119,6 +121,7 @@ async def test_submit_video_passes_through_explicit_options(tmp_path: Path) -> N
         "audio_only": True,
         "transcript": True,
         "diarize": False,
+        "speaker_no_manual_stop": False,
         "prompts": [],
         "delivery": [],
     }
@@ -217,3 +220,34 @@ async def test_submit_video_rejects_bad_prompt_ref(tmp_path: Path) -> None:
             prompts=[{"source": "bogus", "id": "x"}],
         )
     assert exc.value.status_code == 422
+
+
+async def test_submit_video_dont_stop_for_review_reaches_options(tmp_path: Path) -> None:
+    user = FakeUser(id=str(uuid.uuid4()), username="alice")
+    repo = FakeRepo()
+    await submit_video(
+        url="https://example.com/abc", user=user, repo=repo, bus=FakeBus(),
+        artifacts_root=tmp_path, diarize=True, speaker_no_manual_stop=True,
+    )
+    assert repo.last_options["speaker_no_manual_stop"] is True
+
+
+async def test_submit_video_rejects_dont_stop_for_review_without_diarize(tmp_path: Path) -> None:
+    user = FakeUser(id=str(uuid.uuid4()), username="alice")
+    repo = FakeRepo()
+    with pytest.raises(HTTPException) as refused:
+        await submit_video(
+            url="https://example.com/abc", user=user, repo=repo, bus=FakeBus(),
+            artifacts_root=tmp_path, speaker_no_manual_stop=True,
+        )
+    assert (refused.value.status_code, refused.value.detail) == (
+        422, "speaker_no_manual_stop requires diarize",
+    )
+    assert repo.tasks == {}
+
+
+async def test_the_registered_tool_takes_dont_stop_for_review() -> None:
+    from vts.mcp.server import build_mcp_server
+
+    tool = await build_mcp_server().get_tool("submit_video")
+    assert tool.parameters["properties"]["speaker_no_manual_stop"]["type"] == "boolean"

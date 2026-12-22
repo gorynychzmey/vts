@@ -117,6 +117,9 @@ class PresetOptions(BaseModel):
     audio_only: bool = False
     transcript: bool = True
     diarize: bool = False
+    # Kept as chosen even while `diarize` is off; it applies when a task does
+    # diarize (preset_expand).
+    speaker_no_manual_stop: bool = False
     prompts: list[PromptRef] = Field(default_factory=list)
     delivery: list[DeliveryRef] = Field(default_factory=list)
     # Tag ids, not names, so a rename follows. Only the user's existing tags

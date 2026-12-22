@@ -57,6 +57,7 @@ def register(mcp: FastMCP) -> None:
         audio_only: bool = False,
         transcript: bool = True,
         diarize: bool = False,
+        speaker_no_manual_stop: bool = False,
         prompts: list[dict] | None = None,
         preset: dict | None = None,
         delivery: list[dict] | None = None,
@@ -74,6 +75,9 @@ def register(mcp: FastMCP) -> None:
             diarize: Run speaker diarization and attribute transcript lines to
                 speakers. Default: False (costs a full extra pass over the
                 audio). Requires transcript=True (rejected with 422 otherwise).
+            speaker_no_manual_stop: Do not pause for a person to say who the
+                unrecognized voices are; they stay numbered. Default: False
+                (the task waits for the review). Requires diarize=True.
             prompts: Prompts to run against the transcript, each a ref like
                 {"source": "system", "id": "summary"} or
                 {"source": "user", "id": "<prompt-uuid>"}. Defaults to the
@@ -116,6 +120,7 @@ def register(mcp: FastMCP) -> None:
                     audio_only=audio_only,
                     transcript=transcript,
                     diarize=diarize,
+                    speaker_no_manual_stop=speaker_no_manual_stop,
                     prompts=prompts,
                     preset=preset,
                     delivery=delivery,
