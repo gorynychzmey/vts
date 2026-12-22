@@ -43,7 +43,15 @@ configured.
      directory);
    - intermediate processing artifacts (segmented WAVs, raw ASR
      output);
-   - the resulting transcript and Markdown summary.
+   - the resulting transcript and Markdown summary;
+   - when you process a recording again, the previous version of its
+     results.
+
+   With speaker diarization on, the instance also stores which voice
+   belongs to which person you named and, for each person in your speaker
+   registry, voice samples: a short audio clip cut from a recording and a
+   numeric voiceprint computed from it. They are used to recognise that
+   person in your later recordings.
 
 3. **Operational metadata.** Pipeline stage timings, ASR/LLM token
    counts, retry counts — written to a local JSONL metrics file. Used
@@ -88,7 +96,9 @@ configured.
 |------|-----------|
 | Uploaded / downloaded media files | Kept until the recording is archived or deleted, then removed |
 | Transcripts and summaries | Kept until you delete the recording |
+| Previous versions of a recording's results | Kept until you delete the recording; they can include audio derived from the media, which archiving does not remove |
 | Archived recordings | Transcript + summary kept; media + intermediate artifacts removed |
+| Voice samples in the speaker registry | Kept until you delete the sample or the person in the registry; **deleting the recording they came from does not remove them** |
 | Session records in Redis | Deleted on logout or after the cookie lifetime expires |
 | API tokens | Kept until you revoke them; only the hash is stored |
 | Webserver access logs | Standard journald rotation on the host (operator's discretion) |
