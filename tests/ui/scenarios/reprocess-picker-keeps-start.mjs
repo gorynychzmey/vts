@@ -17,7 +17,7 @@ const OPTIONS = {
 };
 const TARGETS = ["Notes app", "Team share"].map((n, i) => ({ id: `d${i + 1}`, name: n, adapter: "webdav", adapter_available: true, credential_id: "c1", config: {} }));
 
-async function walk(browser, width, height, fail) {
+async function walk(browser, width, height, fail, locale) {
   const starts = [];
   const stub = await startRecordServer({
     api: {
@@ -41,22 +41,27 @@ async function walk(browser, width, height, fail) {
     },
   });
   try {
-    const { page } = await openRecordPage(browser, `${stub.baseUrl}/r/${REC}`, { viewport: { width, height }, allowStatus: () => true });
+    const { page } = await openRecordPage(browser, `${stub.baseUrl}/r/${REC}`, { viewport: { width, height }, allowStatus: () => true, init: `try { localStorage.setItem("vts_locale", "${locale}"); } catch {}` });
     await page.waitForFunction(() => document.getElementById("record-header")?.hidden === false, null, { timeout: 8000 });
-    await page.getByRole("button", { name: "More actions" }).first().click();
-    await page.getByRole("button", { name: /^Process again/ }).click();
+    await page.locator("#record-actions .record-menu-btn").click();
+    await page.locator('#record-actions .btn-menu.open [data-action="reprocess"]').click();
     const dialog = page.locator("#reprocess-dialog");
-    await dialog.getByRole("button", { name: /Deliver to/ }).click();
+    await dialog.locator("#delivery-select .prompt-select-toggle").click();
     await dialog.locator("#delivery-select label.delivery-row").filter({ hasText: "Team share" }).click();
     await page.waitForFunction(() => {
       const d = document.getElementById("reprocess-dialog");
       return d.dataset.previewing === "false" && !document.getElementById("reprocess-start-btn").disabled;
     }, null, { timeout: 4000 });
-    for (const id of ["reprocess-stage", "reprocess-start-btn"]) {
+    for (const id of ["reprocess-stage", "reprocess-start-btn", "reprocess-close-btn"]) {
       const hit = await page.evaluate((target) => {
         const el = document.getElementById(target);
         const r = el.getBoundingClientRect();
         const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        // The close button is pressed anywhere on it, so its corners count too.
+        for (const [fx, fy] of target === "reprocess-close-btn" ? [[0.15, 0.2], [0.15, 0.8], [0.5, 0.5]] : []) {
+          const corner = document.elementFromPoint(r.left + r.width * fx, r.top + r.height * fy);
+          if (el !== corner && !el.contains(corner)) return (corner?.closest("label")?.textContent || corner?.className?.baseVal || corner?.className || "something").trim();
+        }
         return el === top || el.contains(top) ? null : (top?.closest("label")?.textContent || top?.id || top?.className || "nothing").trim();
       }, id);
       if (hit) fail(`#${id} is covered by ${JSON.stringify(hit)}`);
@@ -76,9 +81,9 @@ export async function run() {
   const failures = [];
   const browser = await launch();
   try {
-    for (const [width, height] of [[1100, 900], [1100, 700], [375, 900], [375, 667]]) {
-      const fail = (msg) => failures.push(`${width}x${height}: ${msg}`);
-      await walk(browser, width, height, fail).catch((err) => fail("threw: " + err.message.split("\n")[0]));
+    for (const [width, height, locale] of [[1100, 900, "en"], [1100, 800, "ru"], [1100, 700, "de"], [375, 900, "en"], [375, 667, "de"]]) {
+      const fail = (msg) => failures.push(`${locale} ${width}x${height}: ${msg}`);
+      await walk(browser, width, height, fail, locale).catch((err) => fail("threw: " + err.message.split("\n")[0]));
     }
   } finally {
     await browser.close();

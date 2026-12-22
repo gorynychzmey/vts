@@ -98,7 +98,13 @@ function placePromptPopover(toggle, popover) {
   // the viewport, cutting names off and scrolling the page sideways: slide it
   // left just enough to keep an 8px gutter.
   const box = popover.getBoundingClientRect();
-  const overflow = box.right - (document.documentElement.clientWidth - PICKER_GUTTER);
+  let overflow = box.right - (document.documentElement.clientWidth - PICKER_GUTTER);
+  // A list that reaches up to the reprocess dialog's close button passes
+  // beside it, never over it (vts-em3p).
+  const close = dialog?.querySelector("#reprocess-close-btn")?.getBoundingClientRect();
+  if (close && box.top < close.bottom && box.bottom > close.top && box.left < close.right) {
+    overflow = Math.max(overflow, box.right - (close.left - PICKER_GAP));
+  }
   const shift = Math.min(overflow, box.left - PICKER_GUTTER);
   if (shift > 0) popover.style.left = clipped ? `${pill.left - shift}px` : `${-shift}px`;
 }
