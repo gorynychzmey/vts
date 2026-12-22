@@ -457,11 +457,10 @@ class WorkerPool:
     async def _delete_if_requested(self, task_id: uuid.UUID) -> bool:
         """Delete a rerun whose delete was requested while a worker held it.
 
-        Called once the run is reaped, and on admission: the run
-        is nobody's then, so restoring its recording's previous version races
-        no step (vts-6ybt). Returns whether
-        a delete was requested. A failure is logged; the start-up sweep
-        finishes the delete.
+        Called once the run is reaped, and on admission: the run is nobody's
+        then, so restoring its recording's previous version races no step
+        (vts-6ybt). Returns whether a delete was requested. A failure is
+        logged; the start-up sweep finishes the delete.
         """
         try:
             async with self._session_factory() as session:

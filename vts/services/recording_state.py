@@ -41,7 +41,7 @@ def is_rerun_options(options: object) -> bool:
     results, which a failure or a delete takes the recording back to.
 
     A completed rerun is an ordinary run from then on: its results are the
-    recording's, and queuing it again (naming voices, restarting the summary)
+    recording's, and queuing it again (naming voices, a Retry)
     must not restore anything. It keeps `base_version`, which "Send again"
     reads.
     """

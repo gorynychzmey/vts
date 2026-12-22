@@ -143,7 +143,7 @@ async def unfinished_run_guard(session: AsyncSession) -> AsyncIterator[None]:
     """Turn the one-unfinished-run violation inside the block into RunInProgress.
 
     For every path that queues a run: a new one, or an existing one re-queued
-    (restart, resume, continue after naming voices) while a newer run of the
+    (resume, retry, continue after naming voices) while a newer run of the
     same recording is unfinished. The session is rolled back first, so nothing
     the block changed survives. Any other IntegrityError passes through.
     """
@@ -1148,8 +1148,8 @@ def _undo_retry_swap(recording: Any, run_id: uuid.UUID, options: dict) -> bool:
 async def on_rerun_retry(session: AsyncSession, run: Task, *, settings: Any = None) -> None:
     """A failed rerun is queued again: bring its partial results back.
 
-    Retry, and every other path that queues a failed rerun again (restarting
-    its summary). Locks the run, which stays locked until the caller commits.
+    Retry, and every other path that queues a failed rerun again (a Resume,
+    naming voices). Locks the run, which stays locked until the caller commits.
     When `partial_version` is set, the recording's current state is first
     kept as `retry-<run id>` (edits made while the run was failed; its own
     files and rows, no stage media), then the
