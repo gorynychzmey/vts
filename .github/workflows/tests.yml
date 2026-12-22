@@ -33,6 +33,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          # The capability guard (tests/test_ui_inventory_guard.py) reads the
+          # history of scripts/ui_inventory_ids.txt to see ids that were deleted
+          # together with their rows. A shallow clone makes it fail in CI on
+          # purpose, not skip.
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v7
