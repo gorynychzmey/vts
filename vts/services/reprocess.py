@@ -66,6 +66,7 @@ from vts.services.recording_versions import (
     snapshot_version,
     version_manifest,
 )
+from vts.services.speaker_registry import AUTOMATIC_OUTCOMES
 from vts.services.reprocess_stages import (
     Stage,
     changed_prompt_refs,
@@ -541,6 +542,21 @@ def _run_options(
     return run_options
 
 
+def _cleared_bindings(recording_id: uuid.UUID, start_stage: Stage) -> tuple | None:
+    """Which speaker bindings a start clears, as conditions; None for none.
+
+    Diarization makes new voices, so every binding goes. Speaker matching
+    keeps the voices: what the user decided about them stays, and what the
+    pipeline decided goes, so matching decides again (a person added to the
+    registry since is recognised)."""
+    if start_stage > Stage.speaker_matching:
+        return None
+    of_recording = MatchDecision.recording_id == recording_id
+    if start_stage <= Stage.diarization:
+        return (of_recording,)
+    return (of_recording, MatchDecision.outcome.in_(AUTOMATIC_OUTCOMES))
+
+
 async def clear_results_from_stage(
     session: AsyncSession, recording: Any, start_stage: Stage, *, planned: list[str],
     to_clear: set[str], removed: set[str], hold: Path | None = None,
@@ -553,7 +569,8 @@ async def clear_results_from_stage(
     listed them when the caller versioned them; `to_clear` / `removed` are
     the prompt refs from `_prompts_to_compute`. The rows: path columns of
     cleared files, prompt-result entries that do not outlive the start, the
-    ASR segments from Transcription, the speaker bindings from Diarization,
+    ASR segments from Transcription, the speaker bindings from Diarization
+    (`_cleared_bindings`: from Speaker matching only the automatic ones),
     the search chunks of a cleared transcript. Every row write is flushed
     before a file is touched, so a refused write leaves the files alone.
     With `hold`, the files are moved there rather than deleted. The caller
@@ -571,11 +588,10 @@ async def clear_results_from_stage(
     ]
     if start_stage <= Stage.transcription:
         await Repo(session).clear_asr_for_recording(recording.id)
-    if start_stage <= Stage.diarization:
-        # The bindings are in the version; matching makes new ones.
-        await session.execute(
-            delete(MatchDecision).where(MatchDecision.recording_id == recording.id)
-        )
+    bindings = _cleared_bindings(recording.id, start_stage)
+    if bindings is not None:
+        # They are in the version; matching makes new ones.
+        await session.execute(delete(MatchDecision).where(*bindings))
     if "outputs/transcript.json" in cleared:
         # Search must not answer from a transcript the page no longer shows.
         await session.execute(
@@ -1546,11 +1562,10 @@ async def _clears_anything(
         select(AsrSegment.id).where(AsrSegment.recording_id == recording.id).limit(1)
     ) is not None:
         return True
-    if start_stage <= Stage.diarization and await session.scalar(
-        select(MatchDecision.id).where(MatchDecision.recording_id == recording.id).limit(1)
-    ) is not None:
-        return True
-    return False
+    bindings = _cleared_bindings(recording.id, start_stage)
+    return bindings is not None and await session.scalar(
+        select(MatchDecision.id).where(*bindings).limit(1)
+    ) is not None
 
 
 async def _editable_run(

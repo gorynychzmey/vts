@@ -677,3 +677,210 @@ async def test_a_clone_waits_for_a_start_on_the_donors_recording_then_refuses(
     assert isinstance(outcomes[1], RuntimeError)
     assert "not its recording's current run" in str(outcomes[1])
     assert sorted(p.name for p in clone_dir.iterdir()) == []
+
+
+# --- a start at Speaker matching drops the automatic bindings (vts-6efa) --------
+
+CAROL_VOICE = [0.0, 0.0, 1.0] + [0.0] * 253
+NOBODY_VOICE = [0.0, 0.0, 0.0, 1.0] + [0.0] * 252
+ECHO_VOICE = [1.0, 0.1] + [0.0] * 254
+
+
+async def _person(factory, name: str, voice: list[float]) -> uuid.UUID:
+    async with factory() as session:
+        repo = Repo(session)
+        person = await repo.create_speaker(USER_ID, name)
+        await repo.add_voice_sample(
+            speaker_id=person.id, embedding=voice, embedding_model="ecapa",
+            audio=b"RIFF", audio_format="wav", duration_sec=5.0, source_task_id=None,
+        )
+        await session.commit()
+        return person.id
+
+
+async def _four_voices(factory, root: Path):
+    """A finished recording: SPEAKER_00 named Dora by the user although it
+    sounds like Alice, SPEAKER_01 bound to Bob automatically, SPEAKER_02 noise
+    automatically, SPEAKER_03 undecided. Returns
+    (rec_id, dora, bob, alice)."""
+    first_id, rec_id = await _seed(factory, root)
+    alice = await _person(factory, "Alice", ALICE_VOICE)
+    bob = await _person(factory, "Bob", BOB_VOICE)
+    async with factory() as session:
+        dora = (await Repo(session).create_speaker(USER_ID, "Dora")).id
+        user_row = await session.scalar(
+            select(MatchDecision).where(MatchDecision.recording_id == rec_id)
+        )
+        # An accepted automatic match is stored by the dialogs as this too:
+        # the user's word, not the pipeline's.
+        user_row.speaker_id, user_row.outcome = dora, "auto_accepted"
+        for label, speaker_id, outcome, noise in (
+            ("SPEAKER_01", bob, "auto_matched", False),
+            ("SPEAKER_02", None, "auto_noise", True),
+        ):
+            session.add(MatchDecision(
+                user_id=USER_ID, source_task_id=first_id, recording_id=rec_id,
+                speaker_label=label, speaker_id=speaker_id, distance=0.1,
+                embedding_model="ecapa", outcome=outcome, is_noise=noise,
+            ))
+        await session.commit()
+    entries = [
+        {"start": 0.0, "end": 5.0, "speaker": "SPEAKER_00", "text": "zero"},
+        {"start": 5.0, "end": 10.0, "speaker": "SPEAKER_01", "text": "one"},
+        {"start": 10.0, "end": 10.2, "speaker": "SPEAKER_02", "text": "echo"},
+        {"start": 11.0, "end": 16.0, "speaker": "SPEAKER_03", "text": "three"},
+    ]
+    (root / "outputs/diarization.json").write_text(json.dumps({
+        "embedding_model": "ecapa",
+        "embeddings": {
+            "SPEAKER_00": ALICE_VOICE, "SPEAKER_01": BOB_VOICE,
+            "SPEAKER_02": ECHO_VOICE, "SPEAKER_03": CAROL_VOICE,
+        },
+        "segments": [{k: e[k] for k in ("start", "end", "speaker")} for e in entries],
+    }), encoding="utf-8")
+    (root / "outputs/transcript.json").write_text(json.dumps({
+        "text": "", "entries": [e for e in entries if e["text"] != "echo"],
+        "all_entries": entries,
+    }), encoding="utf-8")
+    return rec_id, dora, bob, alice
+
+
+async def _bindings(factory, rec_id) -> dict[str, tuple]:
+    async with factory() as session:
+        rows = (await session.scalars(
+            select(MatchDecision).where(MatchDecision.recording_id == rec_id)
+        )).all()
+        assert len({r.speaker_label for r in rows}) == len(rows)
+        return {r.speaker_label: (r.id, r.speaker_id, r.outcome, r.is_noise) for r in rows}
+
+
+def _spoken(root: Path) -> list[str]:
+    payload = json.loads((root / "outputs/transcript.json").read_text(encoding="utf-8"))
+    return [entry["text"] for entry in payload["entries"]]
+
+
+@pytest.mark.asyncio
+async def test_a_person_added_since_is_bound_by_a_rerun_from_speaker_matching(
+    authed_app, tmp_path,
+):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, dora, bob, alice = await _four_voices(factory, root)
+    before = await _bindings(factory, rec_id)
+    carol = await _person(factory, "Carol", CAROL_VOICE)
+
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("speaker_matching"))
+
+    # The pipeline's own rows are gone, and the version holds them.
+    assert await _bindings(factory, rec_id) == {"SPEAKER_00": before["SPEAKER_00"]}
+    kept = json.loads((_versions(root)[0] / "decisions.json").read_text(encoding="utf-8"))
+    assert {row["speaker_label"]: row["id"] for row in kept} == {
+        label: str(row[0]) for label, row in before.items()
+    }
+
+    assert await MatchSpeakersStep().run(_match_ctx(factory), _match_state(run, root, rec_id)) is True
+
+    after = await _bindings(factory, rec_id)
+    assert after["SPEAKER_00"] == before["SPEAKER_00"]
+    assert after["SPEAKER_00"][1:] == (dora, "auto_accepted", False)
+    assert {label: row[1:] for label, row in after.items() if label != "SPEAKER_00"} == {
+        "SPEAKER_01": (bob, "auto_matched", False),
+        # The echo of SPEAKER_00: sounds like Alice, and noise all the same.
+        "SPEAKER_02": (alice, "auto_matched", True),
+        "SPEAKER_03": (carol, "auto_matched", False),
+    }
+    text = (root / "outputs/transcript.txt").read_text(encoding="utf-8")
+    assert all(name in text for name in ("Dora", "Bob", "Carol"))
+    assert "Alice" not in text
+    assert _spoken(root) == ["zero", "one", "three"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("no_stop", [False, True])
+async def test_a_voice_still_unknown_does_not_keep_the_others_from_their_decisions(
+    authed_app, tmp_path, no_stop,
+):
+    """SPEAKER_03 matches nobody. Without a stop the recognised voices are
+    bound and it stays undecided; with one the run waits, and only the noise
+    mark is recorded: with the user's row there, noise comes from rows alone,
+    and the echo must not come back into the transcript."""
+    from vts.pipeline.processor import TaskAwaitingInput
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, _dora, bob, _alice = await _four_voices(factory, root)
+    before = await _bindings(factory, rec_id)
+    options = {**BASE_OPTIONS, "speaker_no_manual_stop": no_stop}
+    run = await _start(factory, rec_id, options=options, start_stage=_stage("speaker_matching"))
+    step = MatchSpeakersStep().run(_match_ctx(factory), _match_state(run, root, rec_id))
+
+    if no_stop:
+        assert await step is True
+    else:
+        with pytest.raises(TaskAwaitingInput):
+            await step
+
+    after = await _bindings(factory, rec_id)
+    assert after["SPEAKER_00"] == before["SPEAKER_00"]
+    assert after["SPEAKER_02"][3] is True
+    assert ("SPEAKER_01" in after) is no_stop
+    if no_stop:
+        assert after["SPEAKER_01"][1:] == (bob, "auto_matched", False)
+    assert "SPEAKER_03" not in after
+    assert _spoken(root) == ["zero", "one", "three"]
+
+
+@pytest.mark.asyncio
+async def test_a_name_no_longer_recognised_leaves_the_transcript(authed_app, tmp_path):
+    """Every automatic binding goes and none comes back: the kept transcript
+    must not go on naming the person."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first_id, rec_id = await _seed(factory, root)
+    await _person(factory, "Alice", ALICE_VOICE)
+    async with factory() as session:
+        row = await session.scalar(
+            select(MatchDecision).where(MatchDecision.recording_id == rec_id)
+        )
+        gone = await Repo(session).create_speaker(USER_ID, "Zoe")
+        row.speaker_id, row.outcome = gone.id, "auto_matched"
+        await session.commit()
+    _write_diarization(root)
+    diar = json.loads((root / "outputs/diarization.json").read_text(encoding="utf-8"))
+    diar["embeddings"]["SPEAKER_00"] = NOBODY_VOICE
+    (root / "outputs/diarization.json").write_text(json.dumps(diar), encoding="utf-8")
+    (root / "outputs/transcript.txt").write_text("Zoe: original words", encoding="utf-8")
+    options = {**BASE_OPTIONS, "speaker_no_manual_stop": True}
+    run = await _start(factory, rec_id, options=options, start_stage=_stage("speaker_matching"))
+
+    assert await MatchSpeakersStep().run(_match_ctx(factory), _match_state(run, root, rec_id)) is True
+
+    assert await _bindings(factory, rec_id) == {}
+    text = (root / "outputs/transcript.txt").read_text(encoding="utf-8")
+    assert "original words" in text and "Zoe" not in text
+
+
+@pytest.mark.asyncio
+async def test_a_failed_rerun_from_speaker_matching_restores_the_automatic_rows(
+    authed_app, tmp_path, monkeypatch,
+):
+    from vts.db.models import TaskStatus
+    from vts.services.reprocess import on_rerun_failed
+
+    monkeypatch.setattr("vts.services.indexing._embedding_model", lambda settings: "")
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, *_people = await _four_voices(factory, root)
+    before = await _bindings(factory, rec_id)
+    await _person(factory, "Carol", CAROL_VOICE)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("speaker_matching"))
+    await MatchSpeakersStep().run(_match_ctx(factory), _match_state(run, root, rec_id))
+    assert "SPEAKER_03" in await _bindings(factory, rec_id)
+
+    async with factory() as session:
+        failed = await session.get(Task, run.id)
+        failed.status = TaskStatus.failed
+        await session.commit()
+        await on_rerun_failed(session, failed)
+
+    assert await _bindings(factory, rec_id) == before

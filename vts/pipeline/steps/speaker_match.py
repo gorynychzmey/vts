@@ -11,7 +11,7 @@ from vts.pipeline.steps.diarization import diarize_enabled
 from vts.pipeline.steps.transcription import effective_language
 from vts.services.diarization.merge import auto_noise_labels, speaker_seconds, speaker_shares
 from vts.services.indexing import reindex_task
-from vts.services.speaker_registry import MatchOutcome, bucket
+from vts.services.speaker_registry import AUTO_MATCHED, AUTO_NOISE, MatchOutcome, bucket
 from vts.services.storage import write_json
 
 if TYPE_CHECKING:
@@ -142,11 +142,11 @@ class MatchSpeakersStep(Step):
         write_json(st.dirs["outputs"] / "speaker_matches.json", matches)
 
         undecided = {label: m for label, m in matches.items() if label not in decided}
-        if not decide_pause(undecided, no_stop=False):
-            await self._record_automatic_decisions(ctx, st, matches, model)
-
         no_stop = ctx.task_flag(st.task_options, "speaker_no_manual_stop", default=False)
-        if decide_pause(undecided, no_stop):
+        waits = decide_pause(undecided, no_stop)
+        await self._record_automatic_decisions(ctx, st, matches, model, waits=waits)
+
+        if waits:
             # Imported lazily: vts.pipeline.processor imports the step registry
             # at module load time (to resolve DAG steps), and this module is
             # registered there — a top-level import back to processor would
@@ -157,39 +157,56 @@ class MatchSpeakersStep(Step):
         return True
 
     async def _record_automatic_decisions(
-        self, ctx: "PipelineContext", st: StepState, matches: dict, model: str
+        self, ctx: "PipelineContext", st: StepState, matches: dict, model: str, *, waits: bool
     ) -> None:
-        """Save what matching decided when no human is needed, and show it.
+        """Save what matching decided about the voices nobody decided yet, and
+        show it.
 
         Names in a transcript come from saved decisions, and nothing saved one
         when every voice matched: the task completed with "Speaker 1/2" although
         both voices were recognised, and the names appeared only once the user
         opened the voice dialog and pressed Save (2026-11-18).
 
-        Only when EVERY label is matched or noise. A label left for a human
-        must have no decision at all — the dialog tells "decided: anonymous"
-        from "not decided" by one — and once any decision exists the noise marks
-        come from decisions alone, so the noise labels are recorded too.
+        A voice that is neither matched nor noise gets no decision: the dialog
+        tells "decided: anonymous" from "not decided" by one. Nor does a label
+        that has one already, by the user or by an earlier run: matching again
+        must not bury what the user saved (vts-6ybt).
+
+        Once any decision exists the noise marks come from decisions alone
+        (`resolve_noise_labels`), so the noise labels are recorded with the
+        rest. While the run `waits` for a human the matched voices are left to
+        the dialog, and so are the noise marks, unless the recording has
+        decisions already: then a noise voice without a row would come back
+        into the transcript.
 
         No fragment is added: the voice was recognised by the fragments the
         person already has.
         """
         task_id = st.task_id if isinstance(st.task_id, uuid.UUID) else uuid.UUID(str(st.task_id))
         user_id = uuid.UUID(str(st.user_id))
+        # A start at this stage dropped the automatic bindings and kept the
+        # transcript, which may still name people by them.
+        kept_transcript = st.task_options.get("start_stage") == "speaker_matching"
+        transcript_txt = st.dirs["outputs"] / "transcript.txt"
         async with ctx.session_factory() as session:
             repo = Repo(session)
             # The bindings belong to the task's recording and outlive the task
             # (vts-0ze3); a legacy task without one passes None.
             recording_id = st.recording_id
-            # Matching again must not bury what the user saved since, in this
-            # run or an earlier one of the recording. A rerun from Diarization
-            # starts without decisions, so known people re-bind (vts-6ybt).
-            if recording_id is not None and await repo.has_decisions_for_recording(
-                user_id, recording_id
-            ):
+            decided = (
+                await repo.decisions_for_recording(user_id, recording_id)
+                if recording_id is not None else {}
+            )
+            if waits and not decided and not kept_transcript:
                 return
+            recorded = False
             for label, match in matches.items():
+                noise = bool(match.get("noise", False))
                 matched = match["outcome"] == MatchOutcome.auto and match.get("speaker_id")
+                if label in decided or not (matched or noise):
+                    continue
+                if waits and not (noise and decided):
+                    continue
                 await repo.record_decision(
                     user_id=user_id,
                     source_task_id=task_id,
@@ -199,13 +216,20 @@ class MatchSpeakersStep(Step):
                     voice_sample_id=None,
                     distance=match.get("distance"),
                     embedding_model=model,
-                    outcome="auto_matched" if matched else "auto_noise",
-                    is_noise=bool(match.get("noise", False)),
+                    outcome=AUTO_MATCHED if matched else AUTO_NOISE,
+                    is_noise=noise,
                 )
+                recorded = True
+            if not recorded and not kept_transcript:
+                return
             task = await repo.get_task_by_id(task_id)
             if task is not None:
+                before = transcript_txt.read_bytes() if transcript_txt.exists() else None
                 language = effective_language(st.task_options, st.dirs)
                 await rerender_transcript(task, session, language=language)
+                changed = transcript_txt.exists() and transcript_txt.read_bytes() != before
+                if not recorded and not changed:
+                    return
                 await reindex_task(session, task, ctx.settings)
             await session.commit()
         bus = getattr(ctx, "bus", None)

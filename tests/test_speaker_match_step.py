@@ -85,13 +85,10 @@ class _FakeRepo:
 
     # Recording decisions when no human is needed.
     decisions: list[dict]
-    has_decisions = False
-
-    async def has_decisions_for_recording(self, user_id, recording_id):
-        return self.has_decisions
+    decided: dict = {}
 
     async def decisions_for_recording(self, user_id, recording_id):
-        return {}
+        return dict(self.decided)
 
     async def record_decision(self, **kwargs):
         self.__dict__.setdefault("decisions", []).append(kwargs)
@@ -459,9 +456,10 @@ async def test_run_records_decisions_when_every_voice_matched(tmp_path: Path) ->
     assert [d["recording_id"] for d in repo.decisions] == [repo.recording.id] * 2
 
 
-async def test_run_records_nothing_while_a_voice_waits_for_a_human(tmp_path: Path) -> None:
+async def test_an_unmatched_voice_gets_no_decision(tmp_path: Path) -> None:
     """The dialog tells "decided: anonymous" from "not decided" by whether a
-    decision exists, so an unmatched voice must have none."""
+    decision exists, so an unmatched voice must have none. While the run waits
+    for the dialog nothing is recorded; without a stop the matched voice is."""
     dirs = _dirs(tmp_path)
     diar = {"embedding_model": "ecapa", "embeddings": {"SPEAKER_00": [0.0, 0.0], "SPEAKER_01": [1.0, 1.0]}}
     (dirs["outputs"] / "diarization.json").write_text(json.dumps(diar), encoding="utf-8")
@@ -470,9 +468,17 @@ async def test_run_records_nothing_while_a_voice_waits_for_a_human(tmp_path: Pat
     ctx = _ctx(repo)
     _wire_repo_override(ctx, repo)
 
+    from vts.pipeline.processor import TaskAwaitingInput
+
+    with pytest.raises(TaskAwaitingInput):
+        await MatchSpeakersStep().run(ctx, _state(dirs, {"diarize": True}))
+    assert getattr(repo, "decisions", []) == []
+
     # speaker_no_manual_stop: the task does not pause, yet SPEAKER_01 is unresolved.
     assert await MatchSpeakersStep().run(ctx, _state(dirs, {"diarize": True, "speaker_no_manual_stop": True})) is True
-    assert getattr(repo, "decisions", []) == []
+    assert [(d["speaker_label"], d["speaker_id"], d["outcome"]) for d in repo.decisions] == [
+        ("SPEAKER_00", alice.id, "auto_matched"),
+    ]
 
 
 async def test_a_rerun_keeps_what_the_user_saved(tmp_path: Path) -> None:
@@ -481,7 +487,7 @@ async def test_a_rerun_keeps_what_the_user_saved(tmp_path: Path) -> None:
     (dirs["outputs"] / "diarization.json").write_text(json.dumps(diar), encoding="utf-8")
     alice = _FakeSpeaker(uuid.uuid4(), "Alice")
     repo = _FakeRepo({(0.0, 0.0): [(alice, 0.1)]})
-    repo.has_decisions = True
+    repo.decided = {"SPEAKER_00": {"speaker_id": None, "name": None, "is_noise": False}}
     ctx = _ctx(repo)
     _wire_repo_override(ctx, repo)
 

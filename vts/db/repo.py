@@ -2307,25 +2307,6 @@ class Repo:
         """
         return await self._latest_decisions(user_id, MatchDecision.recording_id, recording_id)
 
-    async def has_decisions_for_recording(
-        self, user_id: uuid.UUID, recording_id: uuid.UUID,
-    ) -> bool:
-        """Whether ANY binding of this recording's voices is saved, by any of
-        its runs (vts-6ybt).
-
-        Matching records its automatic decisions only when nothing is saved
-        yet, so that running it again does not bury what the user decided.
-        """
-        stmt = (
-            select(MatchDecision.id)
-            .where(
-                MatchDecision.user_id == user_id,
-                MatchDecision.recording_id == recording_id,
-            )
-            .limit(1)
-        )
-        return (await self.session.execute(stmt)).first() is not None
-
     async def merge_speakers(
         self, user_id: uuid.UUID, source_id: uuid.UUID, target_id: uuid.UUID,
     ) -> bool:

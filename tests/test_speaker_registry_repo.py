@@ -141,15 +141,15 @@ async def _task_with_recording(session) -> tuple[uuid.UUID, uuid.UUID]:
 
 
 @pytest.mark.asyncio
-async def test_has_decisions_for_recording_distinguishes_all_clear_from_none(factory):
-    # vts-552: has_decisions must tell "no decisions" (False) from "decisions
-    # exist, none noise" (True) — an empty noise set is the answer for BOTH.
+async def test_decisions_for_recording_distinguishes_all_clear_from_none(factory):
+    # vts-552: the decisions must tell "none" (empty) from "decisions
+    # exist, none noise" — an empty noise set is the answer for BOTH.
     from vts.db.repo import Repo
     async with factory() as s:
         repo = Repo(s)
         task_id, rec_id = await _task_with_recording(s)
         # No decisions yet.
-        assert await repo.has_decisions_for_recording(_USER, rec_id) is False
+        assert await repo.decisions_for_recording(_USER, rec_id) == {}
 
         # An explicit all-clear: a decision exists, but it is NOT noise.
         await repo.record_decision(
@@ -159,13 +159,13 @@ async def test_has_decisions_for_recording_distinguishes_all_clear_from_none(fac
             embedding_model="m", outcome="left_anonymous", is_noise=False,
         )
         await s.commit()
-        assert await repo.has_decisions_for_recording(_USER, rec_id) is True
+        assert set(await repo.decisions_for_recording(_USER, rec_id)) == {"SPEAKER_00"}
         # ...while the noise set is still empty.
         decs = await repo.decisions_for_recording(_USER, rec_id)
         assert {label for label, d in decs.items() if d["is_noise"]} == set()
         # Another user's view of the same recording has nothing.
         other = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
-        assert await repo.has_decisions_for_recording(other, rec_id) is False
+        assert await repo.decisions_for_recording(other, rec_id) == {}
 
 
 @pytest.mark.asyncio

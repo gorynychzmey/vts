@@ -16,6 +16,14 @@ class MatchOutcome(StrEnum):
     miss = "miss"
 
 
+# What `match_decisions.outcome` says of a binding the pipeline made itself.
+# Exact values, not a prefix: a user who accepts an automatic match in a voice
+# dialog stores `auto_accepted`, and that binding is the user's.
+AUTO_MATCHED = "auto_matched"
+AUTO_NOISE = "auto_noise"
+AUTOMATIC_OUTCOMES = (AUTO_MATCHED, AUTO_NOISE)
+
+
 def bucket(distance: float | None, *, auto: float, candidate: float) -> MatchOutcome:
     """Classify a nearest-fragment distance into the three UX outcomes.
 
