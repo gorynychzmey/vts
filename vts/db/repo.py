@@ -1601,7 +1601,12 @@ class Repo:
         """Write the given content paths to the task's recording.
 
         Fields left at UNSET are untouched; an explicit None clears.
+
+        The task's row is locked first: a flush alone writes the recording
+        before the task, the reverse of the order every other writer locks
+        the two in (vts-6ybt).
         """
+        await self.session.execute(select(Task.id).where(Task.id == task.id).with_for_update())
         recording = await self.recording_for_task(task.id)
         if recording is not None:
             if transcript_path is not UNSET:

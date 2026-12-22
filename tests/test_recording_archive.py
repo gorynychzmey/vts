@@ -965,6 +965,45 @@ async def test_a_batch_delete_with_a_deferred_run_locks_every_run_before_a_recor
 
 
 @pytest.mark.asyncio
+async def test_writing_content_does_not_deadlock_with_a_holder_of_the_run(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    """A step stores its transcript's path while a rename of the run's
+    recording (or an archive, a Retry) holds the run and is about to write
+    the recording."""
+    from tests.test_rerun_lifecycle import _wait_until_blocked
+
+    _app, factory = authed_app
+    _seed_files(tmp_path)
+    async with factory() as s:
+        task = await _run(s, tmp_path, TaskStatus.running)
+        await s.commit()
+        run_id, recording_id = task.id, task.recording_id
+
+    async def _store() -> None:
+        async with factory() as s:
+            await Repo(s).set_task_content(
+                await s.get(Task, run_id), transcript_path="/new/transcript.txt",
+            )
+            await s.commit()
+
+    async with factory() as holder:
+        await Repo(holder).lock_task(run_id)
+        store = asyncio.ensure_future(_store())
+        await _wait_until_blocked(factory)
+        await holder.execute(
+            text("UPDATE recordings SET summary_path = '/other.md' WHERE id = :id"),
+            {"id": recording_id},
+        )
+        await holder.commit()
+    await asyncio.wait_for(store, timeout=10)
+
+    recording = await _recording(factory, recording_id)
+    assert recording.transcript_path == "/new/transcript.txt"
+    assert recording.summary_path == "/other.md"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["batch", "recording"])
 async def test_an_archive_that_does_not_commit_keeps_the_media(
     authed_app, client, tmp_path, monkeypatch, route,
