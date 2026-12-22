@@ -17,7 +17,7 @@
 import { launch } from "../harness.mjs";
 import { startRecordServer, waitUntil } from "../record-stub.mjs";
 import { recording, recordApi, silentWav, statusFlags } from "../record-media-fixture.mjs";
-import { errorWatcher, json, readJson, spies, taskOf } from "../journey-kit.mjs";
+import { errorWatcher, json, readJson, spies, taskOf, processing } from "../journey-kit.mjs";
 
 export const name = "journey-preset-with-own-prompt";
 
@@ -67,7 +67,7 @@ async function startServer() {
         return json(res, live.task);
       }
       if (path === "/api/tasks/count") return json(res, { total: live.task && !live.listed ? 1 : 0 });
-      if (path === "/api/tasks" && req.method === "GET") return json(res, live.task ? [live.task] : []);
+      if (path === "/api/tasks" && req.method === "GET") return json(res, processing(live.task));
       if (path === `/api/tasks/${TASK_ID}` && req.method === "GET") return json(res, live.task || task("completed"));
       if (path === "/api/recordings" && req.method === "GET") {
         const p = new URLSearchParams(query);
@@ -121,6 +121,9 @@ async function walk(browser, width) {
     live.listed = true;
     await page.waitForFunction(() => document.querySelectorAll("#task-list .task").length === 0, null, { timeout: 5000 })
       .catch(() => fail("a finished task stays in Processing"));
+    // It stays gone: the emptied list is loaded again.
+    await page.waitForTimeout(300);
+    if (await page.locator("#task-list .task").count()) fail("a finished task comes back to Processing");
 
     await page.getByRole("tab", { name: "Library" }).click();
     const row = page.locator("#library-list .recording-row").filter({ hasText: TITLE });
