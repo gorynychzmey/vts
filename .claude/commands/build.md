@@ -1,5 +1,5 @@
 ---
-allowed-tools: Bash(git tag:*), Bash(git push origin build-*), Bash(git status --short), Bash(grep * vts/__init__.py), Bash(gh run watch *), Bash(gh run list *), Bash(gh run view *), Bash(make ui-inventory), Bash(git add docs/ui-inventory.md), Bash(git commit *), Bash(git push)
+allowed-tools: Bash(git tag:*), Bash(git push origin build-*), Bash(git status --short), Bash(grep * vts/__init__.py), Bash(gh run watch *), Bash(gh run list *), Bash(gh run view *), Bash(make ui-inventory), Bash(git add docs/ui-inventory.md), Bash(git commit *), Bash(git push), Bash(systemctl --user start vts-live-check.service), Bash(systemctl --user show vts-live-check.service *), Bash(journalctl --user -u vts-live-check.service *)
 description: Tag and push a build-X.Y.Z release tag for VTS, then wait for the workflow result
 ---
 
@@ -25,8 +25,11 @@ If subagents are available, prefer running the long-lived GitHub Actions monitor
 7. If build failed: show the failed step log with `gh run view <run-id> --log-failed`, summarise the error, and stop.
 8. If build succeeded: wait for the deploy workflow to appear — run `gh run list --workflow=deploy-after-build.yml --limit=1` (retry a few times if not yet listed, the workflow_run trigger may take 10–20 seconds).
 9. Run `gh run watch <deploy-run-id> --exit-status` to stream deploy progress and wait for completion.
-10. Report the final result:
-    - If both succeeded: "Build and deploy build-<version> completed successfully."
-    - If deploy failed: show the failed step log with `gh run view <deploy-run-id> --log-failed` and summarise the error.
+10. If the deploy failed: show the failed step log with `gh run view <deploy-run-id> --log-failed`, summarise the error, and stop.
+11. Run the live check against the released server (see `docs/live-check.md`). It takes minutes, or longer when recordings of other people are ahead of it, so start it in the background:
+    - `systemctl --user start vts-live-check.service` — it returns when the check has ended. If the machine has no such unit, say that the live check was not run; do not report the release as checked.
+    - Read the steps with `journalctl --user -u vts-live-check.service -n 60 -o cat` and the exit code with `systemctl --user show vts-live-check.service -p ExecMainStatus --value`.
+    - `0`: everything works. `1`: broken for users — show the failed steps and treat it as a failed release. `2`: the check is misconfigured and says nothing about the server. `3`: not finished in time — say whether the task was queued behind others or the worker takes nothing, and run it again once the queue is empty.
+12. Report the final result: build, deploy and live check, each on its own. "Build and deploy build-<version> completed successfully" is not complete without the outcome of the live check.
 
 Do not run `prepare_commit.sh`, do not bump the version, do not create a commit — only tag, push, and monitor.

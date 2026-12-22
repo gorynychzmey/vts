@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file.
 
+## 1.15.3 — A finished run keeps its deliveries (vts-1dhr)
+
+- A delivery is no longer lost when the worker is stopped, as by an update,
+  just after a run has finished: it is queued together with the completion. A
+  finished run is not taken up again, so nothing would have sent it later.
+- Pausing a run in its last seconds no longer turns the finished run back to
+  "paused", with its deliveries waiting for "Resume".
+- A Redis outage right after a run has finished no longer marks it as failed.
+
 ## 1.15.2 — The summary is shown again (vts-x3cs)
 
 - A finished summary is shown again. Since 1.15.0 a summary made by the
