@@ -1,0 +1,119 @@
+name: UI suite
+
+# The browser suite and the decision whether it has to run. Called by tests.yml
+# and by build-images.yml, so that neither main nor a release can go out with a
+# frontend the suite has not passed on (vts-lbww).
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  # Cheap gate (~10s). A job-level `paths:` filter does not exist, so the
+  # decision is computed here and consumed via `needs`/`if`. Deliberately our
+  # own script rather than a third-party action: this workflow gates releases,
+  # and an external action is a supply-chain dependency in that path (vts-9bcu).
+  changes:
+    name: Detect frontend changes
+    runs-on: ubuntu-latest
+    outputs:
+      ui: ${{ steps.filter.outputs.ui }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # The base can be any earlier commit.
+          fetch-depth: 0
+
+      - name: Decide whether the UI suite must run
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ui_suite_needed.py >> "$GITHUB_OUTPUT"
+
+  ui:
+    name: Browser UI verifier
+    needs: changes
+    if: needs.changes.outputs.ui == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tests/ui/package-lock.json
+
+      - name: Install dependencies
+        working-directory: tests/ui
+        run: npm ci
+
+      # The player scenario renders the real /player page through the same
+      # Python function the route uses, so the app's dependencies are needed
+      # here too. Same cache key as the tests job, so this is a cache hit.
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # harness.mjs calls chromium.launch() with no channel, so Playwright uses
+      # the headless shell (~262MB) rather than full Chrome (~379MB). Installing
+      # only that keeps the cold path meaningfully smaller.
+      - name: Resolve Playwright version
+        id: pw
+        working-directory: tests/ui
+        run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browsers
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ steps.pw.outputs.version }}-headless-shell
+
+      - name: Install Chromium headless shell
+        if: steps.pw-cache.outputs.cache-hit != 'true'
+        working-directory: tests/ui
+        run: npx playwright install --with-deps chromium-headless-shell
+
+      # System libraries are not part of the cached browser directory, so they
+      # must be installed even on a cache hit.
+      - name: Install browser system dependencies
+        if: steps.pw-cache.outputs.cache-hit == 'true'
+        working-directory: tests/ui
+        run: npx playwright install-deps chromium-headless-shell
+
+      # Proves the harness can still detect a planted regression. A green suite
+      # from a harness that cannot fail is worth nothing, so this guards the
+      # guard itself and must run before the suite is believed.
+      - name: Self-check (harness is not a rubber stamp)
+        working-directory: tests/ui
+        run: node self-check.mjs
+
+      - name: Run UI scenarios
+        working-directory: tests/ui
+        run: node run.mjs
+
+      - name: Upload failure screenshots
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-failure-screenshots
+          path: /tmp/vts-ui-verify/
+          if-no-files-found: ignore
+          retention-days: 7

@@ -61,8 +61,16 @@ jobs:
         # main has already triaged.
         run: pip-audit --strict --requirement requirements.txt
 
+  # Skips the browser suite when the frontend has not changed since it last
+  # passed on main; otherwise runs it here, before anything is published.
+  ui:
+    uses: ./.github/workflows/ui-suite.yml
+    permissions:
+      contents: read
+      actions: read
+
   build:
-    needs: audit
+    needs: [audit, ui]
     runs-on: ubuntu-latest
     permissions:
       contents: write   # create GitHub Release on tag builds
