@@ -346,25 +346,40 @@ function applyI18nToPage() {
   }
 }
 
-// Show one line at the foot of the window for a few seconds (#app-toast). As
+// Show a line at the foot of the window for a few seconds (#app-toast). As
 // a popover it goes to the top layer, or an open dialog would cover it;
-// a browser without popovers shows it as a fixed element.
+// a browser without popovers shows it as a fixed element. A second line shown
+// within the first one's time stacks under it: each goes after its own
+// seconds, and the same text shown again is one line with a fresh timer.
 const TOAST_MS = 6000;
+const toastLines = [];
 
 function showToast(text) {
   const el = document.getElementById("app-toast");
   if (!el) return;
   const layered = typeof el.showPopover === "function";
+  const same = toastLines.find((line) => line.text === text);
+  if (same) {
+    clearTimeout(same.timer);
+  } else {
+    const node = document.createElement("span");
+    node.className = "app-toast-line";
+    node.textContent = text;
+    el.appendChild(node);
+    toastLines.push({ text, node, timer: null });
+  }
+  const line = same || toastLines[toastLines.length - 1];
+  line.timer = setTimeout(() => {
+    toastLines.splice(toastLines.indexOf(line), 1);
+    line.node.remove();
+    if (toastLines.length) return;
+    if (layered && el.matches(":popover-open")) el.hidePopover();
+    el.hidden = true;
+  }, TOAST_MS);
   // Shown again it goes above a dialog opened since.
   if (layered && el.matches(":popover-open")) el.hidePopover();
   el.hidden = false;
   if (layered) el.showPopover();
-  el.textContent = text;
-  clearTimeout(showToast.timer);
-  showToast.timer = setTimeout(() => {
-    if (layered) el.hidePopover();
-    el.hidden = true;
-  }, TOAST_MS);
 }
 
 function setVersionLabel(version) {

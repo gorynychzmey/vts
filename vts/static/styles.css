@@ -6609,6 +6609,15 @@ dialog:not([open]) {
   display: none;
 }
 
+/* One line each; a second one stacks under the first. */
+.app-toast-line {
+  display: block;
+}
+
+.app-toast-line + .app-toast-line {
+  margin-top: 0.4rem;
+}
+
 /* A viewport too short for the dialog (a phone in landscape, a small window):
    the dialog scrolls, header and footer included, rather than cutting off
    Start. A picker opened in it extends the scrolled content, so its rows are
