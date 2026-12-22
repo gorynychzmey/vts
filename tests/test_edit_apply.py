@@ -1705,6 +1705,42 @@ async def test_resume_with_an_edit_pending_applies_it_at_the_first_boundary(
     assert await _pending_edit_is_sql_null(factory, run_id)
 
 
+@pytest.mark.asyncio
+async def test_resume_of_a_label_wait_runs_the_steps_its_pending_edit_reset(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """An edit that starts before the run's position resets the earlier steps;
+    Resume of the awaiting-input run then runs them again, in order."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _rec, run_id = await _paused_rerun_from_transcription(factory, root, status="awaiting_input")
+    await _set(factory, run_id, awaiting_step="match_speakers", pending_edit={
+        "options": {**BASE_OPTIONS, "prompts": WITH_NOTE}, "start_stage": "transcription",
+        "resend": True,
+    })
+    done = {name: "completed" for name in TRANSCRIPTION_DONE}
+
+    async def _mine() -> dict[str, str]:
+        return {k: v for k, v in (await _steps(factory, run_id)).items() if k in done}
+
+    assert await _mine() == done
+
+    resp = await client.post("/api/tasks/resume", json={"task_ids": [str(run_id)]})
+    assert resp.json()["results"] == {str(run_id): "queued"}
+    finished = _fake_steps(monkeypatch, list(TRANSCRIPTION_DONE), {}, root)
+    bus = _redis_bus(redis)
+    await _processor(factory, tmp_path, monkeypatch, bus).process_task(run_id)
+    # The first boundary applies the edit and puts the run back in the queue.
+    assert (await _run(factory, run_id)).status == TaskStatus.queued
+    assert await _pending_edit_is_sql_null(factory, run_id)
+    assert await _mine() == {name: "pending" for name in done}
+
+    await _processor(factory, tmp_path, monkeypatch, bus).process_task(run_id)
+
+    assert finished == list(TRANSCRIPTION_DONE)
+    assert await _mine() == done
+
+
 # --- the pipeline's options write (carry 5) ------------------------------------
 
 
