@@ -1,0 +1,487 @@
+"""Who holds a run: what the row says and what the worker pool does agree
+(vts-6ybt).
+
+Everything the API decides about an unfinished run (apply an edit now or leave
+it to the worker, delete it now or ask the worker first) it decides from the
+run's status and its pause flag. So a run a worker is on must never read
+`queued`, and a run no worker is on must not go on reading `running`. The
+cases here pause and resume a run through the real endpoints while a step of
+it runs in the real WorkerPool.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select
+
+import vts.worker.main as main_mod
+from tests.test_edit_apply import (  # noqa: F401 - fixtures
+    BASE_OPTIONS,
+    WITH_NOTE,
+    _edit,
+    _flags,
+    _lock,
+    _no_embeddings,
+    _pending_edit_is_sql_null,
+    _pool,
+    _processor,
+    _redis_bus,
+    _run,
+    _seed,
+    _set,
+    _stage,
+    _start,
+    _status_events,
+    _until,
+    _wire_redis,
+    _write,
+    redis,
+)
+from tests.test_rerun_lifecycle import _files
+from vts.db.models import Recording, StepStatus, Task, TaskStatus
+from vts.pipeline.processor import TaskPaused, TaskProcessor
+
+STEPS = ["detect_language", "transcribe_segments", "merge_transcript"]
+OUTPUT = "outputs/transcript.txt"
+
+
+def _steps_that_tell_their_settings(
+    monkeypatch, root: Path, during: dict[str, Callable[[], Awaitable[None]]],
+) -> list[str]:
+    """The processor walks STEPS; the last one writes the language it was run
+    with, so a result can be compared with what its run says. `during` hooks
+    run once, inside their step. Returns the steps that ran to the end."""
+    monkeypatch.setattr("vts.pipeline.processor.build_dag_steps", lambda opts: list(STEPS))
+    finished: list[str] = []
+
+    async def _run_step(
+        self, session, repo, task_id, user_id, step_name, dirs, logger, task_options, **kw,
+    ):
+        step = await repo.upsert_step(task_id, step_name)
+        if step.status == StepStatus.completed:
+            return
+        await repo.set_step_status(step, StepStatus.running)
+        await session.commit()
+        try:
+            hook = during.pop(step_name, None)
+            if hook is not None:
+                await hook()
+        except TaskPaused:
+            await repo.set_step_status(step, StepStatus.pending)
+            await session.commit()
+            raise
+        if step_name == "merge_transcript":
+            _write(root, OUTPUT, f"in {task_options['language']}")
+        finished.append(step_name)
+        await repo.set_step_status(step, StepStatus.completed)
+        await session.commit()
+
+    monkeypatch.setattr(TaskProcessor, "_run_step", _run_step)
+    return finished
+
+
+def _finishing(body: Callable[[], Awaitable[None]]) -> Callable[[], Awaitable[None]]:
+    """`body` as a step that ends before it lets a cancel through."""
+    async def _step() -> None:
+        work, cancelled = asyncio.ensure_future(body()), False
+        while not work.done():
+            try:
+                await asyncio.shield(work)
+            except asyncio.CancelledError:
+                cancelled = True
+        if cancelled:
+            raise asyncio.CancelledError()
+    return _step
+
+
+@contextlib.asynccontextmanager
+async def _working(pool):
+    """The worker's loop over `pool`, without its idle wait."""
+    async def _loop() -> None:
+        while True:
+            await pool.tick()
+            await asyncio.sleep(0.005)
+
+    loop = asyncio.create_task(_loop())
+    try:
+        yield
+    finally:
+        loop.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await loop
+        await pool.cancel_all()
+
+
+def _status_is(factory, run_id, *wanted: str):
+    async def _check() -> bool:
+        run = await _run(factory, run_id)
+        return (run.status.value if run is not None else "gone") in wanted
+    return _check
+
+
+async def _post(client, action: str, run_id) -> str:
+    resp = await client.post(f"/api/tasks/{action}", json={"task_ids": [str(run_id)]})
+    assert resp.status_code == 200, resp.text
+    return resp.json()["results"][str(run_id)]
+
+
+async def _rerun(factory, root):
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("transcription"))
+    return rec_id, run.id
+
+
+# --- pause and resume within one step -----------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_run_resumed_within_its_step_stays_running_and_takes_an_edit_at_the_boundary(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _rerun(factory, root)
+    seen: dict = {}
+
+    async def _pause_resume_start() -> None:
+        seen["pause"] = await _post(client, "pause", run_id)
+        seen["resume"] = await _post(client, "resume", run_id)
+        seen["status"] = (await _run(factory, run_id)).status.value
+        seen["flags"] = _flags(redis, run_id)
+        seen["event"] = _status_events(redis, run_id)[-1]["status"]
+        held = await _lock(client, run_id)
+        seen["mode"] = held["mode"]
+        resp = await _edit(
+            client, rec_id, token=held["token"],
+            options={**BASE_OPTIONS, "language": "en"}, start_stage="transcription",
+        )
+        seen["edit"] = (resp.status_code, resp.json())
+
+    finished = _steps_that_tell_their_settings(
+        monkeypatch, root, {"transcribe_segments": _pause_resume_start},
+    )
+    pool = _pool(factory, _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)), redis)
+    async with _working(pool):
+        await _until(_status_is(factory, run_id, "completed", "failed"), tries=1000)
+
+    assert seen == {
+        "pause": "paused", "resume": "queued", "status": "running", "flags": set(),
+        "event": "running", "mode": "running",
+        "edit": (202, {"applied": False, "pending": True}),
+    }
+    stored = await _run(factory, run_id)
+    assert stored.status == TaskStatus.completed
+    assert stored.options["language"] == "en"
+    assert (root / OUTPUT).read_text() == "in en"
+    assert await _pending_edit_is_sql_null(factory, run_id)
+    # The step in hand was finished, then everything ran again as edited.
+    assert finished == ["detect_language", "transcribe_segments", *STEPS]
+
+
+@pytest.mark.asyncio
+async def test_a_delete_after_a_resume_within_the_step_waits_for_the_worker(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _rerun(factory, root)
+    seen: dict = {}
+
+    async def _pause_resume_delete() -> None:
+        await _post(client, "pause", run_id)
+        await _post(client, "resume", run_id)
+        before = _files(root)
+        resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+        seen["delete"] = resp.json()["results"]
+        seen["files_kept"] = _files(root) == before
+        async with factory() as session:
+            seen["source"] = (await session.get(Recording, rec_id)).source_task_id
+
+    _steps_that_tell_their_settings(
+        monkeypatch, root, {"transcribe_segments": _finishing(_pause_resume_delete)},
+    )
+    pool = _pool(factory, _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)), redis)
+    async with _working(pool):
+        await _until(_status_is(factory, run_id, "gone"), tries=1000)
+
+    assert seen == {"delete": {str(run_id): "deleting"}, "files_kept": True, "source": run_id}
+
+
+@pytest.mark.asyncio
+async def test_a_resume_after_the_step_saw_the_pause_is_not_lost(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """The step read the pause flag and stops; the resume commits before the
+    worker writes that down. The run is neither left paused nor left running
+    with nobody on it: it is taken again and finishes."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _rec_id, run_id = await _rerun(factory, root)
+
+    async def _stop_too_late() -> None:
+        await _post(client, "pause", run_id)
+        assert await _redis_bus(redis).is_pause_requested(run_id)
+        assert await _post(client, "resume", run_id) == "queued"
+        raise TaskPaused()
+
+    finished = _steps_that_tell_their_settings(
+        monkeypatch, root, {"transcribe_segments": _stop_too_late},
+    )
+    pool = _pool(factory, _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)), redis)
+    async with _working(pool):
+        await _until(_status_is(factory, run_id, "completed", "failed"), tries=1000)
+
+    assert finished == STEPS
+    assert (await _run(factory, run_id)).status == TaskStatus.completed
+    # Announced paused once, by the pause itself.
+    assert [e["status"] for e in _status_events(redis, run_id)].count("paused") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_resume_while_the_pool_interrupts_for_the_pause_is_not_lost(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """The grace has run out and the step is being cancelled when the user
+    resumes: the flag is gone by the time the worker looks why it stopped."""
+    monkeypatch.setattr(main_mod, "_PAUSE_GRACE_S", 0.0)
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _rec_id, run_id = await _rerun(factory, root)
+
+    async def _pause_and_hang() -> None:
+        await _post(client, "pause", run_id)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            assert await _post(client, "resume", run_id) == "queued"
+            raise
+
+    _steps_that_tell_their_settings(
+        monkeypatch, root, {"transcribe_segments": _pause_and_hang},
+    )
+    pool = _pool(factory, _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)), redis)
+    async with _working(pool):
+        await _until(_status_is(factory, run_id, "completed", "failed"), tries=1000)
+
+    assert (await _run(factory, run_id)).status == TaskStatus.completed
+
+
+@pytest.mark.asyncio
+async def test_a_resume_after_the_pause_was_honoured_queues_the_run(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _rec_id, run_id = await _rerun(factory, root)
+
+    async def _pause() -> None:
+        await _post(client, "pause", run_id)
+
+    _steps_that_tell_their_settings(monkeypatch, root, {"transcribe_segments": _pause})
+    pool = _pool(factory, _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)), redis)
+    async with _working(pool):
+        async def _let_go() -> bool:
+            return pool.active_count == 0 and (await _run(factory, run_id)).status == TaskStatus.paused
+
+        await _until(_let_go, tries=1000)
+    assert _flags(redis, run_id) == set()
+
+    assert await _post(client, "resume", run_id) == "queued"
+
+    assert (await _run(factory, run_id)).status == TaskStatus.queued
+    assert _status_events(redis, run_id)[-1]["status"] == "queued"
+
+
+# --- the pool settles what the row says ---------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_active_run_found_queued_goes_back_to_running(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """The pause flag was lost (Redis restarted) while the step went on, so
+    the resume could not know a worker still has the run."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _rerun(factory, root)
+    seen: dict = {}
+
+    async def _lose_the_flag() -> None:
+        await _post(client, "pause", run_id)
+        redis.store.clear()
+        await _post(client, "resume", run_id)
+        await _until(_status_is(factory, run_id, "running"), tries=1000)
+        held = await _lock(client, run_id)
+        resp = await _edit(
+            client, rec_id, token=held["token"],
+            options={**BASE_OPTIONS, "language": "en"}, start_stage="transcription",
+        )
+        seen["edit"] = resp.status_code
+
+    _steps_that_tell_their_settings(
+        monkeypatch, root, {"transcribe_segments": _lose_the_flag},
+    )
+    pool = _pool(factory, _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)), redis)
+    async with _working(pool):
+        await _until(_status_is(factory, run_id, "completed", "failed"), tries=1500)
+
+    assert seen == {"edit": 202}
+    assert (await _run(factory, run_id)).options["language"] == "en"
+    assert (root / OUTPUT).read_text() == "in en"
+
+
+@pytest.mark.asyncio
+async def test_a_run_resumed_on_an_orphaned_pause_flag_is_worked_on(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """A failed resume raised the pause flag again after the worker had let
+    go. The next resume takes it for a worker's and writes `running`; the
+    pool, which has no such run, queues it."""
+    monkeypatch.setattr(main_mod, "_UNHELD_SWEEP_S", 0.0)
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _rec_id, run_id = await _rerun(factory, root)
+    await _set(factory, run_id, status="paused")
+    await _redis_bus(redis).request_pause(run_id)
+    assert await _post(client, "resume", run_id) == "queued"
+    assert (await _run(factory, run_id)).status == TaskStatus.running
+
+    _steps_that_tell_their_settings(monkeypatch, root, {})
+    pool = _pool(factory, _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)), redis)
+    async with _working(pool):
+        await _until(_status_is(factory, run_id, "completed", "failed"), tries=1000)
+
+    assert (await _run(factory, run_id)).status == TaskStatus.completed
+
+
+@pytest.mark.asyncio
+async def test_an_orphaned_pause_flag_is_withdrawn_and_the_run_stays_paused(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(main_mod, "_UNHELD_SWEEP_S", 0.0)
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _rerun(factory, root)
+    await _set(factory, run_id, status="paused")
+    await _redis_bus(redis).request_pause(run_id)
+    pool = _pool(factory, _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)), redis)
+
+    assert await pool.tick() is False
+
+    assert _flags(redis, run_id) == set()
+    assert (await _run(factory, run_id)).status == TaskStatus.paused
+    # A Start is applied at once rather than refused as `pausing`.
+    held = await _lock(client, run_id)
+    resp = await _edit(
+        client, rec_id, token=held["token"],
+        options={**BASE_OPTIONS, "prompts": WITH_NOTE}, start_stage="prompts",
+    )
+    assert (resp.status_code, resp.json()) == (200, {"applied": True})
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_leaves_the_pools_own_runs_alone(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(main_mod, "_UNHELD_SWEEP_S", 0.0)
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _rec_id, run_id = await _rerun(factory, root)
+    inside, go_on = asyncio.Event(), asyncio.Event()
+
+    async def _wait() -> None:
+        inside.set()
+        await go_on.wait()
+
+    finished = _steps_that_tell_their_settings(monkeypatch, root, {"transcribe_segments": _wait})
+    pool = _pool(factory, _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)), redis)
+    assert await pool.tick() is True
+    await asyncio.wait_for(inside.wait(), timeout=10)
+    for _ in range(3):
+        assert await pool.tick() is False
+    assert (await _run(factory, run_id)).status == TaskStatus.running
+    go_on.set()
+    async with _working(pool):
+        await _until(_status_is(factory, run_id, "completed", "failed"), tries=1000)
+    assert finished == STEPS
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_coroutine_crashed_is_failed_not_left_running(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _rerun(factory, root)
+    proc = _processor(factory, tmp_path, monkeypatch, _redis_bus(redis))
+
+    async def _crash(_task_id) -> None:
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(proc, "process_task", _crash)
+    pool = _pool(factory, proc, redis)
+    async with _working(pool):
+        async def _told() -> bool:
+            return bool(_status_events(redis, run_id))
+
+        await _until(_told, tries=1000)
+
+    stored = await _run(factory, run_id)
+    assert stored.error_message == "no space left on device"
+    last = _status_events(redis, run_id)[-1]
+    assert (last["status"], last["error"]) == ("failed", "no space left on device")
+    # As after any failed rerun, the recording shows its previous version.
+    assert stored.options.get("base_restored") is True
+
+
+# --- the voice dialog's "save and continue" -----------------------------------
+
+
+@pytest.mark.asyncio
+async def test_continuing_a_run_that_is_not_waiting_saves_the_names_only(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """A stale voice dialog in a second tab continues a run that runs again."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _rerun(factory, root)
+    _write(root, "outputs/speaker_matches.json", json.dumps({"speakers": {}}))
+    seen: dict = {}
+
+    async def _continue_and_start() -> None:
+        resp = await client.post(f"/api/tasks/{run_id}/speakers", json={
+            "resolutions": [{
+                "speaker_label": "SPEAKER_00", "action": "leave_anonymous",
+                "add_fragment": False, "outcome": "left_anonymous",
+            }],
+            "continue_task": True,
+        })
+        seen["continue"] = (resp.status_code, resp.json())
+        seen["status"] = (await _run(factory, run_id)).status.value
+        held = await _lock(client, run_id)
+        resp = await _edit(
+            client, rec_id, token=held["token"],
+            options={**BASE_OPTIONS, "language": "en"}, start_stage="transcription",
+        )
+        seen["edit"] = resp.status_code
+
+    _steps_that_tell_their_settings(
+        monkeypatch, root, {"transcribe_segments": _continue_and_start},
+    )
+    pool = _pool(factory, _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)), redis)
+    async with _working(pool):
+        await _until(_status_is(factory, run_id, "completed", "failed"), tries=1000)
+
+    assert seen == {
+        "continue": (200, {"results": {"SPEAKER_00": "resolved"}}),
+        "status": "running", "edit": 202,
+    }
+    assert (root / OUTPUT).read_text() == "in en"
+    async with factory() as session:
+        queued = (await session.scalars(select(Task.status).where(Task.id == run_id))).all()
+    assert queued == [TaskStatus.completed]

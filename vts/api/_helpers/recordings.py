@@ -605,6 +605,12 @@ async def announce_paused(bus: Any, paused: list[AnnouncedRun]) -> None:
     await _announce_status(bus, paused, TaskStatus.paused.value, "pause")
 
 
+async def announce_running(bus: Any, running: list[AnnouncedRun]) -> None:
+    """Say that each run goes on: resumed while a worker still had it. Call it
+    after the commit; best-effort, as `announce_archived`."""
+    await _announce_status(bus, running, TaskStatus.running.value, "resume")
+
+
 async def announce_queued(bus: Any, queued: list[AnnouncedRun]) -> None:
     """Say that each run was queued again (resume, Retry). Call it after the
     commit; best-effort, as `announce_archived`."""

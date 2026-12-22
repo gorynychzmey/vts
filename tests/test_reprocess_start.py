@@ -823,7 +823,7 @@ async def test_unknown_prompt_is_422(authed_app, client, tmp_path, ref):
 
 
 @pytest.mark.asyncio
-async def test_continuing_an_older_run_after_naming_voices_is_409(authed_app, client, tmp_path):
+async def test_continuing_a_finished_run_after_naming_voices_leaves_it_finished(authed_app, client, tmp_path):
     from tests.test_speaker_api import (
         _FakeDiarizationBackend,
         _override_diarization_backend,
@@ -845,8 +845,7 @@ async def test_continuing_an_older_run_after_naming_voices_is_409(authed_app, cl
         }],
         "continue_task": True,
     })
-    assert resp.status_code == 409, resp.text
-    assert resp.json()["detail"] == "run_in_progress"
+    assert (resp.status_code, resp.json()) == (200, {"results": {"SPEAKER_00": "resolved"}})
     async with factory() as session:
         assert (await session.get(Task, task_id)).status == TaskStatus.completed
 

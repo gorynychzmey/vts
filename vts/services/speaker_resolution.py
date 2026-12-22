@@ -53,6 +53,37 @@ def _parse_id(field: str, value: str) -> uuid.UUID:
         ) from None
 
 
+async def _continue_waiting_run(
+    session: AsyncSession, repo: Repo, bus: RedisBus, task_id: uuid.UUID,
+) -> bool:
+    """Queue the run whose voices were just named, if it waits for them.
+    Returns whether it was queued. Commits.
+
+    Decided on the row read afresh under its lock: naming the voices has
+    committed and released the lock, and a dialog left open in another tab may
+    be saved on a run that goes on already. A run a worker holds must not read
+    `queued`: an edit or a delete would be applied under the worker
+    (vts-6ybt). The names are kept in any case."""
+    run = await repo.lock_task(task_id)
+    if (
+        run is None
+        or run.status != TaskStatus.awaiting_input
+        or (run.options or {}).get("delete_requested")
+    ):
+        await session.commit()
+        return False
+    # Refused with RunInProgress should a newer run of the recording be
+    # unfinished. The names are already committed.
+    async with unfinished_run_guard(session):
+        await repo.set_task_status(run, TaskStatus.queued)
+        # Symmetric with /api/tasks/resume (vts-80i): a leftover pause flag
+        # must not survive a resume through this path either. Last before the
+        # commit: from the commit on a worker may take the run.
+        await bus.clear_pause_request(task_id)
+        await session.commit()
+    return True
+
+
 async def resolve_task_speakers(
     session: AsyncSession,
     *,
@@ -265,21 +296,7 @@ async def resolve_task_speakers(
         event="transcript_updated",
         data={"task_id": str(task_id)},
     )
-    if continue_task:
-        # Symmetric with /api/tasks/resume (vts-80i): clear any stale
-        # pause request before requeuing, so a leftover pause flag can't
-        # survive a resume through this path either.
-        await bus.clear_pause_request(task_id)
-        # Continuing a finished run re-queues it: refused with RunInProgress
-        # while a newer run of the recording is unfinished. The names above
-        # are already committed.
-        async with unfinished_run_guard(session):
-            await repo.set_task_status(task, TaskStatus.queued)
-            await session.commit()
-
-    await session.commit()
-
-    if continue_task:
+    if continue_task and await _continue_waiting_run(session, repo, bus, task_id):
         await bus.notify_queued()
 
     return results

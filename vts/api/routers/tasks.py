@@ -46,7 +46,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from vts import __version__
 from vts.api._helpers.recording_content import recording_for_task_or_404, recording_result
-from vts.api._helpers.recordings import AnnouncedRun, ArchiveOutcome, announce_archived, announce_deleted, announce_paused, announce_queued, archive_recording, cancel_and_delete_run, finish_requested_delete, lock_for_archive, rename_recording_for_task, strip_archived
+from vts.api._helpers.recordings import AnnouncedRun, ArchiveOutcome, announce_archived, announce_deleted, announce_paused, announce_queued, announce_running, archive_recording, cancel_and_delete_run, finish_requested_delete, lock_for_archive, rename_recording_for_task, strip_archived
 from vts.api._helpers.serialization import can_pause_task, can_resume_task, load_recording_tags, serialize_task, serialize_task_compact, tag_outs
 from vts.api._helpers.task_input import _ALLOWED_UPLOAD_SUFFIXES, _enqueue_uploaded_task, _get_cached_queue_positions, _get_lane_positions, _normalize_delivery_json, _normalize_prompts_json, normalize_display_name, stage_dependencies_or_422, tag_filter_or_none, tag_names_from_form, tag_names_or_422
 from vts.api.deps import (
@@ -650,7 +650,8 @@ async def resume_tasks(
     repo = Repo(session)
     owned = {task.id for task in await repo.get_tasks_for_user(uuid.UUID(user.id), request.task_ids)}
     results: dict[str, str] = {}
-    announced: list[AnnouncedRun] = []
+    queued: list[AnnouncedRun] = []
+    running: list[AnnouncedRun] = []
     bus = RedisBus(redis, settings)
     # Runs whose pause a worker had still to honour when it was withdrawn.
     pauses_withdrawn: set[uuid.UUID] = set()
@@ -683,8 +684,8 @@ async def resume_tasks(
             results[tid] = "queued" if resumed else "error"
         if run is None:
             continue
-        announced.append(run)
-    if announced:
+        (running if task_id in pauses_withdrawn else queued).append(run)
+    if queued or running:
         try:
             await bus.notify_queued()
         except Exception:  # noqa: BLE001 - committed; the worker also looks by itself
@@ -692,7 +693,8 @@ async def resume_tasks(
     # Announced at once: a Retry of a parked rerun has just put the run's
     # partial results back, and the Library row must not keep saying the
     # reprocessing failed until a worker picks the run up (vts-6ybt).
-    await announce_queued(bus, announced)
+    await announce_queued(bus, queued)
+    await announce_running(bus, running)
     return BatchResultOut(results=results)
 
 
@@ -700,9 +702,21 @@ async def _resume_run(
     session: AsyncSession, repo: Repo, bus: RedisBus, task_id: uuid.UUID, *, settings: Settings,
     pauses_withdrawn: set[uuid.UUID],
 ) -> tuple[str, AnnouncedRun | None]:
-    """Queue one run again, and COMMIT. Returns its result, and the run to
-    announce when it was queued. A run whose pause flag was up is added to
-    `pauses_withdrawn` before the flag goes, for `_settle_failed_resume`."""
+    """Queue one run again, and COMMIT. Returns its result ("queued" for any
+    run that goes on), and the run to announce then.
+
+    A paused run whose pause flag is still up is held by a worker, which has
+    not honoured the pause yet: the flag is withdrawn and the run is `running`
+    again, not `queued`. Queued, it would read as nobody's, and an edit or a
+    delete would be applied under the worker (vts-6ybt). It is added to
+    `pauses_withdrawn` before the flag goes: it is announced as running, and
+    `_settle_failed_resume` needs to know.
+
+    The flag is read under the run's lock, and a worker honours a pause under
+    the same lock, so the two cannot cross. A flag no worker is behind (a
+    failed resume raised it again, a worker died) makes this write `running`
+    on a run nobody has; the worker pool queues such a run within seconds
+    (`WorkerPool.settle_unheld`)."""
     # Read afresh under a lock: a run whose delete was requested is not
     # queued again, and its pending requests stay (vts-6ybt).
     task = await repo.lock_task(task_id)
@@ -727,8 +741,11 @@ async def _resume_run(
     # Every resumable status is already unfinished, so the run was the
     # recording's one unfinished run before and stays it; guarded so a
     # violation could only ever read as a refusal, never as an error.
+    held = was_paused and await bus.is_pause_requested(task_id)
+    if held:
+        pauses_withdrawn.add(task_id)
     async with unfinished_run_guard(session):
-        await repo.set_task_status(task, TaskStatus.queued)
+        await repo.set_task_status(task, TaskStatus.running if held else TaskStatus.queued)
         # Clearing the pause flag alone is not enough. `admit` checks the
         # cancel flag first and diverts the task straight to `canceled`
         # without ever starting it, logging only "skipping canceled task
@@ -745,8 +762,6 @@ async def _resume_run(
         # step, and stops for the flag alone. A withdrawn cancel stays
         # withdrawn: only a delete requests one, and a run being deleted is
         # refused above, so one found here is stale.
-        if was_paused and await bus.is_pause_requested(task_id):
-            pauses_withdrawn.add(task_id)
         await bus.clear_cancel_request(task_id)
         await bus.clear_pause_request(task_id)
         await session.commit()
@@ -760,7 +775,8 @@ async def _settle_failed_resume(
     are (`undo_failed_retry`), and with `pause_withdrawn` the pause request of
     a run that is still paused. Returns whether the run is resumed all the same
     (the commit itself raised, after the server had committed), and the run
-    to announce: none when a worker has taken it since and announced it."""
+    to announce: with `pause_withdrawn` it goes on running, else it is queued;
+    none when a worker has taken it since and announced it."""
     try:
         run = await undo_failed_retry(session, task_id)
     except Exception:  # noqa: BLE001 - the run stays failed; the next Retry restores again
@@ -771,16 +787,19 @@ async def _settle_failed_resume(
         return False, None
     if pause_withdrawn:
         await _request_pause_again(session, bus, task_id)
-    if run.status == TaskStatus.queued:
+    active = _ts.is_active(TaskStatus(run.status))
+    if run.status == TaskStatus.queued or (active and pause_withdrawn):
         return True, AnnouncedRun.of(run)
-    return _ts.is_active(TaskStatus(run.status)), None
+    return active, None
 
 
 async def _request_pause_again(session: AsyncSession, bus: RedisBus, task_id: uuid.UUID) -> None:
     """Raise the pause flag a failed resume withdrew, if the run still reads
     paused: the worker stops for the flag alone, and it is what tells a delete
     or an edit that the worker still holds the run. Under the run's lock, so
-    that no other resume comes in between."""
+    that no other resume comes in between. Should the worker have let go
+    meanwhile, the flag has nobody to clear it: the worker pool withdraws it
+    (`WorkerPool.settle_unheld`)."""
     try:
         run = await Repo(session).lock_task(task_id)
         if run is not None and run.status == TaskStatus.paused:

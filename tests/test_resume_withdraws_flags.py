@@ -107,5 +107,6 @@ async def test_resume_withdraws_the_cancel_and_pause_flags(
         "a stale cancel flag makes admit discard the task the user just resumed"
     )
     async with factory() as s:
-        assert (await s.get(Task, task_id)).status == TaskStatus.queued
+        # The pause flag was up: a worker still has the run, and goes on.
+        assert (await s.get(Task, task_id)).status == TaskStatus.running
     assert await bus.is_pause_requested(task_id) is False

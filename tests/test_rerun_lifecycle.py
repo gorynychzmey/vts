@@ -1083,7 +1083,11 @@ async def test_a_completed_rerun_queued_again_is_an_ordinary_run(
         "continue_task": True,
     })
     assert resp.status_code == 200, resp.text
-    assert (await _run(factory, run.id)).status == TaskStatus.queued
+    # Naming voices continues only a run that waits for them.
+    assert (await _run(factory, run.id)).status == TaskStatus.completed
+    async with factory() as session:
+        (await session.get(Task, run.id)).status = TaskStatus.queued
+        await session.commit()
     # Naming the voice re-rendered the transcript: that is the state to keep.
     files_done = _files(root)
     calls = _Calls()
@@ -3556,5 +3560,6 @@ async def test_a_resume_whose_commit_failed_raises_the_pause_flag_again(
         "refused": "cannot_resume:run_in_progress", "committed": "queued",
     }.get(broken, "error")
     status = (await _run(factory, run_id)).status
-    assert status == (TaskStatus.queued if broken == "committed" else TaskStatus.paused)
+    # The flag said a worker still has the run, so it goes on running.
+    assert status == (TaskStatus.running if broken == "committed" else TaskStatus.paused)
     assert flags(run_id) == left

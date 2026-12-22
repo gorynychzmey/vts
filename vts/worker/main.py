@@ -15,6 +15,7 @@ from vts.services.redis_client import make_redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from vts.core.config import get_settings
+from vts.core.failures import classify_failure_code
 from vts.core.logging import configure_logging
 from sqlalchemy import select
 
@@ -22,6 +23,8 @@ from vts.db.models import Task, TaskStatus
 from vts.api._helpers.recordings import announce_deleted, finish_requested_delete, finish_requested_deletes
 from vts.services.reprocess import (
     WORKER_HELD_STATUSES,
+    is_being_deleted,
+    on_rerun_failed,
     recover_failed_reruns,
     recover_interrupted_starts,
     settle_paused_pending_edits,
@@ -53,6 +56,10 @@ from vts.worker.lanes import LaneManager
 # Cancel is deliberately NOT graced: a canceled task is discarded, so there is
 # no cooperative shutdown worth waiting for.
 _PAUSE_GRACE_S = 3.0
+
+# How often the pool looks for runs whose row names a worker although no
+# worker has them (`WorkerPool.settle_unheld`). As long as the loop's idle wait.
+_UNHELD_SWEEP_S = 5.0
 
 # A rerun whose requested delete failed is set failed from these statuses
 # only: held by a worker, or stopped by the delete's own cancel (vts-6ybt).
@@ -254,6 +261,14 @@ class WorkerPool:
       (``_PAUSE_GRACE_S``) in which the step may stop itself.
     * ``reap`` — collect finished coroutines, log the outcome, and clear the
       cancel flag and internal bookkeeping.
+
+    The pool is the one place that knows which runs a worker holds, and the
+    API decides by what the rows say (vts-6ybt): it edits or deletes a run at
+    once unless its status is running or waiting, or it is paused with its
+    pause flag up. So the pool also keeps the rows true: a run it has reaped
+    does not go on reading `running` (``_settle_let_go``), nor does one it
+    never had (``settle_unheld``), and a run it has does not read `queued`
+    (``hold_active``).
     """
 
     def __init__(
@@ -273,6 +288,7 @@ class WorkerPool:
         # task_id -> monotonic deadline after which a pending pause stops
         # being cooperative and is enforced with atask.cancel().
         self._pause_deadline: dict[uuid.UUID, float] = {}
+        self._next_unheld_sweep = 0.0
         self._log = logging.getLogger("vts.worker")
 
     @property
@@ -337,16 +353,18 @@ class WorkerPool:
         return admitted
 
     async def tick(self) -> bool:
-        """One turn of the worker loop: admit, interrupt, reap. A reap that
-        freed a slot admits again at once: a run queued by its own coroutine
-        (an edit applied at a step boundary, vts-6ybt) is taken in this turn,
-        not after the loop's idle wait. Returns whether anything was
-        admitted."""
+        """One turn of the worker loop: admit, interrupt, reap, then settle
+        what the rows say. A reap that freed a slot, or a sweep that queued a
+        run, admits again at once: a run queued by its own coroutine (an edit
+        applied at a step boundary, vts-6ybt) is taken in this turn, not after
+        the loop's idle wait. Returns whether anything was admitted."""
         admitted = await self.admit()
         await self.watch_cancels()
         before = self.active_count
         await self.reap()
-        if self.active_count < before:
+        await self.hold_active()
+        swept = await self.settle_unheld()
+        if self.active_count < before or swept:
             admitted = await self.admit() or admitted
         return admitted
 
@@ -416,11 +434,13 @@ class WorkerPool:
         for task_id, atask in list(self._active.items()):
             if not atask.done():
                 continue
+            crash: Exception | None = None
             try:
                 await atask
             except asyncio.CancelledError:
                 self._log.info("task %s canceled", task_id)
-            except Exception:
+            except Exception as exc:
+                crash = exc
                 self._log.exception("task %s crashed with unhandled exception", task_id)
             finally:
                 await self._bus.clear_cancel_request(task_id)
@@ -430,7 +450,140 @@ class WorkerPool:
                 # Before the delete: a delete drops the edit and says so, a
                 # forced pause applies it under the pause.
                 await self._settle_pending_edit(task_id)
-                await self._delete_if_requested(task_id)
+                if not await self._delete_if_requested(task_id):
+                    await self._settle_let_go(task_id, crash=crash)
+
+    async def _settle_let_go(
+        self, task_id: uuid.UUID, *, crash: Exception | None = None,
+    ) -> bool:
+        """Make the row of a run no coroutine of this pool holds say so.
+        Returns whether the run was queued. A failure is logged; the next
+        sweep tries again.
+
+        Still `running` or `waiting`, the run ended without an outcome of its
+        own: its coroutine crashed (failed, with the error), a pause was
+        withdrawn after the step had stopped for it, or it was never this
+        pool's (a resume took a stale pause flag for a worker's) — queued, to
+        be taken again. With the pause flag up it is paused as asked. A flag
+        on any other run has nobody left to honour it and is withdrawn. Under
+        the run's lock, as a resume, a delete and an edit are.
+
+        A shutdown does not come here (`cancel_all`): its runs stay `running`
+        for the start-up requeue.
+        """
+        try:
+            async with self._session_factory() as session:
+                repo = Repo(session)
+                run = await repo.lock_task(task_id)
+                if run is None or is_being_deleted(run):
+                    await session.commit()
+                    return False
+                flagged = await self._bus.is_pause_requested(task_id)
+                if run.status not in WORKER_HELD_STATUSES:
+                    if flagged:
+                        await self._bus.clear_pause_request(task_id)
+                    await session.commit()
+                    return False
+                announced, extra = AnnouncedRun.of(run), {}
+                if crash is not None:
+                    status = TaskStatus.failed
+                    extra = {"error": str(crash), "failure_code": classify_failure_code(str(crash))}
+                elif flagged:
+                    status = TaskStatus.paused
+                else:
+                    status = TaskStatus.queued
+                await repo.set_task_status(run, status, error_message=extra.get("error"))
+                if flagged:
+                    await self._bus.clear_pause_request(task_id)
+                await session.commit()
+                self._log.info("run %s had no worker any more; it is %s", task_id, status.value)
+                if status is TaskStatus.failed:
+                    await self._restore_after_crash(session, run)
+        except Exception:
+            self._log.exception("settling the status of %s failed", task_id)
+            return False
+        await announce_status(
+            self._bus, announced, status.value, action="settling a run", **extra,
+        )
+        return status is TaskStatus.queued
+
+    async def _restore_after_crash(self, session: AsyncSession, run: Task) -> None:
+        """A failed rerun shows its recording's previous version again. A
+        failure is left to the worker's next start (recover_failed_reruns)."""
+        try:
+            await on_rerun_failed(
+                session, run, settings=getattr(self._processor, "settings", None),
+            )
+        except Exception:
+            self._log.exception("restoring the previous version after a crash failed")
+            await session.rollback()
+
+    async def hold_active(self) -> None:
+        """Put a run this pool is on that reads `queued` back to `running`.
+
+        The API queues a paused run once its pause flag is gone, which means
+        the worker let go. Not when the flag was lost (Redis restarted): the
+        step goes on, and as a queued run it would be edited or deleted under
+        it. A run its own coroutine has just queued (an edit applied at a
+        boundary) may be caught here in the moment before that coroutine ends;
+        the reap queues it again then.
+        """
+        held = [task_id for task_id, atask in self._active.items() if not atask.done()]
+        if not held:
+            return
+        async with self._session_factory() as session:
+            repo = Repo(session)
+            found = (await session.scalars(
+                select(Task.id).where(Task.id.in_(held), Task.status == TaskStatus.queued)
+                .order_by(Task.id)
+            )).all()
+            await session.commit()
+            for task_id in found:
+                run = await repo.lock_task(task_id)
+                if (
+                    run is None or run.status != TaskStatus.queued
+                    or self._active[task_id].done()
+                ):
+                    await session.commit()
+                    continue
+                announced = AnnouncedRun.of(run)
+                await repo.set_task_status(run, TaskStatus.running)
+                await session.commit()
+                self._log.info("run %s read queued while it is worked on", task_id)
+                await announce_status(
+                    self._bus, announced, TaskStatus.running.value, action="holding a run",
+                )
+
+    async def settle_unheld(self) -> bool:
+        """Every `_UNHELD_SWEEP_S`: settle the runs that read as a worker's
+        although this pool has none of them (`_settle_let_go`): running,
+        waiting, or paused with the pause flag up. Only the pool makes a run
+        active, and this runs in its loop, so what is not active now stays so
+        meanwhile. One worker process serves the queue (`requeue_running_tasks`
+        relies on that too). Returns whether a run was queued.
+        """
+        now = time.monotonic()
+        if now < self._next_unheld_sweep:
+            return False
+        self._next_unheld_sweep = now + _UNHELD_SWEEP_S
+        async with self._session_factory() as session:
+            rows = (await session.execute(
+                select(Task.id, Task.status)
+                .where(
+                    Task.status.in_((*WORKER_HELD_STATUSES, TaskStatus.paused)),
+                    Task.id.notin_(list(self._active)),
+                )
+                .order_by(Task.created_at, Task.id)
+            )).all()
+        queued = False
+        for task_id, status in rows:
+            # A paused run without the flag is simply paused.
+            if status == TaskStatus.paused and not await self._bus.is_pause_requested(task_id):
+                continue
+            if await self._delete_if_requested(task_id):
+                continue
+            queued = await self._settle_let_go(task_id) or queued
+        return queued
 
     async def _settle_pending_edit(self, task_id: uuid.UUID) -> None:
         """Settle the edit a dialog's Start left pending on a run the pool

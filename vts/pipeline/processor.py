@@ -359,21 +359,9 @@ class TaskProcessor:
                 # the edit is applied under it.
                 if await self._settle_pending_edit_on_exit(
                     session, repo, task, logger, requeue=False,
-                ) is None:
+                ) is None or not await self._let_go_paused(session, repo, task_id, logger):
                     logger.info("task %s deleted mid-flight; exiting quietly", task_id)
                     await self.bus.clear_pause_request(task_id)
-                    return
-                await self.bus.clear_pause_request(task.id)
-                await self._ctx.refresh_task(session, task)
-                if task.status != TaskStatus.paused:
-                    await repo.set_task_status(task, TaskStatus.paused)
-                    await session.commit()
-                await self.bus.publish_event(
-                    user_id=str(task.user_id),
-                    task_id=str(task.id),
-                    event="task_status",
-                    data=task_status_data(TaskStatus.paused.value, task.recording_id),
-                )
             except TaskAwaitingInput as e:
                 logger.info("task awaiting input: %s (step=%s)", task.id, e.step)
                 # An edit pending as the label wait begins is applied first.
@@ -574,8 +562,8 @@ class TaskProcessor:
                     # The completion goes on under the run's lock.
                     await repo.lock_task(task.id)
                 return False
-            if user_pause:
-                await self._pause_for_user(session, repo, task, logger)
+            if user_pause and not await self._let_go_paused(session, repo, task.id, logger):
+                raise _TaskGone()
             return True
         until = locked.edit_lock_until
         if (
@@ -645,21 +633,35 @@ class TaskProcessor:
             logger.info("applied the reprocess dialog's edit")
         return outcome == "applied"
 
-    async def _pause_for_user(
-        self, session: AsyncSession, repo: Repo, task: Any, logger: logging.Logger,
-    ) -> None:
-        """The user's pause, honoured at a boundary after the edit applied."""
-        locked = await repo.lock_task(task.id)
+    async def _let_go_paused(
+        self, session: AsyncSession, repo: Repo, task_id: uuid.UUID, logger: logging.Logger,
+    ) -> bool:
+        """The worker lets go of the run because the user paused it: write
+        `paused`, withdraw the flag, commit and announce. Returns False when
+        the run is gone.
+
+        One step under the run's lock, which a resume takes too, so a resume
+        comes either before it or after it. Before: the resume found the flag
+        up, withdrew it and wrote `running` (it takes the flag for a worker
+        still on the run). This finds that and leaves the status alone; the
+        pool queues the run once it has reaped it. After: the resume finds the
+        flag down and queues the run itself (vts-6ybt)."""
+        locked = await repo.lock_task(task_id)
         if locked is None:
-            raise _TaskGone()
-        run_id, announced = locked.id, AnnouncedRun.of(locked)
+            await session.rollback()
+            return False
+        if locked.status != TaskStatus.paused and not await self.bus.is_pause_requested(task_id):
+            await session.commit()
+            logger.info("the pause of %s was withdrawn", task_id)
+            return True
+        announced = AnnouncedRun.of(locked)
         locked.paused_for_edit = False
         if locked.status != TaskStatus.paused:
             await repo.set_task_status(locked, TaskStatus.paused)
+        await self.bus.clear_pause_request(task_id)
         await session.commit()
-        await self.bus.clear_pause_request(run_id)
-        logger.info("task paused: %s", run_id)
         await announce_status(self.bus, announced, TaskStatus.paused.value, action="pausing")
+        return True
 
     async def _settle_pending_edit_on_exit(
         self,
@@ -771,17 +773,10 @@ class TaskProcessor:
             logger.info("task canceled: %s", task_id)
             return
         logger.info("task interrupted for pause: %s", task_id)
-        await self.bus.clear_pause_request(task_id)
-        await self._ctx.refresh_task(session, task)
-        if task.status != TaskStatus.paused:
-            await repo.set_task_status(task, TaskStatus.paused)
-            await session.commit()
-        await self.bus.publish_event(
-            user_id=str(task.user_id),
-            task_id=str(task.id),
-            event="task_status",
-            data=task_status_data(TaskStatus.paused.value, task.recording_id),
-        )
+        # What the interrupted step had not committed goes with it.
+        await session.rollback()
+        if not await self._let_go_paused(session, repo, task_id, logger):
+            await self.bus.clear_pause_request(task_id)
 
     async def _try_donor_clone(
         self, session, repo: Repo, task: Task, task_id: uuid.UUID
