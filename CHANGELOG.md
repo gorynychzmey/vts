@@ -9,6 +9,14 @@ All notable changes to this project are documented in this file.
   page, and so no Copy, Save or Share. MCP and a delivery of "summary" did not
   find it either, and now do. Existing recordings are fixed without a
   migration. (vts-6ybt)
+- A personal API token (`vts_…`) works on `/mcp` when login is on, as
+  `docs/AUTH.md` promised; it was refused with 401. The web pages open for a
+  valid token too.
+- MCP can report a task that waits for its voices to be named. One such task
+  broke the answer of `list_tasks`, `get_status` and `wait_for_task`.
+- `python -m vts.cli.create_api_token` creates a user and a token for a service
+  account, and `scripts/live_check.py` walks a running server the way a person
+  does, from a link to a copied transcript (`docs/live-check.md`).
 
 ## 1.15.1 — Kept versions expire and lose their audio (vts-wzoc)
 

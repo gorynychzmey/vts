@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
+from typing import get_args
 
+from vts.db.models import TaskStatus
 from vts.mcp.schemas import (
     ProgressCounts,
     PromptInfo,
     PromptResult,
     SubmitVideoResult,
+    TaskStatusLiteral,
     TaskStatusResult,
     TaskSummary,
     TranscriptResult,
@@ -87,3 +90,9 @@ def test_wait_result_reached_flag() -> None:
         updated_at=datetime.now(tz=timezone.utc),
     )
     assert r.reached is True
+
+
+def test_every_task_status_can_be_reported() -> None:
+    """A status the type does not know breaks the answer that carries it:
+    one task waiting for its voices to be named failed the whole list."""
+    assert set(get_args(TaskStatusLiteral)) == {s.value for s in TaskStatus}

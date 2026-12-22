@@ -14,6 +14,7 @@ from vts.api.schemas import stage_dependency_error
 from vts.db.models import TaskStatus
 from vts.mcp.cursor import decode_cursor, encode_cursor
 from vts.mcp.schemas import (
+    TaskStatusLiteral,
     DeliveryStatusInfo,
     DeliveryCredentialInfo,
     DeliveryTargetInfo,
@@ -334,7 +335,7 @@ async def list_tasks(
     *,
     user: _UserLike,
     repo: _RepoListLike,
-    status: Literal["queued", "running", "waiting", "paused", "completed", "archived", "failed", "canceled"] | None = None,
+    status: TaskStatusLiteral | None = None,
     limit: int = 20,
     cursor: str | None = None,
     q: str | None = None,

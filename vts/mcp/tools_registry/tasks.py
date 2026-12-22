@@ -32,6 +32,7 @@ from vts.mcp.schemas import (
     TaskStatusResult,
     TranscriptResult,
     WaitResult,
+    TaskStatusLiteral,
 )
 from vts.mcp.tools import (
     get_prompt_result,
@@ -127,9 +128,7 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(name="list_tasks", annotations=READ_ONLY)
     async def _list_tasks(
-        status: Literal[
-            "queued", "running", "paused", "completed", "archived", "failed", "canceled"
-        ] | None = None,
+        status: TaskStatusLiteral | None = None,
         limit: int = 20,
         cursor: str | None = None,
         q: str | None = None,

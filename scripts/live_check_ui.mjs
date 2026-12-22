@@ -203,7 +203,7 @@ async function walk(order, browser, step, shown) {
     await get(`/api/recordings/${recording.id}/text/raw`, "text/plain"));
 
   // The form's "Summary" is the user's own copy of the vendor prompt, so its
-  // result is stored like any other prompt's, and has_summary stays false.
+  // result is stored like any other prompt's; the page shows it as the Summary tab.
   const asked = ((task.options && task.options.prompts) || []).length > 0;
   const made = (recording.prompt_results || []).find((one) => one.status === "completed");
   if (made) {

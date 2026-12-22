@@ -10,7 +10,8 @@ from vts.api.schemas import DeliveryRef
 
 
 TaskStatusLiteral = Literal[
-    "queued", "running", "waiting", "paused", "completed", "archived", "failed", "canceled"
+    "queued", "running", "waiting", "paused", "completed", "archived", "failed", "canceled",
+    "awaiting_input"
 ]
 
 
