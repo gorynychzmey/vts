@@ -187,7 +187,9 @@ async def test_second_acquire_is_being_edited(authed_app, client, redis, clock):
     first = await client.post(f"/api/tasks/{run}/edit-lock")
     assert first.status_code == 200, first.text
     body = first.json()
-    assert set(body) == {"token", "expires_at", "mode"}
+    assert set(body) == {
+        "token", "expires_at", "mode", "options", "base", "pending_start_stage", "resend", "position",
+    }
     assert body["mode"] == "queued"
     assert _at(body["expires_at"]) == T0 + timedelta(seconds=120)
     stored = await _task(factory, run)

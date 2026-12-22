@@ -320,6 +320,7 @@ async def reprocess_recording_endpoint(
         applied = await submit_edit(
             session, bus, unfinished, lock_token=payload.lock_token, options=options,
             start_stage=payload.start_stage, resend=payload.resend, settings=settings,
+            base=payload.base,
         )
         out = ReprocessEditOut(applied=applied, pending=not applied)
         return JSONResponse(

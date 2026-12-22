@@ -840,7 +840,12 @@ async def acquire_edit_lock(
     except ReprocessRefused as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.reason) from exc
     await session.commit()
-    return EditLockOut(token=lock.token, expires_at=lock.expires_at, mode=lock.mode)
+    return EditLockOut(
+        token=lock.token, expires_at=lock.expires_at, mode=lock.mode,
+        options=lock.options, base=lock.base, position=lock.position,
+        pending_start_stage=lock.pending.start_stage if lock.pending else None,
+        resend=lock.pending.resend if lock.pending else None,
+    )
 
 
 @router.put("/api/tasks/{task_id}/edit-lock", response_model=EditLockRenewedOut)

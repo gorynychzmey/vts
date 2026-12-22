@@ -34,11 +34,17 @@ from vts.db.models import Task, TaskStatus, utcnow
 from vts.db.repo import Repo
 from vts.services.redis_bus import AnnouncedRun, announce_status
 from vts.services.reprocess import (
+    PendingEdit,
     ReprocessRefused,
     RunBeingDeleted,
+    expected_options,
     is_being_deleted,
+    order_fingerprint,
+    run_position,
     unfinished_run_guard,
 )
+from vts.services.recording_meta import ORDER_OPTION_KEYS
+from vts.services.reprocess_stages import Stage
 
 EDIT_LOCK_TTL = timedelta(seconds=120)
 HEARTBEAT_EVERY = timedelta(seconds=30)
@@ -89,6 +95,13 @@ class EditLock:
     token: uuid.UUID
     expires_at: datetime
     mode: EditMode
+    # What the dialog shows (`EditLockOut`): the settings the run will have,
+    # their fingerprint, what an edit still waiting asked for, and where the
+    # run stands.
+    options: dict
+    base: str
+    pending: PendingEdit | None
+    position: Stage | None
 
 
 def current_time() -> datetime:
@@ -128,8 +141,10 @@ async def acquire(
     for); without one it is made here. The token of the lock held already
     renews that lock: the same request sent again. Nothing but the lock
     changes: a running run keeps running (the worker pauses it between steps),
-    and the mode tells the dialog which of the three it is editing. `bus` is
-    unused: taking a lock announces nothing.
+    and the mode tells the dialog which of the three it is editing. The answer
+    also says what the dialog shows, an edit that still waits for the worker
+    included: nothing else shows that one. `bus` is unused: taking a lock
+    announces nothing.
     """
     del bus
     locked = await _locked(session, task)
@@ -149,7 +164,14 @@ async def acquire(
     locked.edit_lock_token = token
     locked.edit_lock_until = expires_at
     await session.flush()
-    return EditLock(token=token, expires_at=expires_at, mode=_mode(locked.status))
+    expected = expected_options(locked)
+    return EditLock(
+        token=token, expires_at=expires_at, mode=_mode(locked.status),
+        options={key: expected[key] for key in ORDER_OPTION_KEYS if key in expected},
+        base=order_fingerprint(expected),
+        pending=PendingEdit.of(locked),
+        position=run_position(locked),
+    )
 
 
 async def heartbeat(session: AsyncSession, task: Task, token: uuid.UUID, *, now: datetime) -> datetime:

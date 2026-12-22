@@ -10,6 +10,7 @@ the new run.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import logging
 import shutil
@@ -251,7 +252,8 @@ async def preview_for_dialog(
     broken setting dependency as POST /api/tasks words it).
 
     `run` is the recording's unfinished run, which the dialog edits in place
-    (compared with its own options); without one the dialog starts a new run.
+    (compared with the options it will have, `expected_options`); without one
+    the dialog starts a new run.
     `options` are aligned with the order already (`align_options`). Checked
     as a start from the first stage would be, so no stage limit refuses; the
     stages a language limit keeps out are shown unselectable instead. A
@@ -275,7 +277,8 @@ async def preview_for_dialog(
 
         preview = preview_reprocess(
             recording, await comparable_order(repo, user_id, options),
-            order_options=await comparable_order(repo, user_id, run.options), in_place=True,
+            order_options=await comparable_order(repo, user_id, expected_options(run)),
+            in_place=True,
         )
         if lock_token is None:
             refusal = "lock_required"
@@ -287,7 +290,10 @@ async def preview_for_dialog(
             refusal = "lock_lost"
         else:
             try:
-                await check_edit(repo, recording, run, user_id, options, Stage.download)
+                await check_edit(
+                    repo, recording, run, user_id, options, Stage.download,
+                    base=expected_options(run),
+                )
             except ReprocessRefused as exc:
                 refusal = exc.reason
     if refusal is None:
@@ -425,8 +431,8 @@ async def prepare_options(
     than refused, and one whose adapter is not loaded right now stays (its
     delivery parks in `waiting_adapter` until the plugin is back). Then the
     settings are spelt as the order they continue spells them
-    (`align_options`): the options of the unfinished `run` when it is edited
-    in place, else the recording's.
+    (`align_options`): the options the unfinished `run` will have
+    (`expected_options`) when it is edited in place, else the recording's.
     """
     options = dict(requested)
     dropped: list[str] = []
@@ -449,7 +455,7 @@ async def prepare_options(
             )
         except DeliveryValidationError as exc:
             error = str(exc)
-    order = run.options if run is not None else recording.options
+    order = expected_options(run) if run is not None else recording.options
     return PreparedOptions(
         options=await align_options(repo, user_id, order, options),
         dropped_delivery=dropped, delivery_error=error,
@@ -1515,9 +1521,12 @@ def run_position(run: Task) -> Stage | None:
 
 async def check_edit(
     repo: Repo, recording: Any, run: Task, user_id: uuid.UUID, options: dict, start_stage: Stage,
+    *, base: dict | None = None,
 ) -> Stage | None:
     """Every refusal an edit of `run` can meet before it writes anything.
-    Returns the first changed stage, against the run's own options.
+    Returns the first changed stage, against the run's own options, or
+    against `base`: what the dialog shows while an earlier edit waits
+    (`expected_options`).
 
     Unlike a new run, media is not required: a queued first run has not
     downloaded yet."""
@@ -1527,7 +1536,7 @@ async def check_edit(
     if error is not None:
         raise ReprocessRefused(422, error)
     first = first_changed_stage(
-        await comparable_order(repo, user_id, run.options),
+        await comparable_order(repo, user_id, run.options if base is None else base),
         await comparable_order(repo, user_id, options),
     )
     if first is not None and start_stage > first:
@@ -1904,6 +1913,32 @@ class PendingEdit:
             resend=bool(stored.get("resend", True)),
         )
 
+    @classmethod
+    def of(cls, run: Any) -> PendingEdit | None:
+        return cls.from_json(run.pending_edit) if run.pending_edit else None
+
+
+def expected_options(run: Any) -> dict:
+    """The options the run will have: its own, with the settings of the edit
+    that waits for the worker already in them. What the dialog shows and what
+    its changes are measured against: a second Start sent while the first
+    waits must add to it, not undo it."""
+    options = dict(run.options or {})
+    pending = PendingEdit.of(run)
+    if pending is not None:
+        options.update({
+            key: copy.deepcopy(pending.options[key])
+            for key in ORDER_OPTION_KEYS if key in pending.options
+        })
+    return options
+
+
+def order_fingerprint(options: dict) -> str:
+    """Names the settings in `options` (`ORDER_OPTION_KEYS`). The same before
+    and after a waiting edit is applied, since the settings are."""
+    order = {key: options[key] for key in ORDER_OPTION_KEYS if key in options}
+    return hashlib.sha256(json.dumps(order, sort_keys=True).encode()).hexdigest()[:32]
+
 
 async def submit_edit(
     session: AsyncSession,
@@ -1915,6 +1950,7 @@ async def submit_edit(
     start_stage: Stage,
     resend: bool,
     settings: Any = None,
+    base: str | None = None,
 ) -> bool:
     """The dialog's Start on an unfinished run. Returns True when the edit was
     applied (`apply_edit`), False when it was stored as `pending_edit` for
@@ -1927,6 +1963,13 @@ async def submit_edit(
     the worker never meets a refusal the dialog was not told about. A stored
     edit consumes the dialog's lock: the dialog closes, and the run, queued
     by the worker, must not wait for the lock to expire. Commits.
+
+    An edit that still waits is not replaced but added to: the dialog showed
+    its settings (`expected_options`), so these options carry them, and the
+    start is the earlier of the two; `resend` is this one's. `base` is the
+    `order_fingerprint` the dialog was opened on: when the run's settings are
+    others by now (the waiting edit was dropped), the start would bring back
+    values nobody chose, and is refused with 409 `settings_changed`.
     """
     from vts.services import edit_lock
 
@@ -1939,16 +1982,24 @@ async def submit_edit(
         # storing over it is right; the dialog tries again in a moment. Only
         # a paused run: a flag left on any other is stale.
         raise ReprocessRefused(409, "pausing")
+    expected = expected_options(locked)
+    if base is not None and base != order_fingerprint(expected):
+        raise ReprocessRefused(409, "settings_changed")
+    recording = await repo.recording_for_task(locked.id)
+    if recording is None:
+        raise edit_lock.RunGone()
+    await check_edit(
+        repo, recording, locked, locked.user_id, options, start_stage, base=expected,
+    )
+    waiting = PendingEdit.of(locked)
+    if waiting is not None:
+        start_stage = min(start_stage, waiting.start_stage)
     if not holds_edit_for_worker(locked, pause_requested=False):
         await apply_edit(
             session, bus, locked, options=options, start_stage=start_stage, resend=resend,
             lock_token=lock_token, settings=settings,
         )
         return True
-    recording = await repo.recording_for_task(locked.id)
-    if recording is None:
-        raise edit_lock.RunGone()
-    await check_edit(repo, recording, locked, locked.user_id, options, start_stage)
     locked.pending_edit = PendingEdit(options, start_stage, resend).to_json()
     locked.edit_lock_token = None
     locked.edit_lock_until = None

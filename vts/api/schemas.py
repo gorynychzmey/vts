@@ -446,6 +446,9 @@ class ReprocessRequest(BaseModel):
     # The dialog's edit lock on the recording's unfinished run: required when
     # there is one, which is then edited in place rather than run anew.
     lock_token: UUID | None = None
+    # The lock answer's `base`: the settings the dialog was opened on. The edit
+    # is refused (409 `settings_changed`) when the run's are others by now.
+    base: str | None = None
 
 
 class ReprocessEditOut(BaseModel):
@@ -603,12 +606,22 @@ class TaskIdsRequest(BaseModel):
 
 
 class EditLockOut(BaseModel):
-    """The reprocess dialog's lock on an unfinished run (vts-6ybt). The token
-    is returned to its holder only, here."""
+    """The reprocess dialog's lock on an unfinished run (vts-6ybt), and what
+    the dialog shows. The token is returned to its holder only, here."""
 
     token: UUID
     expires_at: datetime
     mode: Literal["queued", "paused", "running"]
+    # The settings the run will have: its own, with the edit that waits for
+    # the running step (an earlier Start answered 202) already in them.
+    options: dict
+    # Names those settings; the Start sends it back.
+    base: str
+    # That edit's start stage and `resend`; null when none waits.
+    pending_start_stage: Stage | None = None
+    resend: bool | None = None
+    # The stage the run is at; null when every step is done.
+    position: Stage | None = None
 
 
 class EditLockAcquireIn(BaseModel):
