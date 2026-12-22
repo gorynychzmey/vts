@@ -115,3 +115,15 @@ def test_all_naive_creation_times_still_order_by_creation_time():
     ordered, source = resolve_order(entries)
     assert [e["filename"] for e in ordered] == ["a.mkv", "b.mkv"]
     assert source == "creation_time"
+
+
+def test_an_order_set_by_hand_beats_every_automatic_signal():
+    # Recording time, file date and name all say a, b, c.
+    entries = [
+        {**_e("a.m4a", creation_time="2026-08-01T10:00:00Z", last_modified=1), "position": 2},
+        {**_e("b.m4a", creation_time="2026-08-01T10:05:00Z", last_modified=2), "position": 0},
+        {**_e("c.m4a", creation_time="2026-08-01T10:10:00Z", last_modified=3), "position": 1},
+    ]
+    ordered, source = resolve_order(entries)
+    assert [e["filename"] for e in ordered] == ["b.m4a", "c.m4a", "a.m4a"]
+    assert source == "manual"

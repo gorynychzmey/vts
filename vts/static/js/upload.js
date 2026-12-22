@@ -191,6 +191,7 @@ async function uploadFilesChunked(files, fields) {
           total_size: f.size,
           last_modified: f.lastModified || null,
         })),
+        order: fields.order,
         language: fields.language || null,
         audio_only: fields.audio_only,
         transcript: fields.transcript,

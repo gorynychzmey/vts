@@ -8,6 +8,7 @@ from pydantic import (
     AliasChoices,
     BaseModel,
     Field,
+    StrictInt,
     field_serializer,
     field_validator,
     model_validator,
@@ -910,6 +911,10 @@ class UploadInitRequest(BaseModel):
     # When present, this is a multi-file set and `filename`/`total_size` above
     # are ignored. Absent means the existing single-file flow (vts-vm0).
     files: list[UploadFileSpec] | None = None
+    # The order to join `files` in, as indices into it, sent only when the
+    # person arranged them by hand. Absent: the server decides
+    # (vts.services.upload_order).
+    order: list[StrictInt] | None = None
 
     @model_validator(mode="after")
     def _require_legacy_fields_or_files(self) -> "UploadInitRequest":

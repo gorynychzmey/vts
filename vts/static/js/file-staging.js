@@ -11,7 +11,10 @@
 //
 // Order is significant: several files are concatenated in extract_audio, so the
 // row number is always shown and the rows can be reordered by dragging.
+// Until the person moves a row the server picks the order itself (recording
+// time, file date, name); after that the list is joined exactly as shown.
 const stagedFiles = [];
+let stagedOrderByHand = false;
 
 const fileDropEl = document.getElementById("file-drop");
 const fileListEl = document.getElementById("file-list");
@@ -124,7 +127,8 @@ function renderStagedFiles() {
 
   if (fileFootTextEl) {
     const total = stagedFiles.reduce((sum, f) => sum + (f.size || 0), 0);
-    fileFootTextEl.textContent = t("new_task.file_summary", {
+    const key = stagedOrderByHand ? "new_task.file_summary_by_hand" : "new_task.file_summary";
+    fileFootTextEl.textContent = t(key, {
       count: stagedFiles.length,
       size: formatFileSize(total),
     });
@@ -160,6 +164,7 @@ function addStagedFiles(files) {
 function removeStagedFile(index) {
   if (index < 0 || index >= stagedFiles.length) return;
   stagedFiles.splice(index, 1);
+  if (!stagedFiles.length) stagedOrderByHand = false;
   showFileWarning("");
   renderStagedFiles();
 }
@@ -168,6 +173,7 @@ function moveStagedFile(from, to) {
   if (from === to || from < 0 || to < 0 || from >= stagedFiles.length || to >= stagedFiles.length) return;
   const [moved] = stagedFiles.splice(from, 1);
   stagedFiles.splice(to, 0, moved);
+  stagedOrderByHand = true;
   renderStagedFiles();
   // Keep the moved row focused so repeated keyboard moves do not lose the caret.
   const rows = fileListEl?.querySelectorAll(".file-row");
@@ -177,6 +183,7 @@ function moveStagedFile(from, to) {
 
 function clearStagedFiles() {
   stagedFiles.length = 0;
+  stagedOrderByHand = false;
   showFileWarning("");
   renderStagedFiles();
 }

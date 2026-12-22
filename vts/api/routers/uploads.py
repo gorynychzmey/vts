@@ -78,6 +78,10 @@ async def uploads_init(
 ) -> UploadInitOut:
     # Validated now, before any bytes move; created at finalize (vts-qwcj).
     tag_names = tag_names_or_422(payload.tags)
+    if payload.order is not None and (
+        not payload.files or sorted(payload.order) != list(range(len(payload.files)))
+    ):
+        raise HTTPException(status_code=422, detail="order must name each of the files exactly once")
     if payload.files:
         if len(payload.files) > settings.upload_max_files:
             raise HTTPException(
@@ -112,15 +116,18 @@ async def uploads_init(
             "delivery": normalized_delivery,
         }
         # Order is resolved at finalize, once creation_time can be probed
-        # from the actual bytes. Index here is just selection order.
+        # from the actual bytes. Index here is just selection order;
+        # `position` is where the person put the file, when they did.
+        positions = {index: position for position, index in enumerate(payload.order or [])}
         spec_files = [
             {
                 "filename": f.filename,
                 "suffix": Path(f.filename).suffix.lower(),
                 "total_size": f.total_size,
                 "last_modified": f.last_modified,
+                "position": positions.get(index),
             }
-            for f in payload.files
+            for index, f in enumerate(payload.files)
         ]
         UploadSession.init_multi(
             settings.artifacts_root, user.username,
@@ -546,6 +553,7 @@ async def uploads_finalize(
                     "filename": entry["filename"],
                     "creation_time": probe.creation_time,
                     "last_modified": entry.get("last_modified"),
+                    "position": entry.get("position"),
                     "index": entry["index"],
                     "duration_sec": probe.duration_sec,
                 }

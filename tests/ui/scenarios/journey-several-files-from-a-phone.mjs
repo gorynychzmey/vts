@@ -8,11 +8,13 @@
 //
 // The walk, at 375 px (a phone journey):
 //   choose "File" -> pick two files -> add a third with "Add more" -> the rows
-//   are numbered and the footer counts them -> move one up -> Create task ->
-//   the upload sends the files in the order shown -> ONE row in Processing ->
+//   are numbered and the footer counts them, saying the order is chosen
+//   automatically -> move one up -> the footer says they are joined in this
+//   order -> Create task -> the upload sends the files in the order shown and
+//   names that order as the one to join them in -> ONE row in Processing ->
 //   it completes -> ONE recording in the Library -> open it -> the transcript
 //   of the whole set reads on -> "About processing" names the three source
-//   files in the order the server joined them.
+//   files in the order set on the form.
 import { launch } from "../harness.mjs";
 import { startRecordServer, waitUntil } from "../record-stub.mjs";
 import { recording, recordApi, silentWav, statusFlags } from "../record-media-fixture.mjs";
@@ -30,7 +32,7 @@ const BLOCKS = [
   { label: "Speaker 1", speaker: "SPEAKER_00", sentences: [{ start: 22, end: 24, text: "Third message, thanks." }] },
 ];
 const SOURCE_FILES = NAMES.map((n, i) => ({ name: n, offset_sec: i * 10, duration_sec: 10 }));
-const OPTIONS = { transcript: true, prompts: [], source_files: SOURCE_FILES, source_files_order: "creation_time" };
+const OPTIONS = { transcript: true, prompts: [], source_files: SOURCE_FILES, source_files_order: "manual" };
 
 async function startServer() {
   const live = { inits: [], patched: [], finalized: 0, task: null, listed: false };
@@ -126,7 +128,7 @@ export async function run() {
       fail(`the staged rows are ${JSON.stringify(rows)}`);
     }
     const foot = await page.locator("#file-foot").innerText();
-    if (!foot.includes("3 file(s)") || !foot.includes("5.9 KB") || !foot.includes("joined in this order")) {
+    if (!foot.includes("3 file(s)") || !foot.includes("5.9 KB") || !foot.includes("sorted automatically") || foot.includes("joined in this order")) {
       fail(`the footer says ${JSON.stringify(foot)}`);
     }
 
@@ -134,12 +136,16 @@ export async function run() {
     await page.locator("#file-list .file-row").nth(2).getByRole("button", { name: "Move up" }).click();
     await page.waitForFunction((want) => [...document.querySelectorAll("#file-list .file-row-name")].map((e) => e.textContent).join("|") === want,
       NAMES.join("|"), { timeout: 4000 }).catch(() => fail("'Move up' did not put the file second"));
+    const footMoved = await page.locator("#file-foot").innerText();
+    if (!footMoved.includes("joined in this order")) fail(`after a move the footer says ${JSON.stringify(footMoved)}`);
 
     await page.getByRole("button", { name: "Create task" }).click();
     await waitUntil(() => live.finalized > 0, 6000);
     if (live.inits.length !== 1) fail(`${live.inits.length} uploads were started, wanted one`);
     const sent = (live.inits[0]?.files || []).map((f) => f.filename);
     if (sent.join("|") !== NAMES.join("|")) fail(`the upload lists the files as ${JSON.stringify(sent)}, the screen showed ${JSON.stringify(NAMES)}`);
+    const order = JSON.stringify(live.inits[0]?.order);
+    if (order !== "[0,1,2]") fail(`the upload names the order to join as ${order}, wanted [0,1,2]`);
     const sizes = live.patched.map((p) => `${p.index}:${p.size}`).join(",");
     if (sizes !== "0:1000,1:2000,2:3000") fail(`the bytes sent were ${sizes}`);
 
@@ -174,7 +180,7 @@ export async function run() {
 
     // What the recording was built from.
     await tab.getByRole("tab", { name: "About processing" }).click();
-    const want = "Source files (ordered by recording time): 1. voice-1.opus; 2. voice-2.opus; 3. voice-3.opus";
+    const want = "Source files (in the order you set): 1. voice-1.opus; 2. voice-2.opus; 3. voice-3.opus";
     await tab.waitForFunction((w) => [...document.querySelectorAll(".about-source-files")].some((e) => e.textContent === w && e.offsetHeight > 0),
       want, { timeout: 5000 }).catch(async () => {
       fail(`About processing lacks ${JSON.stringify(want)}; has ${JSON.stringify(await tab.locator(".about-source-files").allInnerTexts())}`);

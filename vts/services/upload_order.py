@@ -1,8 +1,11 @@
 """Decide the order in which uploaded files are concatenated (vts-vm0).
 
-The order files are joined in is the order they are heard in, and it is decided
-server-side with no user step — so the fallback chain matters. Preference:
+The order files are joined in is the order they are heard in. A person who
+arranged the files by hand has the last word: the client then sends that order
+and it is taken as it is. Otherwise it is decided here, so the fallback chain
+matters. Preference:
 
+  0. the order set by hand (`position` on every entry)
   1. container `creation_time` — the true recording time, survives copying
   2. the browser's `lastModified` — present for every file, but for a file
      downloaded from a messenger it is the DOWNLOAD time
@@ -53,11 +56,17 @@ def _parse(value: str | None) -> datetime | None:
 def resolve_order(entries: list[dict]) -> tuple[list[dict], str]:
     """Return (ordered entries, which rule decided the order).
 
+    `position` is the person's own order; the other signals are not looked at
+    when every entry carries one.
+
     A signal is used only when it is present AND discriminating for every file:
     a set downloaded in one go shares one mtime, which is no order at all, and
     silently trusting it would scramble the recording.
     """
     items = list(entries)
+
+    if all(e.get("position") is not None for e in items):
+        return sorted(items, key=lambda e: e["position"]), "manual"
 
     stamps = [_parse(e.get("creation_time")) for e in items]
     if all(s is not None for s in stamps) and len({s for s in stamps} ) == len(items):

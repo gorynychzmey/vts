@@ -43,8 +43,9 @@ Run: `tests/ui/scenarios/journey-link-to-shared-transcript.mjs`
 ## 2. Several files from a phone become one recording
 
 1. On a phone-sized screen, choose several audio or video files in one go.
-2. They are listed in order and submitted as one task.
-3. The result is one recording with one transcript.
+2. They are listed, can be reordered, and are submitted as one task.
+3. The result is one recording with one transcript, joined in the order set on
+   the form, or by recording time when nobody moved a file.
 
 Run: `tests/ui/scenarios/journey-several-files-from-a-phone.mjs`
 

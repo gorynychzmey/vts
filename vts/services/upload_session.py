@@ -165,6 +165,7 @@ class UploadSession:
                 "suffix": item["suffix"],
                 "total_size": item["total_size"],
                 "last_modified": item.get("last_modified"),
+                "position": item.get("position"),
                 "received": 0,
             })
 

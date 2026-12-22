@@ -119,3 +119,31 @@ async def test_init_rejects_missing_files_and_missing_legacy_fields(client):
     not silently accept an empty/ambiguous request."""
     r = await client.post("/api/uploads/init", json={}, headers=_HEADERS)
     assert r.status_code == 422, r.text
+
+
+def _set_body(**extra):
+    return {
+        "files": [
+            {"filename": n, "total_size": 4, "last_modified": None}
+            for n in ("a.m4a", "b.m4a", "c.m4a")
+        ],
+        **extra,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", [
+    [], [0, 1], [0, 1, 2, 3], [0, 1, 1], [0, 1, 3], [-1, 0, 1],
+    ["0", "1", "2"], [True, False, 2], "012", [0.0, 1.0, 2.0],
+])
+async def test_init_rejects_an_order_that_does_not_name_each_file_once(client, order):
+    r = await client.post("/api/uploads/init", json=_set_body(order=order), headers=_HEADERS)
+    assert r.status_code == 422, (order, r.text)
+
+
+@pytest.mark.asyncio
+async def test_init_rejects_an_order_for_a_single_file(client):
+    r = await client.post("/api/uploads/init", json={
+        "filename": "a.m4a", "total_size": 4, "order": [0],
+    }, headers=_HEADERS)
+    assert r.status_code == 422, r.text

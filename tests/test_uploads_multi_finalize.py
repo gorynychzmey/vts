@@ -486,3 +486,91 @@ async def test_a_retried_finalize_keeps_each_part_under_its_own_name(
     assert [p.name for p in parts] == [f"audio.original.{n:03d}.m4a" for n in range(3)]
     for part, name in zip(parts, ["a.m4a", "b.m4a", "c.m4a"]):
         assert part.read_bytes() == by_name[name], f"{part.name} does not hold {name}"
+
+
+def _media_dir(body) -> Path:
+    return Path(body["media_path"]).parent
+
+
+def _three_files(tmp_path):
+    """a, b, c: by recording time, by file date and by name in that order, each
+    with a tone of its own so that the bytes tell which file is where."""
+    return [
+        (name, _make_audio(tmp_path / name, 1, freq, creation=f"2026-08-01T10:0{n}:00.000000Z"))
+        for n, (name, freq) in enumerate([("a.m4a", 330), ("b.m4a", 550), ("c.m4a", 770)])
+    ]
+
+
+async def _upload_in_order(client, files, order):
+    body = {
+        "files": [
+            {"filename": n, "total_size": len(b), "last_modified": 1000 + i}
+            for i, (n, b) in enumerate(files)
+        ],
+    }
+    if order is not None:
+        body["order"] = order
+    init = await client.post("/api/uploads/init", json=body, headers=_HEADERS)
+    assert init.status_code == 200, init.text
+    upload_id = init.json()["upload_id"]
+    for index, (_, payload) in enumerate(files):
+        r = await client.patch(
+            f"/api/uploads/{upload_id}?offset=0&index={index}", content=payload, headers=_HEADERS
+        )
+        assert r.status_code == 200, r.text
+    return upload_id
+
+
+def _assert_joined_as(body, files, names):
+    by_name = dict(files)
+    assert [f["name"] for f in body["options"]["source_files"]] == names
+    assert body["options"]["source_files_order"] == "manual"
+    assert body["source_url"] == f"file://{names[0]}"
+    media_dir = _media_dir(body)
+    for position, name in enumerate(names):
+        assert (media_dir / f"audio.original.{position:03d}.m4a").read_bytes() == by_name[name]
+
+
+@pytest.mark.asyncio
+async def test_finalize_joins_in_the_order_the_person_set(client, tmp_path):
+    files = _three_files(tmp_path)
+    upload_id = await _upload_in_order(client, files, [1, 2, 0])
+
+    r = await client.post(f"/api/uploads/{upload_id}/finalize", headers=_HEADERS)
+
+    assert r.status_code == 200, r.text
+    _assert_joined_as(r.json(), files, ["b.m4a", "c.m4a", "a.m4a"])
+
+
+@pytest.mark.asyncio
+async def test_finalize_without_an_order_sorts_by_recording_time(client, tmp_path):
+    a, b, c = _three_files(tmp_path)
+    upload_id = await _upload_in_order(client, [c, a, b], None)
+
+    r = await client.post(f"/api/uploads/{upload_id}/finalize", headers=_HEADERS)
+
+    assert r.status_code == 200, r.text
+    assert [f["name"] for f in r.json()["options"]["source_files"]] == ["a.m4a", "b.m4a", "c.m4a"]
+    assert r.json()["options"]["source_files_order"] == "creation_time"
+
+
+@pytest.mark.asyncio
+async def test_a_set_order_survives_a_finalize_that_is_retried(client, tmp_path, monkeypatch):
+    from vts.db.repo import Repo
+
+    files = _three_files(tmp_path)
+    upload_id = await _upload_in_order(client, files, [2, 0, 1])
+    original = Repo.create_task
+
+    async def _boom(self, *args, **kwargs):
+        raise RuntimeError("died before the task row")
+
+    monkeypatch.setattr(Repo, "create_task", _boom)
+    with pytest.raises(RuntimeError, match="died before the task row"):
+        await client.post(f"/api/uploads/{upload_id}/finalize", headers=_HEADERS)
+    monkeypatch.setattr(Repo, "create_task", original)
+
+    r = await client.post(f"/api/uploads/{upload_id}/finalize", headers=_HEADERS)
+
+    assert r.status_code == 200, r.text
+    _assert_joined_as(r.json(), files, ["c.m4a", "a.m4a", "b.m4a"])

@@ -7,6 +7,10 @@ All notable changes to this project are documented in this file.
 - A multi-file upload whose finalize was interrupted and retried could end up
   with the files under each other's names, joined in the wrong order, or with
   one of them lost. (vts-ts0w)
+- Files moved on the new-task form are now joined in the order set there; it was
+  ignored. An untouched list is sorted as before (recording time, file date,
+  name), and the form says so. API clients can send `order` to
+  `POST /api/uploads/init`. (vts-porp)
 
 ## 1.15.2 — The summary is shown again (vts-x3cs)
 

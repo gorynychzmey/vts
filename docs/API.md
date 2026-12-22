@@ -444,6 +444,12 @@ The response carries `files: [{index, filename}]`; chunks are then sent with
 what keeps the single-file client working unchanged), and resumed with
 `GET /api/uploads/{id}/offset?index=K`. `finalize` returns one task.
 
+The parts are joined by recording time, else by file date, else by file name.
+To set the order yourself, add `order` to `init`: the indices into `files` in
+the order to join them, each exactly once (`"order": [2, 0, 1]`), or the request
+is refused with 422. `options.source_files_order` says which rule applied
+(`manual` for yours).
+
 A set must be all-video or all-audio (mixed sets are rejected at `init`), the
 combined size must not exceed `max_upload_bytes` (2 GiB by default), and it
 may contain at most `upload_max_files` files (10 by default). Both limits are

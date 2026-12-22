@@ -77,6 +77,8 @@ async function createTask(event) {
         // A set of 2+ files is always a multi-file recording: upload it as
         // one session with per-file chunking (vts-vm0). Only a single
         // selection takes the existing single-shot/chunked-by-threshold path.
+        // `files` are sent as listed; `order` says to join them that way.
+        if (stagedOrderByHand) fields.order = selected.map((_, index) => index);
         created = await uploadFilesChunked(selected, fields);
       } else {
         const file = selected[0];
