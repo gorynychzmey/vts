@@ -2232,10 +2232,17 @@ async def test_a_failed_delete_on_reap_fails_only_a_run_the_worker_let_go(
 
     monkeypatch.setattr(recordings_helpers, "finish_requested_delete", _broken)
     monkeypatch.setattr("vts.worker.main.finish_requested_delete", _broken)
-    pool = WorkerPool(session_factory=factory, bus=_ProcBus(), processor=None, max_active=1)
+    bus = _ProcBus()
+    pool = WorkerPool(session_factory=factory, bus=bus, processor=None, max_active=1)
 
     assert await pool._delete_if_requested(run.id) is True
 
+    # A page that shows "Deleting…" learns that the run failed instead; one
+    # whose run kept its status is told nothing.
+    assert bus.events == ([] if status is TaskStatus.completed else [{
+        "user_id": str(USER_ID), "task_id": str(run.id), "event": "task_status",
+        "data": {"status": "failed", "recording_id": str(rec_id)},
+    }])
     stored = await _run(factory, run.id)
     assert stored.status == expected
     assert stored.options["delete_requested"] is True
@@ -3151,3 +3158,57 @@ async def test_a_retry_whose_commit_raised_after_committing_is_reported_queued(
     assert resp.json()["results"] == {str(run_id): "queued"}
     assert (await _run(factory, run_id)).status == TaskStatus.queued
     assert (root / "outputs/transcript.txt").read_text() == "new words"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redis_down", [False, True])
+async def test_a_run_whose_delete_failed_is_deleted_by_the_next_request(
+    authed_app, client, tmp_path, monkeypatch, redis_down,
+):
+    """The user deletes a running rerun, the worker lets go and its delete
+    fails: the run is failed, its mark kept. Deleting it again is not left to
+    a worker, which holds nothing any more: the run goes at once, and the
+    recording shows its base again. An unreachable Redis changes none of it."""
+    from vts.worker.main import WorkerPool
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first_id, rec_id = await _seed(factory, root)
+    files, shown = _files(root), await _recording_state(factory, rec_id)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    async with factory() as session:
+        (await session.get(Task, run.id)).status = TaskStatus.running
+        await session.commit()
+    body = {"task_ids": [str(run.id)]}
+    first = await client.request("DELETE", "/api/tasks", json=body)
+    assert first.json()["results"] == {str(run.id): "deleting"}
+
+    async def _broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    class _Bus(_ProcBus):
+        async def publish_event(self, **kwargs) -> None:
+            if redis_down:
+                raise ConnectionError("redis is away")
+            await super().publish_event(**kwargs)
+
+    bus = _Bus()
+    with monkeypatch.context() as broken:
+        broken.setattr("vts.worker.main.finish_requested_delete", _broken)
+        pool = WorkerPool(session_factory=factory, bus=bus, processor=None, max_active=1)
+        assert await pool._delete_if_requested(run.id) is True
+    assert [e["data"] for e in bus.events] == ([] if redis_down else [
+        {"status": "failed", "recording_id": str(rec_id)},
+    ])
+    stored = await _run(factory, run.id)
+    assert stored.status == TaskStatus.failed
+    assert stored.options["delete_requested"] is True
+
+    second = await client.request("DELETE", "/api/tasks", json=body)
+
+    assert second.json()["results"] == {str(run.id): "deleted"}
+    assert await _run(factory, run.id) is None
+    after = await _recording_state(factory, rec_id)
+    assert after["source_task_id"] == first_id
+    assert after == shown
+    assert _files(root) == files

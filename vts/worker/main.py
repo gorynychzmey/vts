@@ -34,7 +34,7 @@ from vts.db.repo import Repo
 from vts.db.session import SessionLocal
 from vts.delivery.consumer import delivery_loop
 from vts.pipeline.processor import TaskProcessor
-from vts.services.redis_bus import RedisBus
+from vts.services.redis_bus import AnnouncedRun, RedisBus, announce_status
 from vts.services.step_weights_recompute import recompute_all_users
 from vts.services.upload_session import delete_abandoned_sessions, find_abandoned_sessions
 from vts.worker.lanes import LaneManager
@@ -489,21 +489,29 @@ class WorkerPool:
         """A requested delete failed: the run must not hang as `running` (or
         start, on admission). It is set `failed` with its mark kept, so it is
         in Processing for the user to delete again, and the start-up sweep
-        retries the delete.
+        retries the delete. It is announced after the commit, so an open page
+        stops saying the run is being deleted.
 
         Only a run the worker held or stopped is failed: one that completed
         before the cancel landed keeps its status (failing it would turn its
         recording incomplete). The row is locked, so the check and the write
         see the same status."""
+        failed: AnnouncedRun | None = None
         try:
             async with self._session_factory() as session:
                 repo = Repo(session)
                 locked = await repo.lock_task(task_id)
                 if locked is not None and TaskStatus(locked.status) in _FAILABLE_UNDELETED:
                     await repo.set_task_status_by_id(task_id, TaskStatus.failed)
+                    failed = AnnouncedRun.of(locked)
                 await session.commit()
         except Exception:
             self._log.exception("could not mark undeleted rerun %s failed", task_id)
+            return
+        if failed is not None:
+            await announce_status(
+                self._bus, failed, TaskStatus.failed.value, action="a failed delete",
+            )
 
     async def _restart_if_requested(self, task_id: uuid.UUID) -> None:
         """Reset a task's summary stages if a restart was asked for.
