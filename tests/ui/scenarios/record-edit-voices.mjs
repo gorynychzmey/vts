@@ -229,8 +229,8 @@ export async function run() {
           if (rebound?.action !== "bind_existing" || rebound.speaker_id !== BORIS || rebound.add_fragment !== true) {
             fail(`auto: an auto match rebound by hand keeps its clip, got ${JSON.stringify(rebound)}`);
           }
-          const summaryConfirm = "Your changes will only take effect if the summary is restarted; "
-            + "the current summary will be produced from the old list. Continue?";
+          const summaryConfirm = "Your changes will only reach a new summary; the current one was made from the old list. "
+            + "To get it, choose \u201cProcess again\u2026\u201d in the menu and start from \u201cPrompts\u201d. Continue?";
           if (JSON.stringify(asked) !== JSON.stringify([summaryConfirm])) {
             fail(`summary: saving voices of a run with a summary asked ${JSON.stringify(asked)}, expected the summary confirm once`);
           }

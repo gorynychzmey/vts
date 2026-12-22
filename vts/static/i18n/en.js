@@ -258,7 +258,7 @@ window.__VTS_I18N.en = {
 "voices.status.miss": "Not found in registry",
 "voices.confirm.anonymous": "Unrecognized voices will stay anonymous and appear in the transcript as \"Voice 1\", \"Voice 2\", etc. Continue?",
 "voices.confirm.rollback": "The fragment added to {name} will be deleted. Continue?",
-"voices.confirm.edit_after_summary": "Your changes will only take effect if the summary is restarted; the current summary will be produced from the old list. Continue?",
+"voices.confirm.edit_after_summary": "Your changes will only reach a new summary; the current one was made from the old list. To get it, choose “Process again…” in the menu and start from “Prompts”. Continue?",
 "voices.dialog.saving": "Saving…",
 "voices.dialog.save_failed": "Could not save the voice labels: {error}. Please try again.",
 "voices.confirm.discard": "Discard voice resolutions? Unsaved changes will be lost.",

@@ -258,7 +258,7 @@ window.__VTS_I18N.de = {
 "voices.status.miss": "Im Register nicht gefunden",
 "voices.confirm.anonymous": "Nicht erkannte Stimmen bleiben anonym und werden im Transkript als „Stimme 1“, „Stimme 2“ usw. angezeigt. Fortfahren?",
 "voices.confirm.rollback": "Das zu {name} hinzugefügte Fragment wird gelöscht. Fortfahren?",
-"voices.confirm.edit_after_summary": "Ihre Änderungen werden erst bei einem Neustart der Zusammenfassung berücksichtigt; die aktuelle Zusammenfassung basiert noch auf der alten Liste. Fortfahren?",
+"voices.confirm.edit_after_summary": "Ihre Änderungen wirken sich nur auf eine neue Zusammenfassung aus; die aktuelle basiert noch auf der alten Liste. Wählen Sie dazu im Menü „Erneut verarbeiten…“ und beginnen Sie bei „Prompts“. Fortfahren?",
 "voices.dialog.saving": "Wird gespeichert…",
 "voices.dialog.save_failed": "Die Stimmzuordnung konnte nicht gespeichert werden: {error}. Bitte erneut versuchen.",
 "voices.confirm.discard": "Stimmenzuordnung verwerfen? Nicht gespeicherte Änderungen gehen verloren.",
