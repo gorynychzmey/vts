@@ -6693,6 +6693,14 @@ dialog:not([open]) {
   display: none;
 }
 
+/* On a wide recording page the audio bar is fixed at the foot of the window
+   (.record-media.is-audio, 12px from the edge): the toast stands above it. */
+@media (min-width: 900px) {
+  body:has(.record-media.is-audio) .app-toast {
+    bottom: 5.75rem;
+  }
+}
+
 /* One line each; a second one stacks under the first. */
 .app-toast-line {
   display: block;
@@ -6713,5 +6721,12 @@ dialog:not([open]) {
   #reprocess-dialog[open] {
     overflow-y: auto;
     overscroll-behavior: contain;
+  }
+
+  /* It clips then, and the first row's bubbles would stick out at its top. */
+  #reprocess-dialog .preset-pill[data-tooltip]::after,
+  #reprocess-dialog .options-row > .option-pill[data-tooltip]::after {
+    bottom: auto;
+    top: calc(100% + 0.35rem);
   }
 }

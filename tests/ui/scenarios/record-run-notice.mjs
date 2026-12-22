@@ -187,6 +187,12 @@ export async function run() {
       }, null, { timeout: 3000 }).then((h) => h.jsonValue(), () => "");
       const expected = want ?? await page.evaluate(() => t("resume.failed", { reason: t("reprocess.error.being_deleted") }));
       if (toast !== expected) fail(`3 ${locale}: the refusal reads ${JSON.stringify(toast)}, expected ${JSON.stringify(expected)}`);
+      // The audio bar is fixed at the foot of a wide page; the toast stands above it.
+      const gap = await page.evaluate(() => {
+        const bar = document.querySelector(".record-media.is-audio").getBoundingClientRect();
+        return bar.top - document.getElementById("app-toast").getBoundingClientRect().bottom;
+      });
+      if (!(gap >= 0)) fail(`3 ${locale}: the toast covers the player by ${-gap}px`);
       const again = await page.waitForFunction(() => !document.querySelector("#record-notice button").disabled, null, { timeout: 3000 }).then(() => true, () => false);
       if (!again || !(await notice(page))) fail(`3 ${locale}: after a refusal the notice cannot be used again`);
       if (errors.length) fail(`3 ${locale}: ${errors.join("; ")}`);

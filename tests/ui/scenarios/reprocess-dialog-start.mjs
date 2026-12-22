@@ -545,7 +545,10 @@ export async function run() {
     // ---- h: short viewports ----
     for (const viewport of [{ width: 375, height: 375 }, { width: 1100, height: 450 }, { width: 1100, height: 700 }]) {
       const at = `${viewport.width}x${viewport.height}`;
-      const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${REC_DELIVERED}`, { viewport });
+      const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${REC_DELIVERED}`, {
+        // The longest texts of the three.
+        viewport, init: 'try { localStorage.setItem("vts_locale", "de"); } catch {}',
+      });
       await page.waitForFunction(() => document.getElementById("record-header")?.hidden === false, null, { timeout: 8000 });
       if (!(await openFor(page, rec(REC_DELIVERED)))) fail(`${at}: the dialog did not open`);
       await settledFooter(page, (s) => s.enabled.length === 7);
@@ -558,6 +561,15 @@ export async function run() {
         const hit = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(r.height / 2, 8));
         return Boolean(hit && (hit === el || el.contains(hit)));
       }, sel);
+      // The first row's bubbles are not cut off at the top of a dialog that clips.
+      const bubble = await page.evaluate(() => {
+        const d = document.getElementById("reprocess-dialog");
+        if (getComputedStyle(d).overflowY === "visible") return 0;
+        const tops = Array.from(d.querySelectorAll(".option-pill[data-tooltip]")).filter((pill) => pill.getClientRects().length)
+          .map((pill) => pill.getBoundingClientRect().top + parseFloat(getComputedStyle(pill, "::after").top));
+        return Math.min(...tops) - d.getBoundingClientRect().top;
+      });
+      if (bubble < 0) fail(`${at}: a pill's tooltip starts ${-bubble}px above the dialog`);
       for (const sel of ["#preset-pill", "#reprocess-stage", "#reprocess-start-btn", "#reprocess-resend", "#reprocess-close-btn"]) {
         if (!(await reach(sel))) fail(`${at}: ${sel} cannot be reached`);
       }
@@ -581,7 +593,10 @@ export async function run() {
             const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
             return Boolean(hit && p.contains(hit));
           });
-          return { hits, sideways: d.scrollWidth - d.clientWidth };
+          // A dialog that does not clip lets a picker hang out of it; the
+          // page's own width is checked below.
+          const clips = getComputedStyle(d).overflowX !== "visible";
+          return { hits, sideways: clips ? d.scrollWidth - d.clientWidth : 0 };
         }, [pop, rowSel]);
         const hits = m.hits;
         if (hits.length !== 2 || hits.includes(false)) fail(`${at}: the ${label} (toggle at the ${block}) has its first or last row clipped (${JSON.stringify(hits)})`);
