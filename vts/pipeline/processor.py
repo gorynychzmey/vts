@@ -194,7 +194,7 @@ class TaskProcessor:
 
         | raised                | task ends as   | event + push |
         |-----------------------|----------------|--------------|
-        | (nothing)             | `completed`    | yes, then deliveries are queued |
+        | (nothing)             | `completed`, its deliveries queued | yes |
         | `TaskPaused`          | `paused`       | yes |
         | `TaskAwaitingInput`   | `awaiting_input` | yes |
         | `_TaskGone`           | row is gone    | **no** |
@@ -208,8 +208,10 @@ class TaskProcessor:
         exist because download and diarization run long enough to be worth
         interrupting rather than waiting out.
 
-        Queuing deliveries is deliberately best-effort — it runs after the task
-        is already `completed`, and its failure is logged without changing that.
+        Deliveries are queued in the transaction that completes the task: a
+        completed run is never taken up again, so one queued afterwards is lost
+        to whatever stops the worker in between (vts-1dhr). In a savepoint, so
+        a failure to queue is logged and the task still completes.
 
         Before any of this, `_try_donor_clone` may satisfy the task outright
         from someone else's identical result.
@@ -311,56 +313,14 @@ class TaskProcessor:
                 # A finished rerun changed the results: the recording is New
                 # again (vts-6ybt). In the same commit as the status.
                 await on_rerun_completed(session, task)
-                # Read before the commit: a completed run no longer keeps its
-                # base version from the retention sweep (vts-wzoc).
-                from vts.delivery.announce import announce_delivery
-                from vts.delivery.queue import already_delivered, enqueue_deliveries
-                delivered = await already_delivered(repo, task)
                 await repo.set_task_status(task, TaskStatus.completed)
+                deliveries = await self._enqueue_deliveries(session, repo, task, logger)
                 await session.commit()
                 completed_recording = task.recording_id
-                await self.bus.publish_event(
-                    user_id=str(task.user_id),
-                    task_id=str(task.id),
-                    event="task_status",
-                    data=task_status_data(task.status.value, task.recording_id),
+                await self._after_completion(
+                    session, task, logger, emitter,
+                    started_at=_task_wall_t0, deliveries=deliveries,
                 )
-                await self._ctx.send_push_safe(
-                    session,
-                    task.user_id,
-                    {
-                        "task_id": str(task.id),
-                        "status": TaskStatus.completed.value,
-                        "title": task.source_title or task.source_url,
-                    },
-                )
-                try:
-                    from vts.db.models import utcnow as _utcnow
-                    n = await enqueue_deliveries(
-                        repo, task,
-                        max_attempts=self.settings.delivery_max_attempts,
-                        now=_utcnow(), delivered=delivered)
-                    if n:
-                        run = AnnouncedRun.of(task)
-                        await session.commit()
-                        await announce_delivery(self.bus, run)
-                        await self.redis.publish(
-                            f"{self.settings.redis_prefix}delivery:notify", "1")
-                except Exception:
-                    logger.exception("delivery enqueue failed for task %s (task stays completed)", task.id)
-                _task_wall_ms = round((time.monotonic() - _task_wall_t0) * 1000)
-                _aggs = aggregate_task_metrics(emitter.all_events())
-                emitter.emit({
-                    "stage": "task.final",
-                    "status": "ok",
-                    "t_wall_ms": _task_wall_ms,
-                    "aggregates": _aggs,
-                })
-                # RTF into the TASK log, not just the metrics stream: the task
-                # log is what a person reads when asking "why did this take so
-                # long", and the JSONL lives on the host where they cannot.
-                # Whole-task numbers only — per-segment detail stays in metrics.
-                _log_rtf(logger, _aggs)
             except TaskPaused:
                 logger.info("task paused: %s", task_id)
                 # A pause with an edit pending came after the dialog's Start
@@ -646,6 +606,81 @@ class TaskProcessor:
             logger.info("applied the reprocess dialog's edit")
         return outcome == "applied"
 
+    async def _after_completion(
+        self, session: AsyncSession, task: Task, logger: logging.Logger,
+        emitter: MetricsEmitter, *, started_at: float, deliveries: int,
+    ) -> None:
+        """What follows the commit that completed the run. No error leaves
+        here: the caller would write `failed` over a completed run whose
+        deliveries are queued, and Retry would send them twice (vts-1dhr)."""
+        task_id = task.id
+        try:
+            # A pause asked for during the last step is moot. Left up, it would
+            # interrupt what follows.
+            await self.bus.clear_pause_request(task_id)
+        except Exception:
+            logger.warning("could not withdraw the pause of %s", task_id, exc_info=True)
+        try:
+            await announce_status(
+                self.bus, AnnouncedRun.of(task), TaskStatus.completed.value, action="completing",
+            )
+            if deliveries:
+                await self._announce_deliveries(task, logger)
+            await self._ctx.send_push_safe(
+                session,
+                task.user_id,
+                {
+                    "task_id": str(task_id),
+                    "status": TaskStatus.completed.value,
+                    "title": task.source_title or task.source_url,
+                },
+            )
+            aggs = aggregate_task_metrics(emitter.all_events())
+            emitter.emit({
+                "stage": "task.final",
+                "status": "ok",
+                "t_wall_ms": round((time.monotonic() - started_at) * 1000),
+                "aggregates": aggs,
+            })
+            # RTF into the TASK log, not just the metrics stream: the task
+            # log is what a person reads when asking "why did this take so
+            # long", and the JSONL lives on the host where they cannot.
+            # Whole-task numbers only — per-segment detail stays in metrics.
+            _log_rtf(logger, aggs)
+        except Exception:
+            logger.exception("after the completion of task %s (it stays completed)", task_id)
+
+    async def _enqueue_deliveries(
+        self, session: AsyncSession, repo: Repo, task: Task, logger: logging.Logger,
+    ) -> int:
+        """Queue the deliveries of a run that completes with the caller's
+        commit. Returns how many; a failure is logged and undoes only this."""
+        from vts.delivery.queue import enqueue_deliveries
+
+        task_id = task.id
+        # What the completion wrote so far must not go with the savepoint.
+        await session.flush()
+        try:
+            async with session.begin_nested():
+                return await enqueue_deliveries(
+                    repo, task, max_attempts=self.settings.delivery_max_attempts, now=utcnow(),
+                )
+        except Exception:
+            logger.exception("delivery enqueue failed for task %s (task still completes)", task_id)
+            # The rollback expired the row; the caller reads it again.
+            await session.refresh(task)
+            return 0
+
+    async def _announce_deliveries(self, task: Task, logger: logging.Logger) -> None:
+        """Tell the page and wake the consumer, which polls without this too."""
+        from vts.delivery.announce import announce_delivery
+
+        try:
+            await announce_delivery(self.bus, AnnouncedRun.of(task))
+            await self.redis.publish(f"{self.settings.redis_prefix}delivery:notify", "1")
+        except Exception:
+            logger.exception("announcing the deliveries of task %s failed", task.id)
+
     async def _let_go_paused(
         self, session: AsyncSession, repo: Repo, task_id: uuid.UUID, logger: logging.Logger,
     ) -> bool:
@@ -658,11 +693,23 @@ class TaskProcessor:
         up, withdrew it and wrote `running` (it takes the flag for a worker
         still on the run). This finds that and leaves the status alone; the
         pool queues the run once it has reaped it. After: the resume finds the
-        flag down and queues the run itself (vts-6ybt)."""
+        flag down and queues the run itself (vts-6ybt).
+
+        A completed run stays completed: the pause came for a run that had
+        nothing left to stop (vts-1dhr). It is announced again, because the
+        interruption may have come before the first announcement."""
         locked = await repo.lock_task(task_id)
         if locked is None:
             await session.rollback()
             return False
+        if locked.status == TaskStatus.completed:
+            announced = AnnouncedRun.of(locked)
+            await self.bus.clear_pause_request(task_id)
+            await session.commit()
+            await announce_status(
+                self.bus, announced, TaskStatus.completed.value, action="completing",
+            )
+            return True
         if locked.status != TaskStatus.paused and not await self.bus.is_pause_requested(task_id):
             await session.commit()
             logger.info("the pause of %s was withdrawn", task_id)

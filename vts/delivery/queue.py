@@ -1,18 +1,20 @@
 """Delivery queueing: backoff schedule + enqueue-on-completion.
 
-`enqueue_deliveries` is called once a task completes successfully; it reads
-the task's `options["delivery"]` spec, resolves each named delivery target
+`enqueue_deliveries` is called as a task completes, in the transaction that
+completes it: a completed task is never taken up again, so a delivery queued
+later could be lost (vts-1dhr), and until that commit the unfinished run keeps
+its base version from the retention sweep (`versions_retention`). It reads the
+task's `options["delivery"]` spec, resolves each named delivery target
 for the task owner, and creates a `DeliveryAttempt` row per resolved target.
 Unknown target names are skipped (with a warning) rather than raised —
 submit-time validation should have already caught these, so hitting one here
-is defensive and must not fail the task, which is already `completed`.
+is defensive and must not fail the task.
 """
 from __future__ import annotations
 
 import logging
 import uuid
 from datetime import datetime
-from typing import Any
 
 logger = logging.getLogger("vts.delivery")
 
@@ -29,27 +31,16 @@ def _target_key(ref: object) -> str | None:
         return None
 
 
-# `enqueue_deliveries` reads the previous version itself.
-_READ_NOW: Any = object()
-
-
-async def already_delivered(repo, task) -> set[str] | None:
+async def _delivered_before(repo, task) -> set[str] | None:
     """The targets not to deliver `task` to again: none, unless it is a
     reprocessing run with "Send again" unchecked. None when that cannot be told.
 
-    For the worker, before it commits the run's completion: until then the
-    unfinished run keeps its base version from the retention sweep
-    (`versions_retention`), afterwards nothing does. Never raises: a finished
-    run must not fail over its delivery.
+    A database error is the caller's: it has a savepoint to undo.
     """
     options = task.options or {}
     if options.get("resend") is not False or not options.get("base_version"):
         return set()
-    try:
-        return await _already_delivered(repo, task)
-    except Exception:  # noqa: BLE001 - logged; nothing is sent again
-        logger.exception("task %s: could not read its previous version", task.id)
-        return None
+    return await _already_delivered(repo, task)
 
 
 async def _already_delivered(repo, task) -> set[str] | None:
@@ -77,9 +68,7 @@ async def _already_delivered(repo, task) -> set[str] | None:
     return {key for key in keys if key is not None}
 
 
-async def enqueue_deliveries(
-    repo, task, *, max_attempts: int, now: datetime, delivered: set[str] | None = _READ_NOW,
-) -> int:
+async def enqueue_deliveries(repo, task, *, max_attempts: int, now: datetime) -> int:
     """Create one DeliveryAttempt per resolved delivery target on `task`.
 
     Reads `task.options["delivery"]`, a list of `{deliver_to, variant?}`.
@@ -89,14 +78,13 @@ async def enqueue_deliveries(
     only to targets its recording's previous version was not delivered to: a
     target added in the dialog still gets its first delivery. When the
     previous version cannot be read, nothing is delivered: the user asked not
-    to send again, and a duplicate cannot be taken back. `delivered` is
-    `already_delivered` read earlier; without it, it is read here.
+    to send again, and a duplicate cannot be taken back.
     """
     options = task.options or {}
     spec = options.get("delivery") or []
     if not isinstance(spec, list):
         return 0
-    skip = await already_delivered(repo, task) if delivered is _READ_NOW else delivered
+    skip = await _delivered_before(repo, task)
     if skip is None:
         logger.warning("task %s: previous version unreadable; not sending again", task.id)
         return 0
