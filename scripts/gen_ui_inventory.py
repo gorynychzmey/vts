@@ -466,6 +466,14 @@ CAPABILITIES: list[Cap] = [
     },
     {
         "entity": "Task artefact",
+        "action": "Copy / save open tab",
+        "label": "action.copy_tab",
+        "endpoints": [],
+        "screen": "Recording page — Copy and Save at the top right of the open result tab (`#record-tab-tools`)",
+        "states": "transcript, clean text, summary, prompt results; disabled until the tab has a result; same text and file name as Share",
+    },
+    {
+        "entity": "Task artefact",
         "action": "Read processed transcript",
         "label": None,
         "endpoints": ["GET /api/tasks/{task_id}/redacted"],

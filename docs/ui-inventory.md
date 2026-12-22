@@ -4,7 +4,7 @@
 
 Every user-facing capability in VTS: what it acts on, what you can do, which states it moves through, which endpoint serves it, and where it lives in the interface. Rows are derived from the FastAPI route table, `vts/static/index.html`, the app scripts in `vts/static/js/`, `vts/static/i18n/en.js`, the `StrEnum`s in `vts/db/models.py`, and the Alembic migrations — nothing here is written from memory.
 
-**Counts:** 64 capabilities · 130 routes (99 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 497 English UI strings.
+**Counts:** 65 capabilities · 130 routes (99 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 497 English UI strings.
 
 ## Capabilities by entity
 
@@ -33,6 +33,7 @@ Every user-facing capability in VTS: what it acts on, what you can do, which sta
 | Read raw transcript | — | enabled once produced | `GET /api/tasks/{task_id}/transcript` | **No UI** — API path; the recording page reads the recording's text (“Read a recording's tabs”) |
 | Read raw transcript as subtitles | — | enabled once produced; works with or without diarization | `GET /api/tasks/{task_id}/subtitles` | **No UI** — API path; Share on the recording page offers the recording's subtitles |
 | Share a result | Share | offers every ready artefact except the log | — | Recording page — Share button, opens #share-dialog |
+| Copy / save open tab | Copy the open tab's content to the clipboard | transcript, clean text, summary, prompt results; disabled until the tab has a result; same text and file name as Share | — | Recording page — Copy and Save at the top right of the open result tab (`#record-tab-tools`) |
 | Read processed transcript | — | enabled once produced | `GET /api/tasks/{task_id}/redacted` | **No UI** — API path; the recording page's Clean text tab reads the recording |
 | Read summary | — | enabled once produced | `GET /api/tasks/{task_id}/summary` | **No UI** — API path; the recording page's Summary tab reads the recording |
 | Read task log | Log | any | `GET /api/tasks/{task_id}/log` | Recording page — About processing tab, the log after the runs |
