@@ -820,6 +820,17 @@
           <div id="record-meta" class="record-meta"></div>
           <!-- The tag field while editing tags (record/actions.js). -->
           <div id="record-tags-edit" class="record-tags-edit" hidden></div>
+          <!-- The run stopped: why, and Retry or Resume (record/notice.js). -->
+          <div id="record-notice" class="record-notice" role="status" hidden>
+            <div class="record-notice-text">
+              <p class="record-notice-title"></p>
+              <p class="record-notice-detail" hidden></p>
+            </div>
+            <button type="button" class="btn-text primary record-notice-action">
+              <span class="record-notice-icon" aria-hidden="true"></span>
+              <span class="record-notice-label"></span>
+            </button>
+          </div>
         </header>
         <div id="record-body" class="record-body record-layout" hidden>
           <div id="record-main" class="record-main">
@@ -1455,6 +1466,10 @@
           <span class="about-label" data-i18n="about.status">Status</span>
           <span class="about-value mono about-status"></span>
         </div>
+        <div class="about-row about-row-error hidden">
+          <span class="about-label" data-i18n="about.error">Error</span>
+          <span class="about-value about-error"></span>
+        </div>
         <div class="about-row">
           <span class="about-label" data-i18n="about.source_type">Source type</span>
           <span class="about-value mono about-source-type"></span>
@@ -1705,6 +1720,7 @@
           "/static/js/record/tabs.js": "/static/js/record/tabs.js?v=__VTS_VERSION__",
           "/static/js/record/actions.js": "/static/js/record/actions.js?v=__VTS_VERSION__",
           "/static/js/record/live.js": "/static/js/record/live.js?v=__VTS_VERSION__",
+          "/static/js/record/notice.js": "/static/js/record/notice.js?v=__VTS_VERSION__",
           "/static/js/record/task-state.js": "/static/js/record/task-state.js?v=__VTS_VERSION__",
           "/static/js/record/runs.js": "/static/js/record/runs.js?v=__VTS_VERSION__",
           "/static/js/record/reprocess-dialog.js": "/static/js/record/reprocess-dialog.js?v=__VTS_VERSION__"

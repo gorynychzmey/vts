@@ -25,7 +25,9 @@ async function pauseTask(taskId) {
   await refreshAfterAction(taskId);
 }
 
-async function resumeTask(taskId) {
+// `refresh` repaints what showed the run, whatever the answer: by default its
+// row in the list; the recording page passes its own re-read.
+async function resumeTask(taskId, { refresh = () => refreshAfterAction(taskId) } = {}) {
   // awaiting_input is resumable without the dialog (can_resume stays true —
   // blocking would only add clicks for a user who wants to bind nothing), but
   // it carries a consequence: any voice never resolved stays anonymous. That
@@ -43,7 +45,7 @@ async function resumeTask(taskId) {
     failure = apiErrorText(err);
   }
   if (failure) showToast(t("resume.failed", { reason: failure }));
-  await refreshAfterAction(taskId);
+  await refresh();
 }
 
 // Why a run was not resumed, from its result in a 200 answer; "" when it was

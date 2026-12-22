@@ -51,6 +51,7 @@ const KEEP = [
   "pauseTask", "resumeTask", "findTaskEl", "cursorOf", "isNewerThan", "loadTasks",
   "updateHeadTail", "updateSentinel", "refreshTasksCount", "updateQueueWatcherFromDom",
   "renderTaskRow", "renderRecordingRow", "paintRecordingRow",
+  "createRuntime", "rowAction", "rowStateLine", "performRunAction", "failureDetail",
 ];
 
 async function missingGlobals(page) {

@@ -51,6 +51,14 @@ function rowAction(runtime) {
   return null;
 }
 
+// Take a run's action (rowAction). `options` goes to resumeTask: a view that is
+// not the list says there how it repaints itself.
+async function performRunAction(runtime, action, options) {
+  if (action.kind === "pause") await pauseTask(runtime.id);
+  else if (action.kind === "resume" || action.kind === "retry") await resumeTask(runtime.id, options);
+  else if (action.kind === "voices") await openVoiceDialog(runtime.id, true);
+}
+
 // One action at a time per row: a second click while the first request is in
 // flight would send it twice (a double Resume re-queues the run twice).
 async function runRowAction(rowEl) {
@@ -59,9 +67,7 @@ async function runRowAction(rowEl) {
   if (!action || rowEl._actionBusy) return;
   rowEl._actionBusy = true;
   try {
-    if (action.kind === "pause") await pauseTask(runtime.id);
-    else if (action.kind === "resume" || action.kind === "retry") await resumeTask(runtime.id);
-    else if (action.kind === "voices") await openVoiceDialog(runtime.id, true);
+    await performRunAction(runtime, action);
   } finally {
     rowEl._actionBusy = false;
   }

@@ -244,21 +244,24 @@ function detectFailureCode(errorMessage) {
   return "";
 }
 
+// Why a failed run failed: a known failure in words, else the error as it
+// came; "" when there is none, or the run has not failed.
+function failureDetail(runtime) {
+  if (runtime.baseStatus !== "failed") return "";
+  const failureCode = runtime.failureCode || detectFailureCode(runtime.failureError);
+  if (failureCode === "download_live_not_started") return t("failure.download_live_not_started");
+  return runtime.failureError || "";
+}
+
+// The same as one line that also says the run failed (the Processing row).
 function resolveFailureMessage(runtime) {
   if (runtime.baseStatus !== "failed") {
     return "";
   }
-  const failureCode = runtime.failureCode || detectFailureCode(runtime.failureError);
-  let baseMessage = "";
-  if (failureCode === "download_live_not_started") {
-    baseMessage = t("failure.download_live_not_started");
-  } else {
-    baseMessage = t("failure.generic");
-  }
-  if (!runtime.failureError || failureCode === "download_live_not_started") {
-    return baseMessage;
-  }
-  return t("failure.with_error", { message: baseMessage, error: runtime.failureError });
+  const detail = failureDetail(runtime);
+  if (!detail) return t("failure.generic");
+  if (detail !== runtime.failureError) return detail;
+  return t("failure.with_error", { message: t("failure.generic"), error: detail });
 }
 
 function formatMetricNumber(value) {
@@ -464,6 +467,11 @@ function renderRunAbout(task, rootEl) {
   // The same localized status word the card's chip shows, so the two never
   // disagree; statusText() falls back to the raw value for an unkeyed status.
   setText(".about-status", statusText(String(task.status || "")));
+  const failure = failureDetail({
+    ...runtime, failureCode: parseFailureCode(task.failure_code), failureError: parseErrorMessage(task.error_message),
+  });
+  setText(".about-error", failure);
+  q(".about-row-error")?.classList.toggle("hidden", !failure);
 
   setText(".about-source-type", sourceFiles.length > 1
     ? t("about.source_type_uploads", { count: sourceFiles.length })

@@ -397,6 +397,7 @@ export function mountActions(ctx, slotEl) {
     if (!runId || deletedRuns.has(runId)) return;
     ctx.deletingRun = runId;
     refresh();
+    ctx.notice?.refresh();
   }
   onServerEvent("task_status", (payload) => {
     const id = String((payload && payload.task_id) || "");
@@ -405,6 +406,7 @@ export function mountActions(ctx, slotEl) {
     if (ctx.deletingRun === id) {
       ctx.deletingRun = "";
       refresh();
+      ctx.notice?.refresh();
     }
   });
 

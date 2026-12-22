@@ -51,7 +51,7 @@ EXPECTED = [
 MODULE_IMPORTS = [
     "record/load", "record/task-state", "record/header", "record/media", "record/deeplink", "record/side",
     "record/tabs", "record/runs",
-    "record/actions", "record/reprocess-dialog", "record/live",
+    "record/actions", "record/reprocess-dialog", "record/live", "record/notice",
 ]
 
 

@@ -11,6 +11,7 @@ import { mountTabs } from "./record/tabs.js";
 import { loadSpeakers, mountSide } from "./record/side.js";
 import { mountActions } from "./record/actions.js";
 import { mountLive } from "./record/live.js";
+import { mountNotice } from "./record/notice.js";
 // Wires the reprocess dialog's close and submit guards; the dialog opens
 // through openReprocessDialog().
 import "./record/reprocess-dialog.js";
@@ -43,7 +44,7 @@ function setRegions({ found }) {
 }
 
 // Render the page from ctx = {recording, task, runs, speakers, media, side,
-// tabs, actions, live, sideTabs, deleted, refresh, render}. The other record/*.js modules
+// tabs, actions, live, notice, sideTabs, deleted, refresh, render}. The other record/*.js modules
 // hang their parts off this; refresh() re-reads the recording, its task, its
 // runs and its speakers into the same ctx object and renders again; render() renders
 // what ctx holds. With reload: false nothing is read again (the recording is
@@ -87,6 +88,12 @@ export function mountRecordPage(ctx, { reload = true } = {}) {
     ctx.live = mountLive(ctx);
   } else {
     ctx.live.refresh();
+  }
+  // Why the run stopped, with Retry or Resume.
+  if (!ctx.notice) {
+    ctx.notice = mountNotice(ctx);
+  } else {
+    ctx.notice.refresh();
   }
   markSeenIfDue(ctx);
 }
@@ -155,6 +162,7 @@ function makeContext(found) {
     tabs: null,
     actions: null,
     live: null,
+    notice: null,
     sideTabs: [],
     // A re-read found the recording gone (deleted elsewhere).
     deleted: false,
@@ -229,6 +237,7 @@ function followLocale(ctx) {
     ctx.side?.refresh();
     ctx.tabs?.refresh();
     ctx.live?.refresh();
+    ctx.notice?.refresh();
   })
     .observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] });
 }
