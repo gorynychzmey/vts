@@ -133,6 +133,11 @@ async def delete_recording_and_files(
     import asyncio
     import shutil
 
+    # The runs first, then the recording, in id order: the order every other
+    # writer takes (an archive, a Retry, a worker finishing a run). Deleting
+    # the recording row first and the cascade's runs after would deadlock with
+    # an archive that holds a run and waits for the recording.
+    await lock_for_archive(session, Repo(session), [recording])
     runs = (
         await session.execute(
             select(Task.id, Task.user_id).where(Task.recording_id == recording.id)

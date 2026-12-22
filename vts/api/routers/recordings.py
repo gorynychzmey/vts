@@ -567,6 +567,9 @@ async def archive_recording_endpoint(
     repo = Repo(session)
     recording = await recording_for_user_or_404(repo, uuid.UUID(user.id), recording_id)
     await lock_for_archive(session, repo, [recording])
+    # A delete that held the locks first has taken the recording with it.
+    if await session.get(Recording, recording_id, populate_existing=True) is None:
+        raise HTTPException(status_code=404, detail="Recording not found")
     result = await archive_recording(session, repo, recording)
     if result.status == "in_progress":
         raise HTTPException(

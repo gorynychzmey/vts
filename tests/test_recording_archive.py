@@ -792,6 +792,62 @@ async def test_two_batches_naming_the_same_recordings_do_not_deadlock(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first_in", ["archive", "delete"])
+async def test_a_delete_and_an_archive_of_one_recording_do_not_deadlock(
+    authed_app, client, tmp_path, monkeypatch, first_in,
+):
+    """One of them holds the run and is about to lock the recording; the other
+    arrives meanwhile. Both take the runs first, then the recording, so the
+    second waits for the first instead of holding the recording the first
+    needs."""
+    from tests.test_rerun_lifecycle import _wait_until_blocked
+    from vts.api._helpers import recordings as helpers
+
+    _app, factory = authed_app
+    seeded = await _two_recordings(factory, tmp_path)
+    recording_id, run_id, root = seeded["a"]
+    real_lock = helpers._lock_recording
+    at_hook = asyncio.Event()
+    calls: list[int] = []
+
+    async def _lock(session, rec_id):
+        calls.append(1)
+        if len(calls) == 1:
+            # The first one, with its runs locked: let the other come and wait
+            # until it is stuck behind a lock (or, if nothing ever is, go on).
+            at_hook.set()
+            try:
+                await _wait_until_blocked(factory, timeout=3.0)
+            except AssertionError:
+                pass
+        return await real_lock(session, rec_id)
+
+    monkeypatch.setattr(helpers, "_lock_recording", _lock)
+
+    def _archive_now():
+        return asyncio.ensure_future(_archive(client, recording_id))
+
+    def _delete_now():
+        return asyncio.ensure_future(client.delete(f"/api/recordings/{recording_id}"))
+
+    starts = [_archive_now, _delete_now] if first_in == "archive" else [_delete_now, _archive_now]
+    held = starts[0]()
+    await asyncio.wait_for(at_hook.wait(), timeout=5)
+    first, second = await asyncio.gather(held, starts[1](), return_exceptions=True)
+
+    archived, deleted = (first, second) if first_in == "archive" else (second, first)
+    for answer in (archived, deleted):
+        assert not isinstance(answer, BaseException), repr(answer)
+    assert deleted.status_code == 200, deleted.text
+    # An archive that waited behind the delete finds the recording gone.
+    assert archived.status_code == (200 if first_in == "archive" else 404), archived.text
+    async with factory() as s:
+        assert await s.get(Recording, recording_id) is None
+        assert await s.get(Task, run_id) is None
+    assert not root.exists()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["batch", "recording"])
 async def test_an_archive_that_does_not_commit_keeps_the_media(
     authed_app, client, tmp_path, monkeypatch, route,
