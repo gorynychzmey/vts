@@ -3467,3 +3467,23 @@ async def test_a_resumed_run_a_worker_has_taken_already_is_reported_queued(
     assert (await _run(factory, run_id)).status == TaskStatus.running
     assert (root / "outputs/transcript.txt").read_text() == "new words"
     assert redis.status_events() == []
+
+
+@pytest.mark.asyncio
+async def test_a_retry_refused_after_its_swap_puts_the_files_back(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    from vts.services.reprocess import RunInProgress
+
+    factory, root, _rec, run_id, edited = await _parked_with_edits(
+        authed_app, tmp_path, monkeypatch,
+    )
+
+    async def _refused(session, real_commit):
+        raise RunInProgress()
+
+    _commit_after_the_swap(monkeypatch, _refused)
+
+    assert await _resume(client, run_id) == "cannot_resume:run_in_progress"
+    assert _files(root) == edited
+    assert (await _run(factory, run_id)).options["base_restored"] is True

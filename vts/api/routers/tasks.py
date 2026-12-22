@@ -772,7 +772,9 @@ async def resume_tasks(
                 session, repo, bus, task_id, settings=settings,
             )
         except ReprocessRefused as exc:
-            await session.rollback()
+            # Refused by the database at the commit, the files may have been
+            # replaced already.
+            await _settle_failed_resume(session, task_id)
             results[tid] = f"cannot_resume:{exc.reason}"
             continue
         except Exception:  # noqa: BLE001 - reported as this run's result
