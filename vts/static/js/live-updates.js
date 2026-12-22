@@ -1,6 +1,24 @@
 // live-updates.js — in-place task refresh and SSE patches, queue positions.
 // Classic script: shares the global scope with the files index.html loads before it.
 
+// The number of statuses the row has been given. A read whose answer finds it
+// moved is older than the event that moved it.
+function statusRevision(runtime) {
+  return runtime.statusRevision || 0;
+}
+
+// Read the run a row shows: {task, stale}, or null when the row shows another
+// runtime by now or the answer is empty. `stale`: a status reached the row
+// while the read was on its way, so the answer may predate it and must not
+// undo it. Throws as api() does.
+async function readTaskForRow(taskEl, taskId) {
+  const runtime = taskEl._runtime;
+  const before = statusRevision(runtime);
+  const task = await api(`/api/tasks/${encodeURIComponent(taskId)}`);
+  if (taskEl._runtime !== runtime || !task) return null;
+  return { task, stale: statusRevision(runtime) !== before };
+}
+
 // Refresh ONE task's runtime from the server and re-render it in place, WITHOUT
 // rebuilding the task list. loadTasks() does `taskList.innerHTML = ""`, which
 // recreates every card collapsed and loses the open transcript tab; this keeps
@@ -20,14 +38,17 @@ async function refreshTaskInPlace(taskId) {
     updateQueueWatcherFromDom();
     return true;
   };
-  let task;
+  let read;
   try {
-    task = await api(`/api/tasks/${encodeURIComponent(taskId)}`);
+    read = await readTaskForRow(taskEl, taskId);
   } catch (err) {
     if (apiStatus(err) === 404) leaveList();
     return;
   }
-  if (taskEl._runtime !== runtime || !task) return;
+  // Resume with a free worker: "running" is announced before this answer
+  // ("queued") arrives, and nothing would announce it again (vts-zswz).
+  if (!read || read.stale) return;
+  const { task } = read;
   if (task.status && !statusPred.inProcessing(String(task.status)) && leaveList()) return;
   runtime.baseStatus = String(task.status || runtime.baseStatus);
   runtime.awaitingStep = typeof task.awaiting_step === "string" ? task.awaiting_step : "";
@@ -56,14 +77,14 @@ async function reconcileCreatedTask(taskId) {
   const taskEl = findTaskEl(taskId);
   if (!taskEl || !taskEl._runtime) return;
   const runtime = taskEl._runtime;
-  const statusBefore = runtime.baseStatus;
-  let task;
+  let read;
   try {
-    task = await api(`/api/tasks/${encodeURIComponent(taskId)}`);
+    read = await readTaskForRow(taskEl, taskId);
   } catch {
     return;
   }
-  if (taskEl._runtime !== runtime || !task) return;
+  if (!read) return;
+  const { task, stale } = read;
   // Fill only steps no event has reported: an event that arrived during the
   // fetch is newer than the response.
   (Array.isArray(task.steps) ? task.steps : []).forEach((step) => {
@@ -85,7 +106,7 @@ async function reconcileCreatedTask(taskId) {
   // in flight, the response may predate that event and must not undo it.
   // An answer without a status says nothing about one; it must not be read as
   // a change to "" (which would take a Processing row off the list).
-  if (runtime.baseStatus === statusBefore && task.status && String(task.status) !== statusBefore) {
+  if (!stale && task.status && String(task.status) !== runtime.baseStatus) {
     patchTaskStatus(
       taskId,
       task.status,
@@ -105,6 +126,7 @@ function patchTaskStatus(taskId, status, errorMessage = "", failureCode = "", qu
     return;
   }
   const runtime = taskEl._runtime;
+  runtime.statusRevision = statusRevision(runtime) + 1;
   runtime.baseStatus = String(status || "");
   // The backend emits awaiting_step alongside the status when a task pauses for
   // review (processor.py). Without copying it here, runtime.awaitingStep kept

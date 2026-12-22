@@ -134,7 +134,8 @@ async function resyncAfterReconnect() {
   // action) across the whole list if any response came back partial. Patching
   // from the list keeps the rows' DOM intact.
   let fresh;
-  const pageSize = state.taskPaging.pageSize;
+  const { pageSize, epoch } = state.taskPaging;
+  const revisions = new Map(cards.map((el) => [el, statusRevision(el._runtime)]));
   try {
     // The list's own filters and view: a run that is no longer in Processing
     // must not come back as a row.
@@ -144,10 +145,15 @@ async function resyncAfterReconnect() {
     return; // still offline; the next reconnect will try again
   }
   if (!Array.isArray(fresh)) return;
+  // The list was loaded anew meanwhile (another filter, another user): the
+  // answer describes one that is no longer on screen.
+  if (epoch !== state.taskPaging.epoch) return;
+  // An event since the request is newer than this answer.
+  const unmoved = (el) => statusRevision(el._runtime) === revisions.get(el);
   fresh.forEach((task) => {
     if (!task || !task.id) return;
     const el = findTaskEl(task.id);
-    if (!el || !el._runtime) return;
+    if (!el || !el._runtime || !unmoved(el)) return;
     patchTaskStatus(
       task.id,
       task.status,
@@ -164,8 +170,10 @@ async function resyncAfterReconnect() {
   const last = fresh[fresh.length - 1];
   const covers = (el) => fresh.length < pageSize
     || !isNewerThan(last.created_at, last.id, cursorOf(el));
-  const gone = cards.filter((el) => !freshIds.has(el.dataset.taskId) && covers(el));
+  const gone = cards.filter((el) => !freshIds.has(el.dataset.taskId) && covers(el) && unmoved(el));
   for (const el of gone) await dropTaskRow(el);
+  // Dropping the last row loaded the list anew.
+  if (epoch !== state.taskPaging.epoch) return;
   // Anything on the fresh page we don't have a row for entered Processing
   // while the stream was down; put it in its place rather than rebuilding.
   const known = new Set(cards.map((el) => el.dataset.taskId));
