@@ -381,6 +381,7 @@ window.__VTS_I18N.ru = {
 "record.appears_after.redacted": "Очищенный текст появляется по мере обработки частей записи.",
 "record.appears_after.summary": "Сводка появится, когда транскрипт будет готов.",
 "record.appears_after.prompt": "Этот результат появится, когда транскрипт будет готов.",
+"record.being_prepared": "Результат готовится.",
 "record.progress_step": "Шаг {n} из {m}: {step}",
 "record.processing": "Обработка",
 "record.resolve_voices": "Разметить голоса ({n})",

@@ -40,6 +40,14 @@ const APPEARS_AFTER_KEYS = {
   prompt: "record.appears_after.prompt",
 };
 
+// The summary and the prompt results wait for the transcript. With it there (a
+// rerun that starts later than Transcription) the result itself is under way.
+// The clean text comes in parts either way, and its line says so.
+function appearsAfterKey(ctx, kind) {
+  if (kind !== "redacted" && ctx.recording.has_transcript) return "record.being_prepared";
+  return APPEARS_AFTER_KEYS[kind];
+}
+
 function readRemembered(recordingId) {
   try {
     return localStorage.getItem(STORAGE_PREFIX + recordingId);
@@ -273,7 +281,7 @@ export function mountTabs(ctx, stripEl, panelsEl) {
     } catch (err) {
       if (apiStatus(err) === 404 && taskUnfinished(ctx) && APPEARS_AFTER_KEYS[spec.kind]) {
         kind = "note";
-        text = APPEARS_AFTER_KEYS[spec.kind];
+        text = appearsAfterKey(ctx, spec.kind);
       } else {
         kind = "error";
         text = apiErrorText(err);

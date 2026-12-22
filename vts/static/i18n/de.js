@@ -381,6 +381,7 @@ window.__VTS_I18N.de = {
 "record.appears_after.redacted": "Der bereinigte Text erscheint, während Teile der Aufnahme verarbeitet werden.",
 "record.appears_after.summary": "Die Zusammenfassung erscheint, sobald das Transkript fertig ist.",
 "record.appears_after.prompt": "Dieses Ergebnis erscheint, sobald das Transkript fertig ist.",
+"record.being_prepared": "Das Ergebnis wird vorbereitet.",
 "record.progress_step": "Schritt {n} von {m}: {step}",
 "record.processing": "Verarbeitung",
 "record.resolve_voices": "Stimmen zuordnen ({n})",

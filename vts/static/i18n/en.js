@@ -381,6 +381,7 @@ window.__VTS_I18N.en = {
 "record.appears_after.redacted": "The clean text appears as parts of the recording are processed.",
 "record.appears_after.summary": "The summary appears once the transcript is finished.",
 "record.appears_after.prompt": "This result appears once the transcript is finished.",
+"record.being_prepared": "This result is being prepared.",
 "record.progress_step": "Step {n} of {m}: {step}",
 "record.processing": "Processing",
 "record.resolve_voices": "Resolve voices ({n})",

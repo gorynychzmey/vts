@@ -154,22 +154,19 @@ function resolveActiveStep(runtime) {
   if (failedFromSnapshot) {
     return failedFromSnapshot;
   }
-  // specific status, not a group: resolving the first incomplete step is a
-  // running-only fallback. A `waiting` task must fall through to "" so the
-  // overall bar counts only finished-step weight (vts-qzl); isActive() here
-  // would add partial active-step weight and change what `waiting` renders.
-  if (runtime.baseStatus === "running") {
+  // specific statuses, not a group: the first step not done yet is where a
+  // running run between two steps, or a queued one, stands (a rerun is queued
+  // with the steps before its start done). A `waiting` task must fall through
+  // to "" so the overall bar counts only finished-step weight (vts-qzl);
+  // isActive() here would add partial active-step weight and change what
+  // `waiting` renders.
+  if (runtime.baseStatus === "running" || runtime.baseStatus === "queued") {
     const firstIncomplete = runtime.enabledSteps.find(
       (step) => !isStepFinishedStatus(runtime.stepStatusByName[step] || "")
     );
     if (firstIncomplete) {
       return firstIncomplete;
     }
-  }
-  // specific status, not a group: isPending() also covers `waiting`, which must
-  // NOT snap back to step 1 (vts-qzl).
-  if (runtime.baseStatus === "queued" && runtime.enabledSteps.length > 0) {
-    return runtime.enabledSteps[0];
   }
   return "";
 }
