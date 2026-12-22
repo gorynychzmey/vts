@@ -47,45 +47,64 @@ function setPromptPopoverOpen(container, open) {
   }
 }
 
-/** Open upwards when there is no room below.
+/** Place the open picker: below its pill when it fits there, above when only
+ * that fits, and otherwise on the roomier side, cut to the room there: the
+ * picker scrolls inside, so no row is ever out of reach.
  *
- * Inside a scrollable dialog a downward popover extends the content and makes
- * the DIALOG scroll — the menu appears to push the form around instead of
- * floating over it. The same control on the main page has room and behaves
- * normally, which is why this only shows up in the managers.
- *
- * Measured against the nearest scrolling ancestor rather than the viewport:
- * inside a dialog that box is what actually clips, and using the viewport
- * would flip menus that are perfectly fine.
+ * The room is the window's. A dialog that scrolls would clip an absolutely
+ * placed picker, or grow and push the form around; there the picker is fixed
+ * to the window instead, and follows its pill when the dialog scrolls (see the
+ * listeners below).
  */
+const PICKER_GAP = 6;
+const PICKER_GUTTER = 8;
+
 function placePromptPopover(toggle, popover) {
   popover.classList.remove("drop-up");
-  const clipper = toggle.closest("dialog") || null;
-  const bounds = clipper
-    ? clipper.getBoundingClientRect()
-    : { top: 0, bottom: window.innerHeight };
+  for (const side of ["position", "top", "bottom", "left", "minWidth", "maxHeight"]) popover.style[side] = "";
+  const dialog = toggle.closest("dialog");
+  const clipped = Boolean(dialog) && getComputedStyle(dialog).overflowY !== "visible";
   const pill = toggle.getBoundingClientRect();
-  const needed = popover.getBoundingClientRect().height;
-  const below = bounds.bottom - pill.bottom;
-  const above = pill.top - bounds.top;
-  // Only flip when down does not fit AND up does: a menu taller than both
-  // stays down, where scrolling at least reaches the rest of it.
-  if (needed > below - 8 && above > below) {
-    popover.classList.add("drop-up");
+  if (clipped) {
+    popover.style.position = "fixed";
+    popover.style.left = `${pill.left}px`;
+    // A percentage of a fixed box is of the window's width, not the pill's.
+    if (getComputedStyle(popover).minWidth.endsWith("%")) popover.style.minWidth = `${pill.width}px`;
   }
-  // Horizontally the popover hangs from the pill's left edge. A pill far to
+  const needed = popover.getBoundingClientRect().height;
+  const below = window.innerHeight - PICKER_GUTTER - (pill.bottom + PICKER_GAP);
+  const above = pill.top - PICKER_GAP - PICKER_GUTTER;
+  const up = needed > below && above > below;
+  const room = Math.max(up ? above : below, 0);
+  popover.classList.toggle("drop-up", up);
+  if (needed > room) popover.style.maxHeight = `${room}px`;
+  const offset = up ? window.innerHeight - pill.top : pill.bottom;
+  popover.style[up ? "top" : "bottom"] = "auto";
+  popover.style[up ? "bottom" : "top"] = clipped ? `${offset + PICKER_GAP}px` : `calc(100% + ${PICKER_GAP}px)`;
+  // Horizontally the picker hangs from the pill's left edge. A pill far to
   // the right (German labels widen the row) or a narrow phone pushed it past
   // the viewport, cutting names off and scrolling the page sideways: slide it
   // left just enough to keep an 8px gutter.
-  popover.style.left = "";
-  const gutter = 8;
   const box = popover.getBoundingClientRect();
-  const overflow = box.right - (document.documentElement.clientWidth - gutter);
-  if (overflow > 0) {
-    const shift = Math.min(overflow, box.left - gutter);
-    if (shift > 0) popover.style.left = `${-shift}px`;
-  }
+  const overflow = box.right - (document.documentElement.clientWidth - PICKER_GUTTER);
+  const shift = Math.min(overflow, box.left - PICKER_GUTTER);
+  if (shift > 0) popover.style.left = clipped ? `${pill.left - shift}px` : `${-shift}px`;
 }
+
+// A picker fixed to the window follows its pill: a dialog scrolled under it,
+// or a window resized. Its own scrolling moves nothing.
+function followPickerPills(event) {
+  document.querySelectorAll(".prompt-select.open").forEach((container) => {
+    const popover = container.querySelector(".prompt-select-popover");
+    if (!popover || popover.style.position !== "fixed") return;
+    if (event.target instanceof Node && popover.contains(event.target)) return;
+    const at = popover.scrollTop;
+    placePromptPopover(container.querySelector(".prompt-select-toggle"), popover);
+    popover.scrollTop = at;
+  });
+}
+document.addEventListener("scroll", followPickerPills, true);
+window.addEventListener("resize", followPickerPills);
 
 function togglePromptPopover(container) {
   const isOpen = container && container.classList.contains("open");

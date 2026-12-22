@@ -930,6 +930,7 @@ input[type="file"] {
   max-width: min(22rem, calc(100vw - 16px));
   max-height: 18rem;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: none;
   flex-direction: column;
   gap: 0.2rem;
@@ -5400,14 +5401,6 @@ dialog:not([open]) {
   box-shadow: var(--sh-pop);
 }
 
-/* Opened upwards when the space below is short — see placePromptPopover().
-   Without it a menu inside a scrollable manager dialog grows the dialog's
-   content and scrolls the form instead of floating above it. */
-.popover.drop-up {
-  top: auto;
-  bottom: calc(100% + 0.3rem);
-}
-
 .popover.w-md {
   min-width: 18rem;
 }
@@ -6651,12 +6644,11 @@ dialog:not([open]) {
 
 /* A viewport too short for the dialog (a phone in landscape, a small window):
    the dialog scrolls, header and footer included, rather than cutting off
-   Start. A picker opened in it extends the scrolled content, so its rows are
-   reached by scrolling the dialog. Narrow screens stack the options row, so
-   the dialog needs about 480px there; when wide it fits in about 280px, but
-   a picker hanging out of it (up to 18rem under its pill) does not fit a
-   short window either. Taller viewports keep the `overflow: visible` above:
-   the pickers hang out of the dialog, unclipped. */
+   Start. The prompt and delivery pickers are fixed to the window then
+   (placePromptPopover() in task-form.js); the preset menu extends the scrolled
+   content, so its rows are reached by scrolling the dialog. Taller viewports
+   keep the `overflow: visible` above: the menus hang out of the dialog,
+   unclipped. */
 @media (max-height: 600px) {
   #reprocess-dialog[open] {
     overflow-y: auto;
