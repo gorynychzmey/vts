@@ -369,6 +369,7 @@ window.__VTS_I18N.de = {
 "record.action.change_settings": "Einstellungen ändern…",
 "record.reprocess_off.archived": "Keine Mediendatei (archiviert)",
 "record.reprocess_off.no_media": "Keine Mediendatei",
+"record.reprocess_off.delete_unfinished": "Das Löschen der Aufgabe wurde nicht abgeschlossen; bitte erneut löschen",
 "record.action.cancel_processing": "Verarbeitung abbrechen",
 "record.action.edit_voices": "Stimmen bearbeiten…",
 "record.name_label": "Name der Aufnahme",

@@ -8,9 +8,10 @@
 //     (and the re-read without it) ends the state: the note goes and the
 //     entries are enabled again.
 //  2. The worker could not delete the run: its `failed` event ends the state,
-//     although the run keeps the server's mark — the note goes, Change
-//     settings…, Cancel processing and Delete are enabled, and a second
-//     cancel sends a second DELETE. With the mark alone (another tab's
+//     although the run keeps the server's mark — the note goes, Cancel
+//     processing and Delete are enabled, and a second cancel sends a second
+//     DELETE. Change settings… is disabled, saying the delete did not finish
+//     (the server refuses the lock of a marked run: being_deleted). With the mark alone (another tab's
 //     delete) and with this page's own answer "deleting".
 //  3. A page opened on a run the server marks for deletion
 //     (options.delete_requested) says so at once, in en, ru and de.
@@ -25,6 +26,11 @@ const OLD = "0b0b0b0b-6666-4222-8333-0000000000a1";
 const RERUN = "0b0b0b0b-6666-4222-8333-0000000000a2";
 
 const NOTE = { en: "Deleting…", ru: "Удаляется…", de: "Wird gelöscht…" };
+const NOT_FINISHED = {
+  en: "Deleting this task did not finish; delete it again",
+  ru: "Удаление задачи не завершилось; удалите её ещё раз",
+  de: "Das Löschen der Aufgabe wurde nicht abgeschlossen; bitte erneut löschen",
+};
 // Archive is not offered under a paused run at all.
 const DISABLED = ["reprocess", "cancel", "delete"];
 
@@ -194,9 +200,13 @@ export async function run() {
       if (!(await untilTitle(page, "After the failure"))) fail(`${at}: the page did not re-read after the failed event`);
       if (!(await untilNote(page, null))) fail(`${at}: "Deleting…" stayed after the delete failed`);
       const after = await view(page);
-      for (const action of DISABLED) {
+      for (const action of ["cancel", "delete"]) {
         const e = after.entries[action];
         if (!e || !e.shown || e.disabled !== false || e.title) fail(`${at}: after the failure ${action} ${JSON.stringify(e)}, expected shown and enabled`);
+      }
+      const settings = after.entries.reprocess;
+      if (!settings || !settings.shown || settings.disabled !== true || settings.title !== NOT_FINISHED.en) {
+        fail(`${at}: after the failure Change settings… ${JSON.stringify(settings)}, expected shown, disabled, titled ${JSON.stringify(NOT_FINISHED.en)}`);
       }
       state.marked = true;
       await chooseAction(page, "cancel").catch((err) => fail(`${at}: the second cancel: ${err.message.split("\n")[0]}`));
@@ -212,6 +222,19 @@ export async function run() {
       if (!(await untilNote(page, NOTE[locale]))) fail(`3 ${locale}: no note`);
       expectDeleting(`3 ${locale}`, await view(page), locale);
       if (errors.length) fail(`3 ${locale}: ${errors.join("; ")}`);
+      await page.close();
+    }
+
+    // ---- 4: the same, in ru and de ----
+    Object.assign(state, { rerun: "failed", marked: true, gone: false, title: "Recording" });
+    for (const locale of ["ru", "de"]) {
+      const { page, errors } = await open(locale);
+      const v = await view(page);
+      const e = v.entries.reprocess;
+      if (v.note !== null || !e || e.disabled !== true || e.title !== NOT_FINISHED[locale]) {
+        fail(`4 ${locale}: note ${JSON.stringify(v.note)}, Change settings… ${JSON.stringify(e)}, expected disabled, titled ${JSON.stringify(NOT_FINISHED[locale])}`);
+      }
+      if (errors.length) fail(`4 ${locale}: ${errors.join("; ")}`);
       await page.close();
     }
   } finally {

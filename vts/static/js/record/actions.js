@@ -121,7 +121,12 @@ function deleteOver(runs, runId) {
 export function reprocessEntry(ctx) {
   const task = ctx.task;
   if (task && statusPred.inProcessing(String(task.status || ""))) {
-    return { run: task, label: "record.action.change_settings", disabled: deletingRun(ctx) ? "record.deleting" : "" };
+    // A run still marked after its delete failed: the server refuses its
+    // lock (being_deleted), so say why instead of opening a dead dialog.
+    let disabled = "";
+    if (deletingRun(ctx)) disabled = "record.deleting";
+    else if (task.options && task.options.delete_requested) disabled = "record.reprocess_off.delete_unfinished";
+    return { run: task, label: "record.action.change_settings", disabled };
   }
   let disabled = "";
   if (ctx.recording.archived_at) disabled = "record.reprocess_off.archived";
