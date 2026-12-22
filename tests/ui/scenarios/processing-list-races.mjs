@@ -156,6 +156,16 @@ export async function run() {
   // A round trip of the page's own: an event or answer sent before it is in.
   const flush = (page) => page.evaluate(() => fetch("/api/me").then((r) => r.text()).then(() => new Promise((r) => setTimeout(r, 0))));
 
+  // A "nothing happened" check follows an event the page answers visibly:
+  // `push` carries row `n` to `status`, and this waits until the row shows it.
+  // Events arrive in order, so what was sent before it has been handled too.
+  const marked = async (page, push, label, n, status) => {
+    push(n, status);
+    if (!(await until(page, ([t, c]) => document.querySelector(`#task-list [data-task-id="${t}"]`)?.classList.contains(c), [id(n), `status-${status}`], 3000))) {
+      fail(`${label}: the marker event (row ${n} to ${status}) did not reach the row`);
+    }
+  };
+
   async function step(label, fn) {
     try {
       await fn();
@@ -179,6 +189,7 @@ export async function run() {
       if (!(await until(page, (t) => document.querySelector(`#task-list [data-task-id="${t}"]`)?.classList.contains("status-running"), id(1)))) fail("a: the running event did not reach the row");
       srv.held[0]?.release();
       await flush(page);
+      await marked(page, push, "a", 2, "paused");
       const st = await statusOf(page, 1);
       if (st !== "status-running") fail(`a: the older answer put the row back to ${st}`);
       if (errors.length) fail(`a: ${errors.join("; ")}`);
@@ -208,7 +219,9 @@ export async function run() {
       srv.held[0]?.release();
       await flush(page);
       await bannerIs(page, "b left during its lookup", null);
-      // Announced while the banner's click is loading.
+      // Announced while the banner's click is loading. This announcement is
+      // also the marker for the check above: had run 4's late answer been
+      // counted, the banner would read (2).
       s.rows = [task(1, 10, "running"), task(5, 30, "queued")];
       s.hold = null;
       push(5, "queued");
@@ -285,8 +298,10 @@ export async function run() {
       if (!(await until(page, (t) => document.querySelector(`#task-list [data-task-id="${t}"]`)?.classList.contains("status-paused"), id(1)))) fail("d: a paused event took the row off, or did not reach it");
       s.rows[1].status = "completed";
       push(2, "completed");
-      await flush(page);
+      await marked(page, push, "d", 1, "running");
       await rowsAre(page, "d without the flags", [1, 2]);
+      s.rows[0].status = "paused";
+      await marked(page, push, "d", 1, "paused");
       s.up = true;
       await page.clock.runFor(2000);
       await rowsAre(page, "d with the flags", [1]);
@@ -317,6 +332,8 @@ export async function run() {
       if (!(await until(page, (t) => document.querySelector(`#task-list [data-task-id="${t}"]`)?.classList.contains("status-paused"), id(1)))) fail("e: the paused event did not reach the row");
       srv.held[0]?.release();
       await flush(page);
+      s.rows[1].status = "paused";
+      await marked(page, push, "e", 2, "paused");
       const st = await statusOf(page, 1);
       if (st !== "status-paused") fail(`e: the re-read put the row back to ${st}`);
       // The filter changes meanwhile; the re-read holds a run it leaves out.
@@ -329,6 +346,8 @@ export async function run() {
       await rowsAre(page, "e filtered", [2]);
       srv.held[0]?.release();
       await flush(page);
+      s.rows.find((r) => r.id === id(2)).status = "queued";
+      await marked(page, push, "e late", 2, "queued");
       await rowsAre(page, "e after the late re-read", [2]);
       if (errors.length) fail(`e: ${errors.join("; ")}`);
       await page.close();

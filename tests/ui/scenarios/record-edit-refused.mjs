@@ -2,8 +2,11 @@
 // dialog's Start was answered 202, so the refusal comes with a task_status
 // event: {status, recording_id, edit_refused: <code>}. The recording page
 // that follows the run shows it once as a toast, in en, ru and de; the
-// re-read the event causes does not show it again, and another recording's
-// refusal shows nothing.
+// re-read the event causes does not show it again, and a refusal of another
+// recording's run, or of another run of this recording, shows nothing. A
+// "shows nothing" is checked after a second event, which the page reacts to
+// visibly (a re-read), has been handled: events arrive in order, so the
+// refusal before it was handled too.
 import { launch } from "../harness.mjs";
 import { startRecordServer, openRecordPage, waitUntil } from "../record-stub.mjs";
 import { silentWav, recording, recordApi, answerLookup } from "../record-media-fixture.mjs";
@@ -13,6 +16,8 @@ export const name = "record-edit-refused";
 const REC = "0a0a0a0a-7777-4222-8333-000000000001";
 const RUN = "0a0a0a0a-7777-4222-8333-0000000000a1";
 const OTHER = "0a0a0a0a-7777-4222-8333-0000000000ff";
+// Another run of the same recording, one the page does not follow.
+const SIBLING = "0a0a0a0a-7777-4222-8333-0000000000a2";
 
 const SAYS = {
   en: {
@@ -60,9 +65,28 @@ export async function run() {
         return { text: el.hidden ? null : el.textContent, left: r.left, right: r.right, wide: document.documentElement.scrollWidth };
       });
       const flush = () => page.evaluate(() => fetch("/api/me").then((r) => r.text()));
+      // Push an event the page answers with a re-read, and wait for the re-read.
+      const handled = async (label) => {
+        const before = reads();
+        push(RUN, { status: "running", recording_id: REC });
+        await flush();
+        await page.clock.runFor(400);
+        if (!(await waitUntil(() => reads() > before, 4000))) fail(`${locale} ${label}: the marker event was not handled`);
+        await flush();
+      };
       push(OTHER, { status: "running", recording_id: OTHER, edit_refused: "apply_failed" });
-      await flush();
+      await handled("another recording");
       if ((await toast()).text !== null) fail(`${locale}: another recording's refusal shows ${JSON.stringify(await toast())}`);
+      // Another run of THIS recording makes the page re-read, and says nothing.
+      {
+        const before = reads();
+        push(SIBLING, { status: "running", recording_id: REC, edit_refused: "apply_failed" });
+        await flush();
+        await page.clock.runFor(400);
+        if (!(await waitUntil(() => reads() > before, 4000))) fail(`${locale}: a sibling run's event caused no re-read`);
+        await handled("sibling");
+        if ((await toast()).text !== null) fail(`${locale}: another run of the recording shows ${JSON.stringify(await toast())}`);
+      }
       for (const [code, want] of Object.entries(texts)) {
         const before = reads();
         push(RUN, { status: "running", recording_id: REC, edit_refused: code });
