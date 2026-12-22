@@ -71,6 +71,24 @@ def _donor_history(donor_dir: Path) -> frozenset[str]:
     return frozenset({VERSIONS_DIR, *rerun_logs})
 
 
+# Where a donor's files wait inside the task's directory until the clone is
+# certain. The same file system, so moving them in is a rename.
+_CLONE_ASIDE = ".donor-clone"
+
+
+def _move_into(source: Path, target: Path) -> None:
+    """Move everything in `source` into `target`, over files already there."""
+    if not source.is_dir():
+        return
+    target.mkdir(parents=True, exist_ok=True)
+    for child in list(source.iterdir()):
+        dest = target / child.name
+        if child.is_dir() and not child.is_symlink() and dest.is_dir():
+            _move_into(child, dest)
+        else:
+            child.replace(dest)
+
+
 def utcnow() -> datetime:
     return datetime.now(tz=timezone.utc)
 
@@ -1028,11 +1046,26 @@ class TaskProcessor:
             task.user_id,
         )
 
-        # CoW-copy the donor's artifacts to the task dir: not its versions
-        # (earlier results of the donor's recording) nor the logs of its
-        # reruns, which are the donor user's history, not this result.
-        if donor_dir.exists():
-            await run_in_thread(cow_copy_dir, donor_dir, task_dir, skip=_donor_history(donor_dir))
+        # CoW-copy the donor's artifacts: not its versions (earlier results of
+        # the donor's recording) nor the logs of its reruns, which are the
+        # donor user's history, not this result. Into a directory aside first,
+        # so a clone given up below leaves the task's own files alone.
+        aside = task_dir / _CLONE_ASIDE
+        try:
+            await run_in_thread(shutil.rmtree, aside, True)
+            if donor_dir.exists():
+                await run_in_thread(cow_copy_dir, donor_dir, aside, skip=_donor_history(donor_dir))
+            # The reprocess dialog's Start may have been accepted while the
+            # copy ran: its settings are not the donor's. Read under the run's
+            # lock, held until the clone commits as completed, so a later
+            # Start waits and finds the run finished (vts-6ybt). Before any
+            # write to the run's recording: the run's row comes first.
+            locked = await repo.lock_task(task.id)
+            if locked is None or locked.pending_edit:
+                raise RuntimeError(f"run {task.id} was edited or deleted meanwhile")
+            await run_in_thread(_move_into, aside, task_dir)
+        finally:
+            await run_in_thread(shutil.rmtree, aside, True)
 
         # Fix up paths that are stored as absolute strings pointing to donor dir
         def _remap(path_str: str | None) -> str | None:
