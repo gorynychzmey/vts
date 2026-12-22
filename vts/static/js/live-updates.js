@@ -49,7 +49,7 @@ async function refreshTaskInPlace(taskId) {
   // ("queued") arrives, and nothing would announce it again (vts-zswz).
   if (!read || read.stale) return;
   const { task } = read;
-  if (task.status && !statusPred.inProcessing(String(task.status)) && leaveList()) return;
+  if (statusPred.leftProcessing(task.status) && leaveList()) return;
   runtime.baseStatus = String(task.status || runtime.baseStatus);
   runtime.awaitingStep = typeof task.awaiting_step === "string" ? task.awaiting_step : "";
   if (task.capabilities) runtime.capabilities = task.capabilities;
@@ -156,7 +156,7 @@ function patchTaskStatus(taskId, status, errorMessage = "", failureCode = "", qu
     // A run that left Processing (completed, cancelled, archived) leaves the
     // list, the same way a deleted one does: the cursors follow, and an
     // emptied list reloads (vts-6ybt).
-    if (!statusPred.inProcessing(runtime.baseStatus)) {
+    if (statusPred.leftProcessing(runtime.baseStatus)) {
       void dropTaskRow(taskEl);
       updateQueueWatcherFromDom();
       return;
@@ -548,7 +548,7 @@ function connectEvents() {
       // A run that left Processing before its row was loaded (page 2 still
       // coming, or beyond the scroll) has no row to drop, but the count the
       // pill shows has changed.
-      if (!hadRow && !statusPred.inProcessing(String(payload.data.status || ""))) {
+      if (!hadRow && statusPred.leftProcessing(payload.data.status)) {
         void refreshTasksCount(state.taskPaging.epoch);
       }
       void maybeFlagNewerTask(payload.task_id, payload.data.status);

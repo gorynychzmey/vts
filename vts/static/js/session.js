@@ -93,6 +93,44 @@ async function reloadForUser() {
   await refreshAll();
 }
 
+// The status flags every status rule reads. Without them each rule answers
+// false: the lists still render, their rows offer no action, and the load is
+// tried again until it succeeds (vts-0pcz).
+const STATUS_CONFIG_RETRY_FIRST_MS = 2000;
+const STATUS_CONFIG_RETRY_MAX_MS = 30000;
+let statusConfigRetryTimer = null;
+let statusConfigRetryMs = STATUS_CONFIG_RETRY_FIRST_MS;
+
+async function loadStatusConfig() {
+  clearTimeout(statusConfigRetryTimer);
+  try {
+    const cfg = await api("/api/status-config");
+    if (cfg && cfg.status_flags) window.statusPred.setFlags(cfg.status_flags);
+    if (cfg && Number.isFinite(cfg.tasks_page_size)) {
+      state.taskPaging.pageSize = cfg.tasks_page_size;
+    }
+  } catch (err) {
+    console.warn("loading the status flags failed", err);
+  }
+  if (statusPred.isLoaded()) return;
+  statusConfigRetryTimer = setTimeout(() => void retryStatusConfig(), statusConfigRetryMs);
+  statusConfigRetryMs = Math.min(statusConfigRetryMs * 2, STATUS_CONFIG_RETRY_MAX_MS);
+}
+
+// The flags came late: what was drawn without them is brought up to date. The
+// rows on screen first (a run that finished meanwhile goes, the others get
+// their action), then everything a reconnect re-reads.
+async function retryStatusConfig() {
+  await loadStatusConfig();
+  if (!statusPred.isLoaded()) return;
+  for (const row of taskList ? [...taskList.querySelectorAll(".task")] : []) {
+    if (!row._runtime) continue;
+    if (statusPred.leftProcessing(row._runtime.baseStatus)) await dropTaskRow(row);
+    else renderTaskRuntime(row);
+  }
+  await resyncAfterReconnect();
+}
+
 // The per-user context every view needs: who is signed in, the admin panel,
 // status predicates, tags and prompts. refreshAll() starts with it; the
 // recording page calls it on its own.
@@ -100,13 +138,7 @@ async function loadUserContext() {
   await checkServerVersion();
   await loadMe();
   await loadAdminPanel();
-  try {
-    const cfg = await api("/api/status-config");
-    if (cfg && cfg.status_flags) window.statusPred.setFlags(cfg.status_flags);
-    if (cfg && Number.isFinite(cfg.tasks_page_size)) {
-      state.taskPaging.pageSize = cfg.tasks_page_size;
-    }
-  } catch { /* predicates degrade to false; loadTasks still renders */ }
+  await loadStatusConfig();
   // Tags are per-user (vts-qwcj). Start from nothing, so a failed load for a
   // new user never leaves the previous user's list looking loaded; and load
   // them before the lists, whose tag filters are checked against them.
