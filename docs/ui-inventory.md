@@ -153,6 +153,16 @@ Every user-facing capability in VTS: what it acts on, what you can do, which sta
 | Health check | — | - | `GET /healthz` | **No UI** — probes only |
 | Browse the API docs | — | - | `GET /docs`<br>`GET /redoc`<br>`GET /openapi.json` | **No UI in the app** — FastAPI's own pages |
 
+## Removed capabilities
+
+Capabilities that were taken out on purpose. A capability leaves the table above only with an entry here (`REMOVED` in `scripts/gen_ui_inventory.py`); removing one is the owner's decision.
+
+| Capability | Removed in | Reason | Decided by |
+| --- | --- | --- | --- |
+| Task / Inspect one task | `b206660` | The task About dialog was removed; the recording page's "About processing" tab shows every run. | not recorded (removed before the guard existed) |
+| Task artefact / Copy / download open tab | `6bb88f9` | The expanding task card, with its copy/save toggle, was removed. Copy and Save came back on the recording page as "Task artefact / Copy / save open tab" (65d73cf). | not recorded (removed before the guard existed) |
+| Task / Restart summary (full / final only) | `b6e9209` | The reprocess dialog replaced the Restart summary and Apply a prompt menu entries. | not recorded (removed before the guard existed) |
+
 ## Reachable without a screen
 
 These capabilities exist in the API but have no control anywhere in the web UI. They are reached from scripts, the MCP server, or the browser itself.

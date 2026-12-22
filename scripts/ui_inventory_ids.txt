@@ -1,0 +1,65 @@
+API token / List, create, revoke
+App / Install as a PWA / work offline
+App / Read status/step vocabulary
+App / Read the privacy notice
+App / Receive a share from the OS
+App / Show version / detect a new build
+App / Switch interface language
+App / Switch theme (system / light / dark)
+Delivery / Choose destinations for a task
+Delivery / Discover installed adapters
+Delivery / Review attempts / retry
+Delivery connection / List, create, edit, delete
+Delivery connection / Test a connection
+Delivery destination / List, create, edit, delete
+Delivery destination / Populate adapter-defined dropdowns
+Ops / Browse the API docs
+Ops / Health check
+Preset / Apply to a new task / save current settings
+Preset / List, create, edit, duplicate, delete
+Preset / Set the default preset for new tasks
+Prompt / List, create, edit, duplicate, delete
+Prompt / Read a built-in prompt's text
+Push subscription / Enable / disable browser notifications
+Recording / Browse the library
+Recording / Delete everything
+Recording / Edit tags
+Recording / Open a recording
+Recording / Open the recording of a task
+Recording / Read a recording's tabs
+Recording / Read a recording's transcript
+Recording / Rename a recording
+Recording / Search the corpus
+Session / Act as another user (admin)
+Session / Log in / log out
+Session / See who you are acting as
+Speaker (voice) / Browse / create / rename / delete people
+Speaker (voice) / Merge one person into another
+Speaker (voice) / Resolve voices for a task
+Tag / Manage tags (rename, delete)
+Tag / Suggest and create tags
+Task / Archive (drop media, keep text)
+Task / Create from URL
+Task / Create from uploaded file(s)
+Task / Create via multipart (single request)
+Task / Delete
+Task / Inspect the runs of a recording
+Task / List, filter and page
+Task / Pause
+Task / Read one run's current state
+Task / Rename
+Task / Resume
+Task / Stage files before upload (add, reorder, remove)
+Task / Watch live progress
+Task artefact / Copy / save open tab
+Task artefact / Download original media
+Task artefact / Fetch a single prompt result
+Task artefact / Play media alongside transcript
+Task artefact / Read processed transcript
+Task artefact / Read raw transcript
+Task artefact / Read raw transcript as subtitles
+Task artefact / Read summary
+Task artefact / Read task log
+Task artefact / Share a result
+Voice sample / List / play / delete fragments
+Voice sample / Move a fragment to another person

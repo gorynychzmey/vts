@@ -23,7 +23,9 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import re
+import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -31,6 +33,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT / "vts" / "static"
 OUT = ROOT / "docs" / "ui-inventory.md"
+# Every capability id ("Entity / Action") the table has ever had, sorted. It
+# only grows: `make ui-inventory` appends new ids and never drops one.
+IDS_FILE = ROOT / "scripts" / "ui_inventory_ids.txt"
 
 # Paths app.js fetches that sw.js answers from cache — they never hit the API,
 # so they are not orphaned routes.
@@ -882,6 +887,128 @@ def uncovered_routes(caps: list[Cap], routes: list[dict]) -> list[dict]:
 
 
 # --------------------------------------------------------------------------
+# Removed capabilities
+#
+# A capability does not leave CAPABILITIES (by deletion or by renaming its
+# entity or action) without an entry here. Taking one out is the OWNER's
+# decision: add the entry only when the owner has decided, and say so in
+# `decided_by`. Otherwise restore the row.
+#
+# Entries up to 2026-12-22 were found from the git history of this file and
+# say what the commit that removed the row says about itself; no decision was
+# recorded then, which `decided_by` states.
+# --------------------------------------------------------------------------
+
+REMOVED: list[Cap] = [
+    {
+        "id": "Task / Inspect one task",
+        "removed_in": "b206660",
+        "reason": "The task About dialog was removed; the recording page's \"About processing\" tab shows every run.",
+        "decided_by": "not recorded (removed before the guard existed)",
+    },
+    {
+        "id": "Task artefact / Copy / download open tab",
+        "removed_in": "6bb88f9",
+        "reason": (
+            "The expanding task card, with its copy/save toggle, was removed. "
+            "Copy and Save came back on the recording page as "
+            "\"Task artefact / Copy / save open tab\" (65d73cf)."
+        ),
+        "decided_by": "not recorded (removed before the guard existed)",
+    },
+    {
+        "id": "Task / Restart summary (full / final only)",
+        "removed_in": "b6e9209",
+        "reason": "The reprocess dialog replaced the Restart summary and Apply a prompt menu entries.",
+        "decided_by": "not recorded (removed before the guard existed)",
+    },
+]
+
+
+# --------------------------------------------------------------------------
+# The guard: a capability does not vanish without a recorded decision
+# --------------------------------------------------------------------------
+
+GUARD_HINT = (
+    "Do not delete or rename a capability to make this pass: removing one is the "
+    "OWNER's decision. If the owner has decided, add an entry to REMOVED in "
+    "scripts/gen_ui_inventory.py (id, removed_in, reason, decided_by). "
+    "Otherwise restore the row."
+)
+
+
+def cap_id(cap: Cap) -> str:
+    return f"{cap['entity']} / {cap['action']}"
+
+
+def read_ids(path: Path = IDS_FILE) -> list[str]:
+    if not path.exists():
+        return []
+    return [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
+
+
+def history_ids(path: Path, root: Path, *, ci: bool) -> tuple[set[str], str | None]:
+    """Every id the list had in any commit, and a problem if history is missing.
+
+    Without history the guard could be satisfied by deleting the row and its
+    list line together, so in CI missing or shallow history is a failure, not
+    a skip. Outside CI (a tarball, a shallow local clone) it only cannot look.
+    """
+    why = None
+    try:
+        inside = _git(root, "rev-parse", "--is-inside-work-tree")
+    except OSError:
+        inside = None
+    if inside is None or inside.returncode != 0:
+        why = "there is no git history to read"
+    elif _git(root, "rev-parse", "--is-shallow-repository").stdout.strip() == "true":
+        why = "the clone is shallow"
+    if why:
+        if not ci:
+            return set(), None
+        return set(), (
+            f"capability guard: {why}, so deleted capabilities cannot be detected. "
+            "CI must check out the full history (actions/checkout `fetch-depth: 0`)."
+        )
+    rel = path.resolve().relative_to(root.resolve()).as_posix()
+    commits = _git(root, "log", "--format=%H", "--", rel).stdout.split()
+    seen: set[str] = set()
+    for commit in commits:
+        shown = _git(root, "show", f"{commit}:{rel}")
+        if shown.returncode == 0:  # the commit that deleted the file has none
+            seen.update(line for line in shown.stdout.splitlines() if line.strip())
+    return seen, None
+
+
+def guard_problems(
+    caps: list[Cap], removed: list[Cap], *, known: list[str] | set[str], history: set[str]
+) -> list[str]:
+    table = [cap_id(c) for c in caps]
+    table_set = set(table)
+    problems: list[str] = []
+    for dup in sorted({i for i in table if table.count(i) > 1}):
+        problems.append(f"capability {dup!r} appears twice in CAPABILITIES.")
+    removed_ids: set[str] = set()
+    for entry in removed:
+        removed_ids.add(entry.get("id", ""))
+        for field in ("id", "removed_in", "reason", "decided_by"):
+            if not str(entry.get(field, "")).strip():
+                problems.append(f"REMOVED entry {entry.get('id')!r} has no {field}. {GUARD_HINT}")
+        if entry.get("id") in table_set:
+            problems.append(
+                f"capability {entry['id']!r} is in both CAPABILITIES and REMOVED: "
+                "take it off REMOVED when the row is restored."
+            )
+    for ident in sorted((set(known) | set(history)) - table_set - removed_ids):
+        problems.append(f"capability {ident!r} was in the inventory and is gone. {GUARD_HINT}")
+    return problems
+
+
+# --------------------------------------------------------------------------
 # Rendering
 # --------------------------------------------------------------------------
 
@@ -899,7 +1026,9 @@ def render(
     mcp_tools: list[str],
     screens: dict[str, str],
     fe_calls: set[str],
+    removed: list[Cap] | None = None,
 ) -> str:
+    removed = REMOVED if removed is None else removed
     lines: list[str] = []
     add = lines.append
 
@@ -947,6 +1076,24 @@ def render(
                 f"{md_escape(cap['states'])} | {eps} | {md_escape(cap['screen'])} |"
             )
         add("")
+
+    # ---- Removed ----
+    add("## Removed capabilities")
+    add("")
+    add(
+        "Capabilities that were taken out on purpose. A capability leaves the "
+        "table above only with an entry here (`REMOVED` in "
+        "`scripts/gen_ui_inventory.py`); removing one is the owner's decision."
+    )
+    add("")
+    add("| Capability | Removed in | Reason | Decided by |")
+    add("| --- | --- | --- | --- |")
+    for entry in removed:
+        add(
+            f"| {md_escape(entry['id'])} | `{md_escape(entry['removed_in'])}` | "
+            f"{md_escape(entry['reason'])} | {md_escape(entry['decided_by'])} |"
+        )
+    add("")
 
     # ---- No-UI surface ----
     add("## Reachable without a screen")
@@ -1100,6 +1247,20 @@ def main() -> int:
             print(f"  - {problem}", file=sys.stderr)
         return 2
 
+    in_ci = bool(os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"))
+    known = read_ids()
+    history, history_problem = history_ids(IDS_FILE, ROOT, ci=in_ci)
+    guarded = ([history_problem] if history_problem else []) + guard_problems(
+        CAPABILITIES, REMOVED, known=known, history=history
+    )
+    if guarded:
+        print("ui-inventory: a capability is missing:", file=sys.stderr)
+        for problem in guarded:
+            print(f"  - {problem}", file=sys.stderr)
+        return 2
+    # Only ever grows: regeneration adds new ids and cannot drop one.
+    wanted_ids = sorted(set(known) | {cap_id(c) for c in CAPABILITIES})
+
     if args.json:
         json.dump(
             {
@@ -1119,6 +1280,12 @@ def main() -> int:
     )
 
     if args.check:
+        if known != wanted_ids:
+            print(
+                f"ui-inventory: {IDS_FILE.relative_to(ROOT)} is stale or unsorted — run `make ui-inventory`.",
+                file=sys.stderr,
+            )
+            return 1
         current = OUT.read_text(encoding="utf-8") if OUT.exists() else ""
         if current != content:
             print(
@@ -1129,6 +1296,7 @@ def main() -> int:
         print(f"ui-inventory: {OUT.relative_to(ROOT)} is up to date.")
         return 0
 
+    IDS_FILE.write_text("".join(f"{i}\n" for i in wanted_ids), encoding="utf-8")
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(content, encoding="utf-8")
     print(f"ui-inventory: wrote {OUT.relative_to(ROOT)} ({len(CAPABILITIES)} capabilities).")
