@@ -276,6 +276,14 @@ If the services are already crash-looping, create the extension and restart:
 sudo systemctl restart vts.service
 ```
 
+### 1.15.0 → 1.15.1 — kept versions are removed after 180 days
+
+Since 1.15.0 every reprocessing keeps the previous results as a version. From
+1.15.1 the worker removes a version 180 days after it was made, and it cannot be
+brought back. To keep them longer, set `versions.retention_days` in
+`config.yaml` (or `VTS_VERSIONS_RETENTION_DAYS`) **before** the upgrade; `0`
+keeps them forever.
+
 ## 9. Next releases
 
 For commit/deploy rules and release sequence, follow:

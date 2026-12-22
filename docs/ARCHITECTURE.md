@@ -455,6 +455,17 @@ canonical `oauth_*` keys (deprecated; scheduled removal in 1.2.x).
 | `night_mode.enabled` | `VTS_NIGHT_MODE_ENABLED` | `false` |
 | `night_mode.start_hour` | `VTS_NIGHT_MODE_START_HOUR` | `22` |
 | `night_mode.end_hour` | `VTS_NIGHT_MODE_END_HOUR` | `7` |
+| `versions.retention_days` | `VTS_VERSIONS_RETENTION_DAYS` | `180` |
+| `versions.gc_interval_seconds` | `VTS_VERSIONS_GC_INTERVAL_SECONDS` | `86400` |
+
+**Kept versions.** Every reprocessing keeps the recording's previous results
+under `<artifact_dir>/versions/`, and Archive does not free them. The worker
+removes a version `versions.retention_days` days after it was made, for good;
+`0` keeps every version. It looks shortly after its start and then every
+`versions.gc_interval_seconds`, and logs one `versions-gc` line each time. A
+recording with an unfinished run (a failed one included) keeps all its
+versions until that run is completed or deleted, and a version without a
+readable manifest is never removed, only logged.
 
 **Speaker matching (voice registry):**
 

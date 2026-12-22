@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented in this file.
 
+## 1.15.1 — Kept versions expire (vts-wzoc)
+
+- The previous results a reprocessing keeps are removed 180 days after they
+  were made. `versions.retention_days` (`VTS_VERSIONS_RETENTION_DAYS`) sets
+  another number of days; `0` keeps them forever.
+
+Worth knowing when upgrading:
+
+- The removal is final and starts with the upgrade: set
+  `versions.retention_days` first if you want to keep versions longer. A
+  recording with an unfinished run, a failed one included, keeps all its
+  versions until that run is completed or deleted.
+
 ## 1.15.0 — Processing, Library and processing again (vts-6ybt)
 
 - **Two tabs.** *Processing* is the current queue; a recording that is done
