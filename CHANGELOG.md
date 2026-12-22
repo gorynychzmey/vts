@@ -19,7 +19,7 @@ Worth knowing when upgrading:
 - The removal is final and starts with the upgrade: set
   `versions.retention_days` first if you want to keep versions longer. A
   recording with an unfinished run, a failed one included, keeps all its
-  versions until that run is completed or deleted.
+  versions until that run is completed, deleted or archived.
 - Versions made by 1.15.0 lose their working audio too, also with `0`. It is
   made again from the source when a run needs it.
 

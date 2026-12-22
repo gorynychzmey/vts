@@ -388,3 +388,33 @@ def test_the_list_is_part_of_the_stage_tables():
     ]
 
 
+
+
+@pytest.mark.asyncio
+async def test_in_thread_survives_a_second_cancel_until_the_thread_ends():
+    """The recording's lock must outlive the thread: a second cancel while the
+    first is waiting must not let the caller return early."""
+    import asyncio
+    import threading
+
+    from vts.services.versions_retention import _in_thread
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def blocked() -> str:
+        started.set()
+        release.wait(10)
+        return "done"
+
+    caller = asyncio.ensure_future(_in_thread(blocked))
+    while not started.is_set():
+        await asyncio.sleep(0.01)
+    caller.cancel()
+    await asyncio.sleep(0.05)
+    caller.cancel()
+    await asyncio.sleep(0.05)
+    assert not caller.done(), "the caller returned while the thread still ran"
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await caller

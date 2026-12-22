@@ -198,7 +198,12 @@ async def _in_thread(call: Callable[..., _T], *args: Any) -> _T:
     try:
         return await asyncio.shield(work)
     except asyncio.CancelledError:
-        await asyncio.wait({work})
+        # Cancelled again while waiting: keep waiting, the thread is not over.
+        while not work.done():
+            try:
+                await asyncio.wait({work})
+            except asyncio.CancelledError:
+                continue
         if not work.cancelled():
             work.exception()
         raise

@@ -464,7 +464,7 @@ removes a version `versions.retention_days` days after it was made, for good;
 `0` keeps every version. It looks shortly after its start and then every
 `versions.gc_interval_seconds`, and logs one `versions-gc` line each time. A
 recording with an unfinished run (a failed one included) keeps all its
-versions until that run is completed or deleted, and a version without a
+versions until that run is completed, deleted or archived, and a version without a
 readable manifest is never removed, only logged.
 
 The working audio in a version (`media/audio_16k*.wav`, `segments/*`) goes
