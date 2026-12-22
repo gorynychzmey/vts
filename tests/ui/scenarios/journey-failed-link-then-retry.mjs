@@ -60,10 +60,7 @@ async function startServer() {
         return json(res, { results: { [TASK_ID]: "queued" } });
       }
       if (path === "/api/tasks/count") return json(res, { total: live.task && !live.listed ? 1 : 0 });
-      // The list's compact rows carry the failure's code, not its raw text.
-      if (path === "/api/tasks" && req.method === "GET") {
-        return json(res, live.task ? [{ ...live.task, error_message: undefined }] : []);
-      }
+      if (path === "/api/tasks" && req.method === "GET") return json(res, live.task ? [live.task] : []);
       if (path === `/api/tasks/${TASK_ID}` && req.method === "GET") return json(res, live.task);
       if (path === "/api/recordings" && req.method === "GET") {
         const p = new URLSearchParams(query);
