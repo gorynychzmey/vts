@@ -742,8 +742,7 @@ async def test_a_pause_during_the_last_step_does_not_undo_the_completion(
 async def test_a_pause_flag_raised_after_the_completion_leaves_the_run_completed(
     authed_app, client, redis, tmp_path, monkeypatch,
 ):
-    """The flag goes up before the pause looks at the run's row, so it can
-    come just after the completion withdrew the earlier one."""
+    """Whatever raises it there, a completed run has nothing left to pause."""
     _app, factory = authed_app
     monkeypatch.setattr(main_mod, "_PAUSE_GRACE_S", 0.0)
     run_id = await _rerun_with_a_delivery(factory, tmp_path / "art")
@@ -807,3 +806,58 @@ async def test_a_delivery_that_cannot_be_queued_does_not_undo_the_completion(
     assert (await _run(factory, run_id)).status == TaskStatus.completed
     assert await _deliveries(factory, run_id) == 0
     assert [e["status"] for e in _status_events(redis, run_id)][-1] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_a_failure_to_read_what_was_sent_before_does_not_undo_the_completion(
+    authed_app, redis, tmp_path, monkeypatch,
+):
+    """"Send again" is off, and the database refuses the look at the previous
+    version. Nothing is sent, and the run is completed all the same."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    [target] = (await _targets(factory, ["a"])).values()
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(
+        factory, rec_id, start_stage=_stage("transcription"), resend=False,
+        options={**BASE_OPTIONS, "delivery": [{"deliver_to": str(target)}]},
+    )
+    _steps_that_tell_their_settings(monkeypatch, root, {})
+
+    async def _refused(repo, task):
+        await repo.session.execute(text("SELECT 1 / 0"))
+
+    monkeypatch.setattr("vts.delivery.queue._already_delivered", _refused)
+    await _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)).process_task(run.id)
+
+    assert (await _run(factory, run.id)).status == TaskStatus.completed
+    assert await _deliveries(factory, run.id) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_redis_outage_after_the_completion_leaves_the_run_completed(
+    authed_app, redis, tmp_path, monkeypatch,
+):
+    """Written over as failed, the run would be retried, and its delivery,
+    queued with the completion, sent twice."""
+    _app, factory = authed_app
+    run_id = await _rerun_with_a_delivery(factory, tmp_path / "art")
+    _steps_that_tell_their_settings(monkeypatch, tmp_path / "art", {})
+    bus = _redis_bus(redis)
+    proc = _processor(factory, tmp_path, monkeypatch, bus)
+    real = bus.publish_event
+
+    async def _down(*_a, **_kw):
+        raise ConnectionError("redis is gone")
+
+    async def _publish(**kw) -> None:
+        if kw["data"].get("status") == "completed":
+            await _down()
+        await real(**kw)
+
+    monkeypatch.setattr(proc.bus, "publish_event", _publish)
+    monkeypatch.setattr(proc.bus, "clear_pause_request", _down)
+    await proc.process_task(run_id)
+
+    assert (await _run(factory, run_id)).status == TaskStatus.completed
+    assert await _deliveries(factory, run_id) == 1

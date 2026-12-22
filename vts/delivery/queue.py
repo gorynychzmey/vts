@@ -35,16 +35,12 @@ async def _delivered_before(repo, task) -> set[str] | None:
     """The targets not to deliver `task` to again: none, unless it is a
     reprocessing run with "Send again" unchecked. None when that cannot be told.
 
-    Never raises: a finished run must not fail over its delivery.
+    A database error is the caller's: it has a savepoint to undo.
     """
     options = task.options or {}
     if options.get("resend") is not False or not options.get("base_version"):
         return set()
-    try:
-        return await _already_delivered(repo, task)
-    except Exception:  # noqa: BLE001 - logged; nothing is sent again
-        logger.exception("task %s: could not read its previous version", task.id)
-        return None
+    return await _already_delivered(repo, task)
 
 
 async def _already_delivered(repo, task) -> set[str] | None:

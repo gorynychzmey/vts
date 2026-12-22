@@ -317,43 +317,10 @@ class TaskProcessor:
                 deliveries = await self._enqueue_deliveries(session, repo, task, logger)
                 await session.commit()
                 completed_recording = task.recording_id
-                # A pause asked for during the last step is moot. Left up, it
-                # would interrupt what follows (vts-1dhr). The run is completed
-                # whether or not Redis answers.
-                try:
-                    await self.bus.clear_pause_request(task_id)
-                except Exception:
-                    logger.warning("could not withdraw the pause of %s", task_id, exc_info=True)
-                await self.bus.publish_event(
-                    user_id=str(task.user_id),
-                    task_id=str(task.id),
-                    event="task_status",
-                    data=task_status_data(task.status.value, task.recording_id),
+                await self._after_completion(
+                    session, task, logger, emitter,
+                    started_at=_task_wall_t0, deliveries=deliveries,
                 )
-                if deliveries:
-                    await self._announce_deliveries(task, logger)
-                await self._ctx.send_push_safe(
-                    session,
-                    task.user_id,
-                    {
-                        "task_id": str(task.id),
-                        "status": TaskStatus.completed.value,
-                        "title": task.source_title or task.source_url,
-                    },
-                )
-                _task_wall_ms = round((time.monotonic() - _task_wall_t0) * 1000)
-                _aggs = aggregate_task_metrics(emitter.all_events())
-                emitter.emit({
-                    "stage": "task.final",
-                    "status": "ok",
-                    "t_wall_ms": _task_wall_ms,
-                    "aggregates": _aggs,
-                })
-                # RTF into the TASK log, not just the metrics stream: the task
-                # log is what a person reads when asking "why did this take so
-                # long", and the JSONL lives on the host where they cannot.
-                # Whole-task numbers only — per-segment detail stays in metrics.
-                _log_rtf(logger, _aggs)
             except TaskPaused:
                 logger.info("task paused: %s", task_id)
                 # A pause with an edit pending came after the dialog's Start
@@ -638,6 +605,50 @@ class TaskProcessor:
         if outcome == "applied":
             logger.info("applied the reprocess dialog's edit")
         return outcome == "applied"
+
+    async def _after_completion(
+        self, session: AsyncSession, task: Task, logger: logging.Logger,
+        emitter: MetricsEmitter, *, started_at: float, deliveries: int,
+    ) -> None:
+        """What follows the commit that completed the run. No error leaves
+        here: the caller would write `failed` over a completed run whose
+        deliveries are queued, and Retry would send them twice (vts-1dhr)."""
+        task_id = task.id
+        try:
+            # A pause asked for during the last step is moot. Left up, it would
+            # interrupt what follows.
+            await self.bus.clear_pause_request(task_id)
+        except Exception:
+            logger.warning("could not withdraw the pause of %s", task_id, exc_info=True)
+        try:
+            await announce_status(
+                self.bus, AnnouncedRun.of(task), TaskStatus.completed.value, action="completing",
+            )
+            if deliveries:
+                await self._announce_deliveries(task, logger)
+            await self._ctx.send_push_safe(
+                session,
+                task.user_id,
+                {
+                    "task_id": str(task_id),
+                    "status": TaskStatus.completed.value,
+                    "title": task.source_title or task.source_url,
+                },
+            )
+            aggs = aggregate_task_metrics(emitter.all_events())
+            emitter.emit({
+                "stage": "task.final",
+                "status": "ok",
+                "t_wall_ms": round((time.monotonic() - started_at) * 1000),
+                "aggregates": aggs,
+            })
+            # RTF into the TASK log, not just the metrics stream: the task
+            # log is what a person reads when asking "why did this take so
+            # long", and the JSONL lives on the host where they cannot.
+            # Whole-task numbers only — per-segment detail stays in metrics.
+            _log_rtf(logger, aggs)
+        except Exception:
+            logger.exception("after the completion of task %s (it stays completed)", task_id)
 
     async def _enqueue_deliveries(
         self, session: AsyncSession, repo: Repo, task: Task, logger: logging.Logger,
