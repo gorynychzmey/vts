@@ -4,7 +4,7 @@
 // applyPresetOptions, matchPresetToForm, composerSnapshot, restoreComposer,
 // selectedPromptRefs, currentFormOptions, setPromptPopoverOpen,
 // closePresetMenu, statusPred, api, apiStatus, apiErrorDetail, apiErrorText,
-// showToast and t — all defined by the time a module runs.
+// reprocessRefusalText, showToast and t — all defined by the time a module runs.
 //
 // The settings panel IS the new-task form: #task-form itself moves into the
 // dialog's slot and is marked .reprocess-mode, which hides what belongs to a
@@ -140,14 +140,6 @@ function formOptions() {
 
 // ---- messages ----
 
-// A refusal code from the preview or the start, as a sentence; a broken
-// setting dependency comes worded already.
-export function refusalText(code) {
-  const key = `reprocess.error.${code}`;
-  const text = t(key);
-  return text === key ? String(code) : text;
-}
-
 function showError(text) {
   errorLine.textContent = text || "";
   errorLine.hidden = !text;
@@ -194,7 +186,7 @@ function applyPreview(preview, options) {
     stageSelect.value = "";
   }
   resendRow.hidden = !(Array.isArray(options.delivery) && options.delivery.length);
-  showError(preview.error ? refusalText(preview.error) : "");
+  showError(preview.error ? reprocessRefusalText(preview.error) : "");
 }
 
 // ---- the preview ----
@@ -293,7 +285,7 @@ async function start() {
       s.lockLost = true;
       stopHeartbeat(s);
     }
-    const message = code ? refusalText(code) : t("reprocess.error.failed", { message: apiErrorText(err) });
+    const message = code ? reprocessRefusalText(code) : t("reprocess.error.failed", { message: apiErrorText(err) });
     if (session !== s) {
       // The dialog was closed meanwhile: the lock goes back now.
       releaseLock(s);
@@ -352,7 +344,7 @@ async function acquireLock(run) {
     const status = apiStatus(err);
     const code = status === 409 || status === 422 ? apiErrorDetail(err) : "";
     lock.lockToken = null;
-    lock.refusal = code ? refusalText(code) : apiErrorText(err);
+    lock.refusal = code ? reprocessRefusalText(code) : apiErrorText(err);
     acquiring = null;
   }
   return lock;
@@ -389,7 +381,7 @@ async function heartbeat(s) {
     s.lockLost = true;
     stopHeartbeat(s);
     if (session === s) {
-      showError(refusalText(gone ? "run_gone" : "lock_lost"));
+      showError(reprocessRefusalText(gone ? "run_gone" : "lock_lost"));
       updateStart();
     }
   }

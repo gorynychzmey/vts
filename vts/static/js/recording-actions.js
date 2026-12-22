@@ -5,6 +5,14 @@
 // Like the *Confirmed() task actions, these only call the API and return the
 // answer; the caller (a library card, the recording page) repaints itself.
 
+// Why the server refused to reprocess, edit or resume a run: its code as a
+// sentence. A broken setting dependency comes worded already.
+function reprocessRefusalText(code) {
+  const key = `reprocess.error.${code}`;
+  const text = t(key);
+  return text === key ? String(code) : text;
+}
+
 // Give the recording a name of its own. Returns the server's RecordingOut.
 async function renameRecording(recordingId, name) {
   return api(`/api/recordings/${encodeURIComponent(recordingId)}`, {

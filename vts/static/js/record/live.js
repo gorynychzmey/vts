@@ -5,7 +5,7 @@
 // ES module. It uses the classic scripts' globals: the event registry
 // (onServerEvent, registerRuntimeView), the card's runtime and its readers
 // (createRuntime, resolveActiveStep, computeOverallProgress, stepText),
-// statusPred, openVoiceDialog and t — all defined by the time a module runs.
+// statusPred, openVoiceDialog, reprocessRefusalText, showToast and t — all defined by the time a module runs.
 //
 // The page follows one run, ctx.task (record/task-state.js followedRunId):
 // the newest run while it is in Processing, otherwise the run the recording's
@@ -27,7 +27,10 @@
 //                        at once; deleted turns the page into a detached
 //                        recording (the run leaves About processing, no
 //                        task actions, no strip), and
-//                        one re-read finds out whether the recording went too
+//                        one re-read finds out whether the recording went too.
+//                        With edit_refused, a change to the run accepted
+//                        earlier (the dialog's Start answered 202) was not
+//                        applied: a toast says why
 //   transcript_segment_text  streams into the transcript panel until the
 //                        transcript has blocks
 //   segment_summary_text the clean text, one window at a time: the event
@@ -307,6 +310,8 @@ export function mountLive(ctx) {
       return;
     }
     const status = String((payload.data && payload.data.status) || "");
+    const refused = payload.data && payload.data.edit_refused;
+    if (refused) showToast(t("reprocess.edit_refused", { reason: reprocessRefusalText(refused) }));
     if (status === "deleted") {
       detach();
       return;
