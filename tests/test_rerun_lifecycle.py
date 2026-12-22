@@ -3416,3 +3416,54 @@ async def test_a_failed_edit_of_a_parked_run_puts_every_file_back(
     assert _files(root) == files
     assert await _rows(factory, rec_id) == rows
     assert (await _run(factory, run.id)).options["base_restored"] is True
+
+
+def _commit_after_the_swap(monkeypatch, then) -> None:
+    """The first commit after Retry's restore goes through `then(session,
+    real_commit)` instead."""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from vts.services import reprocess
+
+    real_restore, real_commit = reprocess.restore_version, AsyncSession.commit
+    armed = {"now": False}
+
+    async def _restore(*args, **kwargs):
+        await real_restore(*args, **kwargs)
+        armed["now"] = True
+
+    async def _commit(self):
+        if not armed["now"]:
+            return await real_commit(self)
+        armed["now"] = False
+        await then(self, real_commit)
+
+    monkeypatch.setattr(reprocess, "restore_version", _restore)
+    monkeypatch.setattr(AsyncSession, "commit", _commit)
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_run_a_worker_has_taken_already_is_reported_queued(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    """The commit went through though it raised, and a worker took the run
+    before the database was asked: resumed all the same. The worker has
+    announced `running`; `queued` after it would be wrong."""
+    factory, root, _rec, run_id, _before, _calls, _proc = await _fail_a_rerun_from_transcription(
+        authed_app, tmp_path, monkeypatch,
+    )
+    redis, _flags = _flags_redis(authed_app, [run_id])
+
+    async def _committed_and_taken(session, real_commit):
+        await real_commit(session)
+        async with factory() as other:
+            (await other.get(Task, run_id)).status = TaskStatus.running
+            await real_commit(other)
+        raise ConnectionError("connection lost during commit")
+
+    _commit_after_the_swap(monkeypatch, _committed_and_taken)
+
+    assert await _resume(client, run_id) == "queued"
+    assert (await _run(factory, run_id)).status == TaskStatus.running
+    assert (root / "outputs/transcript.txt").read_text() == "new words"
+    assert redis.status_events() == []

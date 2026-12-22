@@ -777,8 +777,8 @@ async def resume_tasks(
             continue
         except Exception:  # noqa: BLE001 - reported as this run's result
             logger.exception("resuming task_id=%s failed", task_id)
-            run = await _settle_failed_resume(session, task_id)
-            results[tid] = "queued" if run is not None else "error"
+            resumed, run = await _settle_failed_resume(session, task_id)
+            results[tid] = "queued" if resumed else "error"
         if run is None:
             continue
         announced.append(run)
@@ -845,19 +845,24 @@ async def _resume_run(
     return result, run
 
 
-async def _settle_failed_resume(session: AsyncSession, task_id: uuid.UUID) -> AnnouncedRun | None:
+async def _settle_failed_resume(
+    session: AsyncSession, task_id: uuid.UUID,
+) -> tuple[bool, AnnouncedRun | None]:
     """`_resume_run` raised. Puts the recording's files back where its rows
-    are (`undo_failed_retry`), and returns the run when it is queued all the
-    same: the commit itself raised, after the server had committed."""
+    are (`undo_failed_retry`). Returns whether the run is resumed all the same
+    (the commit itself raised, after the server had committed), and the run
+    to announce: none when a worker has taken it since and announced it."""
     try:
         run = await undo_failed_retry(session, task_id)
     except Exception:  # noqa: BLE001 - the run stays failed; the next Retry restores again
         logger.exception("settling the failed resume of task_id=%s", task_id)
         await session.rollback()
-        return None
-    if run is None or run.status != TaskStatus.queued:
-        return None
-    return AnnouncedRun.of(run)
+        return False, None
+    if run is None:
+        return False, None
+    if run.status == TaskStatus.queued:
+        return True, AnnouncedRun.of(run)
+    return _ts.is_active(TaskStatus(run.status)), None
 
 
 async def _task_or_404(repo: Repo, user: AuthenticatedUser, task_id: uuid.UUID) -> Task:
