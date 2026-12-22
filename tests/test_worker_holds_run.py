@@ -242,33 +242,193 @@ async def test_a_resume_after_the_step_saw_the_pause_is_not_lost(
     assert [e["status"] for e in _status_events(redis, run_id)].count("paused") == 1
 
 
+@contextlib.asynccontextmanager
+async def _paused_past_its_grace(
+    factory, client, redis, tmp_path, monkeypatch, run_id,
+    on_cancel: Callable[[], Awaitable[None]] | None = None,
+):
+    """A step that asked for the pause of its own run and ignores it, in a pool
+    whose next ticks interrupt it. `on_cancel` runs once, inside the step, when
+    that cancel arrives. Yields the pool and the steps that ran to the end.
+
+    The worker's loop starts only when the pause is answered. The pause flag
+    goes up before the pause commits, so with no grace to wait out a running
+    loop could cancel the step within that request, before `on_cancel` counts.
+    """
+    monkeypatch.setattr(main_mod, "_PAUSE_GRACE_S", 0.0)
+    hanging = asyncio.Event()
+
+    async def _pause_and_hang() -> None:
+        assert await _post(client, "pause", run_id) == "paused"
+        hanging.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            if on_cancel is not None:
+                await on_cancel()
+            raise
+
+    finished = _steps_that_tell_their_settings(
+        monkeypatch, tmp_path / "art", {"transcribe_segments": _pause_and_hang},
+    )
+    pool = _pool(factory, _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)), redis)
+    assert await pool.admit() is True
+    await asyncio.wait_for(hanging.wait(), timeout=10)
+    async with _working(pool):
+        yield pool, finished
+
+
 @pytest.mark.asyncio
 async def test_a_resume_while_the_pool_interrupts_for_the_pause_is_not_lost(
     authed_app, client, redis, tmp_path, monkeypatch,
 ):
     """The grace has run out and the step is being cancelled when the user
     resumes: the flag is gone by the time the worker looks why it stopped."""
-    monkeypatch.setattr(main_mod, "_PAUSE_GRACE_S", 0.0)
+    _app, factory = authed_app
+    _rec_id, run_id = await _rerun(factory, tmp_path / "art")
+    seen: dict = {}
+
+    async def _resume() -> None:
+        seen["resume"] = await _post(client, "resume", run_id)
+        seen["status"] = (await _run(factory, run_id)).status.value
+        seen["flags"] = _flags(redis, run_id)
+
+    async with _paused_past_its_grace(
+        factory, client, redis, tmp_path, monkeypatch, run_id, _resume,
+    ) as (_held, finished):
+        await _until(_status_is(factory, run_id, "completed", "failed"), tries=1000)
+
+    # The resume did arrive while the step was being cancelled.
+    assert seen == {"resume": "queued", "status": "running", "flags": set()}
+    assert (await _run(factory, run_id)).status == TaskStatus.completed
+    # The interrupted step ran again, from its start; the one before it did not.
+    assert finished == STEPS
+
+
+@pytest.mark.asyncio
+async def test_a_resume_between_the_pools_look_at_the_flag_and_its_cancel_is_not_lost(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """The pool reads the flag up, the resume commits, the pool cancels a step
+    nobody wants stopped any more."""
+    _app, factory = authed_app
+    _rec_id, run_id = await _rerun(factory, tmp_path / "art")
+    seen: dict = {}
+
+    async def _cancelled() -> None:
+        seen["cancelled"] = (await _run(factory, run_id)).status.value
+
+    async with _paused_past_its_grace(
+        factory, client, redis, tmp_path, monkeypatch, run_id, _cancelled,
+    ) as (pool, finished):
+        real = pool._bus.is_pause_requested
+
+        async def _resume_after_the_look(task_id) -> bool:
+            up = await real(task_id)
+            # The grace is armed: this look is the one that cancels.
+            if up and task_id in pool._pause_deadline and "resume" not in seen:
+                seen["resume"] = await _post(client, "resume", run_id)
+            return up
+
+        monkeypatch.setattr(pool._bus, "is_pause_requested", _resume_after_the_look)
+        await _until(_status_is(factory, run_id, "completed", "failed"), tries=1000)
+
+    assert seen == {"resume": "queued", "cancelled": "running"}
+    assert (await _run(factory, run_id)).status == TaskStatus.completed
+    assert finished == STEPS
+
+
+@pytest.mark.asyncio
+async def test_a_second_pause_while_the_pool_interrupts_wins_over_the_resume(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    _app, factory = authed_app
+    _rec_id, run_id = await _rerun(factory, tmp_path / "art")
+    seen: list[str] = []
+
+    async def _resume_and_pause() -> None:
+        seen.append(await _post(client, "resume", run_id))
+        seen.append(await _post(client, "pause", run_id))
+
+    async with _paused_past_its_grace(
+        factory, client, redis, tmp_path, monkeypatch, run_id, _resume_and_pause,
+    ) as (pool, finished):
+        async def _let_go() -> bool:
+            return pool.active_count == 0
+
+        await _until(_let_go, tries=1000)
+        assert seen == ["queued", "paused"]
+        assert (await _run(factory, run_id)).status == TaskStatus.paused
+        assert _flags(redis, run_id) == set()
+        assert finished == ["detect_language"]
+
+        # The last word is the user's: it goes on when resumed.
+        assert await _post(client, "resume", run_id) == "queued"
+        await _until(_status_is(factory, run_id, "completed", "failed"), tries=1000)
+    assert (await _run(factory, run_id)).status == TaskStatus.completed
+    assert finished == STEPS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resumed", [False, True])
+async def test_a_pause_as_the_run_is_admitted_holds_unless_it_was_resumed(
+    authed_app, client, redis, tmp_path, monkeypatch, resumed,
+):
+    """The pool has taken the run off the queue and finds a pause pending. A
+    resume that commits right after that look is not written over."""
     _app, factory = authed_app
     root = tmp_path / "art"
     _rec_id, run_id = await _rerun(factory, root)
-
-    async def _pause_and_hang() -> None:
-        await _post(client, "pause", run_id)
-        try:
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            assert await _post(client, "resume", run_id) == "queued"
-            raise
-
-    _steps_that_tell_their_settings(
-        monkeypatch, root, {"transcribe_segments": _pause_and_hang},
-    )
+    finished = _steps_that_tell_their_settings(monkeypatch, root, {})
     pool = _pool(factory, _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)), redis)
-    async with _working(pool):
-        await _until(_status_is(factory, run_id, "completed", "failed"), tries=1000)
+    real = pool._bus.is_pause_requested
+    seen: list[str] = []
 
-    assert (await _run(factory, run_id)).status == TaskStatus.completed
+    async def _look(task_id) -> bool:
+        if seen:
+            return await real(task_id)
+        seen.append(await _post(client, "pause", run_id))
+        up = await real(task_id)
+        if resumed:
+            seen.append(await _post(client, "resume", run_id))
+        return up
+
+    monkeypatch.setattr(pool._bus, "is_pause_requested", _look)
+    assert await pool.admit() is resumed
+    assert _flags(redis, run_id) == set()
+    if resumed:
+        assert seen == ["paused", "queued"]
+        async with _working(pool):
+            await _until(_status_is(factory, run_id, "completed", "failed"), tries=1000)
+        assert finished == STEPS
+    else:
+        assert seen == ["paused"]
+        assert (await _run(factory, run_id)).status == TaskStatus.paused
+        assert finished == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resumed_first", [False, True])
+async def test_a_delete_while_the_pool_interrupts_for_the_pause_goes_through(
+    authed_app, client, redis, tmp_path, monkeypatch, resumed_first,
+):
+    _app, factory = authed_app
+    _rec_id, run_id = await _rerun(factory, tmp_path / "art")
+    seen: dict = {}
+
+    async def _delete() -> None:
+        if resumed_first:
+            await _post(client, "resume", run_id)
+        resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+        seen.update(resp.json()["results"])
+
+    async with _paused_past_its_grace(
+        factory, client, redis, tmp_path, monkeypatch, run_id, _delete,
+    ) as (_held, finished):
+        await _until(_status_is(factory, run_id, "gone"), tries=1000)
+
+    assert seen == {str(run_id): "deleting"}
+    assert finished == ["detect_language"]
 
 
 @pytest.mark.asyncio

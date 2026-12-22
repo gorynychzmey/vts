@@ -360,12 +360,12 @@ class WorkerPool:
                 # watch_cancels tick interrupts. Nothing clears the flag on
                 # that path, so the task is re-queued and the whole cycle
                 # repeats on every restart until the flag's TTL expires.
-                await self._bus.clear_pause_request(task_id)
-                self._log.info("pausing task %s before start", task_id)
-                async with self._session_factory() as session:
-                    repo = Repo(session)
-                    await repo.set_task_status_by_id(task_id, TaskStatus.paused)
-                    await session.commit()
+                #
+                # Decided again under the run's lock, which a resume takes too:
+                # one that came since this look has withdrawn the flag, and the
+                # run is queued, to be admitted by the next turn of this loop.
+                self._log.info("task %s has a pause pending before its start", task_id)
+                await self._settle_let_go(task_id)
                 continue
 
             await self._bus.clear_cancel_request(task_id)
