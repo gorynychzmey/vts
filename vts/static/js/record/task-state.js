@@ -26,7 +26,7 @@ export function taskUnfinished(ctx) {
 
 // The followed run is the one the recording's content came from. Not so for
 // a rerun that failed and was parked: the content is the previous version
-// again, so the run's own actions (restart its summary, edit its voices)
+// again, so the run's own action (edit its voices)
 // would act on results the page does not show.
 export function followsContentRun(ctx) {
   return Boolean(ctx.task) && String(ctx.task.id) === String(ctx.recording.source_task_id || "");

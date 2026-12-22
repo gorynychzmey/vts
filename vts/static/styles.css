@@ -758,11 +758,6 @@ input[type="file"] {
   flex-wrap: wrap;
 }
 
-.preset-label {
-  font-size: var(--fs-ui);
-  color: var(--ink-soft);
-}
-
 /* Small "?" affordance next to the preset label: the term needs explaining
    (Diana's feedback), and a hover-only title is invisible on touch — the
    marker is focusable so the tooltip is reachable by keyboard too. */
