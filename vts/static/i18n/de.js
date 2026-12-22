@@ -498,6 +498,7 @@ window.__VTS_I18N.de = {
 "failure.with_error": "{message}: {error}",
 "upload.file_unreadable": "Die ausgewählte Datei konnte nicht gelesen werden. Sie wurde möglicherweise nach der Auswahl geändert, verschoben oder gelöscht (das passiert auch bei nicht synchronisierten Cloud-Dateien). Bitte wählen Sie die Datei erneut aus.",
 "upload.failed": "Aufgabe konnte nicht erstellt werden: {message}",
+"upload.no_answer": "Der Server hat nicht geantwortet. Vielleicht gibt es die Aufgabe schon: Sehen Sie in der Liste nach, bevor Sie erneut auf „{button}“ drücken.",
 "error.not_found": "Nicht gefunden: Die Datei ist noch nicht fertig oder wurde entfernt.",
 "error.server": "Serverfehler ({status}). Bitte versuchen Sie es später erneut.",
 "error.request": "Die Anfrage ist fehlgeschlagen ({status}).",

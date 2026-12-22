@@ -138,3 +138,20 @@ async def test_retry_can_name_one_delivery(authed_app, tmp_path, act_as):
 
         with pytest.raises(ToolError, match="delivery_id must be a UUID"):
             await mcp.call_tool("retry_delivery", {"task_id": str(run_id), "delivery_id": "raw"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["delivery_id", "target_id"])
+async def test_retry_refuses_an_empty_id_instead_of_taking_all(authed_app, tmp_path, act_as, bus, name):
+    _app, factory = authed_app
+    run_id, _rec_id = await _seed(factory, tmp_path / "art")
+    ids = await _targets(factory, ["Wiki"])
+    rows = await _two_failed_results(factory, run_id, ids["Wiki"])
+    act_as(USER_ID)
+
+    async with Client(build_mcp_server()) as mcp:
+        with pytest.raises(ToolError, match=f"{name} must be a UUID"):
+            await mcp.call_tool("retry_delivery", {"task_id": str(run_id), name: ""})
+
+    assert await _statuses(factory, rows) == {"summary": "dead", "raw": "dead"}
+    assert bus.published == []

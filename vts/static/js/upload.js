@@ -1,7 +1,87 @@
 // upload.js — chunked and single-shot uploads with progress.
 // Classic script: shares the global scope with the files index.html loads before it.
 
-function uploadFileWithProgress(fd, fileName) {
+// The user was switched while a send was under way. Every request is made in
+// the name of whoever is selected when it goes out, so none may follow.
+class UserSwitched extends Error {}
+
+// `gate` (task-form.js) tells whose form, and so whose send, this is.
+function stopIfSwitched(gate) {
+  if (gate !== composerGate) throw new UserSwitched();
+}
+
+// Puts the send button and the toast back to rest: when an upload ends, and at
+// a user switch, after which the old upload has no say over them.
+function releaseUploadUi() {
+  const btn = document.getElementById("submit-btn");
+  const icon = btn && btn.querySelector(".submit-icon");
+  const ring = btn && btn.querySelector(".submit-progress");
+  const fill = ring && ring.querySelector(".submit-progress-fill");
+  if (btn) btn.disabled = false;
+  if (icon) icon.classList.remove("hidden");
+  if (ring) ring.classList.add("hidden");
+  if (fill) fill.style.strokeDashoffset = 56.55;
+  // Also on failure: an aborted upload must not leave the toast pinned to the
+  // corner forever.
+  uploadToast.stop();
+}
+
+// The pauses before trying a part again when the server holds no more of the
+// file than before: 90 s in all, so that a short network outage passes.
+const CHUNK_RETRY_PAUSES_MS = [1000, 2000, 4000, 8000, 15000, 30000, 30000];
+
+// Whether an error may be gone on the next try: no answer, or the server's own.
+function isPassingError(err) {
+  const status = apiStatus(err);
+  return !status || status >= 500 || status === 408 || status === 429;
+}
+
+// Sends one file of an upload session in chunks. `index` is the file's place in
+// a set, null for a single file; `onOffset` gets what the server holds.
+async function sendFileChunks(gate, file, uploadId, index, chunkSize, onOffset) {
+  const headers = { "X-Forwarded-User": state.authUser };
+  let offset = 0;
+  let furthest = 0;
+  let stalled = 0;
+  while (offset < file.size) {
+    const slice = file.slice(offset, Math.min(offset + chunkSize, file.size));
+    const buf = await slice.arrayBuffer();
+    stopIfSwitched(gate);
+    let failure = null;
+    try {
+      const at = index === null ? "" : `&index=${index}`;
+      const resp = await api(`/api/uploads/${uploadId}?offset=${offset}${at}`, {
+        method: "PATCH",
+        body: buf,
+        headers: { ...headers, "Content-Type": "application/offset+octet-stream" },
+      });
+      offset = resp.received;
+    } catch (err) {
+      failure = err;
+      stopIfSwitched(gate);
+      // On offset conflict or transient error, re-sync from the server.
+      try {
+        const at = index === null ? "" : `?index=${index}`;
+        offset = (await api(`/api/uploads/${uploadId}/offset${at}`, { headers })).received;
+      } catch (offsetErr) {
+        if (!isPassingError(offsetErr)) throw offsetErr;
+      }
+    }
+    stopIfSwitched(gate);
+    onOffset(offset);
+    if (offset > furthest) {
+      furthest = offset;
+      stalled = 0;
+    } else {
+      if (stalled >= CHUNK_RETRY_PAUSES_MS.length) throw failure || new Error(t("error.network"));
+      await new Promise((resolve) => setTimeout(resolve, CHUNK_RETRY_PAUSES_MS[stalled]));
+      stalled += 1;
+      stopIfSwitched(gate);
+    }
+  }
+}
+
+function uploadFileWithProgress(gate, fd, fileName) {
   const btn = document.getElementById("submit-btn");
   const icon = btn && btn.querySelector(".submit-icon");
   const ring = btn && btn.querySelector(".submit-progress");
@@ -16,6 +96,7 @@ function uploadFileWithProgress(fd, fileName) {
   uploadToast.setCurrentFile(fileName || "");
 
   function setProgress(ratio) {
+    if (gate !== composerGate) return;
     if (fill) fill.style.strokeDashoffset = circumference * (1 - ratio);
     // Single file: the files bar is hidden by `.single`, so the byte progress
     // goes on the per-file bar under the filename.
@@ -44,15 +125,11 @@ function uploadFileWithProgress(fd, fileName) {
     xhr.onerror = () => reject(new Error(t("error.network")));
     xhr.send(fd);
   }).finally(() => {
-    if (btn) btn.disabled = false;
-    if (icon) icon.classList.remove("hidden");
-    if (ring) ring.classList.add("hidden");
-    if (fill) fill.style.strokeDashoffset = circumference;
-    uploadToast.stop();
+    if (gate === composerGate) releaseUploadUi();
   });
 }
 
-async function uploadFileChunked(file, fields) {
+async function uploadFileChunked(gate, file, fields) {
   const btn = document.getElementById("submit-btn");
   const icon = btn && btn.querySelector(".submit-icon");
   const ring = btn && btn.querySelector(".submit-progress");
@@ -95,6 +172,7 @@ async function uploadFileChunked(file, fields) {
         "X-Forwarded-User": state.authUser,
       },
     });
+    stopIfSwitched(gate);
     uploadId = init.upload_id;
     // The finalize endpoint creates the task with task_id = upload_id, so we
     // know our own task's id before it exists. Claim it now: uploading the
@@ -103,32 +181,7 @@ async function uploadFileChunked(file, fields) {
     // announce this tab's own upload as somebody else's new task (vts-3iw).
     state.taskPaging.ownIds.add(uploadId);
     const chunkSize = init.chunk_size || 8388608;
-    let offset = 0;
-    while (offset < file.size) {
-      const slice = file.slice(offset, Math.min(offset + chunkSize, file.size));
-      const buf = await slice.arrayBuffer();
-      let resp;
-      try {
-        resp = await api(`/api/uploads/${uploadId}?offset=${offset}`, {
-          method: "PATCH",
-          body: buf,
-          headers: {
-            "Content-Type": "application/offset+octet-stream",
-            "X-Forwarded-User": state.authUser,
-          },
-        });
-      } catch (err) {
-        // On offset conflict or transient error, re-sync from the server.
-        const off = await api(`/api/uploads/${uploadId}/offset`, {
-          headers: { "X-Forwarded-User": state.authUser },
-        });
-        offset = off.received;
-        setProgress(offset / file.size);
-        continue;
-      }
-      offset = resp.received;
-      setProgress(offset / file.size);
-    }
+    await sendFileChunks(gate, file, uploadId, null, chunkSize, (offset) => setProgress(offset / file.size));
     // Return the created task: the caller prepends it straight onto the list.
     // Discarding it left `created` null, so the chunked path fell through to
     // loadFirstPage() and the SSE task_status event — which arrives first —
@@ -146,16 +199,11 @@ async function uploadFileChunked(file, fields) {
     if (uploadId) state.taskPaging.ownIds.delete(uploadId);
     throw err;
   } finally {
-    if (btn) btn.disabled = false;
-    if (icon) icon.classList.remove("hidden");
-    if (ring) ring.classList.add("hidden");
-    // finally, not the success path: a failed or aborted upload must not leave
-    // the toast pinned to the corner forever.
-    uploadToast.stop();
+    if (gate === composerGate) releaseUploadUi();
   }
 }
 
-async function uploadFilesChunked(files, fields) {
+async function uploadFilesChunked(gate, files, fields) {
   const btn = document.getElementById("submit-btn");
   const icon = btn && btn.querySelector(".submit-icon");
   const ring = btn && btn.querySelector(".submit-progress");
@@ -208,6 +256,7 @@ async function uploadFilesChunked(files, fields) {
         "X-Forwarded-User": state.authUser,
       },
     });
+    stopIfSwitched(gate);
     uploadId = init.upload_id;
     // Same "claim before the SSE event can arrive" reasoning as the
     // single-file chunked path above (vts-3iw / vts-vm0).
@@ -216,36 +265,12 @@ async function uploadFilesChunked(files, fields) {
 
     for (let index = 0; index < files.length; index += 1) {
       const file = files[index];
-      let offset = 0;
       uploadToast.setCurrentFile(file.name);
       setToast(index, 0, file.size);
-      while (offset < file.size) {
-        const slice = file.slice(offset, Math.min(offset + chunkSize, file.size));
-        const buf = await slice.arrayBuffer();
-        let resp;
-        try {
-          resp = await api(`/api/uploads/${uploadId}?offset=${offset}&index=${index}`, {
-            method: "PATCH",
-            body: buf,
-            headers: {
-              "Content-Type": "application/offset+octet-stream",
-              "X-Forwarded-User": state.authUser,
-            },
-          });
-        } catch (err) {
-          // On offset conflict or transient error, re-sync from the server.
-          const off = await api(`/api/uploads/${uploadId}/offset?index=${index}`, {
-            headers: { "X-Forwarded-User": state.authUser },
-          });
-          offset = off.received;
-          setProgress(grandTotal ? (sentBefore + offset) / grandTotal : 1);
-          setToast(index, offset, file.size);
-          continue;
-        }
-        offset = resp.received;
+      await sendFileChunks(gate, file, uploadId, index, chunkSize, (offset) => {
         setProgress(grandTotal ? (sentBefore + offset) / grandTotal : 1);
         setToast(index, offset, file.size);
-      }
+      });
       sentBefore += file.size;
       // Whole file done: reflect it in the "N of M" counter right away.
       uploadToast.setFiles(index + 1, grandTotal ? sentBefore / grandTotal : 1);
@@ -265,12 +290,7 @@ async function uploadFilesChunked(files, fields) {
     if (uploadId) state.taskPaging.ownIds.delete(uploadId);
     throw err;
   } finally {
-    if (btn) btn.disabled = false;
-    if (icon) icon.classList.remove("hidden");
-    if (ring) ring.classList.add("hidden");
-    // finally, not the success path: a failed or aborted upload must not leave
-    // the toast pinned to the corner forever.
-    uploadToast.stop();
+    if (gate === composerGate) releaseUploadUi();
   }
 }
 

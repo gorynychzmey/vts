@@ -891,7 +891,8 @@ async def retry_delivery(
     from vts.db.models import utcnow
 
     def _uuid(name: str, value: str | None) -> uuid.UUID | None:
-        if not value:
+        # Absent means all. An empty string is a lost id, not "all of them".
+        if value is None:
             return None
         try:
             return uuid.UUID(value)

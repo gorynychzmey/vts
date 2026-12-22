@@ -24,10 +24,8 @@ function isFileReadError(err) {
 }
 
 const taskFormStatus = document.getElementById("task-form-status");
-// From a press on "Create task" until the task is made or has failed. A second
-// press meanwhile does nothing: it would make a second task.
-let submitBusy = false;
-let uploadConfigAwaited = false;
+// How long a link may wait for its task: far more than creating one takes.
+const TASK_ANSWER_LIMIT_MS = 120000;
 
 // `what`: the text key of what is going on, "" when nothing is.
 function showSubmitState(what) {
@@ -61,10 +59,10 @@ async function formReadyToSend(gate) {
   }
   // Without them every file goes out in one piece, as when reading them fails.
   // The limit is spent on them once, not on every file.
-  if (getSourceType() === "file" && !uploadConfig && !uploadConfigAwaited) {
+  if (getSourceType() === "file" && !uploadConfig && !gate.uploadConfigAwaited) {
     waited = true;
-    uploadConfigAwaited = true;
     if (!(await waitBeforeSending(gate, uploadConfigLoad || loadUploadConfig()))) return false;
+    gate.uploadConfigAwaited = true;
   }
   // The person may have edited the form while it waited.
   if (waited && !form.reportValidity()) return false;
@@ -80,16 +78,49 @@ async function createTask(event) {
   // In the reprocess dialog the form holds a recording's settings; it never
   // creates a task from there (record/reprocess-dialog.js also stops it).
   if (form.classList.contains("reprocess-mode")) return;
-  if (submitBusy) return;
-  submitBusy = true;
+  // From a press until the task is made or has failed, a second press does
+  // nothing: it would make a second task. The mark is the gate's, so another
+  // user's form is free.
+  const gate = composerGate;
+  if (gate.busy) return;
+  gate.busy = true;
   clearTaskFormError();
   try {
-    const gate = composerGate;
     if (await formReadyToSend(gate)) await sendTask(gate);
   } finally {
-    submitBusy = false;
-    showSubmitState("");
+    gate.busy = false;
+    if (gate === composerGate) showSubmitState("");
   }
+}
+
+// Creates the task from a link. With no answer the task may exist all the same.
+async function postTask(payload) {
+  const abort = new AbortController();
+  const limit = setTimeout(() => abort.abort(), TASK_ANSWER_LIMIT_MS);
+  try {
+    return await api("/api/tasks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: abort.signal,
+    });
+  } finally {
+    clearTimeout(limit);
+  }
+}
+
+// After a user switch: what has gone out leaves the form, so that the next
+// press does not send it again. What was changed meanwhile stays.
+function dropWhatWasSent({ url, files }) {
+  if (!files) {
+    if (form.url.value === url) form.url.value = "";
+    return;
+  }
+  const fileInput = document.getElementById("file-input");
+  const listed = stagedFiles.length ? stagedFiles : Array.from(fileInput?.files || []);
+  if (listed.length !== files.length || !files.every((file) => listed.includes(file))) return;
+  clearStagedFiles();
+  if (fileInput) fileInput.value = "";
 }
 
 // Sends what the form holds. `gate` tells whose form that is.
@@ -98,6 +129,7 @@ async function sendTask(gate) {
   const isFile = getSourceType() === "file";
   const fileInput = document.getElementById("file-input");
   let created = null;
+  let sent = null;
   // Typed but not yet a chip still counts: the user saw it in the field.
   if (formTagField) formTagField.commitPending();
   const tags = formTagField ? formTagField.getNames() : [];
@@ -125,7 +157,9 @@ async function sendTask(gate) {
       // a generic network error).
       for (const file of selected) {
         await file.slice(0, 1).arrayBuffer();
+        stopIfSwitched(gate);
       }
+      sent = { files: selected };
       // audio_only is a yt-dlp download hint: DownloadStep skips the download
       // entirely for an uploaded file, so the flag is meaningless here. Drop it
       // at the boundary rather than clearing the control — the form keeps the
@@ -149,14 +183,14 @@ async function sendTask(gate) {
         // selection takes the existing single-shot/chunked-by-threshold path.
         // `files` are sent as listed; `order` says to join them that way.
         if (stagedOrderByHand) fields.order = selected.map((_, index) => index);
-        created = await uploadFilesChunked(selected, fields);
+        created = await uploadFilesChunked(gate, selected, fields);
       } else {
         const file = selected[0];
         const threshold = uploadConfig && Number.isFinite(uploadConfig.chunked_threshold_bytes)
           ? uploadConfig.chunked_threshold_bytes
           : Infinity; // no config -> always single-shot (unchanged behavior)
         if (file.size > threshold) {
-          created = await uploadFileChunked(file, fields);
+          created = await uploadFileChunked(gate, file, fields);
         } else {
           const fd = new FormData();
           fd.append("file", file);
@@ -168,7 +202,7 @@ async function sendTask(gate) {
           if (fields.prompts !== undefined) fd.append("prompts", fields.prompts);
           fd.append("delivery", fields.delivery);
           fd.append("tags", JSON.stringify(fields.tags));
-          created = await uploadFileWithProgress(fd, file.name);
+          created = await uploadFileWithProgress(gate, fd, file.name);
         }
       }
     } else {
@@ -183,16 +217,20 @@ async function sendTask(gate) {
         delivery: selectedDeliveryRefs(deliverySelect),
         tags,
       };
-      created = await api("/api/tasks", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      });
+      sent = { url: payload.url };
+      created = await postTask(payload);
     }
   } catch (err) {
-    if (isFileReadError(err)) {
-      if (fileInput) fileInput.value = "";
-      clearStagedFiles();
+    if (err instanceof UserSwitched) {
+      showTaskFormError(t("new_task.load_switched"));
+    } else if (err.name === "AbortError") {
+      showTaskFormError(t("upload.no_answer", { button: t("action.create") }));
+    } else if (isFileReadError(err)) {
+      // After a switch the files in the form may be others.
+      if (gate === composerGate) {
+        if (fileInput) fileInput.value = "";
+        clearStagedFiles();
+      }
       showTaskFormError(t("upload.file_unreadable"));
     } else {
       showTaskFormError(t("upload.failed", { message: apiErrorText(err) }));
@@ -200,7 +238,10 @@ async function sendTask(gate) {
     return;
   }
   // The user was switched meanwhile: the form and the lists are another's now.
-  if (gate !== composerGate) return;
+  if (gate !== composerGate) {
+    dropWhatWasSent(sent);
+    return;
+  }
   form.reset();
   composerTouched.clear();
   composerGate.told = false;

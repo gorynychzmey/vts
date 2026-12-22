@@ -15,7 +15,8 @@ All notable changes to this project are documented in this file.
   another result had failed on its way to the same destination and arrived with
   a later run, it was sent there a second time. `POST
   /api/tasks/{id}/deliveries/retry` and the MCP tool `retry_delivery` take an
-  optional `delivery_id` for this; calls without it work as before.
+  optional `delivery_id` for this; calls without it work as before. The MCP
+  tool refuses an empty `delivery_id` or `target_id` instead of retrying all.
 - A preset keeps "Don't stop for review": saving one dropped the choice without a
   word, and so did creating a task from a preset over `POST /api/tasks` or the
   MCP tool `submit_video`, which now takes `speaker_no_manual_stop` as well. In
@@ -34,6 +35,13 @@ All notable changes to this project are documented in this file.
 - Pressing "Create task" again while the task is being sent no longer creates a
   second one, for a link as for files. The form says that it is sending until
   the server has answered.
+- An upload in parts that gets nowhere stops with the error after about a minute
+  and a half of further tries instead of repeating for ever, and a short network
+  outage no longer ends it. A link the server does not answer is given up after
+  two minutes; the message says to look in the list before sending again.
+- Switching to another user while a task is being sent sends nothing more: an
+  unfinished upload is dropped and the form says so. The form is free for the new
+  user, and what did become a task is taken out of it.
 - The new-task form no longer waits for ever for a setting that never loads:
   after 15 seconds it says what is missing, and the next press sends without it.
   A link does not wait for the upload settings.

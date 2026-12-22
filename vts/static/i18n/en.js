@@ -498,6 +498,7 @@ window.__VTS_I18N.en = {
 "failure.with_error": "{message}: {error}",
 "upload.file_unreadable": "The selected file could not be read. It may have been modified, moved, or deleted after you picked it (this also happens with unsynced cloud files). Please select the file again.",
 "upload.failed": "Could not create the task: {message}",
+"upload.no_answer": "The server has not answered. The task may exist already: look in the list before you press “{button}” again.",
 "error.not_found": "Not found: the file is not ready yet or was removed.",
 "error.server": "Server error ({status}). Please try again later.",
 "error.request": "The request failed ({status}).",

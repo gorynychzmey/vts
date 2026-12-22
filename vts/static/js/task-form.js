@@ -626,6 +626,9 @@ function newComposerGate() {
     loaded: { delivery: false, presets: false },
     missing: [],
     told: false,
+    // A send from this form is under way; its upload settings were waited for.
+    busy: false,
+    uploadConfigAwaited: false,
     // Called again when the data arrives after all: then less is missing.
     settle() {
       gate.done = true;
@@ -685,6 +688,9 @@ function resetComposerForUserSwitch() {
   const previous = composerGate;
   composerGate = newComposerGate();
   previous.leave();
+  // A send still under way is the previous user's: it holds nothing here.
+  showSubmitState("");
+  releaseUploadUi();
   composerTouched.clear();
   promptsCache = [];
   promptsLoadedOk = false;
