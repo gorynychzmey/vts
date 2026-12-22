@@ -23,7 +23,6 @@ const REC_ID = "0a0a0a0a-3333-4000-8000-000000000001";
 const TASK_ID = "0a0a0a0a-3333-4000-8000-0000000000a1";
 const ANNA = "11111111-2222-3333-4444-555555555555";
 const TITLE = "Weekly sync";
-const FILE_ID = "0a0a0a0a-333";
 const LINES = ["Hello, this is the weekly sync.", "Good, let us begin."];
 const ANONYMOUS = `Speaker 1: ${LINES[0]}\nSpeaker 2: ${LINES[1]}`;
 const NAMED = `Anna: ${LINES[0]}\nBoris: ${LINES[1]}`;
@@ -154,7 +153,7 @@ async function walk(browser, width) {
     await tab.getByRole("button", { name: /^Save/ }).click();
     await tab.waitForFunction(() => window.__saved.length > 0, null, { timeout: 4000 }).catch(() => fail("no file was saved"));
     const file = (await tab.evaluate(() => window.__saved)).pop();
-    if (!file || file.text !== NAMED || file.name !== `transcript-${FILE_ID}.txt`) fail(`saved ${JSON.stringify(file)}`);
+    if (!file || file.text !== NAMED || file.name !== `${TITLE} - Transcript.txt`) fail(`saved ${JSON.stringify(file)}`);
 
     if (errors.length) fail("JS errors: " + JSON.stringify(errors));
   } finally {

@@ -30,7 +30,6 @@ const TASK_ID = "0a0a0a0a-1111-4000-8000-0000000000a1";
 const VENDOR_REF = { source: "user", id: "0a0a0a0a-1111-4000-8000-0000000000f1" };
 const LINK = "https://www.youtube.com/watch?v=journeyAAA1";
 const TITLE = "Quarterly planning call";
-const FILE_ID = "0a0a0a0a-111"; // the recording id as file names take it (12 characters)
 const TRANSCRIPT = "Alice: Let us start with the budget.\nBob: The budget is approved.\nAlice: Then we are done.";
 const SUMMARY = "# Summary\n\nThe budget is approved.";
 const BLOCKS = [
@@ -239,7 +238,7 @@ async function walk(browser, width) {
       await tab.waitForFunction(() => !document.getElementById("share-dialog").open, null, { timeout: 4000 })
         .catch(() => fail(`${tabName}: the share dialog stayed open`));
     };
-    await stage("Transcript", TRANSCRIPT, `transcript-${FILE_ID}.txt`, "Verbatim transcript");
+    await stage("Transcript", TRANSCRIPT, `${TITLE} - Transcript.txt`, "Verbatim transcript");
 
     const summaries = await tab.getByRole("tab", { name: "Summary" }).count();
     if (summaries !== 1) fail(`${summaries} Summary tabs instead of one`);
@@ -248,7 +247,7 @@ async function walk(browser, width) {
       () => document.getElementById("record-panel-summary")?.textContent.includes("The budget is approved."),
       null, { timeout: 5000 },
     ).catch(() => fail("the summary did not show"));
-    await stage("Summary", SUMMARY, `summary-${FILE_ID}.md`, "Summary");
+    await stage("Summary", SUMMARY, `${TITLE} - Summary.md`, "Summary");
 
     if (errors.length) fail("JS errors: " + JSON.stringify(errors));
   } finally {

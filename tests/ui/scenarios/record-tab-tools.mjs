@@ -2,7 +2,7 @@
 // The expanding cards of 1.14 had them; 1.15.0 lost them with the cards.
 //
 //  1. The transcript tab: Copy puts exactly the text Share sends for it on
-//     the clipboard; Save downloads that text as transcript-<id>.txt.
+//     the clipboard; Save downloads that text as "<title> - Transcript.txt".
 //  2. A prompt result: the same, as Markdown (.md), under the prompt's tab name.
 //  3. The text not loaded yet: Copy hands the clipboard an item whose text is
 //     still on its way, inside the click (iOS and Firefox take the click's
@@ -21,7 +21,6 @@ export const name = "record-tab-tools";
 
 const PROMPT_ID = "u1";
 const RESULT_PATH = `/api/recordings/${RECORDING_ID}/results/user/${PROMPT_ID}`;
-const FILE_ID = "0f0f0f0f-666"; // the recording id as file names take it (12 characters)
 
 // Runs before the page: record what reaches the clipboard and what is saved.
 // `ctx.noItem` models a browser without ClipboardItem.
@@ -100,7 +99,7 @@ export async function run() {
       await page.click('[data-tool="save"]');
       await page.waitForFunction(() => window.__saved.length === 1, null, { timeout: 4000 }).catch(() => fail("transcript save: nothing was downloaded"));
       const saved = await page.evaluate(() => window.__saved);
-      if (JSON.stringify(saved) !== JSON.stringify([{ name: `transcript-${FILE_ID}.txt`, text: "the raw transcript" }])) {
+      if (JSON.stringify(saved) !== JSON.stringify([{ name: "Board meeting - Transcript.txt", text: "the raw transcript" }])) {
         fail(`transcript save: ${JSON.stringify(saved)}`);
       }
 
@@ -112,7 +111,7 @@ export async function run() {
       await page.click('[data-tool="save"]');
       await page.waitForFunction(() => window.__saved.length === 1, null, { timeout: 4000 }).catch(() => fail("prompt save: nothing was downloaded"));
       const savedPrompt = await page.evaluate(() => window.__saved);
-      if (JSON.stringify(savedPrompt) !== JSON.stringify([{ name: `prompt_user-u1-${FILE_ID}.md`, text: "memo body" }])) {
+      if (JSON.stringify(savedPrompt) !== JSON.stringify([{ name: "Board meeting - Memo.md", text: "memo body" }])) {
         fail(`prompt save: ${JSON.stringify(savedPrompt)}`);
       }
 

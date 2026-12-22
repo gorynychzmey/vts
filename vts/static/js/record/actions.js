@@ -6,7 +6,8 @@
 // archiveRecordingConfirmed, deleteRecordingConfirmed, cancelRunConfirmed),
 // the voice dialog (openVoiceDialog), the share dialog (openShareDialog), the
 // tag field (createTagField, showCardTagsError, loadTags), closeAllMenus,
-// onServerEvent, statusPred, api, apiErrorText, apiErrorDetail and t — all
+// onServerEvent, statusPred, displayNameFor, api, apiErrorText, apiErrorDetail
+// and t — all
 // defined by the time a module runs.
 //
 // The markup is fixed in index.html inside #record-actions, a node
@@ -50,19 +51,19 @@ function shareLabel(tab) {
 
 // The share source for the page (see share.js): the result tabs the strip
 // shows, the transcript also as subtitles right after it, each read from the
-// address its tab reads. The file names are built from the recording id: a
-// title would be cut to 12 ASCII characters by the file-name rule, and a
-// title in Cyrillic would leave nothing of it. A new object per open, which
-// the dialog tells stale loads apart by.
+// address its tab reads. A file is named after the title as the header shows
+// it and the tab as the strip names it (task-tabs.js resultFileName). A new
+// object per open, which the dialog tells stale loads apart by.
 export function recordShareSource(ctx) {
   const rid = encodeURIComponent(ctx.recording.id);
   const options = [];
   for (const tab of resultTabs(ctx)) {
-    options.push({ tab: tab.name, label: shareLabel(tab), textPath: tab.textPath });
+    const fileLabel = tab.kind === "prompt" ? tab.label : t(tab.labelKey);
+    options.push({ tab: tab.name, label: shareLabel(tab), fileLabel, textPath: tab.textPath });
     if (tab.kind === "transcript") {
       options.push({
         tab: "transcript", view: "subtitles", label: t("share.subtitles"),
-        textPath: `/api/recordings/${rid}/subtitles`,
+        fileLabel: t("share.subtitles"), textPath: `/api/recordings/${rid}/subtitles`,
       });
     }
   }
@@ -80,7 +81,7 @@ export function recordShareSource(ctx) {
         return "";
       }
     },
-    fileBase: String(ctx.recording.id),
+    fileBase: displayNameFor(ctx.recording.title, ctx.recording.source_url),
     pageUrl: `${window.location.origin}/r/${ctx.recording.id}`,
   };
 }

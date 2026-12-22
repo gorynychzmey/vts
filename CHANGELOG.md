@@ -4,6 +4,9 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+- A saved or shared result is named after the recording and the tab, such as
+  "Board meeting - Summary.md", instead of an id. The name is safe on Windows,
+  macOS and Android, and keeps Cyrillic and umlauts. (vts-r00m)
 - "Create task" pressed before the form had loaded no longer sends a task
   without your prompts, and loading no longer removes typed tags or overwrites
   chosen settings. The task is sent once the data has arrived; if some of it

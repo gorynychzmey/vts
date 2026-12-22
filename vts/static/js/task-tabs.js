@@ -1,31 +1,49 @@
 // task-tabs.js — tab-strip scroll hints, prompt-result tab names, clipboard, sharing a result as a file, the version check.
 // Classic script: shares the global scope with the files index.html loads before it.
 
-function getTabDownloadSpec(tabName) {
-  if (tabName === "transcript") {
-    return { prefix: "transcript", ext: "txt" };
-  }
-  if (tabName === "summary") {
-    return { prefix: "summary", ext: "md" };
-  }
-  if (tabName === "log") {
-    return { prefix: "log", ext: "log" };
-  }
-  // Prompt results are markdown like the summary; the tab name already carries
-  // the prompt identity, so it doubles as the filename stem.
-  if (isPromptTabName(tabName)) {
-    return { prefix: tabName, ext: "md" };
-  }
-  return { prefix: "content", ext: "txt" };
+// The name a saved or shared result gets: "<recording title> - <tab>.<ext>"
+// (vts-r00m), acceptable to Windows, macOS and Android. Letters of any script
+// stay. The limit is in bytes, as Android's file systems count (255), with
+// room left for the folder path Windows counts too and for a " (1)".
+const FILE_NAME_MAX_BYTES = 180;
+const FILE_TAB_MAX_BYTES = 60;
+// Windows keeps these for devices, with or without an extension.
+const FILE_RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)/i;
+
+function utf8Length(text) {
+  return new TextEncoder().encode(text).length;
 }
 
-function buildTabFilename(taskId, tabName) {
-  const spec = getTabDownloadSpec(tabName);
-  const idPart = String(taskId || "")
-    .replace(/[^a-zA-Z0-9_-]/g, "")
-    .slice(0, 12);
-  const safeId = idPart || "task";
-  return `${spec.prefix}-${safeId}.${spec.ext}`;
+function trimFileNamePart(text) {
+  return text.replace(/^[\s.]+|[\s.]+$/g, "");
+}
+
+function safeFileNamePart(text, maxBytes) {
+  const clean = String(text || "")
+    .normalize("NFC")
+    // Direction marks can make "exe.txt" read as another name.
+    .replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/[\p{Cc}\p{Cs}]/gu, "")
+    .replace(/[/\\|]/g, "-")
+    .replace(/[<>:"?*]/g, " ")
+    .replace(/ +/g, " ");
+  let cut = "";
+  // By code points: a character is never left in half.
+  for (const char of trimFileNamePart(clean)) {
+    if (utf8Length(cut + char) > maxBytes) break;
+    cut += char;
+  }
+  return trimFileNamePart(cut);
+}
+
+function resultFileName(title, tabLabel, ext) {
+  const tab = safeFileNamePart(tabLabel, FILE_TAB_MAX_BYTES);
+  // A recording without a title is named by its address: the site is enough.
+  const plain = String(title || "").replace(/^\s*https?:\/\/(www\.)?/i, "");
+  const head = safeFileNamePart(plain, FILE_NAME_MAX_BYTES - utf8Length(tab) - 3);
+  const stem = [head, tab].filter(Boolean).join(" - ") || "result";
+  return `${FILE_RESERVED.test(stem) ? "_" : ""}${stem}.${ext}`;
 }
 
 function downloadTextFile(fileName, text) {
@@ -141,12 +159,12 @@ function canShareFiles() {
   }
 }
 
+// The summary and prompt results are markdown; the texts are plain.
 function shareFileName(fileBase, option) {
-  if (option.view === "subtitles") {
-    const idPart = String(fileBase || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 12) || "task";
-    return `subtitles-${idPart}.vtt`;
-  }
-  return buildTabFilename(fileBase, option.tab);
+  let ext = "txt";
+  if (option.view === "subtitles") ext = "vtt";
+  else if (option.tab === "summary" || isPromptTabName(option.tab)) ext = "md";
+  return resultFileName(fileBase, option.fileLabel || option.label, ext);
 }
 
 function shareMimeType(fileName) {
