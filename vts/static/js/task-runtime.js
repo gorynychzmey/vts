@@ -442,15 +442,15 @@ function renderRunAbout(task, rootEl) {
   const isUpload = sourceUrl.startsWith("file://");
 
   // The files this run was built from — only for a genuine multi-file set:
-  // one file is the recording itself, so listing it is noise. The order rule is shown because the user cannot
-  // change it (vts-vm0).
+  // one file is the recording itself, so listing it is noise. The order rule is shown because it says where the
+  // order came from: the form or the server (vts-vm0, vts-porp).
   const sourceFiles = Array.isArray(options.source_files) ? options.source_files : [];
   const filesEl = q(".about-source-files");
   if (filesEl) {
     if (sourceFiles.length > 1) {
       // Assumes the closed enum resolve_order() returns (vts/services/upload_order.py):
-      // "creation_time" | "last_modified" | "filename", with an unconditional
-      // filename fallback. Adding a fourth order value means adding its
+      // "manual" | "creation_time" | "last_modified" | "filename", with an
+      // unconditional filename fallback. Adding an order value means adding its
       // about.order_* key to all three locale files too, or it renders raw.
       const orderKey = `about.order_${options.source_files_order || "filename"}`;
       const lines = sourceFiles.map((f, i) => `${i + 1}. ${f.name}`);

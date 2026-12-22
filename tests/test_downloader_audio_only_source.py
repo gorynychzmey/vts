@@ -139,7 +139,7 @@ def test_a_source_without_video_becomes_an_audio_only_download(
     assert video is None
     assert audio == tmp_path / "media" / audio_name
     assert _streams(audio) == ["audio"]
-    assert _files(tmp_path / "media") == sorted([audio_name, getattr(downloader, "NO_VIDEO_MARKER", "source.no-video")])
+    assert _files(tmp_path / "media") == sorted([audio_name, downloader.NO_VIDEO_MARKER])
     # No more was fetched than for a person who had ticked "Audio only".
     assert len(requests) == asked_for, requests
     started = {phase for phase, status in phases if status == "running"}
