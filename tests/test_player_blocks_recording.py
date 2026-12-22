@@ -146,13 +146,13 @@ async def test_a_recording_without_a_transcript_has_no_blocks(factory, tmp_path)
 async def test_an_archived_recording_keeps_its_blocks(factory, tmp_path):
     """Archiving removes the task's media and keeps what the recording owns,
     so the page still has the transcript to mark a citation in (vts-lzad)."""
-    from vts.api._helpers.artifact_store import _archive_task_artifacts
+    from vts.api._helpers.artifact_store import archive_artifact_dir
 
     async with factory() as session:
         task, recording = await _recording_with_named_voice(session, tmp_path)
         (tmp_path / "media").mkdir()
         (tmp_path / "media" / "audio.original.mp3").write_bytes(b"\x00\x00")
-        _archive_task_artifacts(task, recording)
+        archive_artifact_dir(task.artifact_dir, recording)
         assert not (tmp_path / "media").exists(), "archiving should remove the media"
         blocks = await load_recording_player_blocks(recording, session)
     assert _labels(blocks) == [("Вася", ["Привет."]), ("Голос 2", ["Ответ."])]

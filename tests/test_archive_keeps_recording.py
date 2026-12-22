@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from vts.api._helpers.artifact_store import (
     ARCHIVED_LOG_MESSAGE,
     RECORDING_OWNED_RELPATHS,
-    _archive_task_artifacts,
+    archive_artifact_dir,
     player_blocks_from_artifacts,
 )
 from vts.services.recording_artifacts import (
@@ -73,7 +73,7 @@ def test_archive_keeps_every_recording_owned_file(tmp_path: Path) -> None:
     _write(tmp_path, "logs/task.log", "old log")
     task = SimpleNamespace(artifact_dir=str(tmp_path))
 
-    _archive_task_artifacts(task, None)
+    archive_artifact_dir(task.artifact_dir, None)
 
     survivors = {
         str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_file()
@@ -96,7 +96,7 @@ def test_recording_readers_survive_archive(tmp_path: Path) -> None:
     )
     task = SimpleNamespace(artifact_dir=str(tmp_path))
 
-    _archive_task_artifacts(task, recording)
+    archive_artifact_dir(task.artifact_dir, recording)
 
     assert read_recording_transcript(recording, "redacted") == "redacted body"
     assert len(recording_transcript_entries(recording)) == 2
@@ -114,7 +114,7 @@ def test_archive_keeps_the_paths_the_recording_stores(tmp_path: Path) -> None:
     task = SimpleNamespace(artifact_dir=str(tmp_path))
     recording = SimpleNamespace(transcript_path=str(kept), summary_path=None)
 
-    _archive_task_artifacts(task, recording)
+    archive_artifact_dir(task.artifact_dir, recording)
 
     assert kept.exists()
     assert not unstored.exists()
@@ -134,7 +134,7 @@ def test_archive_keeps_diarization_and_matches(tmp_path: Path) -> None:
         _write(tmp_path, rel)
     task = SimpleNamespace(artifact_dir=str(tmp_path))
 
-    _archive_task_artifacts(task, None)
+    archive_artifact_dir(task.artifact_dir, None)
 
     assert [rel for rel in kept if (tmp_path / rel).is_file()] == kept
     assert [rel for rel in gone if (tmp_path / rel).exists()] == []

@@ -720,3 +720,171 @@ async def test_archive_of_a_legacy_run_is_not_a_foreign_claim(authed_app, client
 
     assert r.status_code == 200, r.text
     assert _tree(tmp_path) == ["logs/task.log", "outputs/summary.md", "outputs/transcript.txt"]
+
+
+# ------------------------------------------- a batch (vts-uz3u, vts-0pcz)
+
+
+async def _two_recordings(factory, tmp_path) -> dict:
+    """Two finished recordings with media: name -> (recording id, run id, dir)."""
+    seeded = {}
+    async with factory() as s:
+        for name in ("a", "b"):
+            root = tmp_path / name
+            _seed_files(root)
+            task = await _run(s, root, TaskStatus.completed)
+            seeded[name] = (task.recording_id, task.id, root)
+        await s.commit()
+    return seeded
+
+
+def _media(root: Path) -> list[str]:
+    return [p for p in _tree(root) if p.startswith("media/")]
+
+
+@pytest.mark.asyncio
+async def test_two_batches_naming_the_same_recordings_do_not_deadlock(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    """[A, B] and [B, A] at once. Each is held where it has locked its first
+    recording until the other has done the same or waits for a lock."""
+    from tests.test_rerun_lifecycle import _wait_until_blocked
+    from vts.api._helpers import recordings as helpers
+
+    _app, factory = authed_app
+    seeded = await _two_recordings(factory, tmp_path)
+    ids = [str(run_id) for _rec, run_id, _root in seeded.values()]
+    real_claimed = helpers._directory_claimed_elsewhere
+    arrived: list[int] = []
+    both = asyncio.Event()
+
+    async def _claimed(*args, **kwargs):
+        result = await real_claimed(*args, **kwargs)
+        arrived.append(1)
+        if len(arrived) == 1:
+            waits = [
+                asyncio.ensure_future(both.wait()),
+                asyncio.ensure_future(_wait_until_blocked(factory)),
+            ]
+            await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+            for wait in waits:
+                wait.cancel()
+        both.set()
+        return result
+
+    monkeypatch.setattr(helpers, "_directory_claimed_elsewhere", _claimed)
+
+    first, second = await asyncio.gather(
+        client.post("/api/tasks/archive", json={"task_ids": ids}),
+        client.post("/api/tasks/archive", json={"task_ids": ids[::-1]}),
+        return_exceptions=True,
+    )
+
+    # One archives both; the other waits and finds both archived.
+    answers = [first.json()["results"], second.json()["results"]]
+    assert sorted(answers, key=lambda r: r[ids[0]]) == [
+        {run_id: "archived" for run_id in ids},
+        {run_id: "cannot_archive:archived" for run_id in ids},
+    ]
+    for recording_id, _run_id, root in seeded.values():
+        assert (await _recording(factory, recording_id)).archived_at is not None
+        assert _media(root) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["batch", "recording"])
+async def test_an_archive_that_does_not_commit_keeps_the_media(
+    authed_app, client, tmp_path, monkeypatch, route,
+):
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    _app, factory = authed_app
+    seeded = await _two_recordings(factory, tmp_path)
+    before = {name: _tree(root) for name, (_r, _t, root) in seeded.items()}
+    real_ensure, real_commit = Repo.ensure_listed, AsyncSession.commit
+    broken = {"now": False}
+
+    def _ensure(recording):
+        broken["now"] = True
+        return real_ensure(recording)
+
+    async def _commit(self):
+        if broken["now"]:
+            broken["now"] = False
+            raise ConnectionError("database went away")
+        await real_commit(self)
+
+    monkeypatch.setattr(Repo, "ensure_listed", staticmethod(_ensure))
+    monkeypatch.setattr(AsyncSession, "commit", _commit)
+
+    with pytest.raises(ConnectionError):
+        if route == "batch":
+            await client.post("/api/tasks/archive", json={
+                "task_ids": [str(run_id) for _rec, run_id, _root in seeded.values()],
+            })
+        else:
+            await _archive(client, seeded["a"][0])
+
+    for name, (recording_id, _run_id, root) in seeded.items():
+        assert (await _recording(factory, recording_id)).archived_at is None
+        assert _tree(root) == before[name]
+
+
+@pytest.mark.asyncio
+async def test_a_directory_that_cannot_be_stripped_does_not_take_the_archive_back(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    """The archive is committed: the media left behind is logged, the other
+    recording is stripped, and archiving the recording again frees it."""
+    from vts.api._helpers import artifact_store
+
+    _app, factory = authed_app
+    seeded = await _two_recordings(factory, tmp_path)
+    rec_a, run_a, root_a = seeded["a"]
+    _rec_b, run_b, root_b = seeded["b"]
+    real_strip = artifact_store.archive_artifact_dir
+
+    def _strip(artifact_dir, recording):
+        if artifact_dir == str(root_a):
+            raise PermissionError("read-only")
+        real_strip(artifact_dir, recording)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(artifact_store, "archive_artifact_dir", _strip)
+        r = await client.post(
+            "/api/tasks/archive", json={"task_ids": [str(run_a), str(run_b)]},
+        )
+    assert r.json()["results"] == {str(run_a): "archived", str(run_b): "archived"}
+    assert (await _recording(factory, rec_a)).archived_at is not None
+    assert _media(root_a) == ["media/audio.original.m4a"]
+    assert _media(root_b) == []
+
+    assert (await _archive(client, rec_a)).status_code == 200
+    assert _media(root_a) == []
+
+
+@pytest.mark.asyncio
+async def test_every_run_of_a_recording_in_the_batch_answers_archived(
+    authed_app, client, tmp_path,
+):
+    """The first one archives the recording and moves them all. A run that
+    was archived before the batch still says so."""
+    _app, factory = authed_app
+    _seed_files(tmp_path)
+    async with factory() as s:
+        oldest = await _run(s, tmp_path, TaskStatus.archived)
+        recording = await s.get(Recording, oldest.recording_id)
+        runs = []
+        for minutes, status in ((1, TaskStatus.completed), (2, TaskStatus.failed)):
+            run = await Repo(s).create_task_for_recording(recording, {}, user_id=recording.user_id)
+            run.created_at = oldest.created_at + timedelta(minutes=minutes)
+            run.status = status
+            runs.append(str(run.id))
+        await s.commit()
+        old = str(oldest.id)
+
+    r = await client.post("/api/tasks/archive", json={"task_ids": [runs[1], old, runs[0]]})
+
+    assert r.json()["results"] == {
+        runs[1]: "archived", old: "cannot_archive:archived", runs[0]: "archived",
+    }

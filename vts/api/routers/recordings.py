@@ -35,7 +35,9 @@ from vts.api._helpers.recordings import (
     announce_archived,
     archive_recording,
     delete_recording_and_files,
+    lock_for_archive,
     rename_recording,
+    strip_archived,
 )
 from vts.api._helpers.serialization import load_recording_tags, serialize_task, tag_outs
 from vts.api._helpers.task_input import tag_filter_or_none, tag_names_or_422
@@ -564,6 +566,7 @@ async def archive_recording_endpoint(
     # characters for ChatGPT Actions.
     repo = Repo(session)
     recording = await recording_for_user_or_404(repo, uuid.UUID(user.id), recording_id)
+    await lock_for_archive(session, repo, [recording])
     result = await archive_recording(session, repo, recording)
     if result.status == "in_progress":
         raise HTTPException(
@@ -578,6 +581,7 @@ async def archive_recording_endpoint(
             ),
         )
     await session.commit()
+    await strip_archived(session, repo, recording_ids=[recording_id])
     # Every run the archive moved leaves Processing: say so, so a list open in
     # another tab follows (the page that archived re-reads by itself).
     await announce_archived(RedisBus(redis, settings), result.moved)

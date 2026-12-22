@@ -22,6 +22,8 @@ between the two never leaves a row pointing at a directory that is gone.
 from __future__ import annotations
 
 import logging
+import uuid
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -450,48 +452,70 @@ def archive_blocking_run(runs: list[Task]) -> Task | None:
 
 class ArchiveOutcome(NamedTuple):
     """What `archive_recording` did: "archived", "in_progress" or "shared",
-    and the runs it moved to `archived`."""
+    the runs it moved to `archived`, and with "in_progress" the status of the
+    run in the way."""
 
     status: str
     moved: list[AnnouncedRun]
+    blocking: TaskStatus | None = None
+
+
+async def lock_for_archive(
+    session: AsyncSession, repo: Repo, recordings: Iterable[Recording],
+    *, tasks: Iterable[Task] = (),
+) -> None:
+    """Lock everything an archive of `recordings` (and of `tasks`, legacy
+    ones without a recording) decides on, until the next commit.
+
+    In the order every writer takes the locks: the runs first (a Retry, a
+    worker finishing a run, a delete hold the run and then write the
+    recording), then the recordings. Each in id order over ALL of them, so
+    two batches naming the same recordings in another order cannot deadlock
+    (vts-uz3u)."""
+    recordings = list(recordings)
+    run_ids = {task.id for task in tasks}
+    for recording in recordings:
+        run_ids.update(run.id for run in await recording_runs(session, recording))
+    for run_id in sorted(run_ids, key=str):
+        await repo.lock_task(run_id)
+    for recording_id in sorted({recording.id for recording in recordings}, key=str):
+        await _lock_recording(session, recording_id)
+
+
+async def _lock_recording(session: AsyncSession, recording_id: uuid.UUID) -> Recording | None:
+    return await session.scalar(
+        select(Recording).where(Recording.id == recording_id).with_for_update()
+        .execution_options(populate_existing=True)
+    )
 
 
 async def archive_recording(
     session: AsyncSession, repo: Repo, recording: Recording
 ) -> ArchiveOutcome:
-    """Archive a recording (vts-6ybt): free its media, keep its text and results.
+    """Archive a recording in the database (vts-6ybt). The caller has locked
+    it (`lock_for_archive`), commits, then frees its media
+    (`strip_archived`) and announces the runs moved (`announce_archived`).
 
     Returns "in_progress", changing nothing, while a run of it may still touch
     the directory, and "shared", changing nothing, while another recording or
     a task outside this recording points at the same directory: stripping it
-    would take that one's media too, unasked (the guard delete uses). Otherwise strips the directory to what the recording owns,
-    stamps `archived_at` once, moves each finished run to `archived` (so it
-    leaves Processing) and lists the recording: an archived recording is not
-    in Processing, so it must be in the Library even without text. Works for a
-    recording with no run; repeating it changes nothing and returns "archived".
-    The runs it moved are announced by `announce_archived` after the commit.
+    would take that one's media too, unasked (the guard delete uses).
+    Otherwise stamps `archived_at` once, moves each finished run to `archived`
+    (so it leaves Processing) and lists the recording: an archived recording
+    is not in Processing, so it must be in the Library even without text.
+    Works for a recording with no run; repeating it changes nothing and
+    returns "archived".
     """
-    import asyncio
-    from types import SimpleNamespace
-
-    from vts.api._helpers.artifact_store import archive_artifact_dir
     from vts.db.models import utcnow
 
-    # Locks in the order every writer takes them: the runs first (a Retry,
-    # a worker finishing a run, a delete hold the run and then write the
-    # recording), in id order, then the recording. The runs are read again
-    # under the recording's lock: a start inserts its run before it locks
-    # the recording, so one that committed meanwhile is seen, and one still
-    # in flight waits behind this lock and then finds the recording archived.
-    for run in sorted(await recording_runs(session, recording), key=lambda r: str(r.id)):
-        await repo.lock_task(run.id)
-    await session.execute(
-        select(Recording).where(Recording.id == recording.id).with_for_update()
-        .execution_options(populate_existing=True)
-    )
+    # Read again under the recording's lock: a start inserts its run before
+    # it locks the recording, so one that committed meanwhile is seen, and
+    # one still in flight waits behind this lock and then finds the recording
+    # archived.
     runs = await recording_runs(session, recording)
-    if archive_blocking_run(runs) is not None:
-        return ArchiveOutcome("in_progress", [])
+    blocking = archive_blocking_run(runs)
+    if blocking is not None:
+        return ArchiveOutcome("in_progress", [], TaskStatus(blocking.status))
     # `source_task_id` too: a legacy run reaches the recording only through
     # it, and its own directory is not a foreign claim.
     if recording.artifact_dir and await _directory_claimed_elsewhere(
@@ -499,11 +523,6 @@ async def archive_recording(
         recording_id=recording.id, task_id=recording.source_task_id,
     ):
         return ArchiveOutcome("shared", [])
-    # A plain snapshot: the ORM object stays on this thread.
-    kept = SimpleNamespace(
-        transcript_path=recording.transcript_path, summary_path=recording.summary_path,
-    )
-    await asyncio.to_thread(archive_artifact_dir, recording.artifact_dir, kept)
     if recording.archived_at is None:
         recording.archived_at = utcnow()
     moved: list[AnnouncedRun] = []
@@ -514,6 +533,51 @@ async def archive_recording(
     repo.ensure_listed(recording)
     await session.flush()
     return ArchiveOutcome("archived", moved)
+
+
+async def strip_archived(
+    session: AsyncSession, repo: Repo, *,
+    recording_ids: Iterable[uuid.UUID] = (), task_ids: Iterable[uuid.UUID] = (),
+) -> None:
+    """Free the media of what an archive has just committed (`task_ids`: legacy
+    tasks without a recording): strip each directory down to what it keeps.
+
+    After the commit, because a rollback cannot bring the media back. A
+    recording at a time, its row locked and read afresh: a delete coming in
+    between waits, or has taken the row, and then the directory is its to
+    remove. A directory that cannot be stripped is logged and the archive
+    stands; archiving the recording again strips it again.
+    """
+    import asyncio
+    from types import SimpleNamespace
+
+    from vts.api._helpers import artifact_store
+
+    async def _strip(artifact_dir: str, kept: Any) -> None:
+        await asyncio.to_thread(artifact_store.archive_artifact_dir, artifact_dir, kept)
+
+    for recording_id in recording_ids:
+        try:
+            recording = await _lock_recording(session, recording_id)
+            if recording is not None and recording.archived_at is not None:
+                # A plain snapshot: the ORM object stays on this thread.
+                await _strip(recording.artifact_dir, SimpleNamespace(
+                    transcript_path=recording.transcript_path,
+                    summary_path=recording.summary_path,
+                ))
+            await session.commit()
+        except Exception:  # noqa: BLE001 - logged, the archive is committed
+            logger.exception("could not free the media of archived recording %s", recording_id)
+            await session.rollback()
+    for task_id in task_ids:
+        try:
+            task = await repo.lock_task(task_id)
+            if task is not None and task.status == TaskStatus.archived:
+                await _strip(task.artifact_dir, None)
+            await session.commit()
+        except Exception:  # noqa: BLE001 - logged, the archive is committed
+            logger.exception("could not free the media of archived task %s", task_id)
+            await session.rollback()
 
 
 async def _announce_status(

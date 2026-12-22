@@ -2630,12 +2630,13 @@ async def test_a_paused_rerun_the_worker_lets_go_of_meanwhile_is_deleted_at_once
 
 
 async def _archive(factory, rec_id, *, commit_after=None):
-    """`archive_recording` in its own session; commits after `commit_after`
+    """`archive_recording`, locks first, in its own session; commits after `commit_after`
     (an awaitable) when given. Returns the outcome's status."""
-    from vts.api._helpers.recordings import archive_recording
+    from vts.api._helpers.recordings import archive_recording, lock_for_archive
 
     async with factory() as session:
         recording = await session.get(Recording, rec_id)
+        await lock_for_archive(session, Repo(session), [recording])
         outcome = await archive_recording(session, Repo(session), recording)
         if commit_after is not None:
             await commit_after

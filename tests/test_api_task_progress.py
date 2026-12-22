@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from pathlib import Path
 
-from vts.api._helpers.artifact_store import ARCHIVED_LOG_MESSAGE, _archive_task_artifacts
+from vts.api._helpers.artifact_store import ARCHIVED_LOG_MESSAGE, archive_artifact_dir
 
 from vts.api._helpers.serialization import serialize_task
 
@@ -220,7 +220,7 @@ def test_serialize_task_includes_media_size_and_cached_duration(tmp_path: Path) 
     assert payload.stats.media_seconds == 754
 
 
-def test_archive_task_artifacts_keeps_transcript_and_summary(tmp_path: Path) -> None:
+def test_archive_artifact_dir_keeps_transcript_and_summary(tmp_path: Path) -> None:
     logs_dir = tmp_path / "logs"
     media_dir = tmp_path / "media"
     outputs_dir = tmp_path / "outputs"
@@ -244,7 +244,7 @@ def test_archive_task_artifacts_keeps_transcript_and_summary(tmp_path: Path) -> 
         transcript_path=str(transcript_path), summary_path=str(summary_path)
     )
 
-    _archive_task_artifacts(task, recording)
+    archive_artifact_dir(task.artifact_dir, recording)
 
     assert transcript_path.exists()
     assert summary_path.exists()

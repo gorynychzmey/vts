@@ -16,7 +16,7 @@ import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 import vts.core.config as config_module
-from vts.api._helpers.artifact_store import _archive_task_artifacts
+from vts.api._helpers.artifact_store import archive_artifact_dir
 from vts.core.config import Settings, _normalize_yaml_overrides
 from vts.db.base import Base
 from vts.db.models import Task, TaskStatus, User
@@ -133,6 +133,6 @@ def test_archive_still_removes_media(tmp_path: Path) -> None:
     media.write_bytes(b"RIFF")
     task = SimpleNamespace(artifact_dir=str(tmp_path))
 
-    _archive_task_artifacts(task, None)
+    archive_artifact_dir(task.artifact_dir, None)
 
     assert not media.exists()

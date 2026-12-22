@@ -16,7 +16,6 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vts.api._helpers.base import _is_path_within
-from vts.db.models import Task
 from vts.db.repo import Repo
 from vts.pipeline.steps.transcription import effective_language
 from vts.services.reprocess_stages import Stage
@@ -231,11 +230,6 @@ def clear_from_stage(
         target.parent.mkdir(parents=True, exist_ok=True)
         (root / rel).rename(target)
     return removed
-
-
-def _archive_task_artifacts(task: Task, recording: Any | None) -> None:
-    """Strip a task's directory down to what its recording owns."""
-    archive_artifact_dir(task.artifact_dir, recording)
 
 
 def _is_history(artifact_root: Path, file_path: Path) -> bool:

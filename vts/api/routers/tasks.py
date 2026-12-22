@@ -45,9 +45,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
 from vts import __version__
-from vts.api._helpers.artifact_store import _archive_task_artifacts
 from vts.api._helpers.recording_content import recording_for_task_or_404, recording_result
-from vts.api._helpers.recordings import AnnouncedRun, announce_archived, announce_deleted, announce_paused, announce_queued, archive_blocking_run, archive_recording, cancel_and_delete_run, finish_requested_delete, recording_runs, rename_recording_for_task
+from vts.api._helpers.recordings import AnnouncedRun, ArchiveOutcome, announce_archived, announce_deleted, announce_paused, announce_queued, archive_recording, cancel_and_delete_run, finish_requested_delete, lock_for_archive, rename_recording_for_task, strip_archived
 from vts.api._helpers.serialization import can_pause_task, can_resume_task, load_recording_tags, serialize_task, serialize_task_compact, tag_outs
 from vts.api._helpers.task_input import _ALLOWED_UPLOAD_SUFFIXES, _enqueue_uploaded_task, _get_cached_queue_positions, _get_lane_positions, _normalize_delivery_json, _normalize_prompts_json, normalize_display_name, stage_dependencies_or_422, tag_filter_or_none, tag_names_from_form, tag_names_or_422
 from vts.api.deps import (
@@ -994,45 +993,65 @@ async def archive_tasks(
     settings: Settings = Depends(get_settings_dep),
 ) -> BatchResultOut:
     repo = Repo(session)
-    # Every run moved to `archived`, announced once after the commit as the
-    # recording route does: two runs of one recording in the batch archive it
-    # once.
-    moved: dict[str, AnnouncedRun] = {}
-    tasks = await repo.get_tasks_for_user(uuid.UUID(user.id), request.task_ids)
-    task_map = {task.id: task for task in tasks}
     results: dict[str, str] = {}
-    for task_id in request.task_ids:
+    # In the order named, once each.
+    requested = list(dict.fromkeys(request.task_ids))
+    user_id = uuid.UUID(user.id)
+    owned = {task.id: task for task in await repo.get_tasks_for_user(user_id, requested)}
+    # Archive is a recording action (vts-6ybt): a run with a recording
+    # archives the whole recording, so its media goes once and for every run.
+    # Only a legacy task without one goes by itself.
+    recordings = {task_id: await repo.recording_for_task(task_id) for task_id in owned}
+    # Everything the batch decides on is locked before anything is decided,
+    # and no file goes before the commit (vts-uz3u).
+    await lock_for_archive(
+        session, repo, [rec for rec in recordings.values() if rec is not None],
+        tasks=[task for task_id, task in owned.items() if recordings[task_id] is None],
+    )
+    # Without a run deleted while this waited for its lock.
+    owned = {task.id: task for task in await repo.get_tasks_for_user(user_id, requested)}
+    # As they are under the lock, before the batch moves any of them: a second
+    # run of a recording the batch has archived answers `archived` like the
+    # first (vts-0pcz).
+    statuses = {task_id: TaskStatus(task.status) for task_id, task in owned.items()}
+    outcomes: dict[uuid.UUID, ArchiveOutcome] = {}
+    # Every run moved, announced once after the commit as the recording route
+    # does.
+    moved: list[AnnouncedRun] = []
+    alone: list[uuid.UUID] = []
+    for task_id in requested:
         tid = str(task_id)
-        task = task_map.get(task_id)
-        if task is None:
+        if task_id not in owned:
             results[tid] = "not_found"
             continue
-        if not _ts.can_archive(task.status):
-            results[tid] = f"cannot_archive:{task.status.value}"
+        if not _ts.can_archive(statuses[task_id]):
+            results[tid] = f"cannot_archive:{statuses[task_id].value}"
             continue
-        # Archive is a recording action (vts-6ybt): a run with a recording
-        # archives the whole recording, so its media goes once and for every
-        # run. Only a legacy task without one strips its own directory.
-        recording = await repo.recording_for_task(task.id)
+        recording = recordings[task_id]
         if recording is None:
-            await asyncio.to_thread(_archive_task_artifacts, task, None)
+            task = owned[task_id]
             await repo.set_task_status(task, TaskStatus.archived)
-            moved[tid] = AnnouncedRun(str(task.user_id), tid, None)
+            moved.append(AnnouncedRun.of(task))
+            alone.append(task_id)
             results[tid] = "archived"
             continue
-        outcome = await archive_recording(session, repo, recording)
-        if outcome.status == "in_progress":
-            blocking = archive_blocking_run(await recording_runs(session, recording))
-            status = blocking.status.value if blocking is not None else task.status.value
-            results[tid] = f"cannot_archive:{status}"
-            continue
-        if outcome.status == "shared":
+        outcome = outcomes.get(recording.id)
+        if outcome is None:
+            outcome = outcomes[recording.id] = await archive_recording(session, repo, recording)
+            moved.extend(outcome.moved)
+        if outcome.blocking is not None:
+            results[tid] = f"cannot_archive:{outcome.blocking.value}"
+        elif outcome.status == "shared":
             results[tid] = "cannot_archive:shared"
-            continue
-        moved.update((run.run_id, run) for run in outcome.moved)
-        results[tid] = "archived"
+        else:
+            results[tid] = "archived"
     await session.commit()
-    await announce_archived(RedisBus(redis, settings), list(moved.values()))
+    await strip_archived(
+        session, repo,
+        recording_ids=[rec_id for rec_id, done in outcomes.items() if done.status == "archived"],
+        task_ids=alone,
+    )
+    await announce_archived(RedisBus(redis, settings), moved)
     return BatchResultOut(results=results)
 
 
