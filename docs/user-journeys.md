@@ -63,7 +63,7 @@ Run: `tests/ui/scenarios/journey-name-the-voices.mjs`
 3. The recording opens at the moment the phrase was said, with that sentence
    marked.
 
-Run: `tests/ui/scenarios/journey-find-a-phrase.mjs`
+Run: `tests/ui/scenarios/journey-find-a-phrase-in-the-archive.mjs`
 
 ## 5. Process again, keep the old result until the new one is there
 
@@ -72,7 +72,7 @@ Run: `tests/ui/scenarios/journey-find-a-phrase.mjs`
 3. Retry the run.
 4. It finishes and the new result replaces the old one.
 
-Run: `tests/ui/scenarios/journey-process-again.mjs`
+Run: `tests/ui/scenarios/journey-process-again-fails-then-retry.mjs`
 
 ## 6. Pause, resume and cancel a run
 
