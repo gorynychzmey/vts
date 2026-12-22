@@ -212,15 +212,12 @@ async def test_mcp_without_credentials_answers_the_same_challenge(oauth_server):
     http, _factory, _app = oauth_server
     response = await _initialize(http, {})
     assert response.status_code == 401
-    # Taken from the server before API tokens were accepted here: this header
-    # is what starts a client's OAuth flow.
-    assert response.headers["www-authenticate"] == (
-        'Bearer error="invalid_token", error_description="Authentication failed. The provided '
-        "bearer token is invalid, expired, or no longer recognized by the server. To resolve: "
-        "clear authentication tokens in your MCP client and reconnect. Your client should "
-        'automatically re-register and obtain new tokens.", '
-        f'resource_metadata="{BASE}/.well-known/oauth-protected-resource"'
-    )
+    # This header starts a client's OAuth flow: it must lead to the login
+    # provider's metadata. The error text beside it is the library's and
+    # changes with its version.
+    challenge = response.headers["www-authenticate"]
+    assert challenge.startswith("Bearer ")
+    assert f'resource_metadata="{BASE}/.well-known/oauth-protected-resource"' in challenge
 
 
 async def test_mcp_refuses_the_session_cookie(oauth_server):
