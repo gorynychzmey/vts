@@ -334,3 +334,6 @@ Victor, 2026-12-16: reprocessing must be available in MCP too. The old methods a
 - [ ] Before the tag, run 0045's duplicate-unfinished-run query read-only against the production database; it must return no rows, or 0045 refuses to upgrade:
   `SELECT recording_id, count(*) FROM tasks WHERE recording_id IS NOT NULL AND status IN ('queued', 'running', 'waiting', 'paused', 'awaiting_input', 'failed') GROUP BY recording_id HAVING count(*) > 1;`
 - [ ] Release note: during a recording's first run, the prompt tabs show "appears after" until the prompts' step has run.
+- [ ] Release note: with "no manual stop", recognised voices are bound to their people even when another voice of the recording stays unknown. Before, one unknown voice kept all of them unbound.
+- [ ] Release note: each reprocessing keeps the previous version on disk, and Archive does not free those versions (vts-wzoc).
+- [ ] Release note: a deployment that runs the web app and the worker as two units stops the worker before it upgrades: 0040 changes tables the old worker writes.
