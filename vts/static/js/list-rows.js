@@ -217,6 +217,8 @@ function insertTaskRowInOrder(task) {
   const rows = Array.from(taskList.querySelectorAll(".task"));
   const before = rows.find((el) => isNewerThan(task.created_at, task.id, cursorOf(el)));
   taskList.insertBefore(row, before || null);
+  // On screen now, however it got here.
+  if (state.taskPaging.newIds.delete(String(task.id))) showNewTasksBanner();
   updateHeadTail();
   updateSentinel();
   updateQueueWatcherFromDom();

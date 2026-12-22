@@ -480,14 +480,12 @@ async function maybeFlagNewerTask(taskId, status) {
   // and a filtered list only takes what its filters match.
   if (!statusPred.inProcessing(task.status) || !taskMatchesFilters(task)) return;
   if (epoch !== p.epoch) return;
-  // A new run of a recording already shown takes its row's place, wherever
-  // the order puts it: announcing it as new would leave two rows for one
-  // recording.
+  // One row per recording: another run of this one's recording is on screen.
   const recordingId = String(task.recording_id || "");
-  if (recordingId && taskList.querySelector(`.task[data-recording-id="${CSS.escape(recordingId)}"]`)) {
-    if (insertTaskRowInOrder(task)) void reconcileCreatedTask(task.id);
-    return;
-  }
+  const shown = recordingId
+    ? taskList.querySelector(`.task[data-recording-id="${CSS.escape(recordingId)}"]`) : null;
+  // The newer run's row stays.
+  if (shown && !isNewerThan(task.created_at, task.id, cursorOf(shown))) return;
   if (!p.head) {
     // Nothing on screen. With every page read, the list is simply empty and
     // the row goes straight in; otherwise the list is still loading and will
@@ -495,9 +493,16 @@ async function maybeFlagNewerTask(taskId, status) {
     if (p.exhausted && !p.loading && insertTaskRowInOrder(task)) void reconcileCreatedTask(task.id);
     return;
   }
-  if (isNewerThan(task.created_at, task.id, p.head)) {
+  // Above the newest row, a rerun may take its recording's row to the top only
+  // when the whole list is on screen: a row put there moves the cursor the
+  // banner loads from, past any run announced and not loaded yet (vts-0234).
+  // Otherwise the old row goes, and the banner brings the rerun with the rest.
+  const wholeList = p.exhausted && !p.newIds.size;
+  if (isNewerThan(task.created_at, task.id, p.head) && !(shown && wholeList)) {
     p.newIds.add(taskId);
     showNewTasksBanner();
+    // The last row on screen: the list loads again, the announced runs with it.
+    if (shown) void dropTaskRow(shown);
     return;
   }
   if ((isNewerThan(task.created_at, task.id, p.tail) || p.exhausted) && insertTaskRowInOrder(task)) {
@@ -531,8 +536,8 @@ async function loadNewer() {
     // flight (same guard loadNextPage uses): discard the stale result
     // instead of prepending onto a list that's been rebuilt/invalidated.
     if (myEpoch !== p.epoch) return;
-    // ASC from server → reverse so newest ends on top after successive prepends
-    tasks.slice().reverse().forEach((t) => prependTaskCard(t));
+    // Ascending from the server: each one goes on top of the previous.
+    tasks.forEach((t) => prependTaskCard(t));
     updateHeadTail();
     // Drop now-loaded ids; if a full page came back there may be more above.
     tasks.forEach((t) => p.newIds.delete(t.id));
