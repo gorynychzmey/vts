@@ -82,6 +82,17 @@ export async function run() {
     if (tb.title !== LONG_TITLE) failures.push(`cut title needs the full name as tooltip, got ${JSON.stringify(tb.title)}`);
     const ta = await tip(1);
     if (ta.title) failures.push(`a title that fits needs no tooltip, got ${JSON.stringify(ta.title)}`);
+
+    // An admin acting as another user: the link opens as that user, like
+    // every other recording link (vts-sfzf).
+    const admin = await browser.newPage({ viewport: { width: 1100, height: 800 } });
+    await admin.addInitScript(() => localStorage.setItem("vts_as_user", "other@example.com"));
+    await admin.goto(baseUrl, { waitUntil: "networkidle" });
+    await openFromHeaderMenu(admin, "#speaker-registry-btn");
+    await clickReal(admin, '#speaker-list .speaker-row[data-speaker-id="s1"]');
+    const asUser = await admin.waitForSelector(".speaker-samples-list .speaker-sample-source-link", { timeout: 5000 })
+      .then((el) => el.getAttribute("href"));
+    if (asUser !== `/r/${REC_A}?as_user=other%40example.com`) failures.push(`acting as another user the link is ${JSON.stringify(asUser)}`);
   } finally {
     await browser.close();
     server.close();

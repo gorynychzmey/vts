@@ -282,7 +282,7 @@ function renderSamples(samples) {
         displayNameFor(sample.source_recording_title, sample.source_recording_url) ||
         t("library.no_title");
       const link = document.createElement("a");
-      link.href = `/r/${encodeURIComponent(sample.source_recording_id)}`;
+      link.href = recordingPageHref(sample.source_recording_id);
       // A new tab like every recording link; "opener" keeps the page's Close tab.
       link.target = "_blank";
       link.rel = "opener";
