@@ -4,6 +4,9 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+- A set of audio files with cover art is accepted: the picture no longer counts
+  as video ("contains video, but the set is an audio set"). Such a set is joined
+  into audio only, which also lets .m4a files with a PNG cover finish. (vts-qb8s)
 - In "Process again" an open "Deliver to" or prompt list no longer covers
   "Start from" and "Start"; a press meant for Start could tick a destination
   instead. (vts-em3p)

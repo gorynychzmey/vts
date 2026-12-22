@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 
 from vts.core.failures import classify_failure_code
 from vts.services.child_process import STOP_POLL_S, ProcessStopped, kill_child, run_child
+from vts.services.media import real_streams
 from vts.services.storage import pending_output
 
 
@@ -545,8 +546,8 @@ def _codec_extension(codec: str) -> str:
 
 
 def _stream_kinds(path: Path, *, stop: threading.Event | None = None) -> set[str]:
-    """The kinds of stream in `path`: "video", "audio". The cover art of an
-    audio file is a video stream to ffmpeg but not a video to anyone else."""
+    """The kinds of stream in `path`: "video", "audio". Cover art is neither
+    (`real_streams`)."""
     cmd = [
         "ffprobe",
         "-v",
@@ -560,11 +561,7 @@ def _stream_kinds(path: Path, *, stop: threading.Event | None = None) -> set[str
     proc = run_child(cmd, stop=stop)
     if proc.returncode != 0:
         raise RuntimeError(f"ffprobe failed for {path}")
-    return {
-        stream.get("codec_type")
-        for stream in json.loads(proc.stdout).get("streams", [])
-        if not (stream.get("disposition") or {}).get("attached_pic")
-    }
+    return {s.get("codec_type") for s in real_streams(json.loads(proc.stdout).get("streams", []))}
 
 
 def _extract_original_audio(

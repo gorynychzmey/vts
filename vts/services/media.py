@@ -93,6 +93,13 @@ class MediaProbe:
         return (self.audio_codec, self.sample_rate, self.channels)
 
 
+def real_streams(streams: list[dict]) -> list[dict]:
+    """ffprobe's streams without the cover art: a picture attached to an audio
+    file is a video stream to ffmpeg, but not a video to anyone else. The probe
+    must ask for `stream_disposition=attached_pic`."""
+    return [s for s in streams if not (s.get("disposition") or {}).get("attached_pic")]
+
+
 def probe_media(path: Path, *, stop: threading.Event | None = None) -> MediaProbe:
     """Inspect `path` with a single ffprobe call.
 
@@ -102,7 +109,8 @@ def probe_media(path: Path, *, stop: threading.Event | None = None) -> MediaProb
     cmd = [
         "ffprobe", "-v", "error",
         "-show_entries", "format=duration:format_tags=creation_time"
-                         ":stream=codec_type,codec_name,width,height,r_frame_rate,sample_rate,channels",
+                         ":stream=codec_type,codec_name,width,height,r_frame_rate,sample_rate,channels"
+                         ":stream_disposition=attached_pic",
         "-of", "json", str(path),
     ]
     proc = run_child(cmd, stop=stop)
@@ -111,7 +119,7 @@ def probe_media(path: Path, *, stop: threading.Event | None = None) -> MediaProb
         raise RuntimeError(f"ffprobe failed for {path.name}{': ' + tail if tail else ''}")
     payload = json.loads(proc.stdout or "{}")
     fmt = payload.get("format", {}) or {}
-    streams = payload.get("streams", []) or []
+    streams = real_streams(payload.get("streams", []) or [])
 
     video = next((s for s in streams if s.get("codec_type") == "video"), None)
     audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
@@ -448,8 +456,10 @@ def concat_audio_stream_copy(
 
     list_path = work_dir / "concat_audio_copy.txt"
     _write_concat_list(inputs, list_path)
+    # The first audio stream only: the parts' cover art would be copied along,
+    # and not every container takes it (.m4a refuses a PNG).
     run_ffmpeg(
         ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(list_path),
-         "-c", "copy", str(output)],
+         "-map", "0:a:0", "-c", "copy", str(output)],
         log_path, stop=stop,
     )
