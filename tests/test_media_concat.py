@@ -91,6 +91,104 @@ def test_video_concat_preserves_the_video_stream(tmp_path):
     assert "video" in probe.stdout
 
 
+def _with_cover(source: Path, target: Path, *, first: bool = False) -> Path:
+    """`source` with cover art larger than its picture. `first`: ffmpeg lists
+    the cover before the video, as it does when the file's header names it
+    before the tracks."""
+    cover = source.with_suffix(".jpg")
+    _ffmpeg("-f", "lavfi", "-i", "color=red:size=1280x1280:rate=1", "-frames:v", "1", str(cover))
+    _ffmpeg("-i", str(source), "-i", str(cover), "-map", "0", "-map", "1", "-c", "copy",
+            "-disposition:v:1", "attached_pic", str(target))
+    if first:
+        target.write_bytes(_tags_before_tracks(target.read_bytes()))
+    return target
+
+
+def _ffmpeg(*args: str) -> None:
+    subprocess.run(["ffmpeg", "-y", *args], capture_output=True, check=True)
+
+
+def _boxes(data: bytes) -> list[tuple[bytes, bytes]]:
+    out, at = [], 0
+    while at < len(data):
+        size = int.from_bytes(data[at:at + 4], "big")
+        out.append((data[at + 4:at + 8], data[at:at + size]))
+        at += size
+    return out
+
+
+def _tags_before_tracks(mp4: bytes) -> bytes:
+    top = _boxes(mp4)
+    names = [name for name, _ in top]
+    # The media data lies before the header, so its offsets stay right.
+    assert names.index(b"mdat") < names.index(b"moov")
+    order = {b"mvhd": 0, b"udta": 1}
+    return b"".join(
+        box if name != b"moov" else box[:8] + b"".join(
+            inner for _, inner in sorted(_boxes(box[8:]), key=lambda b: order.get(b[0], 2))
+        )
+        for name, box in top
+    )
+
+
+def _streams(path: Path) -> list[str]:
+    """codec, width and packet count of each stream."""
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-count_packets", "-show_entries",
+         "stream=codec_name,width,nb_read_packets", "-of", "csv=p=0", str(path)],
+        capture_output=True, text=True, check=True,
+    )
+    return probe.stdout.split()
+
+
+@pytest.mark.parametrize("covers", [
+    ("last", "last"), ("first", "first"), ("last", None), ("first", None), (None, "first"),
+    ("first", "last"), ("last",), ("first",),
+])
+def test_video_concat_joins_the_video_not_its_cover(tmp_path, covers):
+    parts = []
+    for index, cover in enumerate(covers):
+        part = _video(tmp_path / f"plain{index}.mp4", 2, 440)
+        if cover:
+            part = _with_cover(part, tmp_path / f"part{index}.mp4", first=cover == "first")
+        parts.append(part)
+    whole = _streams(parts[-1] if covers[-1] is None else tmp_path / f"plain{len(covers) - 1}.mp4")
+    assert whole == ["h264,320,50", "aac,88"]
+    out = tmp_path / "video.mkv"
+
+    concat_video_stream_copy(parts, out, tmp_path / "log.txt", tmp_path / "work")
+
+    count = len(parts)
+    assert _streams(out) == [f"h264,320,{50 * count}", f"aac,{88 * count}"]
+    assert abs(probe_duration(out) - 2.0 * count) < 0.1
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_video_concat_takes_parts_without_sound(tmp_path, count):
+    parts = []
+    for index in range(count):
+        part = tmp_path / f"part{index}.mp4"
+        _ffmpeg("-i", str(_video(tmp_path / f"plain{index}.mp4", 2, 440)), "-an", "-c", "copy", str(part))
+        parts.append(part)
+    out = tmp_path / "video.mkv"
+
+    concat_video_stream_copy(parts, out, tmp_path / "log.txt", tmp_path / "work")
+
+    assert _streams(out) == [f"h264,320,{50 * count}"]
+
+
+def test_video_concat_joins_parts_that_list_their_streams_differently(tmp_path):
+    first = _video(tmp_path / "a.mp4", 2, 440)
+    second = tmp_path / "b.mp4"
+    _ffmpeg("-i", str(first), "-map", "0:a", "-map", "0:v", "-c", "copy", str(second))
+    out = tmp_path / "video.mkv"
+
+    concat_video_stream_copy([first, second], out, tmp_path / "log.txt", tmp_path / "work")
+
+    assert _streams(out) == ["h264,320,100", "aac,176"]
+    assert abs(probe_duration(out) - 4.0) < 0.1
+
+
 def test_audio_concat_respects_input_order(tmp_path):
     """Order in equals order out — the whole ordering feature depends on it."""
     short = _audio(tmp_path / "short.wav", 1, 440, 16000, 1)

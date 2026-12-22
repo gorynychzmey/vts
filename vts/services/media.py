@@ -396,19 +396,62 @@ def concat_video_stream_copy(
         raise RuntimeError("No input files to concatenate")
 
     work_dir.mkdir(parents=True, exist_ok=True)
+    chosen = [_picture_and_sound(item, stop=stop) for item in inputs]
     if len(inputs) == 1:
         run_ffmpeg(
-            ["ffmpeg", "-y", "-i", str(inputs[0]), "-c", "copy", str(output)], log_path, stop=stop,
+            ["ffmpeg", "-y", "-i", str(inputs[0]), *_map(chosen[0]), "-c", "copy", str(output)],
+            log_path, stop=stop,
         )
         return
+
+    if len(set(chosen)) > 1:
+        # The join takes a stream by its number in every part, so parts that
+        # number them differently are first copied with these two alone.
+        alike = []
+        for index, (item, streams) in enumerate(zip(inputs, chosen)):
+            part = work_dir / f"video_part_{index:03d}.mkv"
+            run_ffmpeg(
+                ["ffmpeg", "-y", "-i", str(item), *_map(streams), "-c", "copy", str(part)],
+                log_path, stop=stop,
+            )
+            alike.append(part)
+        inputs = alike
+        chosen = [tuple(range(len(streams))) for streams in chosen]
 
     list_path = work_dir / "concat_video.txt"
     _write_concat_list(inputs, list_path)
     run_ffmpeg(
         ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(list_path),
-         "-c", "copy", str(output)],
+         *_map(chosen[0]), "-c", "copy", str(output)],
         log_path, stop=stop,
     )
+
+
+def _picture_and_sound(path: Path, *, stop: threading.Event | None = None) -> tuple[int, ...]:
+    """The numbers of the first video stream that is not cover art and, if
+    there is one, of the first audio stream.
+
+    Judged on the file itself: a joined input no longer says which stream is
+    cover art, and left to choose, ffmpeg takes the larger picture.
+    """
+    proc = run_child(
+        ["ffprobe", "-v", "error", "-show_entries",
+         "stream=index,codec_type:stream_disposition=attached_pic", "-of", "json", str(path)],
+        stop=stop,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffprobe failed for {path.name}")
+    streams = real_streams(json.loads(proc.stdout or "{}").get("streams", []) or [])
+    first = {}
+    for stream in streams:
+        first.setdefault(stream.get("codec_type"), int(stream["index"]))
+    if "video" not in first:
+        raise RuntimeError(f"{path.name} has no video stream")
+    return tuple(first[kind] for kind in ("video", "audio") if kind in first)
+
+
+def _map(streams: tuple[int, ...]) -> list[str]:
+    return [arg for index in streams for arg in ("-map", f"0:{index}")]
 
 
 def concat_audio_stream_copy(

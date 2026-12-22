@@ -22,6 +22,9 @@ All notable changes to this project are documented in this file.
   MCP tool `submit_video`, which now takes `speaker_no_manual_stop` as well. In
   a preset saved before this version the box has to be ticked once more.
   (vts-64a9)
+- A set of video files with cover art is joined into the video. The joined file
+  held the covers instead of the picture when they were larger than it, and was
+  damaged when the files list their streams in a different order.
 - "Don't stop for review" is honoured for a file upload, not only for a link: the
   page did not send it and the upload endpoints did not read it. (vts-j7f6)
 - An mp3 fetched from a link is kept as .mp3 (stream copy, not re-encoded)
