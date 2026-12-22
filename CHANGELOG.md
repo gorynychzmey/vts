@@ -25,6 +25,9 @@ All notable changes to this project are documented in this file.
 - A set of video files with cover art is joined into the video. The joined file
   held the covers instead of the picture when they were larger than it, and was
   damaged when the files list their streams in a different order.
+- A YouTube video is no longer stored as a recording without video because the
+  first player client that answered served audio formats only: the other clients
+  are asked first.
 - "Don't stop for review" is honoured for a file upload, not only for a link: the
   page did not send it and the upload endpoints did not read it. (vts-j7f6)
 - An mp3 fetched from a link is kept as .mp3 (stream copy, not re-encoded)

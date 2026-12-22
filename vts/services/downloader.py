@@ -37,6 +37,9 @@ _STDERR_TAIL_LINES = 200
 # later run does not take the missing video.mkv for an unfinished download and
 # fetch the link again.
 NO_VIDEO_MARKER = "source.no-video"
+# The audio-only file one YouTube client delivered, while others are asked for
+# the video.
+_AUDIO_KEPT_PREFIX = "audio-only."
 # "default" is yt-dlp's own client set, which each release adjusts to what
 # YouTube currently serves; it goes first. The named clients after it are
 # fallbacks seen to return formats when the default set did not (vts-fv6c).
@@ -601,6 +604,59 @@ def _require_sound(path: Path, *, stop: threading.Event | None = None) -> None:
         raise RuntimeError("The source has no sound: there is nothing to transcribe")
 
 
+def _ask_other_clients_for_video(
+    *,
+    video_source: Path,
+    outtmpl: str,
+    asked: str,
+    url: str,
+    ydl_opts: dict[str, Any],
+    progress_cb: ProgressCallback,
+    logger: logging.Logger,
+    preferred_youtube_client: str | None,
+    configured_youtube_client: str | None,
+    stop: threading.Event | None,
+) -> tuple[Path, str]:
+    """`video_source`, which client `asked` delivered, holds no video. A
+    YouTube client may serve audio formats only for a video that others serve
+    whole, so those after it are asked too. Returns the file to go on with and
+    its client: `video_source` itself when none of them has video."""
+    candidates = _build_youtube_client_candidates(
+        preferred_client=preferred_youtube_client,
+        configured_client=configured_youtube_client,
+    )
+    kept = video_source.with_name(_AUDIO_KEPT_PREFIX + video_source.name)
+    video_source.replace(kept)
+    for candidate in candidates[candidates.index(asked) + 1:]:
+        logger.info("no video from youtube player client %s: trying %s", asked, candidate)
+        try:
+            _run_download_with_client_resolution(
+                url=url,
+                outtmpl=outtmpl,
+                # Not a second copy of the audio: without video this fails
+                # before it downloads anything.
+                ydl_opts={**ydl_opts, "format": "bestvideo/best[vcodec!=none]"},
+                phase="video",
+                progress_cb=progress_cb,
+                logger=logger,
+                preferred_youtube_client=None,
+                configured_youtube_client=candidate,
+                stop=stop,
+            )
+            found = _find_single(video_source.parent, "video.source.*")
+            if "video" in _stream_kinds(found, stop=stop):
+                kept.unlink(missing_ok=True)
+                return found, candidate
+            found.unlink(missing_ok=True)
+        except ProcessStopped:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the audio is there already
+            logger.warning("no video from youtube player client %s: %s", candidate, exc)
+    _discard_partials(outtmpl)
+    kept.replace(video_source)
+    return video_source, asked
+
+
 def download_video_and_audio(
     *,
     source_url: str,
@@ -629,6 +685,9 @@ def download_video_and_audio(
     video_source_out = media_dir / "video.source.%(ext)s"
     audio_source_out = media_dir / "audio.source.%(ext)s"
     video_merged = media_dir / "video.mkv"
+    # Left by a run that was stopped while it asked for the video.
+    for leftover in media_dir.glob(f"{_AUDIO_KEPT_PREFIX}*"):
+        leftover.unlink(missing_ok=True)
     common_ydl_opts = _build_ytdlp_base_opts(
         ytdlp_cookies_file=ytdlp_cookies_file,
         ytdlp_cookies_from_browser=ytdlp_cookies_from_browser or [],
@@ -677,12 +736,27 @@ def download_video_and_audio(
         configured_youtube_client=ytdlp_youtube_player_client,
         stop=stop,
     )
-    phase_cb("video", "done")
 
     # "bestvideo/best" takes what there is, so for a source without video this
-    # is already its audio: nothing is downloaded a second time.
+    # is already its audio: it is not downloaded a second time.
     video_source = _find_single(media_dir, "video.source.*")
-    if "video" not in _stream_kinds(video_source, stop=stop):
+    has_video = "video" in _stream_kinds(video_source, stop=stop)
+    if not has_video and selected_video_client:
+        video_source, selected_video_client = _ask_other_clients_for_video(
+            video_source=video_source,
+            outtmpl=str(video_source_out),
+            asked=selected_video_client,
+            url=source_url,
+            ydl_opts=common_ydl_opts,
+            progress_cb=progress_cb,
+            logger=logger,
+            preferred_youtube_client=preferred_youtube_client,
+            configured_youtube_client=ytdlp_youtube_player_client,
+            stop=stop,
+        )
+        has_video = "video" in _stream_kinds(video_source, stop=stop)
+    phase_cb("video", "done")
+    if not has_video:
         logger.info("the source has no video: keeping its audio only")
         _require_sound(video_source, stop=stop)
         phase_cb("postprocess", "running")
