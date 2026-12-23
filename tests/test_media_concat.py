@@ -335,7 +335,7 @@ def _frame_times(path: Path) -> list[float]:
 def _b_frames(path: Path, freq: int, *extra: str) -> Path:
     _ffmpeg("-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=2",
             "-f", "lavfi", "-i", f"sine=frequency={freq}:duration=2:sample_rate=44100",
-            "-c:v", "libx264", "-bf", "2", "-pix_fmt", "yuv420p", *extra, "-shortest", str(path))
+            "-c:v", "libx264", "-bf", "3", "-b_strategy", "0", "-pix_fmt", "yuv420p", *extra, "-shortest", str(path))
     return path
 
 
@@ -358,6 +358,14 @@ def test_video_parts_follow_each_other_whatever_their_containers(tmp_path, names
     assert len(times) == len(set(times)) == 50 * len(names)
     assert max(b - a for a, b in zip(times, times[1:])) < 0.15
     assert abs(probe_duration(out) - 2 * len(names)) < 0.2
+    # Shown in order: the decoder gives the frames in the order of the picture.
+    shown = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(out), "-map", "0:v", "-fps_mode", "passthrough",
+         "-f", "framemd5", "-"], capture_output=True, text=True, check=True,
+    ).stdout
+    at = [int(line.split(",")[2]) for line in shown.splitlines() if not line.startswith("#")]
+    # One frame of an AVI part may be off; without dts2pts every group was.
+    assert sum(b < a for a, b in zip(at, at[1:])) <= sum(n.endswith(".avi") for n in names)
     assert _heard(out, 1) == 440
     if len(names) > 1:
         assert _heard(out, 3) == 880
@@ -377,3 +385,14 @@ def test_the_transcript_is_of_the_track_the_player_plays(tmp_path):
     joined = tmp_path / "joined.mkv"
     concat_video_stream_copy([source, source], joined, tmp_path / "log.txt", tmp_path / "work")
     assert _heard(joined, 1) == 440
+
+
+def test_an_empty_first_track_does_not_hide_the_sound(tmp_path):
+    source = tmp_path / "empty-first.mkv"
+    silent = tmp_path / "none.wav"
+    _ffmpeg("-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", "0", str(silent))
+    _ffmpeg("-i", str(silent), "-f", "lavfi", "-i", "sine=frequency=880:duration=2",
+            "-map", "0:a", "-map", "1:a", "-c:a", "pcm_s16le", str(source))
+    wav = tmp_path / "out.wav"
+    extract_audio_16k_mono(source, wav, tmp_path / "log.txt")
+    assert _heard(wav, 1) == 880

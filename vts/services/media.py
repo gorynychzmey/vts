@@ -157,27 +157,34 @@ def extract_audio_16k_mono(
 ) -> None:
     if output_wav.exists():
         return
+    # The first sound track is the one a browser plays, whatever the tracks'
+    # "default" marks say, and the one the joined video takes. ffmpeg's own
+    # choice may be another, and the transcript would then be of that
+    # (vts-1hy7).
     with pending_output(output_wav) as pending:
-        cmd = [
-            "ffmpeg",
-            "-y",
-            "-i",
-            str(input_file),
-            # The first sound track, which is the one players and the joined
-            # video take; ffmpeg would choose the one with more channels, and
-            # the transcript would be of another track (vts-1hy7).
-            "-map",
-            "0:a:0",
-            "-vn",
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            "-c:a",
-            "pcm_s16le",
-            str(pending),
-        ]
-        run_ffmpeg(cmd, log_path, stop=stop)
+
+        def _extract(track: int) -> bool:
+            run_ffmpeg(
+                ["ffmpeg", "-y", "-i", str(input_file), "-map", f"0:a:{track}", "-vn",
+                 "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(pending)],
+                log_path, stop=stop,
+            )
+            return probe_duration(pending, stop=stop) > 0
+
+        if _extract(0):
+            return
+        # A track with nothing in it plays as silence; the sound is in another.
+        for track in range(1, _count_sound_tracks(input_file, stop=stop)):
+            if _extract(track):
+                return
+
+
+def _count_sound_tracks(path: Path, *, stop: threading.Event | None = None) -> int:
+    proc = run_child(
+        ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
+         "-of", "json", str(path)], stop=stop,
+    )
+    return len(json.loads(proc.stdout or "{}").get("streams", []) or [])
 
 
 def trim_initial_silence(
@@ -439,15 +446,22 @@ class _Layout:
     time_bases: tuple[str, ...]
     # AVI stores no presentation times, and mkv takes no packet without one.
     lacks_pts: bool
+    video_codec: str | None
 
 
 def _copy_picture_and_sound(
     source: Path, layout: _Layout, target: Path, log_path: Path,
     *, stop: threading.Event | None = None,
 ) -> None:
-    times = ["-fflags", "+genpts"] if layout.lacks_pts else []
+    read, write = [], []
+    if layout.lacks_pts:
+        read = ["-fflags", "+genpts"]
+        if layout.video_codec in ("h264", "hevc"):
+            # genpts alone shows the B-frames of these in the wrong order.
+            write = ["-bsf:v", "dts2pts"]
     run_ffmpeg(
-        ["ffmpeg", "-y", *times, "-i", str(source), *_map(layout.streams), "-c", "copy", str(target)],
+        ["ffmpeg", "-y", *read, "-i", str(source), *_map(layout.streams),
+         "-c", "copy", *write, str(target)],
         log_path, stop=stop,
     )
 
@@ -461,7 +475,7 @@ def _picture_and_sound(path: Path, *, stop: threading.Event | None = None) -> _L
     """
     proc = run_child(
         ["ffprobe", "-v", "error", "-show_entries",
-         "format=format_name:stream=index,codec_type,time_base:stream_disposition=attached_pic",
+         "format=format_name:stream=index,codec_type,codec_name,time_base:stream_disposition=attached_pic",
          "-of", "json", str(path)],
         stop=stop,
     )
@@ -478,6 +492,7 @@ def _picture_and_sound(path: Path, *, stop: threading.Event | None = None) -> _L
         streams=tuple(int(stream["index"]) for stream in kept),
         time_bases=tuple(str(stream.get("time_base")) for stream in kept),
         lacks_pts=(payload.get("format") or {}).get("format_name") == "avi",
+        video_codec=first["video"].get("codec_name"),
     )
 
 
@@ -510,7 +525,8 @@ def concat_audio_stream_copy(
         parts are read in the first one's time base.
       - flac: the joined header keeps the first part's length, and a part in
         another rate is not played at all. So flac is encoded anew, which
-        loses nothing (vts-oyww).
+        loses nothing when the parts are alike; otherwise the first one sets
+        rate, channels and depth (vts-oyww).
 
     Callers are expected to catch ValueError and fall back to the normalised
     16 kHz mono concat — a mismatch is a quality question for audio, never a
