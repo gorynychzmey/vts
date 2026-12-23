@@ -85,6 +85,7 @@ class MediaProbe:
     audio_codec: str | None
     sample_rate: int | None
     channels: int | None
+    audio_time_base: str | None = None
 
     def video_signature(self) -> tuple:
         return (self.video_codec, self.width, self.height, self.frame_rate)
@@ -109,7 +110,7 @@ def probe_media(path: Path, *, stop: threading.Event | None = None) -> MediaProb
     cmd = [
         "ffprobe", "-v", "error",
         "-show_entries", "format=duration:format_tags=creation_time"
-                         ":stream=codec_type,codec_name,width,height,r_frame_rate,sample_rate,channels"
+                         ":stream=codec_type,codec_name,width,height,r_frame_rate,sample_rate,channels,time_base"
                          ":stream_disposition=attached_pic",
         "-of", "json", str(path),
     ]
@@ -147,6 +148,7 @@ def probe_media(path: Path, *, stop: threading.Event | None = None) -> MediaProb
         audio_codec=(audio or {}).get("codec_name"),
         sample_rate=_int((audio or {}).get("sample_rate")),
         channels=_int((audio or {}).get("channels")),
+        audio_time_base=(audio or {}).get("time_base"),
     )
 
 
@@ -161,6 +163,11 @@ def extract_audio_16k_mono(
             "-y",
             "-i",
             str(input_file),
+            # The first sound track, which is the one players and the joined
+            # video take; ffmpeg would choose the one with more channels, and
+            # the transcript would be of another track (vts-1hy7).
+            "-map",
+            "0:a:0",
             "-vn",
             "-ac",
             "1",
@@ -396,24 +403,21 @@ def concat_video_stream_copy(
         raise RuntimeError("No input files to concatenate")
 
     work_dir.mkdir(parents=True, exist_ok=True)
-    chosen = [_picture_and_sound(item, stop=stop) for item in inputs]
+    layouts = [_picture_and_sound(item, stop=stop) for item in inputs]
+    chosen = [layout.streams for layout in layouts]
     if len(inputs) == 1:
-        run_ffmpeg(
-            ["ffmpeg", "-y", "-i", str(inputs[0]), *_map(chosen[0]), "-c", "copy", str(output)],
-            log_path, stop=stop,
-        )
+        _copy_picture_and_sound(inputs[0], layouts[0], output, log_path, stop=stop)
         return
 
-    if len(set(chosen)) > 1:
-        # The join takes a stream by its number in every part, so parts that
-        # number them differently are first copied with these two alone.
+    if len(set(layouts)) > 1 or layouts[0].lacks_pts:
+        # The join takes a stream by its number in every part and reads every
+        # part's timestamps in the first one's time base: mp4 and mkv together
+        # gave 3 or 265 seconds for 6 (vts-mu9k). So parts that differ in
+        # either are first copied, these two streams alone, into one format.
         alike = []
-        for index, (item, streams) in enumerate(zip(inputs, chosen)):
+        for index, (item, layout) in enumerate(zip(inputs, layouts)):
             part = work_dir / f"video_part_{index:03d}.mkv"
-            run_ffmpeg(
-                ["ffmpeg", "-y", "-i", str(item), *_map(streams), "-c", "copy", str(part)],
-                log_path, stop=stop,
-            )
+            _copy_picture_and_sound(item, layout, part, log_path, stop=stop)
             alike.append(part)
         inputs = alike
         chosen = [tuple(range(len(streams))) for streams in chosen]
@@ -427,27 +431,54 @@ def concat_video_stream_copy(
     )
 
 
-def _picture_and_sound(path: Path, *, stop: threading.Event | None = None) -> tuple[int, ...]:
-    """The numbers of the first video stream that is not cover art and, if
-    there is one, of the first audio stream.
+@dataclass(frozen=True)
+class _Layout:
+    """What has to be the same in all parts of a join."""
+
+    streams: tuple[int, ...]
+    time_bases: tuple[str, ...]
+    # AVI stores no presentation times, and mkv takes no packet without one.
+    lacks_pts: bool
+
+
+def _copy_picture_and_sound(
+    source: Path, layout: _Layout, target: Path, log_path: Path,
+    *, stop: threading.Event | None = None,
+) -> None:
+    times = ["-fflags", "+genpts"] if layout.lacks_pts else []
+    run_ffmpeg(
+        ["ffmpeg", "-y", *times, "-i", str(source), *_map(layout.streams), "-c", "copy", str(target)],
+        log_path, stop=stop,
+    )
+
+
+def _picture_and_sound(path: Path, *, stop: threading.Event | None = None) -> _Layout:
+    """The first video stream that is not cover art and, if there is one, the
+    first audio stream.
 
     Judged on the file itself: a joined input no longer says which stream is
     cover art, and left to choose, ffmpeg takes the larger picture.
     """
     proc = run_child(
         ["ffprobe", "-v", "error", "-show_entries",
-         "stream=index,codec_type:stream_disposition=attached_pic", "-of", "json", str(path)],
+         "format=format_name:stream=index,codec_type,time_base:stream_disposition=attached_pic",
+         "-of", "json", str(path)],
         stop=stop,
     )
     if proc.returncode != 0:
         raise RuntimeError(f"ffprobe failed for {path.name}")
-    streams = real_streams(json.loads(proc.stdout or "{}").get("streams", []) or [])
-    first = {}
-    for stream in streams:
-        first.setdefault(stream.get("codec_type"), int(stream["index"]))
+    payload = json.loads(proc.stdout or "{}")
+    first: dict = {}
+    for stream in real_streams(payload.get("streams", []) or []):
+        first.setdefault(stream.get("codec_type"), stream)
     if "video" not in first:
         raise RuntimeError(f"{path.name} has no video stream")
-    return tuple(first[kind] for kind in ("video", "audio") if kind in first)
+    kept = [first[kind] for kind in ("video", "audio") if kind in first]
+    return _Layout(
+        streams=tuple(int(stream["index"]) for stream in kept),
+        time_bases=tuple(str(stream.get("time_base")) for stream in kept),
+        lacks_pts=(payload.get("format") or {}).get("format_name") == "avi",
+    )
 
 
 def _map(streams: tuple[int, ...]) -> list[str]:
@@ -465,36 +496,65 @@ def concat_audio_stream_copy(
     codec this joins them as-is, so the player serves the original encoding
     (vts-08q).
 
-    Codec is the ONLY hard requirement, and it is checked here rather than by a
-    caller — unlike `concat_video_stream_copy`, whose compatibility gate runs at
-    finalize. Measured on real files:
+    Checked here rather than by a caller — unlike `concat_video_stream_copy`,
+    whose compatibility gate runs at finalize — because ffmpeg reports none of
+    it. Measured on real files:
 
-      - same codec, differing sample rate/channels: duration correct, pitch
-        shifts ~0.7% (an 880 Hz tone came back at 874 Hz) — inaudible, and far
-        better than dropping the whole set to 16 kHz mono.
       - DIFFERENT codecs (opus + mp3): 1181 seconds of output for 4 seconds of
-        input, with NO ffmpeg error whatsoever.
+        input.
+      - same codec, differing sample rate or channels: the parts after the
+        first play in the first one's rate, some 9% off in length and pitch
+        with m4a, wav and vorbis. Only mp3 and opus describe themselves in
+        every packet and come out right.
+      - same codec in different containers (m4a + aac): the timestamps of the
+        parts are read in the first one's time base.
+      - flac: the joined header keeps the first part's length, and a part in
+        another rate is not played at all. So flac is encoded anew, which
+        loses nothing (vts-oyww).
 
-    That last case is why this raises on a codec mismatch instead of trusting
-    ffmpeg's exit code. Callers are expected to catch ValueError and fall back
-    to the normalised 16 kHz mono concat — a mismatch is a quality question for
-    audio, never a reason to reject the upload.
+    Callers are expected to catch ValueError and fall back to the normalised
+    16 kHz mono concat — a mismatch is a quality question for audio, never a
+    reason to reject the upload.
     """
     if not inputs:
         raise RuntimeError("No input files to concatenate")
 
-    codecs = [(item, probe_media(item, stop=stop).audio_codec) for item in inputs]
-    first_name, first_codec = codecs[0]
-    for name, codec in codecs[1:]:
-        if codec != first_codec:
+    first, *others = [(item, probe_media(item, stop=stop)) for item in inputs]
+    codec = first[1].audio_codec
+    for item, probe in others:
+        if probe.audio_codec != codec:
             raise ValueError(
-                f"{name.name} is {codec}, but {first_name.name} is {first_codec}. "
+                f"{item.name} is {probe.audio_codec}, but {first[0].name} is {codec}. "
                 "Audio parts must share a codec to be joined without re-encoding."
+            )
+        if codec == "flac":
+            continue
+        if codec not in ("mp3", "opus") and probe.audio_signature() != first[1].audio_signature():
+            raise ValueError(
+                f"{item.name} is {probe.sample_rate} Hz {probe.channels}ch, but "
+                f"{first[0].name} is {first[1].sample_rate} Hz {first[1].channels}ch. "
+                f"{codec} parts must share both to be joined without re-encoding."
+            )
+        if probe.audio_time_base != first[1].audio_time_base and codec != "mp3":
+            raise ValueError(
+                f"{item.name} counts time in {probe.audio_time_base}, but {first[0].name} "
+                f"in {first[1].audio_time_base}. Audio parts must share it to be joined "
+                "without re-encoding."
             )
 
     work_dir.mkdir(parents=True, exist_ok=True)
     if len(inputs) == 1:
         shutil.copyfile(inputs[0], output)
+        return
+
+    if codec == "flac":
+        sounds = "".join(f"[{index}:a:0]" for index in range(len(inputs)))
+        run_ffmpeg(
+            ["ffmpeg", "-y", *(arg for item in inputs for arg in ("-i", str(item))),
+             "-filter_complex", f"{sounds}concat=n={len(inputs)}:v=0:a=1[joined]",
+             "-map", "[joined]", "-c:a", "flac", str(output)],
+            log_path, stop=stop,
+        )
         return
 
     list_path = work_dir / "concat_audio_copy.txt"

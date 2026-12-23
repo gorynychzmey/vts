@@ -18,6 +18,18 @@ All notable changes to this project are documented in this file.
   opening the dialog ticked the default prompt again. After a task was sent the
   form went back to the bare defaults while its pill still named the preset, so
   the next task ran with other settings; it now gets the preset's. (vts-8qlj)
+- Several files joined into one recording play in full and in step with the
+  transcript:
+  - Videos in different containers (mp4 and mkv), or from different devices,
+    could lie over each other or minutes apart. AVI with B-frames failed.
+    (vts-mu9k)
+  - Joined FLAC showed the length of the first file only, and a part with
+    another sample rate was not played at all. (vts-oyww)
+  - m4a, wav and ogg parts with different sample rates played too fast or too
+    slow. Such a set is now joined as 16 kHz mono, as sets of mixed formats
+    are.
+- The transcript of a file with several sound tracks is of the first track, the
+  one the player plays. (vts-1hy7)
 
 ## 1.15.3 — A finished run keeps its deliveries (vts-1dhr)
 

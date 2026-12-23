@@ -14,6 +14,7 @@ from vts.services.media import (
     concat_audio_stream_copy,
     concat_to_audio_16k_mono,
     concat_video_stream_copy,
+    extract_audio_16k_mono,
     probe_duration,
 )
 
@@ -261,12 +262,8 @@ def test_audio_stream_copy_rejects_mixed_codecs(tmp_path):
 
 
 def test_audio_stream_copy_allows_differing_sample_rate(tmp_path):
-    """Codec is the only hard requirement (vts-08q).
-
-    Differing sample rate/channels shifts pitch by ~0.7% (measured: an 880 Hz
-    tone came back at 874 Hz) — below the threshold of noticing, and far
-    better than falling back to 16 kHz mono for the whole set.
-    """
+    """Opus describes itself in every packet, so mono and stereo parts join as
+    they are, far better than 16 kHz mono for the whole set (vts-08q)."""
     parts = []
     for index, (rate, channels) in enumerate(((48000, 2), (44100, 1)), start=1):
         path = tmp_path / f"r{index}.opus"
@@ -281,3 +278,102 @@ def test_audio_stream_copy_allows_differing_sample_rate(tmp_path):
     out = tmp_path / "mixed.opus"
     concat_audio_stream_copy(parts, out, tmp_path / "log.txt", tmp_path)
     assert abs(probe_duration(out) - 4.0) < 0.2
+
+
+def _heard(path: Path, seconds: float) -> int:
+    """The pitch at that moment of what a player hears, within 10 Hz."""
+    raw = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0", "-ac", "1", "-ar", "16000",
+         "-f", "s16le", "-"], capture_output=True, check=True,
+    ).stdout
+    samples = memoryview(raw).cast("h")[int(seconds * 16000):int((seconds + 0.5) * 16000)]
+    ups = sum(1 for a, b in zip(samples, samples[1:]) if a < 0 <= b)
+    return round(ups * 2 / 10) * 10
+
+
+@pytest.mark.parametrize("second", [(44100, 1), (48000, 2)], ids=["same", "other rate"])
+def test_flac_parts_are_all_there_and_the_header_says_so(tmp_path, second):
+    """vts-oyww: the header kept the first part's length, and a part in
+    another rate was not played at all."""
+    parts = [_audio(tmp_path / "a.flac", 2, 440, 44100, 1), _audio(tmp_path / "b.flac", 2, 880, *second)]
+    out = tmp_path / "out.flac"
+    concat_audio_stream_copy(parts, out, tmp_path / "log.txt", tmp_path / "work")
+    assert abs(probe_duration(out) - 4.0) < 0.05
+    assert (_heard(out, 1), _heard(out, 3)) == (440, 880)
+    assert _audio_codec(out) == "flac"
+
+
+@pytest.mark.parametrize("suffix", ["m4a", "wav", "ogg"])
+def test_parts_in_another_rate_are_not_joined_as_they_are(tmp_path, suffix):
+    """They played some 9% off in length and pitch; the caller falls back."""
+    parts = [_audio(tmp_path / f"a.{suffix}", 1, 440, 44100, 1), _audio(tmp_path / f"b.{suffix}", 1, 440, 48000, 1)]
+    with pytest.raises(ValueError, match="48000 Hz"):
+        concat_audio_stream_copy(parts, tmp_path / f"out.{suffix}", tmp_path / "log.txt", tmp_path / "work")
+
+
+def test_one_codec_in_two_containers_is_not_joined_as_it_is(tmp_path):
+    parts = [_audio(tmp_path / "a.m4a", 1, 440, 44100, 1), _audio(tmp_path / "b.aac", 1, 440, 44100, 1)]
+    with pytest.raises(ValueError, match="counts time"):
+        concat_audio_stream_copy(parts, tmp_path / "out.m4a", tmp_path / "log.txt", tmp_path / "work")
+
+
+def test_mp3_parts_in_another_rate_join_as_they_are(tmp_path):
+    parts = [_audio(tmp_path / "a.mp3", 2, 440, 44100, 1), _audio(tmp_path / "b.mp3", 2, 880, 48000, 2)]
+    out = tmp_path / "out.mp3"
+    concat_audio_stream_copy(parts, out, tmp_path / "log.txt", tmp_path / "work")
+    assert (_heard(out, 1), _heard(out, 3)) == (440, 880)
+
+
+def _frame_times(path: Path) -> list[float]:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time",
+         "-of", "csv=p=0", str(path)], capture_output=True, text=True, check=True,
+    ).stdout
+    return sorted(float(line.strip(",")) for line in out.split())
+
+
+def _b_frames(path: Path, freq: int, *extra: str) -> Path:
+    _ffmpeg("-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=2",
+            "-f", "lavfi", "-i", f"sine=frequency={freq}:duration=2:sample_rate=44100",
+            "-c:v", "libx264", "-bf", "2", "-pix_fmt", "yuv420p", *extra, "-shortest", str(path))
+    return path
+
+
+@pytest.mark.parametrize("names", [
+    ("a.mp4", "b.mkv"), ("a.mkv", "b.mp4"), ("a.mp4", "b.90k.mp4"), ("a.avi", "b.avi"), ("a.avi",),
+])
+def test_video_parts_follow_each_other_whatever_their_containers(tmp_path, names):
+    """vts-mu9k: the second part's times were read in the first one's time
+    base, so it lay over the first or minutes behind it. AVI has no
+    presentation times, and its B-frames failed the join."""
+    parts = []
+    for name, freq in zip(names, (440, 880)):
+        extra = ["-video_track_timescale", "90000"] if ".90k." in name else []
+        extra += ["-c:a", "libmp3lame"] if name.endswith(".avi") else ["-c:a", "aac"]
+        parts.append(_b_frames(tmp_path / name, freq, *extra))
+    out = tmp_path / "out.mkv"
+    concat_video_stream_copy(parts, out, tmp_path / "log.txt", tmp_path / "work")
+
+    times = _frame_times(out)
+    assert len(times) == len(set(times)) == 50 * len(names)
+    assert max(b - a for a, b in zip(times, times[1:])) < 0.15
+    assert abs(probe_duration(out) - 2 * len(names)) < 0.2
+    assert _heard(out, 1) == 440
+    if len(names) > 1:
+        assert _heard(out, 3) == 880
+
+
+def test_the_transcript_is_of_the_track_the_player_plays(tmp_path):
+    """vts-1hy7: ffmpeg's own choice is the track with more channels."""
+    source = tmp_path / "two.mkv"
+    _ffmpeg("-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=2",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+            "-f", "lavfi", "-i", "sine=frequency=880:duration=2",
+            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-ac:a:0", "1", "-ac:a:1", "2",
+            "-disposition:a", "0", str(source))
+    wav = tmp_path / "out.wav"
+    extract_audio_16k_mono(source, wav, tmp_path / "log.txt")
+    assert _heard(wav, 1) == 440
+    joined = tmp_path / "joined.mkv"
+    concat_video_stream_copy([source, source], joined, tmp_path / "log.txt", tmp_path / "work")
+    assert _heard(joined, 1) == 440
