@@ -495,3 +495,52 @@ def test_sound_that_starts_late_stays_late_in_a_single_file(tmp_path):
     heard = _sound_by_time(wav)
     assert heard.index(880) in (19, 20)
     assert set(heard[:19]) == {0}
+
+
+@pytest.mark.parametrize("live", [(0, 1), (1,)], ids=["all", "second"])
+def test_a_part_that_does_not_say_its_length_keeps_its_sound(tmp_path, live):
+    """A recording made in a browser, or cut off, has no duration in its header."""
+    parts = []
+    for index, tone in enumerate((440, 880, 660)):
+        parts.append(tmp_path / f"{index}.webm")
+        _ffmpeg("-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=2",
+                "-f", "lavfi", "-i", f"sine=frequency={tone}:duration=2:sample_rate=48000",
+                "-c:v", "libvpx", "-deadline", "realtime", "-c:a", "libopus",
+                *(["-live", "1"] if index in live else []), str(parts[-1]))
+    assert probe_duration(parts[1]) == 0
+    video, wav = tmp_path / "video.mkv", tmp_path / "audio.wav"
+    log, work = tmp_path / "log.txt", tmp_path / "work"
+    places = concat_video_stream_copy(parts, video, log, work)
+    concat_to_audio_16k_mono(parts, wav, log, work, places=places)
+    for file in (video, wav):
+        assert [_heard(file, at) for at in (0.7, 2.7, 4.7)] == [440, 880, 660]
+
+
+def _with_timestamps(path: Path, setts: str) -> Path:
+    _ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:duration=10:sample_rate=48000",
+            "-c:a", "libopus", "-bsf:a", f"setts=ts={setts}", str(path))
+    return path
+
+
+def test_sound_that_arrives_in_bursts_is_not_cut(tmp_path):
+    # Packets of 20 ms, stamped by tens: ten with one time, then 0.2 s on.
+    clip = _with_timestamps(tmp_path / "bursts.mkv", "floor(N/20)*0.4/TB+mod(N\\,20)*0.001/TB")
+    wav = tmp_path / "out.wav"
+    extract_audio_16k_mono(clip, wav, tmp_path / "log.txt")
+    assert _sound_by_time(wav).count(440) >= 98
+
+
+def test_a_jump_in_the_timestamps_does_not_make_a_day_of_silence(tmp_path):
+    clip = _with_timestamps(tmp_path / "jump.mkv", "PTS+gte(N\\,250)*36000/TB")
+    assert probe_duration(clip) > 36000
+    wav = tmp_path / "out.wav"
+    extract_audio_16k_mono(clip, wav, tmp_path / "log.txt")
+    assert abs(probe_duration(wav) - 10) < 0.2
+
+
+def test_sound_that_starts_late_stays_late_in_a_transport_stream(tmp_path):
+    clip = tmp_path / "late.ts"
+    _ffmpeg("-i", str(_late_sound_clip(tmp_path / "late.mp4")), "-c", "copy", str(clip))
+    wav = tmp_path / "out.wav"
+    extract_audio_16k_mono(clip, wav, tmp_path / "log.txt")
+    assert _sound_by_time(wav).index(880) in (19, 20, 21)

@@ -161,15 +161,13 @@ def extract_audio_16k_mono(
     # "default" marks say, and the one the joined video takes. ffmpeg's own
     # choice may be another, and the transcript would then be of that
     # (vts-1hy7).
+    timeline = _keep_time(input_file, stop=stop)
     with pending_output(output_wav) as pending:
 
         def _extract(track: int) -> bool:
             run_ffmpeg(
                 ["ffmpeg", "-y", "-i", str(input_file), "-map", f"0:a:{track}", "-vn",
-                 # A WAV has no timestamps. Sound that starts after the picture, or
-                 # pauses, keeps its place only if the gap is filled: otherwise
-                 # the transcript runs ahead of the player (vts-ine0).
-                 "-af", "aresample=async=1:first_pts=0",
+                 *timeline,
                  "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(pending)],
                 log_path, stop=stop,
             )
@@ -181,6 +179,46 @@ def extract_audio_16k_mono(
         for track in range(1, _count_sound_tracks(input_file, stop=stop)):
             if _extract(track):
                 return
+
+
+# Below this many bytes for a second of its length a file is not a long
+# recording but a short one with a jump in its timestamps.
+_LEAST_BYTES_PER_SECOND = 250
+
+
+def _keep_time(path: Path, *, stop: threading.Event | None = None) -> list[str]:
+    """Arguments that keep the sound where the player has it (vts-ine0).
+
+    A WAV has no timestamps: sound that starts after the picture, or pauses,
+    keeps its place only if the gap is filled.
+    """
+    proc = run_child(
+        ["ffprobe", "-v", "error", "-show_entries",
+         "format=format_name,start_time,duration:stream=codec_type,start_time",
+         "-of", "json", str(path)], stop=stop,
+    )
+    payload = json.loads(proc.stdout or "{}")
+    fmt = payload.get("format") or {}
+
+    def _seconds(value) -> float:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return 0.0
+
+    if path.stat().st_size < _seconds(fmt.get("duration")) * _LEAST_BYTES_PER_SECOND:
+        return []
+    late = ""
+    if fmt.get("format_name") == "mpegts":
+        # Here ffmpeg counts from the start of the streams it reads, so the
+        # wait for the sound is not in the timestamps it gives.
+        sound = next((s for s in payload.get("streams") or [] if s.get("codec_type") == "audio"), {})
+        wait = _seconds(sound.get("start_time")) - _seconds(fmt.get("start_time"))
+        if wait > 0:
+            late = f"asetpts=PTS+{wait:.6f}/TB,"
+    # Only a second or more is put right. The filter not only fills but also
+    # cuts, and where timestamps come in bursts a finer setting cuts speech.
+    return ["-af", f"{late}aresample=async=1:min_hard_comp=1:first_pts=0"]
 
 
 def _count_sound_tracks(path: Path, *, stop: threading.Event | None = None) -> int:
@@ -411,7 +449,8 @@ def concat_to_audio_16k_mono(
         target = work_dir / f"norm_{index:03d}.wav"
         if not target.exists():
             extract_audio_16k_mono(item, target, log_path, stop=stop)
-        if places is not None:
+        # An unknown length is no reason to cut the sound to nothing.
+        if places is not None and places[index].length_sec > 0:
             placed = work_dir / f"placed_{index:03d}.wav"
             if not placed.exists():
                 _place_sound(target, places[index], placed, log_path, stop=stop)
@@ -454,9 +493,12 @@ def concat_video_stream_copy(
         _copy_picture_and_sound(inputs[0], layouts[0], output, log_path, stop=stop)
         return [_place_of_copy(inputs[0], layouts[0], output, stop=stop)]
 
+    lengths = [probe_duration(item, stop=stop) for item in inputs]
     if (
         len(set(layouts)) > 1
         or layouts[0].lacks_pts
+        # A recording written live, or cut off, does not say how long it is.
+        or min(lengths) <= 0
         or any(_hides_a_start(item, layout, stop=stop) for item, layout in zip(inputs, layouts))
     ):
         # The join takes a stream by its number in every part and reads every
@@ -476,7 +518,7 @@ def concat_video_stream_copy(
         chosen = [tuple(range(len(streams))) for streams in chosen]
     else:
         # The join starts a part where the length of the one before it ends.
-        places = [PartPlace(0.0, probe_duration(item, stop=stop)) for item in inputs]
+        places = [PartPlace(0.0, length) for length in lengths]
 
     list_path = work_dir / "concat_video.txt"
     _write_concat_list(inputs, list_path)
