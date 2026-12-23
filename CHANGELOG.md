@@ -18,6 +18,14 @@ All notable changes to this project are documented in this file.
   opening the dialog ticked the default prompt again. After a task was sent the
   form went back to the bare defaults while its pill still named the preset, so
   the next task ran with other settings; it now gets the preset's. (vts-8qlj)
+- Deleting a prompt or a delivery destination that the new-task form had
+  selected no longer leaves the preset marked as changed, and deleting the last
+  destination no longer leaves it selected out of sight, which made the server
+  refuse the next task. (vts-2seh)
+- Notifications are sent to public https addresses only. The address comes from
+  the browser, and any signed-in user could name a service inside the server's
+  network instead. The address, which is a secret, no longer appears in the
+  log. (vts-ktsy)
 - Several files joined into one recording play in full and in step with the
   transcript:
   - Videos in different containers (mp4 and mkv), or from different devices,
@@ -28,6 +36,12 @@ All notable changes to this project are documented in this file.
   - m4a, wav and ogg parts with different sample rates played too fast or too
     slow. Such a set is now joined as 16 kHz mono, as sets of mixed formats
     are.
+  - A clip trimmed on a phone brought back what was cut from its start, so the
+    transcript of everything after it ran ahead of the player. Its cut-off
+    pictures may still show for a moment, now without their sound, and the
+    transcript keeps time with the player. (vts-ine0)
+- The transcript of a video whose sound starts later than its picture, or has
+  gaps, keeps time with the player, a single file included. (vts-ine0)
 - The transcript of a file with several sound tracks is of the first track, the
   one the player plays. (vts-1hy7)
 

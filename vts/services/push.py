@@ -7,6 +7,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 from pywebpush import WebPushException, webpush
 from sqlalchemy import and_, delete, or_, select
@@ -15,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vts.core.config import Settings
 from vts.db.models import PushSubscription
+from vts.services.public_http import public_session
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +95,9 @@ async def list_subscriptions(session: AsyncSession, user_id: uuid.UUID) -> list[
     return list(result.scalars().all())
 
 
+_SEND_TIMEOUT_S = 30
+
+
 def _send_sync(
     subscription_info: dict[str, Any],
     data: str,
@@ -106,6 +111,10 @@ def _send_sync(
         data=data,
         vapid_private_key=vapid_private_key,
         vapid_claims={"sub": vapid_subject},
+        # The address came from a user, so it must not lead to our neighbours
+        # (vts-ktsy). pywebpush waits hours by default.
+        requests_session=public_session(),
+        timeout=_SEND_TIMEOUT_S,
     )
     return getattr(response, "status_code", 201)
 
@@ -131,6 +140,7 @@ async def notify_user(
     stale_endpoints: list[str] = []
 
     for sub in subs:
+        host = urlsplit(sub.endpoint).hostname
         info = {
             "endpoint": sub.endpoint,
             "keys": {"p256dh": sub.p256dh, "auth": sub.auth},
@@ -147,11 +157,12 @@ async def notify_user(
             status = getattr(exc.response, "status_code", None) if exc.response is not None else None
             if status in (404, 410):
                 stale_endpoints.append(sub.endpoint)
-                logger.info("push: dropping stale subscription %s (status=%s)", sub.endpoint, status)
+                logger.info("push: dropping stale subscription at %s (status=%s)", host, status)
             else:
-                logger.warning("push: send failed (status=%s): %s", status, exc)
-        except Exception as exc:  # pragma: no cover - network/unknown
-            logger.warning("push: unexpected send error: %s", exc)
+                logger.warning("push: send to %s failed (status=%s)", host, status)
+        except Exception as exc:  # noqa: BLE001 - network/unknown
+            # Not the message: it quotes the address, which is a secret.
+            logger.warning("push: send to %s failed: %s", host, type(exc).__name__)
 
     if stale_endpoints:
         await session.execute(

@@ -14,6 +14,7 @@ from pydantic import (
     model_validator,
 )
 
+from vts.services.public_http import is_public_https_url
 from vts.services.reprocess_stages import Stage
 
 
@@ -848,6 +849,13 @@ class PushSubscriptionIn(BaseModel):
     p256dh: str = Field(min_length=1)
     auth: str = Field(min_length=1)
     user_agent: str | None = None
+
+    @field_validator("endpoint")
+    @classmethod
+    def _public_address(cls, value: str) -> str:
+        if not is_public_https_url(value):
+            raise ValueError("must be the https address of a public push service")
+        return value
 
 
 class PushEndpointIn(BaseModel):

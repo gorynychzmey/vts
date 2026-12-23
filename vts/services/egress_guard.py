@@ -70,11 +70,18 @@ _BLOCKED_NETWORKS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = t
         "192.0.0.0/24",      # IETF protocol assignments
         "192.168.0.0/16",    # RFC1918
         "198.18.0.0/15",     # benchmarking
+        "224.0.0.0/4",       # multicast
+        "240.0.0.0/4",       # reserved, incl. broadcast
+        "::/128",            # "this host", which connects to loopback
         "::1/128",           # IPv6 loopback
         "fc00::/7",          # IPv6 unique-local
         "fe80::/10",         # IPv6 link-local
+        "ff00::/8",          # multicast
     )
 )
+
+# Addresses that carry an IPv4 one in their last 32 bits and lead there (NAT64).
+_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
 
 _ORIGINAL_CONNECT = socket.socket.connect
 
@@ -95,6 +102,8 @@ def is_blocked_address(host: str) -> bool:
     # is, or the mapped form walks straight past the v4 networks above.
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
         address = address.ipv4_mapped
+    elif address in _NAT64:
+        address = ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
     return any(address in network for network in _BLOCKED_NETWORKS)
 
 
