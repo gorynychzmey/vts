@@ -20,7 +20,12 @@ from vts.core.logging import configure_logging
 from sqlalchemy import select
 
 from vts.db.models import Task, TaskStatus, utcnow
-from vts.api._helpers.recordings import announce_deleted, finish_requested_delete, finish_requested_deletes
+from vts.api._helpers.recordings import (
+    announce_deleted,
+    finish_requested_delete,
+    finish_requested_deletes,
+    remove_files_of_deleted_run,
+)
 from vts.services.reprocess import (
     WORKER_HELD_STATUSES,
     is_being_deleted,
@@ -309,6 +314,8 @@ class WorkerPool:
         self._processor = processor
         self._max_active = max(int(max_active), 1)
         self._active: dict[uuid.UUID, asyncio.Task] = {}
+        # Where each active run writes, for when its row is deleted meanwhile.
+        self._directories: dict[uuid.UUID, str] = {}
         self._cancel_sent: set[uuid.UUID] = set()
         # task_id -> monotonic deadline after which a pending pause stops
         # being cooperative and is enforced with atask.cancel().
@@ -332,6 +339,9 @@ class WorkerPool:
                 # step boundary queues the run from inside it (vts-6ybt). It is
                 # admitted again once reaped.
                 task_id = await repo.dequeue_task(exclude=self._active.keys())
+                directory = task_id and await session.scalar(
+                    select(Task.artifact_dir).where(Task.id == task_id)
+                )
                 await session.commit()
 
             if task_id is None:
@@ -369,6 +379,7 @@ class WorkerPool:
                 continue
 
             await self._bus.clear_cancel_request(task_id)
+            self._directories[task_id] = directory or ""
             self._active[task_id] = asyncio.create_task(
                 self._processor.process_task(task_id)
             )
@@ -477,6 +488,19 @@ class WorkerPool:
                 await self._settle_pending_edit(task_id)
                 if not await self._delete_if_requested(task_id):
                     await self._settle_let_go(task_id, crash=crash)
+                await self._remove_files_if_deleted(task_id)
+
+    async def _remove_files_if_deleted(self, task_id: uuid.UUID) -> None:
+        """Remove what the reaped run wrote after its recording was deleted
+        (`remove_files_of_deleted_run`). A failure is logged."""
+        directory = self._directories.pop(task_id, "")
+        try:
+            async with self._session_factory() as session:
+                removed = await remove_files_of_deleted_run(session, task_id, directory)
+            if removed:
+                self._log.info("removed files written by the deleted run %s", task_id)
+        except Exception:
+            self._log.exception("removing the files of the deleted run %s failed", task_id)
 
     async def _settle_let_go(
         self, task_id: uuid.UUID, *, crash: Exception | None = None,
@@ -700,6 +724,7 @@ class WorkerPool:
             with suppress(BaseException):
                 await atask
         self._active.clear()
+        self._directories.clear()
         self._cancel_sent.clear()
         self._pause_deadline.clear()
 

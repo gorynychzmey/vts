@@ -10,6 +10,9 @@ All notable changes to this project are documented in this file.
   the notifications button shows the state of the current user, where it used
   to say "on" for everybody and turn the notifications off at a press.
   (vts-4rz8)
+- Deleting a recording while it is being processed leaves no files behind. The
+  worker could finish writing a part of the transcript after the directory was
+  removed, and so create it again. (vts-4hcf)
 
 ## 1.15.3 — A finished run keeps its deliveries (vts-1dhr)
 
