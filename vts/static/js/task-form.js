@@ -286,8 +286,12 @@ function renderPromptSelect(prompts) {
   const chosen = promptsLoadedOk || composerTouched.has("prompts")
     ? getSelectedPrompts().map((ref) => (isSystemPromptRef(ref) ? { source: "system", id: "summary" } : ref))
     : null;
+  const firstLoad = !promptsLoadedOk;
   promptsCache = Array.isArray(prompts) ? prompts : [];
   promptsLoadedOk = true;
+  // They could not be read when the preset was applied.
+  const preset = firstLoad ? findPreset(selectedPresetRef) : null;
+  const ofPreset = preset ? filterDanglingPrompts(preset.options?.prompts).filtered : null;
   // The default selection is the vendor prompt, found by its flag rather than
   // by a hardcoded {source:"system", id:"summary"}: that row is now an ordinary
   // editable prompt with a generated uuid, so the literal matched nothing and a
@@ -299,9 +303,10 @@ function renderPromptSelect(prompts) {
   renderPromptMultiselect(
     promptSelect,
     promptsCache,
-    chosen || (defaults.length ? defaults : [{ source: "system", id: "summary" }])
+    chosen || ofPreset || (defaults.length ? defaults : [{ source: "system", id: "summary" }])
   );
   syncSummaryToggle();
+  if (ofPreset && !chosen && appliedPresetOptions) appliedPresetOptions.prompts = getSelectedPrompts();
 }
 
 async function loadPrompts() {
@@ -595,7 +600,8 @@ form.addEventListener("change", (event) => {
   if (event.target.id === "preset-select") return;
   if (event.target.closest("#prompt-select")) composerTouched.add("prompts");
   else if (event.target.closest("#delivery-select")) composerTouched.add("delivery");
-  else if (event.target.name) composerTouched.add(event.target.name);
+  // A setting; the link and the file are not.
+  else if (event.target.name in currentFormOptions()) composerTouched.add(event.target.name);
 });
 
 // A preset the person picked: a choice of all its settings.
@@ -614,8 +620,9 @@ function pickPreset(ref) {
 // settings. A form nobody has touched follows the default preset.
 function showLoadedPresets(before, defaultRef) {
   const current = findPreset(selectedPresetRef);
-  if (before && current && composerTouched.size) {
-    if (JSON.stringify(before.options) !== JSON.stringify(current.options)) {
+  if (current && composerTouched.size) {
+    // Without a `before` it was picked while this was loading: from this list.
+    if (before && JSON.stringify(before.options) !== JSON.stringify(current.options)) {
       applyLoadedPreset(selectedPresetRef);
     } else {
       presetSelect.value = presetRefStr(selectedPresetRef);
@@ -1001,8 +1008,7 @@ async function savePresetClicked() {
     showTaskFormError(apiErrorDetail(err) || t("preset.save_failed"));
     return;
   }
-  await loadPresets();
-  if (created && created.id) {
+  if ((await loadPresets()) !== false && created && created.id) {
     pickPreset({ source: created.source || "user", id: created.id });
   }
 }

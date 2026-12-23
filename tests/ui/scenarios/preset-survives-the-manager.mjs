@@ -26,6 +26,7 @@ export async function run() {
     preset("p-other", "Other", {}),
   ];
   const posts = [];
+  let promptsFail = false;
   const stub = await startRecordServer({
     api: {
       "/api/prompts": [VENDOR, OWN], "/api/speakers": [], "/api/tasks": [], "/api/tasks/count": { total: 0 },
@@ -33,6 +34,7 @@ export async function run() {
       "/api/status-config": { status_flags: statusFlags(), tasks_page_size: 10 },
     },
     async onRequest(req, res, { path }) {
+      if (path === "/api/prompts" && promptsFail) { res.writeHead(500); res.end(); return true; }
       if (path === "/api/presets" && req.method === "GET") return json(res, presets);
       if (path === "/api/me/default_preset") {
         if (req.method === "PUT") defaultRef = await readJson(req);
@@ -137,13 +139,26 @@ export async function run() {
       .catch(() => failures.push("the form was not cleared after sending"));
     await expectForm("Lecture", { ...LECTURE, diarize: false }, "after sending a task");
 
-    // A form nobody has touched follows a new default.
+    // Prompts that could not be read at first arrive as the preset wants them.
+    promptsFail = true;
+    await page.goto(stub.baseUrl, { waitUntil: "load" });
+    await page.waitForFunction(() => document.querySelectorAll("#preset-menu-list .pick-row").length === 3, null, { timeout: 5000 });
+    await pick("Lecture");
+    promptsFail = false;
+    await page.evaluate(() => loadPrompts());
+    await expectForm("Lecture", { ...LECTURE, diarize: false }, "after the prompts arrived late");
+
+    // A form whose settings nobody has touched follows a new default, a pasted
+    // link or not.
     defaultRef = { source: "user", id: "p-default" };
     await open();
+    await page.fill("#url", "https://example.com/watch?v=def");
+    await page.locator("#url").blur();
     await manage("Lecture", () => page.locator("#preset-default-pill").click());
     await expectForm("Lecture", { ...LECTURE, diarize: false }, "untouched, after the default changed");
 
-    if (errors.length) failures.push("JS errors: " + JSON.stringify(errors));
+    const real = errors.filter((e) => !/500|Failed to load/.test(e));
+    if (real.length) failures.push("JS errors: " + JSON.stringify(real));
   } finally {
     await browser.close();
     stub.close();
