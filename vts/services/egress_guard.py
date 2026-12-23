@@ -72,8 +72,10 @@ _BLOCKED_NETWORKS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = t
         "198.18.0.0/15",     # benchmarking
         "224.0.0.0/4",       # multicast
         "240.0.0.0/4",       # reserved, incl. broadcast
-        "::/128",            # "this host", which connects to loopback
-        "::1/128",           # IPv6 loopback
+        "::/96",             # "this host", loopback, IPv4 in the old spelling
+        "64:ff9b:1::/48",    # NAT64 inside one network
+        "2002::/16",         # 6to4, which carries any IPv4 address
+        "fec0::/10",         # IPv6 site-local, before unique-local
         "fc00::/7",          # IPv6 unique-local
         "fe80::/10",         # IPv6 link-local
         "ff00::/8",          # multicast

@@ -38,7 +38,7 @@ def test_notify_user_skips_when_disabled() -> None:
 
 def _fake_sub(endpoint: str) -> types.SimpleNamespace:
     return types.SimpleNamespace(
-        endpoint=endpoint, p256dh="k1", auth="k2"
+        endpoint=f"https://push.example/{endpoint}", p256dh="k1", auth="k2"
     )
 
 

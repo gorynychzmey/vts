@@ -16,9 +16,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vts.core.config import Settings
 from vts.db.models import PushSubscription
-from vts.services.public_http import public_session
+from vts.services.public_http import is_public_https_url, public_session
 
 logger = logging.getLogger(__name__)
+# Its one warning quotes the whole address when a server answers with headers it
+# cannot read, and a push address is a secret.
+logging.getLogger("urllib3.connection").setLevel(logging.ERROR)
 
 
 @dataclass(frozen=True)
@@ -96,6 +99,9 @@ async def list_subscriptions(session: AsyncSession, user_id: uuid.UUID) -> list[
 
 
 _SEND_TIMEOUT_S = 30
+# The one above is for each read, so a server that sends byte by byte never
+# meets it. The caller waits no longer than this; the thread is left to finish.
+_SEND_DEADLINE_S = 60
 
 
 def _send_sync(
@@ -128,7 +134,8 @@ async def notify_user(
     """Send a push payload to every subscription for `user_id`.
 
     Subscriptions that the push service rejects as gone (404/410) are deleted
-    so they don't pile up forever.
+    so they don't pile up forever. So are those stored before the address was
+    checked that nothing can be sent to.
     """
     if not is_push_enabled(settings):
         return
@@ -140,18 +147,25 @@ async def notify_user(
     stale_endpoints: list[str] = []
 
     for sub in subs:
+        if not is_public_https_url(sub.endpoint):
+            stale_endpoints.append(sub.endpoint)
+            logger.info("push: dropping a subscription without a public https address")
+            continue
         host = urlsplit(sub.endpoint).hostname
         info = {
             "endpoint": sub.endpoint,
             "keys": {"p256dh": sub.p256dh, "auth": sub.auth},
         }
         try:
-            await asyncio.to_thread(
-                _send_sync,
-                info,
-                body,
-                settings.vapid_private_key,  # type: ignore[arg-type]
-                settings.vapid_subject,
+            await asyncio.wait_for(
+                asyncio.to_thread(
+                    _send_sync,
+                    info,
+                    body,
+                    settings.vapid_private_key,  # type: ignore[arg-type]
+                    settings.vapid_subject,
+                ),
+                _SEND_DEADLINE_S,
             )
         except WebPushException as exc:
             status = getattr(exc.response, "status_code", None) if exc.response is not None else None

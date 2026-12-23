@@ -24,8 +24,9 @@ All notable changes to this project are documented in this file.
   refuse the next task. (vts-2seh)
 - Notifications are sent to public https addresses only. The address comes from
   the browser, and any signed-in user could name a service inside the server's
-  network instead. The address, which is a secret, no longer appears in the
-  log. (vts-ktsy)
+  network instead. A stored subscription with another address is removed. The
+  address, which is a secret, no longer appears in the log, and a push server
+  that does not finish its answer no longer holds up a run. (vts-ktsy)
 - Several files joined into one recording play in full and in step with the
   transcript:
   - Videos in different containers (mp4 and mkv), or from different devices,
@@ -41,7 +42,8 @@ All notable changes to this project are documented in this file.
     pictures may still show for a moment, now without their sound, and the
     transcript keeps time with the player. (vts-ine0)
 - The transcript of a video whose sound starts later than its picture, or has
-  gaps, keeps time with the player, a single file included. (vts-ine0)
+  gaps of a second or more, keeps time with the player, a single file
+  included. (vts-ine0)
 - The transcript of a file with several sound tracks is of the first track, the
   one the player plays. (vts-1hy7)
 

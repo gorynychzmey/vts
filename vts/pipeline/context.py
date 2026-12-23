@@ -139,7 +139,8 @@ class PipelineContext:
         try:
             await push_notify_user(session, self.settings, user_id, payload)
         except Exception as exc:  # pragma: no cover - defensive
-            logging.getLogger(__name__).warning("push: notify_user failed: %s", exc)
+            # Not the message: a database error quotes the push address, a secret.
+            logging.getLogger(__name__).warning("push: notify_user failed: %s", type(exc).__name__)
 
     async def task_url(self, task_id: uuid.UUID) -> str:
         async with self.session_factory() as session:
