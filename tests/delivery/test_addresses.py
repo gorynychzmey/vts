@@ -56,6 +56,14 @@ async def test_every_spelling_of_this_machine_is_refused(host):
         await contract.checked_addresses(host, 80)
 
 
+@pytest.mark.parametrize("host", ["wiki..example", "a" * 64 + ".example"])
+@pytest.mark.asyncio
+async def test_an_impossible_name_does_not_resolve(host):
+    apply_address_policy(Settings(delivery_allow_private_addresses=False))
+    with pytest.raises(OSError, match="is not a host name"):
+        await contract.checked_addresses(host, 80)
+
+
 def test_the_setting_is_read_from_the_config_file_and_reaches_the_adapters(monkeypatch, tmp_path):
     # conftest keeps config.yaml out of the tests; this one is about it.
     monkeypatch.setattr("vts.core.config._load_yaml_overrides", _real_load_yaml_overrides)

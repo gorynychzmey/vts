@@ -6,7 +6,7 @@
 // showToast, isHttpUrl and t.
 
 // The reasons Manage delivery's connection test already words.
-const CHECK_REASONS = ["unreachable", "unauthorized", "not_found", "timeout"];
+const CHECK_REASONS = ["unreachable", "unauthorized", "not_found", "timeout", "not_allowed"];
 
 export function deliveryReason(delivery) {
   const code = delivery.error_code || "unknown";

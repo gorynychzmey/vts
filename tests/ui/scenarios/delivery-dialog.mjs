@@ -221,6 +221,13 @@ export async function run() {
       failures.push("the adapter's detail should be shown alongside the message");
     }
 
+    await page.route("**/api/delivery-credentials/*/check", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json",
+        body: JSON.stringify({ ok: false, outcome: "not_allowed", detail: "wiki.lan is not a public address" }) }));
+    await clickReal(page, "#delivery-check-btn");
+    await page.waitForFunction(() => /private addresses.*wiki\.lan/s.test(document.getElementById("delivery-check-message").textContent),
+      null, { timeout: 5000 }).catch(() => failures.push("a refused private address is not named as such"));
+
     // Any edit invalidates the result — a stale verdict describes settings
     // that no longer exist.
     await page.fill("#delivery-credential-name", "edited");

@@ -69,6 +69,7 @@ def test_delivering_is_in_flight_only():
     ("VariantUnavailable: summary: recording has no summary (not ready)", "no_content"),
     ("SecretsKeyMissing: VTS_SECRETS_KEY is not configured", "secrets"),
     ("InvalidToken: ", "secrets"),
+    ("AddressNotAllowed: wiki.lan is not a public address", "not_allowed"),
     ("DeliveryError: nope", "unknown"),
     # A number inside an address or an id is not the answer's status.
     ("DeliveryError: could not write https://x.example.invalid/404/401", "unknown"),

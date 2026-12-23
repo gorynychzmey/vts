@@ -40,6 +40,7 @@ def test_the_push_services_of_the_browsers_are_accepted(url):
     ("64:ff9b::a00:1", True), ("64:ff9b::808:808", False), ("::", True), ("255.255.255.255", True),
     ("224.0.0.1", True), ("ff02::1", True), ("::1", True), ("::7f00:1", True),
     ("2002:7f00:1::", True), ("64:ff9b:1::a00:1", True), ("fec0::1", True), ("::ffff:8.8.8.8", False),
+    ("::ffff:0:10.0.0.1", True), ("2001:0:4136:e378::1", True), ("2001:4860:4860::8888", False),
     ("2a00:1450:4001:81b::200a", False),
 ])
 def test_addresses_that_lead_inside_by_another_spelling(address, blocked):

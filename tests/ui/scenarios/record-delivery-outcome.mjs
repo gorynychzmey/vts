@@ -33,6 +33,7 @@ const ALL = [
   delivery("d3", "Wiki", "retrying", { error_code: "unreachable" }),
   delivery("d4", "Archive", "delivered", { external_url: "javascript:alert(1)" }),
   delivery(null, null, "failed", { error_code: "unknown" }),
+  delivery("d5", "Home wiki", "retrying", { error_code: "not_allowed" }),
 ];
 const runOf = (id, deliveries) => taskOf(id, REC_ID, "completed", { deliveries });
 
@@ -108,6 +109,7 @@ async function walk(browser, width) {
       "Wiki | Trying again | The last try failed: Host not found, or nothing is listening there.",
       "Archive | Delivered | ",
       "A deleted destination | Not delivered | Sending did not work. Check the destination under “Manage delivery”.",
+      "Home wiki | Trying again | The last try failed: This server does not allow deliveries to private addresses.",
     ];
     eq(await waitFor(() => rowsOf(page), rows), rows, "the run's deliveries");
     const panel = page.locator("#record-panel-processing");

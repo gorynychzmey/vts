@@ -74,6 +74,8 @@ _BLOCKED_NETWORKS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = t
         "240.0.0.0/4",       # reserved, incl. broadcast
         "::/96",             # "this host", loopback, IPv4 in the old spelling
         "64:ff9b:1::/48",    # NAT64 inside one network
+        "::ffff:0:0:0/96",   # IPv4 translated (SIIT)
+        "2001::/32",         # Teredo, a tunnel over IPv4
         "2002::/16",         # 6to4, which carries any IPv4 address
         "fec0::/10",         # IPv6 site-local, before unique-local
         "fc00::/7",          # IPv6 unique-local

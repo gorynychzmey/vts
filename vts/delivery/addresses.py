@@ -17,7 +17,10 @@ from vts.services.egress_guard import is_blocked_address
 
 
 async def _public_only(host: str, port: int) -> list[str]:
-    found = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    try:
+        found = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except UnicodeError as exc:  # not a possible name, e.g. "wiki..example"
+        raise socket.gaierror(socket.EAI_NONAME, f"{host} is not a host name") from exc
     addresses = list(dict.fromkeys(str(info[4][0]) for info in found))
     # One private address refuses the name: which of them a connection takes is
     # not for the name's owner to choose.

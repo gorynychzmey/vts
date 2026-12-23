@@ -99,6 +99,8 @@ def error_code(last_error: str | None) -> str | None:
         return "no_content"
     if kind in ("SecretsKeyMissing", "InvalidToken"):
         return "secrets"
+    if kind == "AddressNotAllowed":
+        return "not_allowed"
     if "Timeout" in kind:
         return "timeout"
     if kind.startswith(("Connect", "gaierror", "ClientConnector")):

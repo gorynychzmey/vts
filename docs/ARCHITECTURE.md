@@ -464,7 +464,8 @@ worker and the web app connect to it from inside their network. Where people you
 do not know have accounts, set `delivery.allow_private_addresses` to `false`:
 deliveries then go to public addresses only. The delivery plugin does this
 check, `vts-outline` from 0.3.0 on; VTS does not enforce it on plugins of other
-authors. The check connects directly, so the plugin then ignores a proxy set in
+authors. It goes by the address alone: a machine of yours that has a public
+address, as is common with IPv6, needs a firewall. The check connects directly, so the plugin then ignores a proxy set in
 the environment.
 
 **Kept versions.** Every reprocessing keeps the recording's previous results
