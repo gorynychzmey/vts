@@ -9,7 +9,11 @@ from types import SimpleNamespace
 import pytest
 
 from tests.test_worker_pool import FakeBus, factory  # noqa: F401 - fixture
-from vts.api._helpers.recordings import delete_recording_and_files, delete_task
+from vts.api._helpers.recordings import (
+    delete_recording_and_files,
+    delete_task,
+    remove_files_of_deleted_run,
+)
 from vts.db.models import Recording, Task, TaskStatus
 from vts.db.repo import Repo
 from vts.worker.main import WorkerPool
@@ -77,7 +81,7 @@ async def _drain(pool: WorkerPool) -> None:
     raise AssertionError("the run was never reaped")
 
 
-async def _delete_mid_step(factory, tmp_path, *, claimed_by=None) -> Path:  # noqa: F811
+async def _delete_mid_step(factory, tmp_path, *, claimed_by=None, shutdown=False) -> Path:  # noqa: F811
     directory = tmp_path / "artifacts" / "rec"
     recording_id, _task_id = await _seed(factory, directory)
     bus, processor = _Bus(), _LateWriter(directory)
@@ -92,7 +96,7 @@ async def _delete_mid_step(factory, tmp_path, *, claimed_by=None) -> Path:  # no
             bus=bus, requested_by="u", acting_as="u", via="test",
         )
     processor.finish.set()
-    await _drain(pool)
+    await (pool.cancel_all() if shutdown else _drain(pool))
     return directory
 
 
@@ -101,6 +105,28 @@ async def test_what_the_worker_writes_after_the_delete_goes_too(factory, tmp_pat
     directory = await _delete_mid_step(factory, tmp_path)
     assert not directory.exists()
     assert directory.parent.is_dir()
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_stops_before_the_reap_cleans_up_too(factory, tmp_path):  # noqa: F811
+    assert not (await _delete_mid_step(factory, tmp_path, shutdown=True)).exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kept", ["run", "recording", "nothing named"])
+async def test_nothing_goes_while_the_run_or_its_recording_exists(factory, tmp_path, kept):  # noqa: F811
+    """Also when their rows name another directory by now (moved artifacts)."""
+    recording_id, task_id = await _seed(factory, tmp_path / "moved")
+    old = tmp_path / "old"
+    old.mkdir()
+    async with factory() as session:
+        removed = await remove_files_of_deleted_run(
+            session,
+            task_id if kept == "run" else uuid.uuid4(),
+            recording_id if kept == "recording" else None,
+            "" if kept == "nothing named" else str(old),
+        )
+    assert not removed and old.is_dir()
 
 
 @pytest.mark.asyncio

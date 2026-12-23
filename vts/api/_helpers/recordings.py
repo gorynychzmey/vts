@@ -332,7 +332,7 @@ async def finish_requested_delete(
 
 
 async def remove_files_of_deleted_run(
-    session: AsyncSession, run_id: Any, artifact_dir: str,
+    session: AsyncSession, run_id: Any, recording_id: Any, artifact_dir: str,
 ) -> bool:
     """Remove what a worker wrote after its run was deleted together with the
     recording. Returns whether a directory was removed.
@@ -340,12 +340,17 @@ async def remove_files_of_deleted_run(
     A delete removes the files at once, while the worker may be in the middle
     of a step and create the directory again (vts-4hcf). The worker calls this
     once it has let go of the run, so nobody writes there any more. Nothing is
-    removed while the run exists, or a recording or a run points there.
+    removed while the run or its recording exists, wherever they point now, or
+    while another recording or run points there.
     """
     import asyncio
     import shutil
 
     if not artifact_dir or await session.scalar(select(Task.id).where(Task.id == run_id)):
+        return False
+    if recording_id is not None and await session.scalar(
+        select(Recording.id).where(Recording.id == recording_id)
+    ):
         return False
     if await _directory_claimed_elsewhere(session, artifact_dir):
         return False
@@ -353,6 +358,9 @@ async def remove_files_of_deleted_run(
     if not await asyncio.to_thread(path.is_dir):
         return False
     await asyncio.to_thread(shutil.rmtree, path, True)
+    if await asyncio.to_thread(path.exists):
+        logger.warning("files of the deleted run %s are left in %s", run_id, path)
+        return False
     return True
 
 

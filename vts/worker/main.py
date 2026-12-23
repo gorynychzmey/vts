@@ -314,8 +314,9 @@ class WorkerPool:
         self._processor = processor
         self._max_active = max(int(max_active), 1)
         self._active: dict[uuid.UUID, asyncio.Task] = {}
-        # Where each active run writes, for when its row is deleted meanwhile.
-        self._directories: dict[uuid.UUID, str] = {}
+        # Each active run's recording and directory, for when both rows are
+        # deleted meanwhile.
+        self._outputs: dict[uuid.UUID, tuple[uuid.UUID | None, str]] = {}
         self._cancel_sent: set[uuid.UUID] = set()
         # task_id -> monotonic deadline after which a pending pause stops
         # being cooperative and is enforced with atask.cancel().
@@ -339,9 +340,9 @@ class WorkerPool:
                 # step boundary queues the run from inside it (vts-6ybt). It is
                 # admitted again once reaped.
                 task_id = await repo.dequeue_task(exclude=self._active.keys())
-                directory = task_id and await session.scalar(
-                    select(Task.artifact_dir).where(Task.id == task_id)
-                )
+                output = task_id and (await session.execute(
+                    select(Task.recording_id, Task.artifact_dir).where(Task.id == task_id)
+                )).one_or_none()
                 await session.commit()
 
             if task_id is None:
@@ -379,7 +380,8 @@ class WorkerPool:
                 continue
 
             await self._bus.clear_cancel_request(task_id)
-            self._directories[task_id] = directory or ""
+            if output:
+                self._outputs[task_id] = (output.recording_id, output.artifact_dir)
             self._active[task_id] = asyncio.create_task(
                 self._processor.process_task(task_id)
             )
@@ -493,10 +495,12 @@ class WorkerPool:
     async def _remove_files_if_deleted(self, task_id: uuid.UUID) -> None:
         """Remove what the reaped run wrote after its recording was deleted
         (`remove_files_of_deleted_run`). A failure is logged."""
-        directory = self._directories.pop(task_id, "")
+        output = self._outputs.pop(task_id, None)
+        if output is None:
+            return
         try:
             async with self._session_factory() as session:
-                removed = await remove_files_of_deleted_run(session, task_id, directory)
+                removed = await remove_files_of_deleted_run(session, task_id, *output)
             if removed:
                 self._log.info("removed files written by the deleted run %s", task_id)
         except Exception:
@@ -723,8 +727,9 @@ class WorkerPool:
         for atask in list(self._active.values()):
             with suppress(BaseException):
                 await atask
+        for task_id in list(self._outputs):
+            await self._remove_files_if_deleted(task_id)
         self._active.clear()
-        self._directories.clear()
         self._cancel_sent.clear()
         self._pause_deadline.clear()
 
