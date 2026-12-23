@@ -24,8 +24,10 @@ const PRESET = {
 
 export async function run() {
   const failures = [];
-  let prompts = [prompt("b1", "Summary", { is_system: true }), prompt("b2", "Action items")];
-  let targets = [target("t1", "Wiki"), target("t2", "Archive")];
+  const PROMPTS = [prompt("b1", "Summary", { is_system: true }), prompt("b2", "Action items")];
+  const TARGETS = [target("t1", "Wiki"), target("t2", "Archive")];
+  let prompts = PROMPTS;
+  let targets = TARGETS;
   let targetsFail = false;
   const posts = [];
   const stub = await startRecordServer({
@@ -157,6 +159,38 @@ export async function run() {
     if (JSON.stringify(posts[0]?.delivery ?? null) !== "[]") {
       failures.push("the task was sent with delivery " + JSON.stringify(posts[0]?.delivery));
     }
+
+    // Destinations that could not be read at first arrive as the preset has them.
+    prompts = PROMPTS;
+    targets = TARGETS;
+    targetsFail = true;
+    await page.goto(stub.baseUrl, { waitUntil: "load" });
+    await expectForm({ prompts: ["b1", "b2"], delivery: [], changed: false }, "without the destinations");
+    targetsFail = false;
+    await page.evaluate(() => refreshDeliveryManager());
+    await expectForm({ prompts: ["b1", "b2"], delivery: ["t1"], changed: false }, "destinations read later");
+
+    // The reprocess dialog borrows the form. What is deleted meanwhile is not
+    // in the form it gives back, and the dialog hears that its settings changed.
+    await page.evaluate(() => {
+      window.kept = composerSnapshot();
+      window.told = 0;
+      form.addEventListener("reprocess-settings-change", () => { window.told += 1; });
+      form.classList.add("reprocess-mode");
+    });
+    prompts = [prompt("b9", "Summary", { is_system: true })];
+    await page.evaluate(() => loadPrompts());
+    targets = [];
+    await page.evaluate(() => refreshDeliveryManager());
+    const told = await page.evaluate(() => window.told);
+    if (told !== 2) failures.push(`the dialog heard of ${told} changes, expected 2`);
+    await page.evaluate(() => {
+      form.classList.remove("reprocess-mode");
+      restoreComposer(window.kept);
+    });
+    want = { prompts: ["b9"], delivery: [], changed: false };
+    await expectForm(want, "given back by the dialog");
+    await editAndUndo(want, "given back by the dialog");
 
     const real = errors.filter((e) => !/500|Failed to load/.test(e));
     if (real.length) failures.push("JS errors: " + JSON.stringify(real));

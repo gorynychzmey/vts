@@ -780,16 +780,23 @@ function renderDeliverySelectors() {
   if (presetDeliveryField) presetDeliveryField.hidden = !has;
   // An empty list for want of an answer says nothing about what still exists.
   if (!deliveryState.targetsKnown) return;
+  // They could not be read when the preset was applied: it is they that count,
+  // unless something was ticked by hand.
+  const late = !deliveryState.targetsShown && !formInReprocessMode() && !composerTouched.has("delivery")
+    ? findPreset(selectedPresetRef) : null;
+  if (!formInReprocessMode()) deliveryState.targetsShown = true;
+  const chosen = late ? late.options?.delivery || [] : selectedDeliveryRefs(deliverySelect);
   // With no destination left as well: the ticks of the last one would stay in
   // the hidden field and go out with the next task, which is then refused.
-  renderDeliveryMultiselect(deliverySelect, selectedDeliveryRefs(deliverySelect));
-  if (!appliedPresetOptions) return;
-  // As with prompts: a destination deleted since is no change made by hand
-  // (vts-2seh).
-  appliedPresetOptions.delivery = (appliedPresetOptions.delivery || []).filter((d) =>
-    deliveryTargetsList().some((target) => target.id === d.deliver_to)
-  );
-  if (!formInReprocessMode()) recomputePresetDirty();
+  renderDeliveryMultiselect(deliverySelect, chosen);
+  if (appliedPresetOptions) {
+    appliedPresetOptions = dropDeletedFromApplied(
+      late ? { ...appliedPresetOptions, delivery: chosen } : appliedPresetOptions
+    );
+  }
+  // The dialog previews again only what did change.
+  const lost = selectedDeliveryRefs(deliverySelect).length !== chosen.length;
+  if (formInReprocessMode() ? lost : appliedPresetOptions) recomputePresetDirty();
 }
 
 function renderPresetDeliverySelect(selected) {

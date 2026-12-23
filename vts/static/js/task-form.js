@@ -276,20 +276,40 @@ function renderPromptMultiselect(container, prompts, selectedRefs, opts = {}) {
   updatePromptSelectSummary(container);
 }
 
+// The vendor prompt under its fixed name: restoring it gives the row a new id.
+function promptsByFixedName(refs) {
+  return (refs || []).map((ref) => (isSystemPromptRef(ref) ? { source: "system", id: "summary" } : ref));
+}
+
+// What the preset put in the form, as far as it still exists: a prompt or a
+// destination deleted since is no change made by hand (vts-2seh). Lists that
+// could not be read say nothing about that.
+function dropDeletedFromApplied(applied) {
+  if (!applied) return applied;
+  const kept = { ...applied };
+  if (promptsLoadedOk) {
+    kept.prompts = promptsCache
+      .filter((p) => (applied.prompts || []).some((ref) => promptMatchesRef(p, ref)))
+      .map((p) => ({ source: p.source, id: p.id }));
+  }
+  if (deliveryState.targetsKnown) {
+    kept.delivery = (applied.delivery || []).filter((d) =>
+      deliveryTargetsList().some((target) => target.id === d.deliver_to)
+    );
+  }
+  return kept;
+}
+
 function renderPromptSelect(prompts) {
   if (!promptSelect) {
     return;
   }
   // Reading the list again never undoes a choice, made by hand (vts-kmkv) or
-  // by a preset (vts-8qlj). The vendor prompt is kept under its fixed name:
-  // restoring it gives the row a new id.
+  // by a preset (vts-8qlj).
   const chosen = promptsLoadedOk || composerTouched.has("prompts")
-    ? getSelectedPrompts().map((ref) => (isSystemPromptRef(ref) ? { source: "system", id: "summary" } : ref))
+    ? promptsByFixedName(getSelectedPrompts())
     : null;
-  // The preset's prompts, kept by the same fixed name as `chosen`.
-  const applied = appliedPresetOptions && (appliedPresetOptions.prompts || []).map(
-    (ref) => (isSystemPromptRef(ref) ? { source: "system", id: "summary" } : ref)
-  );
+  const applied = appliedPresetOptions && promptsByFixedName(appliedPresetOptions.prompts);
   const firstLoad = !promptsLoadedOk;
   promptsCache = Array.isArray(prompts) ? prompts : [];
   promptsLoadedOk = true;
@@ -310,14 +330,15 @@ function renderPromptSelect(prompts) {
     chosen || ofPreset || (defaults.length ? defaults : [{ source: "system", id: "summary" }])
   );
   syncSummaryToggle();
-  if (!applied) return;
-  // What the preset put in the form, as far as it still exists: a prompt
-  // deleted since is no change made by hand (vts-2seh).
-  const wanted = ofPreset && !chosen ? ofPreset : applied;
-  appliedPresetOptions.prompts = promptsCache
-    .filter((p) => wanted.some((ref) => promptMatchesRef(p, ref)))
-    .map((p) => ({ source: p.source, id: p.id }));
-  if (!formInReprocessMode()) recomputePresetDirty();
+  if (applied) {
+    appliedPresetOptions = dropDeletedFromApplied({
+      ...appliedPresetOptions,
+      prompts: ofPreset && !chosen ? ofPreset : applied,
+    });
+  }
+  // The dialog previews again only what did change.
+  const lost = chosen && getSelectedPrompts().length !== chosen.length;
+  if (formInReprocessMode() ? lost : applied) recomputePresetDirty();
 }
 
 async function loadPrompts() {
@@ -544,10 +565,12 @@ function matchPresetToForm() {
 // What the composer holds, preset state included, so the dialog can give the
 // list's form back as it found it.
 function composerSnapshot() {
+  const options = currentFormOptions();
+  const named = (opts) => opts && { ...opts, prompts: promptsByFixedName(opts.prompts) };
   return {
-    options: currentFormOptions(),
+    options: named(options),
     presetRef: selectedPresetRef ? { ...selectedPresetRef } : null,
-    applied: appliedPresetOptions,
+    applied: named(appliedPresetOptions),
     dirty: presetDirty,
     selectValue: presetSelect ? presetSelect.value : "",
     danglingRefs: danglingResaveRefs,
@@ -558,8 +581,9 @@ function composerSnapshot() {
 function restoreComposer(snapshot) {
   applyPresetOptions(snapshot.options, { tags: false });
   selectedPresetRef = snapshot.presetRef;
-  appliedPresetOptions = snapshot.applied;
-  presetDirty = snapshot.dirty;
+  appliedPresetOptions = dropDeletedFromApplied(snapshot.applied);
+  presetDirty = snapshot.dirty
+    && !(appliedPresetOptions && optionsEqual(currentFormOptions(), appliedPresetOptions));
   danglingResaveRefs = snapshot.danglingRefs;
   if (presetSelect) presetSelect.value = snapshot.selectValue;
   showDanglingHint(snapshot.danglingShown);
@@ -753,6 +777,7 @@ function resetComposerForUserSwitch() {
   composerTouched.clear();
   promptsCache = [];
   promptsLoadedOk = false;
+  deliveryState.targetsShown = false;
   presetsCache = [];
   selectedPresetRef = null;
   appliedPresetOptions = null;
