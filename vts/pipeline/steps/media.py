@@ -275,8 +275,18 @@ class ExtractAudioStep(Step):
                 # marker in the stem instead (a ".pending" suffix breaks
                 # ffmpeg's muxer auto-detection).
                 pending_audio = work / "pending.audio_16k.wav"
+                pending_video = work / "pending.video.mkv"
+                is_video = (st.task_options or {}).get("source_files_kind") == "video"
+                # The video first: where its parts lie is where their sound has
+                # to lie, or the transcript drifts from the player (vts-ine0).
+                places = None
+                if is_video:
+                    places = await run_stoppable(
+                        concat_video_stream_copy, parts, pending_video, log_path, work
+                    )
                 durations = await run_stoppable(
-                    concat_to_audio_16k_mono, parts, pending_audio, log_path, work
+                    concat_to_audio_16k_mono, parts, pending_audio, log_path, work,
+                    places=places,
                 )
 
                 # Record real boundaries now that the durations are known.
@@ -293,15 +303,10 @@ class ExtractAudioStep(Step):
                 options["source_files"] = updated
                 st.task_options = options
 
-                if options.get("source_files_kind") == "video":
+                if is_video:
                     # The player resolves media via _find_media_file, which
                     # prefers video.mkv — without this a video set would play
-                    # one part. Build into a pending name in the same dir so
-                    # the final os.replace below is atomic.
-                    pending_video = work / "pending.video.mkv"
-                    await run_stoppable(
-                        concat_video_stream_copy, parts, pending_video, log_path, work
-                    )
+                    # one part.
                     os.replace(pending_video, st.dirs["media"] / "video.mkv")
                 else:
                     # An AUDIO set has no combined playable artefact otherwise:

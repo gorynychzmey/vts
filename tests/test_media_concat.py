@@ -396,3 +396,102 @@ def test_an_empty_first_track_does_not_hide_the_sound(tmp_path):
     wav = tmp_path / "out.wav"
     extract_audio_16k_mono(source, wav, tmp_path / "log.txt")
     assert _heard(wav, 1) == 880
+
+
+_TONES = (440, 660, 880)
+
+
+def _sound_by_time(path: Path) -> list[int]:
+    """What is heard in each tenth of a second, as a player times it: one of
+    _TONES, or 0 for silence."""
+    import array
+    import math
+
+    raw = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0",
+         "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"],
+        capture_output=True, check=True,
+    ).stdout
+    samples = array.array("h", raw)
+    heard = []
+    for start in range(0, len(samples) - 799, 800):
+        window = samples[start:start + 800]
+        power = {
+            tone: math.hypot(
+                sum(v * math.cos(2 * math.pi * tone * i / 8000) for i, v in enumerate(window)),
+                sum(v * math.sin(2 * math.pi * tone * i / 8000) for i, v in enumerate(window)),
+            ) / 800
+            for tone in _TONES
+        }
+        loudest = max(power, key=power.__getitem__)
+        heard.append(loudest if power[loudest] > 300 else 0)
+    return heard
+
+
+def _plain_clip(path: Path) -> Path:
+    _ffmpeg("-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=3",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=3:sample_rate=44100",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(path))
+    return path
+
+
+def _trimmed_clip(path: Path) -> Path:
+    """Cut the way a phone cuts: the file keeps 2.3 s that are not shown."""
+    whole = path.with_name("whole-" + path.name)
+    _ffmpeg("-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=5",
+            "-f", "lavfi", "-i", "sine=frequency=660:duration=5:sample_rate=44100",
+            "-c:v", "libx264", "-g", "125", "-pix_fmt", "yuv420p", "-c:a", "aac",
+            "-shortest", str(whole))
+    _ffmpeg("-ss", "2.3", "-i", str(whole), "-c", "copy", str(path))
+    return path
+
+
+def _late_sound_clip(path: Path) -> Path:
+    _ffmpeg("-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=5",
+            "-itsoffset", "2", "-f", "lavfi", "-i", "sine=frequency=880:duration=3:sample_rate=44100",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(path))
+    return path
+
+
+_CLIPS = {"plain": _plain_clip, "trimmed": _trimmed_clip, "late": _late_sound_clip}
+
+
+@pytest.mark.parametrize("kinds", [
+    ("trimmed", "plain"), ("plain", "trimmed", "plain"), ("late", "plain"),
+    ("plain", "late", "plain"), ("trimmed", "late", "trimmed", "plain"), ("trimmed",),
+])
+def test_the_transcript_keeps_time_with_the_joined_video(tmp_path, kinds):
+    """vts-ine0: the hidden start of a trimmed clip came back in the video, and
+    the wait for a late sound was missing in the WAV, so everything after
+    either was at another time in the transcript than in the player."""
+    parts = [_CLIPS[kind](tmp_path / f"{i}-{kind}.mp4") for i, kind in enumerate(kinds)]
+    video, wav = tmp_path / "video.mkv", tmp_path / "audio.wav"
+    log, work = tmp_path / "log.txt", tmp_path / "work"
+    places = concat_video_stream_copy(parts, video, log, work)
+    lengths = concat_to_audio_16k_mono(parts, wav, log, work, places=places)
+
+    shown, transcribed = _sound_by_time(video), _sound_by_time(wav)
+    # Two tenths at a boundary may fall to either side.
+    apart = [i for i, (a, b) in enumerate(zip(shown, transcribed)) if a != b]
+    assert all(i + 1 not in apart or i + 2 not in apart for i in apart), (shown, transcribed)
+    assert len(apart) <= 2 * len(kinds), (shown, transcribed)
+    assert abs(len(shown) - len(transcribed)) <= 1
+    # Each part's own sound, whole: 3 s, the 2.7 s left of the trimmed one, 3 s.
+    expected = {"plain": (440, 30), "trimmed": (660, 27), "late": (880, 30)}
+    for tone in _TONES:
+        count = sum(expected[k][1] for k in kinds if expected[k][0] == tone)
+        assert abs(transcribed.count(tone) - count) <= 2 * len(kinds), transcribed
+    # The pictures follow each other, none over another's time.
+    times = _frame_times(video)
+    assert len(times) == len(set(times))
+    assert max(b - a for a, b in zip(times, times[1:])) < 0.15
+    assert abs(sum(lengths) - probe_duration(video)) < 0.15
+
+
+def test_sound_that_starts_late_stays_late_in_a_single_file(tmp_path):
+    clip = _late_sound_clip(tmp_path / "late.mp4")
+    wav = tmp_path / "out.wav"
+    extract_audio_16k_mono(clip, wav, tmp_path / "log.txt")
+    heard = _sound_by_time(wav)
+    assert heard.index(880) in (19, 20)
+    assert set(heard[:19]) == {0}

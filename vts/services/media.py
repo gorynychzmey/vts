@@ -166,6 +166,10 @@ def extract_audio_16k_mono(
         def _extract(track: int) -> bool:
             run_ffmpeg(
                 ["ffmpeg", "-y", "-i", str(input_file), "-map", f"0:a:{track}", "-vn",
+                 # A WAV has no timestamps. Sound that starts after the picture, or
+                 # pauses, keeps its place only if the gap is filled: otherwise
+                 # the transcript runs ahead of the player (vts-ine0).
+                 "-af", "aresample=async=1:first_pts=0",
                  "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(pending)],
                 log_path, stop=stop,
             )
@@ -357,11 +361,40 @@ def _write_concat_list(inputs: list[Path], list_path: Path) -> None:
 # in its work directory and moves the file into place itself.
 
 
+@dataclass(frozen=True)
+class PartPlace:
+    """Where one part lies in the joined video."""
+
+    # From the part's start there to the part's own zero: what a trimmed clip
+    # hides comes first, since pictures cannot be cut without re-encoding.
+    lead_sec: float
+    # To the start of the next part.
+    length_sec: float
+
+
+def _place_sound(
+    source: Path, place: PartPlace, target: Path, log_path: Path,
+    *, stop: threading.Event | None = None,
+) -> None:
+    """Give a part's sound the start and the length the part has in the video."""
+    lead = max(0, round(place.lead_sec * 1000))
+    with pending_output(target) as pending:
+        run_ffmpeg(
+            ["ffmpeg", "-y", "-i", str(source),
+             "-af", f"adelay={lead}:all=1,apad=whole_dur={place.length_sec:.6f}",
+             "-t", f"{place.length_sec:.6f}", "-c:a", "pcm_s16le", str(pending)],
+            log_path, stop=stop,
+        )
+
+
 def concat_to_audio_16k_mono(
     inputs: list[Path], output_wav: Path, log_path: Path, work_dir: Path,
-    *, stop: threading.Event | None = None,
+    *, places: list[PartPlace] | None = None, stop: threading.Event | None = None,
 ) -> list[float]:
     """Normalise each input to 16 kHz mono PCM, then join in the given order.
+
+    `places`, from `concat_video_stream_copy`, puts each part's sound where the
+    part is in the joined video, so that the transcript follows the player.
 
     Returns each input's duration, in the same order, so the caller can record
     file-boundary offsets. Normalising first is what makes heterogeneous
@@ -378,6 +411,11 @@ def concat_to_audio_16k_mono(
         target = work_dir / f"norm_{index:03d}.wav"
         if not target.exists():
             extract_audio_16k_mono(item, target, log_path, stop=stop)
+        if places is not None:
+            placed = work_dir / f"placed_{index:03d}.wav"
+            if not placed.exists():
+                _place_sound(target, places[index], placed, log_path, stop=stop)
+            target = placed
         normalized.append(target)
         durations.append(probe_duration(target, stop=stop))
 
@@ -398,8 +436,8 @@ def concat_to_audio_16k_mono(
 def concat_video_stream_copy(
     inputs: list[Path], output: Path, log_path: Path, work_dir: Path,
     *, stop: threading.Event | None = None,
-) -> None:
-    """Join video parts without re-encoding.
+) -> list[PartPlace]:
+    """Join video parts without re-encoding, and say where each one lies.
 
     Callers MUST have verified parameter compatibility first
     (vts.services.upload_set.verify_probes): stream-copying mismatched inputs
@@ -414,20 +452,31 @@ def concat_video_stream_copy(
     chosen = [layout.streams for layout in layouts]
     if len(inputs) == 1:
         _copy_picture_and_sound(inputs[0], layouts[0], output, log_path, stop=stop)
-        return
+        return [_place_of_copy(inputs[0], layouts[0], output, stop=stop)]
 
-    if len(set(layouts)) > 1 or layouts[0].lacks_pts:
+    if (
+        len(set(layouts)) > 1
+        or layouts[0].lacks_pts
+        or any(_hides_a_start(item, layout, stop=stop) for item, layout in zip(inputs, layouts))
+    ):
         # The join takes a stream by its number in every part and reads every
         # part's timestamps in the first one's time base: mp4 and mkv together
         # gave 3 or 265 seconds for 6 (vts-mu9k). So parts that differ in
         # either are first copied, these two streams alone, into one format.
+        # So are clips trimmed on a phone, whose hidden start would otherwise
+        # lie over the end of the part before it (vts-ine0).
         alike = []
+        places = []
         for index, (item, layout) in enumerate(zip(inputs, layouts)):
             part = work_dir / f"video_part_{index:03d}.mkv"
             _copy_picture_and_sound(item, layout, part, log_path, stop=stop)
             alike.append(part)
+            places.append(_place_of_copy(item, layout, part, stop=stop))
         inputs = alike
         chosen = [tuple(range(len(streams))) for streams in chosen]
+    else:
+        # The join starts a part where the length of the one before it ends.
+        places = [PartPlace(0.0, probe_duration(item, stop=stop)) for item in inputs]
 
     list_path = work_dir / "concat_video.txt"
     _write_concat_list(inputs, list_path)
@@ -436,6 +485,38 @@ def concat_video_stream_copy(
          *_map(chosen[0]), "-c", "copy", str(output)],
         log_path, stop=stop,
     )
+    return places
+
+
+def _first_pts(path: Path, stream: int, *, stop: threading.Event | None = None) -> float | None:
+    """Presentation time of the stream's first packet, hidden or not."""
+    proc = run_child(
+        ["ffprobe", "-v", "error", "-select_streams", str(stream), "-read_intervals", "%+#1",
+         "-show_entries", "packet=pts_time", "-of", "json", str(path)], stop=stop,
+    )
+    packets = json.loads(proc.stdout or "{}").get("packets", []) or []
+    try:
+        return float(packets[0]["pts_time"])
+    except (IndexError, KeyError, ValueError):
+        return None
+
+
+def _hides_a_start(
+    path: Path, layout: _Layout, *, stop: threading.Event | None = None,
+) -> bool:
+    """Whether the file holds pictures from before its own zero."""
+    pts = _first_pts(path, layout.streams[0], stop=stop)
+    return pts is not None and pts < 0
+
+
+def _place_of_copy(
+    source: Path, layout: _Layout, copy: Path, *, stop: threading.Event | None = None,
+) -> PartPlace:
+    """Judged by one picture, the first, and its time in both files."""
+    before = _first_pts(source, layout.streams[0], stop=stop)
+    after = _first_pts(copy, 0, stop=stop)
+    lead = after - before if before is not None and after is not None else 0.0
+    return PartPlace(max(0.0, lead), probe_duration(copy, stop=stop))
 
 
 @dataclass(frozen=True)
@@ -459,6 +540,10 @@ def _copy_picture_and_sound(
         if layout.video_codec in ("h264", "hevc"):
             # genpts alone shows the B-frames of these in the wrong order.
             write = ["-bsf:v", "dts2pts"]
+    elif len(layout.streams) > 1 and _hides_a_start(source, layout, stop=stop):
+        # The hidden pictures have to come along, the next ones are built on
+        # them. The hidden sound does not: the user cut it away.
+        write = ["-bsf:a", "noise=drop=lt(pts\\,0)"]
     run_ffmpeg(
         ["ffmpeg", "-y", *read, "-i", str(source), *_map(layout.streams),
          "-c", "copy", *write, str(target)],
