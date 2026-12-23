@@ -70,6 +70,9 @@ async function startServer({ latencyMs, ticked = true, dropTags = false }) {
     capabilities: {}, progress: {}, stats: {}, tags: dropTags ? [] : tags.map((n) => ({ id: n, name: n })),
     created_at: "2026-12-22T10:00:00Z", updated_at: "2026-12-22T10:00:00Z", recording_id: REC_ID,
   });
+  // What a create answers: the task is only queued. The page may draw its row
+  // after the event below, and then learns the end by reading the task.
+  const created = () => ({ ...live.task, status: "queued", queue_position: 1 });
   // The server takes the task through to the end at once, and says so.
   const finish = () => setTimeout(() => stub.push("task_status", {
     task_id: TASK_ID, data: { status: "completed", recording_id: REC_ID },
@@ -87,7 +90,7 @@ async function startServer({ latencyMs, ticked = true, dropTags = false }) {
         live.posts.push(body);
         live.task = taskFrom(body.prompts || [], body.tags || []);
         finish();
-        return send(res, live.task);
+        return send(res, created());
       }
       if (where === "/api/tasks/upload" && req.method === "POST") {
         let data = "";
@@ -98,7 +101,7 @@ async function startServer({ latencyMs, ticked = true, dropTags = false }) {
         live.posts.push(body);
         live.task = taskFrom(body.prompts, body.tags);
         finish();
-        return send(res, live.task);
+        return send(res, created());
       }
       if (where === "/api/tasks/count") return send(res, { total: 0 });
       if (where === `/api/tasks/${TASK_ID}`) return live.task ? send(res, live.task) : send(res, { detail: "no" }, 404);
