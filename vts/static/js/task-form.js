@@ -286,6 +286,10 @@ function renderPromptSelect(prompts) {
   const chosen = promptsLoadedOk || composerTouched.has("prompts")
     ? getSelectedPrompts().map((ref) => (isSystemPromptRef(ref) ? { source: "system", id: "summary" } : ref))
     : null;
+  // The preset's prompts, kept by the same fixed name as `chosen`.
+  const applied = appliedPresetOptions && (appliedPresetOptions.prompts || []).map(
+    (ref) => (isSystemPromptRef(ref) ? { source: "system", id: "summary" } : ref)
+  );
   const firstLoad = !promptsLoadedOk;
   promptsCache = Array.isArray(prompts) ? prompts : [];
   promptsLoadedOk = true;
@@ -306,7 +310,14 @@ function renderPromptSelect(prompts) {
     chosen || ofPreset || (defaults.length ? defaults : [{ source: "system", id: "summary" }])
   );
   syncSummaryToggle();
-  if (ofPreset && !chosen && appliedPresetOptions) appliedPresetOptions.prompts = getSelectedPrompts();
+  if (!applied) return;
+  // What the preset put in the form, as far as it still exists: a prompt
+  // deleted since is no change made by hand (vts-2seh).
+  const wanted = ofPreset && !chosen ? ofPreset : applied;
+  appliedPresetOptions.prompts = promptsCache
+    .filter((p) => wanted.some((ref) => promptMatchesRef(p, ref)))
+    .map((p) => ({ source: p.source, id: p.id }));
+  if (!formInReprocessMode()) recomputePresetDirty();
 }
 
 async function loadPrompts() {

@@ -287,12 +287,14 @@ async function loadDeliveryEntities() {
     // then blow up in `for...of` / `.some()` at the call sites.
     deliveryState.credentials = Array.isArray(credentials) ? credentials : [];
     deliveryState.targets = Array.isArray(targets) ? targets : [];
+    deliveryState.targetsKnown = Array.isArray(targets);
     return true;
   } catch (err) {
     console.error("Failed to load delivery settings", err);
     if (gate !== composerGate) return false;
     deliveryState.credentials = [];
     deliveryState.targets = [];
+    deliveryState.targetsKnown = false;
     return false;
   }
 }
@@ -776,9 +778,18 @@ function renderDeliverySelectors() {
   const has = deliveryTargetsList().length > 0;
   if (deliverySelectField) deliverySelectField.hidden = !has;
   if (presetDeliveryField) presetDeliveryField.hidden = !has;
-  if (has) {
-    renderDeliveryMultiselect(deliverySelect, selectedDeliveryRefs(deliverySelect));
-  }
+  // An empty list for want of an answer says nothing about what still exists.
+  if (!deliveryState.targetsKnown) return;
+  // With no destination left as well: the ticks of the last one would stay in
+  // the hidden field and go out with the next task, which is then refused.
+  renderDeliveryMultiselect(deliverySelect, selectedDeliveryRefs(deliverySelect));
+  if (!appliedPresetOptions) return;
+  // As with prompts: a destination deleted since is no change made by hand
+  // (vts-2seh).
+  appliedPresetOptions.delivery = (appliedPresetOptions.delivery || []).filter((d) =>
+    deliveryTargetsList().some((target) => target.id === d.deliver_to)
+  );
+  if (!formInReprocessMode()) recomputePresetDirty();
 }
 
 function renderPresetDeliverySelect(selected) {
