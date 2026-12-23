@@ -162,7 +162,8 @@ async def test_a_stored_address_that_cannot_be_used_is_dropped_and_the_others_ge
 
 @pytest.mark.asyncio
 async def test_a_push_server_that_never_finishes_does_not_hold_the_run(monkeypatch):
-    session, settings = _subscriptions(monkeypatch, "https://slow.example/x", "https://push.example/x")
+    session, settings = _subscriptions(
+        monkeypatch, *(f"https://slow.example/{n}" for n in range(6)), "https://push.example/x")
     done, sent = threading.Event(), []
 
     def _send(info, *rest):
@@ -176,7 +177,9 @@ async def test_a_push_server_that_never_finishes_does_not_hold_the_run(monkeypat
     try:
         started = time.monotonic()
         await push.notify_user(session, settings, uuid.uuid4(), {})
-        assert time.monotonic() - started < 5
+        # One deadline for all, and the threads of the worker's other work are free.
+        assert time.monotonic() - started < 1
+        assert not [t for t in threading.enumerate() if t.name.startswith("asyncio_")]
     finally:
         done.set()
     assert sent == ["https://push.example/x"]

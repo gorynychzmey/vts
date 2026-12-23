@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -102,6 +103,9 @@ _SEND_TIMEOUT_S = 30
 # The one above is for each read, so a server that sends byte by byte never
 # meets it. The caller waits no longer than this; the thread is left to finish.
 _SEND_DEADLINE_S = 60
+# Threads of their own: those left behind must not be missing where the worker
+# runs ffmpeg.
+_SENDERS = ThreadPoolExecutor(max_workers=8, thread_name_prefix="push")
 
 
 def _send_sync(
@@ -146,11 +150,11 @@ async def notify_user(
     body = json.dumps(payload)
     stale_endpoints: list[str] = []
 
-    for sub in subs:
+    async def _send(sub: PushSubscription) -> None:
         if not is_public_https_url(sub.endpoint):
             stale_endpoints.append(sub.endpoint)
             logger.info("push: dropping a subscription without a public https address")
-            continue
+            return
         host = urlsplit(sub.endpoint).hostname
         info = {
             "endpoint": sub.endpoint,
@@ -158,7 +162,8 @@ async def notify_user(
         }
         try:
             await asyncio.wait_for(
-                asyncio.to_thread(
+                asyncio.get_running_loop().run_in_executor(
+                    _SENDERS,
                     _send_sync,
                     info,
                     body,
@@ -177,6 +182,8 @@ async def notify_user(
         except Exception as exc:  # noqa: BLE001 - network/unknown
             # Not the message: it quotes the address, which is a secret.
             logger.warning("push: send to %s failed: %s", host, type(exc).__name__)
+
+    await asyncio.gather(*(_send(sub) for sub in subs))
 
     if stale_endpoints:
         await session.execute(
