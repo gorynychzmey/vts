@@ -243,13 +243,18 @@ async function sendTask(gate) {
     return;
   }
   form.reset();
+  const presetPicked = composerTouched.has("preset");
   composerTouched.clear();
+  if (presetPicked) composerTouched.add("preset");
   composerGate.told = false;
   clearStagedFiles();
   form.transcript.checked = true;
   resetPromptSelection();
   resetDeliverySelection();
   resetFormTags();
+  // The pill goes on naming the preset, so the next task gets its settings and
+  // not the bare defaults (vts-8qlj).
+  if (selectedPresetRef) applyPresetById(selectedPresetRef);
   // The create may have made new tags; suggestions should know them.
   void loadTags();
   syncSummaryToggle();

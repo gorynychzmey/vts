@@ -13,6 +13,11 @@ All notable changes to this project are documented in this file.
 - Deleting a recording while it is being processed leaves no files behind. The
   worker could finish writing a part of the transcript after the directory was
   removed, and so create it again. (vts-4hcf)
+- A picked preset stays picked. Saving or deleting any preset in "Manage
+  presets" put the default preset's settings into the new-task form, and
+  opening the dialog ticked the default prompt again. After a task was sent the
+  form went back to the bare defaults while its pill still named the preset, so
+  the next task ran with other settings; it now gets the preset's. (vts-8qlj)
 
 ## 1.15.3 — A finished run keeps its deliveries (vts-1dhr)
 

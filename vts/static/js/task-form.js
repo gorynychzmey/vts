@@ -280,8 +280,12 @@ function renderPromptSelect(prompts) {
   if (!promptSelect) {
     return;
   }
-  // Reading the list again never undoes a choice (vts-kmkv).
-  const chosen = composerTouched.has("prompts") ? getSelectedPrompts() : null;
+  // Reading the list again never undoes a choice, made by hand (vts-kmkv) or
+  // by a preset (vts-8qlj). The vendor prompt is kept under its fixed name:
+  // restoring it gives the row a new id.
+  const chosen = promptsLoadedOk || composerTouched.has("prompts")
+    ? getSelectedPrompts().map((ref) => (isSystemPromptRef(ref) ? { source: "system", id: "summary" } : ref))
+    : null;
   promptsCache = Array.isArray(prompts) ? prompts : [];
   promptsLoadedOk = true;
   // The default selection is the vendor prompt, found by its flag rather than
@@ -582,8 +586,8 @@ function ensureFormData() {
 // "Create task" that comes first waits for the data (task-submit.js).
 
 // The settings changed by hand since the form was last filled on purpose (a
-// preset picked, a task created, another user). Tags need no entry: a preset
-// only adds and removes its own.
+// preset picked, a task created, another user), and "preset" when the preset
+// itself was picked. Tags need no entry: a preset only adds and removes its own.
 const composerTouched = new Set();
 
 form.addEventListener("change", (event) => {
@@ -593,6 +597,40 @@ form.addEventListener("change", (event) => {
   else if (event.target.closest("#delivery-select")) composerTouched.add("delivery");
   else if (event.target.name) composerTouched.add(event.target.name);
 });
+
+// A preset the person picked: a choice of all its settings.
+function pickPreset(ref) {
+  // In the reprocess dialog the picks are the dialog's; the list's form comes
+  // back afterwards with its own.
+  if (!formInReprocessMode()) {
+    composerTouched.clear();
+    composerTouched.add("preset");
+  }
+  applyPresetById(ref);
+}
+
+// The presets were read again. What the person chose stays (vts-8qlj): their
+// preset, applied afresh only when its settings have changed, or their own
+// settings. A form nobody has touched follows the default preset.
+function showLoadedPresets(before, defaultRef) {
+  const current = findPreset(selectedPresetRef);
+  if (before && current && composerTouched.size) {
+    if (JSON.stringify(before.options) !== JSON.stringify(current.options)) {
+      applyLoadedPreset(selectedPresetRef);
+    } else {
+      presetSelect.value = presetRefStr(selectedPresetRef);
+      updatePresetSaveBtn();
+    }
+    return;
+  }
+  composerTouched.delete("preset");
+  const ref = findPreset(defaultRef) ? defaultRef : presetsCache[0] || null;
+  if (ref) {
+    applyLoadedPreset({ source: ref.source, id: ref.id });
+  } else {
+    updatePresetSaveBtn();
+  }
+}
 
 // A preset applied because data arrived, not because the person picked it.
 function applyLoadedPreset(ref) {
@@ -890,6 +928,7 @@ async function loadPresets() {
   try {
     const presets = await api("/api/presets");
     if (gate !== composerGate) return false;
+    const before = findPreset(selectedPresetRef);
     presetsCache = Array.isArray(presets) ? presets : [];
     populatePresetSelect();
     let defaultRef = null;
@@ -901,13 +940,7 @@ async function loadPresets() {
       defaultPresetFailed = true;
     }
     if (gate !== composerGate) return false;
-    const ref =
-      findPreset(defaultRef) ? defaultRef : presetsCache[0] || null;
-    if (ref) {
-      applyLoadedPreset({ source: ref.source, id: ref.id });
-    } else {
-      updatePresetSaveBtn();
-    }
+    showLoadedPresets(before, defaultRef);
     return true;
   } catch (err) {
     console.error("Failed to load presets", err);
@@ -948,7 +981,7 @@ async function savePresetClicked() {
     }
     const keep = { source: preset.source, id: preset.id };
     await loadPresets();
-    applyPresetById(keep);
+    pickPreset(keep);
     return;
   }
   // create mode
@@ -970,7 +1003,7 @@ async function savePresetClicked() {
   }
   await loadPresets();
   if (created && created.id) {
-    applyPresetById({ source: created.source || "user", id: created.id });
+    pickPreset({ source: created.source || "user", id: created.id });
   }
 }
 
@@ -993,7 +1026,7 @@ async function resavePresetClicked() {
   }
   const keep = { source: preset.source, id: preset.id };
   await loadPresets();
-  applyPresetById(keep);
+  pickPreset(keep);
   showDanglingHint(false);
 }
 
@@ -1030,9 +1063,7 @@ document.addEventListener("keydown", (event) => {
 if (presetSelect) {
   presetSelect.addEventListener("change", () => {
     const [source, id] = (presetSelect.value || "").split(":");
-    // Picking a preset is a choice of all its settings.
-    composerTouched.clear();
-    applyPresetById({ source, id });
+    pickPreset({ source, id });
   });
 }
 if (presetSaveBtn) {
