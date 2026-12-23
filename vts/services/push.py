@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from pywebpush import WebPushException, webpush
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,7 +35,14 @@ async def upsert_subscription(
     session: AsyncSession,
     user_id: uuid.UUID,
     payload: SubscriptionPayload,
-) -> None:
+) -> bool:
+    """Send the user's notifications to this browser subscription. False when
+    it is another user's and the caller has not shown to be that browser.
+
+    A browser has one subscription, whoever is signed in, so a second person
+    signing in there takes it over. What proves that it is the same browser is
+    the subscription's keys: the push endpoint alone may have leaked, for
+    instance into a log (vts-4rz8)."""
     stmt = (
         pg_insert(PushSubscription)
         .values(
@@ -53,14 +60,29 @@ async def upsert_subscription(
                 "auth": payload.auth,
                 "user_agent": payload.user_agent,
             },
+            where=or_(
+                PushSubscription.user_id == user_id,
+                and_(
+                    PushSubscription.p256dh == payload.p256dh,
+                    PushSubscription.auth == payload.auth,
+                ),
+            ),
+        )
+        .returning(PushSubscription.id)
+    )
+    stored = (await session.execute(stmt)).scalar_one_or_none()
+    await session.commit()
+    return stored is not None
+
+
+async def delete_subscription(session: AsyncSession, user_id: uuid.UUID, endpoint: str) -> None:
+    """Forget the user's own subscription. Another user's stays: the browser
+    drops it itself, and the push service then reports it gone."""
+    await session.execute(
+        delete(PushSubscription).where(
+            PushSubscription.endpoint == endpoint, PushSubscription.user_id == user_id,
         )
     )
-    await session.execute(stmt)
-    await session.commit()
-
-
-async def delete_subscription(session: AsyncSession, endpoint: str) -> None:
-    await session.execute(delete(PushSubscription).where(PushSubscription.endpoint == endpoint))
     await session.commit()
 
 

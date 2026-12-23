@@ -132,7 +132,7 @@ Every user-facing capability in VTS: what it acts on, what you can do, which sta
 
 | Action | Label (en) | States | Endpoint(s) | Screen |
 | --- | --- | --- | --- | --- |
-| Enable / disable browser notifications | Enable browser notifications when tasks finish | - | `GET /api/push/config`<br>`GET /api/push/status`<br>`POST /api/push/subscribe`<br>`POST /api/push/unsubscribe` | Header menu toggle (hidden when VAPID is not configured) |
+| Enable / disable browser notifications | Enable browser notifications when tasks finish | - | `GET /api/push/config`<br>`POST /api/push/status`<br>`POST /api/push/subscribe`<br>`POST /api/push/unsubscribe` | Header menu toggle (hidden when VAPID is not configured) |
 
 ### App
 

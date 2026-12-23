@@ -757,7 +757,7 @@ CAPABILITIES: list[Cap] = [
         "label": "action.enable_notifications",
         "endpoints": [
             "GET /api/push/config",
-            "GET /api/push/status",
+            "POST /api/push/status",
             "POST /api/push/subscribe",
             "POST /api/push/unsubscribe",
         ],

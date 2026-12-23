@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file.
 
+## 1.15.4 — Small defects
+
+- A push subscription belongs to its user. Knowing its address was enough to
+  end another user's notifications or to take them over; now only the user can
+  end them, and only the browser itself can pass them on. After a user switch
+  the notifications button shows the state of the current user, where it used
+  to say "on" for everybody and turn the notifications off at a press.
+  (vts-4rz8)
+
 ## 1.15.3 — A finished run keeps its deliveries (vts-1dhr)
 
 - A delivery is no longer lost when the worker is stopped, as by an update,

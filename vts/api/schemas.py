@@ -850,7 +850,7 @@ class PushSubscriptionIn(BaseModel):
     user_agent: str | None = None
 
 
-class PushUnsubscribeIn(BaseModel):
+class PushEndpointIn(BaseModel):
     endpoint: str = Field(min_length=10)
 
 

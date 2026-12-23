@@ -189,6 +189,7 @@ async function refreshAll() {
     gate.settle();
     throw err;
   }
+  void refreshPushState();
   await loadTasks();
   // The library is per-user like everything above, and refreshAll() is the
   // impersonation path — but it was loaded once, lazily, and never again, so

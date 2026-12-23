@@ -50,7 +50,7 @@ from vts.api.schemas import (
     PushConfigOut,
     PushStatusOut,
     PushSubscriptionIn,
-    PushUnsubscribeIn,
+    PushEndpointIn,
     SystemPromptTextOut,
 )
 from vts.core.config import Settings
@@ -401,18 +401,17 @@ async def push_config(settings: Settings = Depends(get_settings_dep)) -> PushCon
     return PushConfigOut(enabled=True, public_key=settings.vapid_public_key)
 
 
-@router.get("/api/push/status", response_model=PushStatusOut, include_in_schema=False)
+# POST, though it changes nothing: the endpoint is a secret address, and a query
+# string ends up in access logs.
+@router.post("/api/push/status", response_model=PushStatusOut, include_in_schema=False)
 async def push_status(
-    endpoint: str | None = None,
+    payload: PushEndpointIn,
     user: AuthenticatedUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_session_dep),
 ) -> PushStatusOut:
     subs = await list_subscriptions(session, uuid.UUID(user.id))
-    if endpoint:
-        match = next((s for s in subs if s.endpoint == endpoint), None)
-        return PushStatusOut(subscribed=match is not None, endpoint=endpoint if match else None)
-    first = subs[0] if subs else None
-    return PushStatusOut(subscribed=first is not None, endpoint=first.endpoint if first else None)
+    subscribed = any(s.endpoint == payload.endpoint for s in subs)
+    return PushStatusOut(subscribed=subscribed, endpoint=payload.endpoint if subscribed else None)
 
 
 @router.post("/api/push/subscribe", response_model=PushStatusOut, include_in_schema=False)
@@ -424,7 +423,7 @@ async def push_subscribe(
 ) -> PushStatusOut:
     if not is_push_enabled(settings):
         raise HTTPException(status_code=503, detail="Push notifications are not configured")
-    await upsert_subscription(
+    stored = await upsert_subscription(
         session,
         uuid.UUID(user.id),
         SubscriptionPayload(
@@ -434,16 +433,18 @@ async def push_subscribe(
             user_agent=payload.user_agent,
         ),
     )
+    if not stored:
+        raise HTTPException(status_code=409, detail="This subscription belongs to another user")
     return PushStatusOut(subscribed=True, endpoint=payload.endpoint)
 
 
 @router.post("/api/push/unsubscribe", response_model=PushStatusOut, include_in_schema=False)
 async def push_unsubscribe(
-    payload: PushUnsubscribeIn,
+    payload: PushEndpointIn,
     user: AuthenticatedUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_session_dep),
 ) -> PushStatusOut:
-    await delete_subscription(session, payload.endpoint)
+    await delete_subscription(session, uuid.UUID(user.id), payload.endpoint)
     return PushStatusOut(subscribed=False, endpoint=None)
 
 

@@ -54,8 +54,35 @@ async function loadPushConfig() {
   }
   if (!pushConfig || !pushConfig.enabled) return;
   pushToggleBtn.classList.remove("hidden");
+  await refreshPushState();
+}
+
+// The browser keeps one subscription, whoever is signed in; whose notifications
+// it gets, the server knows. So the button asks: after another user signed in
+// here, or was switched to, it offers to turn them on for that user.
+let pushStateSeq = 0;
+
+async function subscribedHere() {
   const sub = await getPushSubscription();
-  setPushButtonState(sub ? "subscribed" : "idle");
+  if (!sub) return false;
+  try {
+    const status = await api("/api/push/status", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ endpoint: sub.endpoint }),
+    });
+    return Boolean(status && status.subscribed);
+  } catch {
+    return true; // no answer: go by the browser
+  }
+}
+
+async function refreshPushState() {
+  if (!pushConfig || !pushConfig.enabled) return;
+  const seq = ++pushStateSeq;
+  const subscribed = await subscribedHere();
+  // Only the last question may paint: an earlier one may be about another user.
+  if (seq === pushStateSeq) setPushButtonState(subscribed ? "subscribed" : "idle");
 }
 
 async function loadProgressWeights() {
@@ -87,6 +114,7 @@ function loadUploadConfig() {
 }
 
 async function subscribeToPush() {
+  pushStateSeq += 1;
   if (!pushConfig || !pushConfig.public_key) {
     window.alert(t("push.not_configured"));
     return;
@@ -128,6 +156,7 @@ async function subscribeToPush() {
 }
 
 async function unsubscribeFromPush() {
+  pushStateSeq += 1;
   setPushButtonState("pending");
   try {
     const sub = await getPushSubscription();
@@ -145,8 +174,7 @@ async function unsubscribeFromPush() {
 }
 
 async function togglePush() {
-  const sub = await getPushSubscription();
-  if (sub) {
+  if (await subscribedHere()) {
     await unsubscribeFromPush();
   } else {
     await subscribeToPush();
