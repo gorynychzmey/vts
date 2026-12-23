@@ -141,6 +141,7 @@ window.__VTS_I18N.en = {
 "delivery.check.outcome.not_found": "Connected, but the configured destination does not exist.",
 "delivery.check.outcome.unexpected_response": "Unexpected response — is the URL pointing at the API?",
 "delivery.check.outcome.timeout": "The system did not answer in time.",
+"delivery.check.outcome.not_allowed": "This server does not allow deliveries to private addresses.",
 "delivery.options.unavailable": "Could not load the list — the system is unavailable.",
 "delivery.form.variant": "Send",
 "delivery.form.connection": "Connection",

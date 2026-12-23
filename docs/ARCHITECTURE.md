@@ -457,6 +457,15 @@ canonical `oauth_*` keys (deprecated; scheduled removal in 1.2.x).
 | `night_mode.end_hour` | `VTS_NIGHT_MODE_END_HOUR` | `7` |
 | `versions.retention_days` | `VTS_VERSIONS_RETENTION_DAYS` | `60` |
 | `versions.gc_interval_seconds` | `VTS_VERSIONS_GC_INTERVAL_SECONDS` | `86400` |
+| `delivery.allow_private_addresses` | `VTS_DELIVERY_ALLOW_PRIVATE_ADDRESSES` | `true` |
+
+**Delivery addresses.** Users enter the address of a delivery server, and the
+worker and the web app connect to it from inside their network. Where people you
+do not know have accounts, set `delivery.allow_private_addresses` to `false`:
+deliveries then go to public addresses only. The delivery plugin does this
+check, `vts-outline` from 0.3.0 on; VTS does not enforce it on plugins of other
+authors. The check connects directly, so the plugin then ignores a proxy set in
+the environment.
 
 **Kept versions.** Every reprocessing keeps the recording's previous results
 under `<artifact_dir>/versions/`, and Archive does not free them. The worker

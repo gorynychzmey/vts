@@ -128,16 +128,17 @@ def test_prompt_variants_carry_tags_too(tmp_path):
     assert payload.task.tags == ("a", "b")
 
 
-def test_an_adapter_built_for_contract_1_3_still_loads_on_1_4():
+def test_an_adapter_built_for_an_older_minor_still_loads():
     # Additive field => minor bump; min-compatible loading must keep older
     # adapters working.
     from vts.delivery.contract import CONTRACT_VERSION
     from vts.delivery.registry import _compatibility_problem
 
-    assert CONTRACT_VERSION == (1, 4)
+    assert CONTRACT_VERSION == (1, 5)
     assert _compatibility_problem((1, 3)) is None
     assert _compatibility_problem((1, 4)) is None
-    assert _compatibility_problem((1, 5)) is not None
+    assert _compatibility_problem((1, 5)) is None
+    assert _compatibility_problem((1, 6)) is not None
 
 
 def test_task_meta_still_builds_positionally_without_tags():

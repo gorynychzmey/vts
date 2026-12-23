@@ -3,6 +3,8 @@ from __future__ import annotations
 import logging
 from importlib.metadata import entry_points
 
+from vts.core.config import get_settings
+from vts.delivery.addresses import apply_address_policy
 from vts.delivery.contract import CONTRACT_VERSION, DeliveryAdapter
 
 _CACHE: dict[str, DeliveryAdapter] | None = None
@@ -69,6 +71,8 @@ def _discover() -> tuple[dict[str, DeliveryAdapter], dict[str, str]]:
     """
     usable: dict[str, DeliveryAdapter] = {}
     rejected: dict[str, str] = {}
+    # Here, because every process that uses an adapter loads them first.
+    apply_address_policy(get_settings())
 
     for ep in _entry_points():
         # Falls back to the entry-point name: an adapter that fails before we

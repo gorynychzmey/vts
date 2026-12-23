@@ -141,6 +141,7 @@ window.__VTS_I18N.ru = {
 "delivery.check.outcome.not_found": "Соединение есть, но указанное назначение не найдено.",
 "delivery.check.outcome.unexpected_response": "Неожиданный ответ — URL точно указывает на API?",
 "delivery.check.outcome.timeout": "Система не ответила вовремя.",
+"delivery.check.outcome.not_allowed": "Этот сервер не разрешает доставку на внутренние адреса.",
 "delivery.options.unavailable": "Не удалось получить список — система недоступна.",
 "delivery.form.variant": "Отправлять",
 "delivery.form.connection": "Подключение",

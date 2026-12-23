@@ -141,6 +141,7 @@ window.__VTS_I18N.de = {
 "delivery.check.outcome.not_found": "Verbunden, aber das konfigurierte Ziel existiert nicht.",
 "delivery.check.outcome.unexpected_response": "Unerwartete Antwort — zeigt die URL auf die API?",
 "delivery.check.outcome.timeout": "Das System hat nicht rechtzeitig geantwortet.",
+"delivery.check.outcome.not_allowed": "Dieser Server erlaubt keine Zustellung an private Adressen.",
 "delivery.options.unavailable": "Liste konnte nicht geladen werden — System nicht verfügbar.",
 "delivery.form.variant": "Senden",
 "delivery.form.connection": "Verbindung",

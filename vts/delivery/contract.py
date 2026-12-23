@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Awaitable, Callable, Protocol, runtime_checkable
 
 
 #: Version of the adapter contract this core implements, as (major, minor).
@@ -44,7 +44,10 @@ from typing import Any, Protocol, runtime_checkable
 #: the END of the dataclass with a default, so an adapter constructing TaskMeta
 #: positionally (tests, fixtures) keeps working, and an adapter built for
 #: 1.3 still loads. An adapter that READS `payload.task.tags` requires 1.4.
-CONTRACT_VERSION = (1, 4)
+#: 1.5 added checked_addresses(), addresses_restricted(), AddressNotAllowed and
+#: CheckOutcome.not_allowed (vts-y2f6). An adapter that imports them requires
+#: 1.5; one that looks the functions up with getattr also runs on older cores.
+CONTRACT_VERSION = (1, 5)
 
 
 #: How long an adapter may spend inside one interactive call
@@ -75,6 +78,50 @@ ADAPTER_CALL_BUDGET_S = 15.0
 
 class DeliveryError(Exception):
     """Raised by an adapter to signal a retryable delivery failure."""
+
+
+class AddressNotAllowed(DeliveryError):
+    """The operator does not let deliveries go to this address.
+
+    Let it out of `check_connection` too: the core reports it as
+    `CheckOutcome.not_allowed`.
+    """
+
+
+#: Resolves (host, port) to the addresses that may be used, or raises.
+AddressPolicy = Callable[[str, int], Awaitable[list[str]]]
+
+_address_policy: AddressPolicy | None = None
+
+
+def set_address_policy(policy: AddressPolicy | None) -> None:
+    """For the core, not for adapters."""
+    global _address_policy
+    _address_policy = policy
+
+
+def addresses_restricted() -> bool:
+    """Whether checked_addresses() restricts anything at all.
+
+    For choosing how to connect: a client that connects to given addresses may
+    have to give up a proxy from the environment, which nobody needs to lose
+    while there is no restriction.
+    """
+    return _address_policy is not None
+
+
+async def checked_addresses(host: str, port: int) -> list[str] | None:
+    """The addresses an adapter may connect to for a host a user supplied.
+
+    None when the operator restricts nothing: connect as usual. Otherwise
+    connect to one of the returned addresses, not to the name, which may
+    resolve to something else a moment later, and ask again for every host a
+    redirect leads to. TLS still has to verify the name.
+
+    Raises AddressNotAllowed when the host leads into a private network, and
+    OSError when it does not resolve. The lookup has no time limit of its own.
+    """
+    return None if _address_policy is None else await _address_policy(host, port)
 
 
 @dataclass(frozen=True)
@@ -129,6 +176,8 @@ class CheckOutcome(str, Enum):
     unexpected_response = "unexpected_response"
     #: Took too long.
     timeout = "timeout"
+    #: The operator does not allow deliveries to this address (contract 1.5).
+    not_allowed = "not_allowed"
     #: Anything the adapter cannot classify. `detail` carries what it knows.
     error = "error"
 

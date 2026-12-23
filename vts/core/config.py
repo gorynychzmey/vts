@@ -437,6 +437,10 @@ class Settings(BaseSettings):
     # only reappears on a restart, so polling often would spin for nothing.
     delivery_adapter_wait_seconds: int = 300
 
+    # Whether deliveries may go to private addresses. Respected by adapters that
+    # ask (vts/delivery/addresses.py), not enforced on the others.
+    delivery_allow_private_addresses: bool = True
+
     # Delivery plugin loader (vts-j8gz). Sources are objects, so they are set
     # in YAML or as JSON in the env — deliberately NOT via the CSV shorthand,
     # which only produces lists of strings.

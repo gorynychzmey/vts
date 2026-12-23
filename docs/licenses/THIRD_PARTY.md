@@ -210,7 +210,7 @@ operator needs a legal basis; the product documentation should say so.
 | Component | License | Notes | Risk |
 |---|---|---|---|
 | VTS (this repository) | AGPL-3.0-only from 1.12.0, (c) 2026 Viktor Vostrikov (`LICENSE`); earlier releases MIT | Decision 2026-11-25 (bd `vts-sf93.7`); external contributions under `CLA.md` | none |
-| `packages/vts-delivery-contract` (1.4.1) | MIT (`packages/vts-delivery-contract/LICENSE`; the force-included `vts/delivery/contract.py` and `__init__.py` carry `SPDX-License-Identifier: MIT`) | Kept permissive so plugins are not pulled into the AGPL | none |
+| `packages/vts-delivery-contract` (1.5.0) | MIT (`packages/vts-delivery-contract/LICENSE`; the force-included `vts/delivery/contract.py` and `__init__.py` carry `SPDX-License-Identifier: MIT`) | Kept permissive so plugins are not pulled into the AGPL | none |
 
 ---
 

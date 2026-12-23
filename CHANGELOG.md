@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented in this file.
 
+## 1.15.5 — Deliveries to public addresses only, if wanted (vts-y2f6)
+
+- The new setting `delivery.allow_private_addresses` (default `true`) set to
+  `false` keeps deliveries out of the server's own network, for installations
+  whose users are not all trusted. The delivery plugin does the check:
+  `vts-outline` from 0.3.0 on. Plugins of other authors decide for themselves;
+  the delivery contract 1.5 gives them the function for it.
+
 ## 1.15.4 — Small defects
 
 - A push subscription belongs to its user. Knowing its address was enough to

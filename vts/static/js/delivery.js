@@ -958,7 +958,7 @@ async function runDeliveryCheck() {
   // The server sends a CODE; the wording is ours, so it can be localised.
   // An unknown code still says something useful rather than nothing.
   const known = ["unreachable", "unauthorized", "not_found",
-                 "unexpected_response", "timeout"];
+                 "unexpected_response", "timeout", "not_allowed"];
   const key = known.includes(body?.outcome)
     ? `delivery.check.outcome.${body.outcome}`
     : "delivery.check.failed";

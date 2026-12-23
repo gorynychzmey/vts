@@ -42,6 +42,22 @@ Register it under the `vts.delivery` entry-point group:
 my-adapter = "my_package:MyAdapter"
 ```
 
+## Addresses a user supplied
+
+VTS connects from inside its own network, so an operator may forbid deliveries
+to private addresses (`delivery.allow_private_addresses: false`). VTS does not
+enforce this on adapters; an adapter that respects it asks before it connects
+(contract 1.5):
+
+```python
+addresses = await checked_addresses(host, port)  # may raise AddressNotAllowed
+```
+
+`None` means no restriction. Otherwise connect to one of the returned addresses
+rather than to the name, keep verifying TLS against the name, and ask again for
+every redirect. `addresses_restricted()` says beforehand whether there is a
+restriction at all. `vts-outline` does this in an `httpx` transport.
+
 ## Versioning
 
 This package's version tracks `CONTRACT_VERSION` in the contract module.

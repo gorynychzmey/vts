@@ -4,7 +4,7 @@
 
 Every user-facing capability in VTS: what it acts on, what you can do, which states it moves through, which endpoint serves it, and where it lives in the interface. Rows are derived from the FastAPI route table, `vts/static/index.html`, the app scripts in `vts/static/js/`, `vts/static/i18n/en.js`, the `StrEnum`s in `vts/db/models.py`, and the Alembic migrations — nothing here is written from memory.
 
-**Counts:** 65 capabilities · 130 routes (99 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 526 English UI strings.
+**Counts:** 65 capabilities · 130 routes (99 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 527 English UI strings.
 
 ## Capabilities by entity
 
@@ -97,7 +97,7 @@ Every user-facing capability in VTS: what it acts on, what you can do, which sta
 | Action | Label (en) | States | Endpoint(s) | Screen |
 | --- | --- | --- | --- | --- |
 | List, create, edit, delete | Connections | adapter may be missing (`delivery.adapter_missing`) | `GET /api/delivery-credentials`<br>`POST /api/delivery-credentials`<br>`GET /api/delivery-credentials/{credential_id}`<br>`PUT /api/delivery-credentials/{credential_id}`<br>`DELETE /api/delivery-credentials/{credential_id}` | `#delivery-dialog` — Connections tab |
-| Test a connection | Test connection | - | `POST /api/delivery-credentials/{credential_id}/check` | `#delivery-dialog` — “Test connection”, with typed outcomes (unreachable / unauthorized / not_found / unexpected_response / timeout) |
+| Test a connection | Test connection | - | `POST /api/delivery-credentials/{credential_id}/check` | `#delivery-dialog` — “Test connection”, with typed outcomes (unreachable / unauthorized / not_found / unexpected_response / timeout / not_allowed) |
 
 ### Delivery destination
 

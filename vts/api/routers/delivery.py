@@ -423,7 +423,7 @@ async def check_delivery_credential_endpoint(
     Without this the first sign of a broken connection is a failed
     delivery, which may be hours after the settings were saved.
     """
-    from vts.delivery.contract import CheckOutcome
+    from vts.delivery.contract import AddressNotAllowed, CheckOutcome
 
     repo = Repo(session)
     uid = uuid.UUID(user.id)
@@ -443,6 +443,10 @@ async def check_delivery_credential_endpoint(
         )
     except asyncio.TimeoutError:
         return DeliveryCheckOut(ok=False, outcome=CheckOutcome.timeout.value)
+    except AddressNotAllowed as exc:
+        return DeliveryCheckOut(
+            ok=False, outcome=CheckOutcome.not_allowed.value, detail=str(exc)[:300]
+        )
     except Exception as exc:  # noqa: BLE001 - third-party plugin code
         # A plugin that raises instead of reporting is a plugin bug, but
         # the user still deserves an answer rather than a 500.

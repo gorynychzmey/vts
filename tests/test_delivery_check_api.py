@@ -14,7 +14,9 @@ from cryptography.fernet import Fernet
 
 from vts.core.config import get_settings
 from vts.delivery import registry
-from vts.delivery.contract import CheckOutcome, CheckResult, ConfigOption, DeliveryResult
+from vts.delivery.contract import (
+    AddressNotAllowed, CheckOutcome, CheckResult, ConfigOption, DeliveryResult,
+)
 
 _HEADERS = {"X-Forwarded-User": "tester"}
 
@@ -53,6 +55,8 @@ class ModernAdapter(LegacyAdapter):
         wanted = (target.config or {}).get("_outcome", "ok")
         if wanted == "boom":
             raise RuntimeError("adapter blew up")
+        if wanted == "refused":
+            raise AddressNotAllowed("wiki.lan is not a public address")
         return CheckResult(CheckOutcome(wanted), detail=(target.config or {}).get("_detail"))
 
     async def config_options(self, field, target):
@@ -118,7 +122,7 @@ async def test_successful_check(client):
 
 
 @pytest.mark.parametrize(
-    "outcome", ["unreachable", "unauthorized", "not_found", "unexpected_response", "timeout"]
+    "outcome", ["unreachable", "unauthorized", "not_found", "unexpected_response", "timeout", "not_allowed"]
 )
 @pytest.mark.asyncio
 async def test_failure_outcomes_are_reported_as_codes(client, outcome):
@@ -138,6 +142,15 @@ async def test_detail_is_passed_through(client):
     )
     body = (await client.post(f"/api/delivery-credentials/{cid}/check", headers=_HEADERS)).json()
     assert body["detail"] == "HTTP 401"
+
+
+@pytest.mark.asyncio
+async def test_a_refused_address_has_an_outcome_of_its_own(client):
+    cid = await _credential(client, config={"base_url": "u", "_outcome": "refused"})
+    body = (await client.post(f"/api/delivery-credentials/{cid}/check", headers=_HEADERS)).json()
+    assert body == {
+        "ok": False, "outcome": "not_allowed", "detail": "wiki.lan is not a public address",
+    }
 
 
 @pytest.mark.asyncio

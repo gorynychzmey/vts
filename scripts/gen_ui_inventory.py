@@ -661,7 +661,7 @@ CAPABILITIES: list[Cap] = [
         "action": "Test a connection",
         "label": "delivery.check.button",
         "endpoints": ["POST /api/delivery-credentials/{credential_id}/check"],
-        "screen": "`#delivery-dialog` — “Test connection”, with typed outcomes (unreachable / unauthorized / not_found / unexpected_response / timeout)",
+        "screen": "`#delivery-dialog` — “Test connection”, with typed outcomes (unreachable / unauthorized / not_found / unexpected_response / timeout / not_allowed)",
         "states": "-",
     },
     {
