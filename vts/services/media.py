@@ -194,7 +194,7 @@ def _keep_time(path: Path, *, stop: threading.Event | None = None) -> list[str]:
     """
     proc = run_child(
         ["ffprobe", "-v", "error", "-show_entries",
-         "format=format_name,start_time,duration:stream=codec_type,start_time",
+         "format=format_name,start_time,duration,size:stream=codec_type,start_time",
          "-of", "json", str(path)], stop=stop,
     )
     payload = json.loads(proc.stdout or "{}")
@@ -206,7 +206,7 @@ def _keep_time(path: Path, *, stop: threading.Event | None = None) -> list[str]:
         except (TypeError, ValueError):
             return 0.0
 
-    if path.stat().st_size < _seconds(fmt.get("duration")) * _LEAST_BYTES_PER_SECOND:
+    if _seconds(fmt.get("size")) < _seconds(fmt.get("duration")) * _LEAST_BYTES_PER_SECOND:
         return []
     late = ""
     if fmt.get("format_name") == "mpegts":
