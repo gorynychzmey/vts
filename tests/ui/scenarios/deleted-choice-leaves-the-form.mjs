@@ -170,6 +170,17 @@ export async function run() {
     await page.evaluate(() => refreshDeliveryManager());
     await expectForm({ prompts: ["b1", "b2"], delivery: ["t1"], changed: false }, "destinations read later");
 
+    // One ticked by hand outlives a failed reading and the reprocess dialog, and
+    // is still a change to the preset.
+    await page.evaluate(() => deliverySelect.querySelector('input[data-target-id="t2"]').click());
+    targetsFail = true;
+    await page.evaluate(() => refreshDeliveryManager());
+    await page.evaluate(() => restoreComposer(composerSnapshot()));
+    targetsFail = false;
+    await page.evaluate(() => refreshDeliveryManager());
+    await expectForm({ prompts: ["b1", "b2"], delivery: ["t1", "t2"], changed: true }, "a choice by hand, read again");
+    await page.evaluate(() => deliverySelect.querySelector('input[data-target-id="t2"]').click());
+
     // The reprocess dialog borrows the form. What is deleted meanwhile is not
     // in the form it gives back, and the dialog hears that its settings changed.
     await page.evaluate(() => {

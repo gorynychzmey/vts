@@ -429,7 +429,7 @@ function currentFormOptions() {
     // be part of what "changed since the preset was applied" means. Leaving it
     // out meant changing the destinations never lit up "save" — the edit looked
     // accepted and was then silently dropped.
-    delivery: selectedDeliveryRefs(deliverySelect),
+    delivery: deliveryState.wanted || selectedDeliveryRefs(deliverySelect),
   };
 }
 
@@ -499,12 +499,7 @@ function applyPresetOptions(options, { tags = true } = {}) {
   syncSummaryToggle();
   // A preset that names destinations should select them here too, otherwise
   // picking the preset would silently drop the delivery it was saved with.
-  renderDeliveryMultiselect(
-    deliverySelect,
-    (opts.delivery || []).filter((d) =>
-      deliveryTargetsList().some((t) => t.id === d.deliver_to)
-    )
-  );
+  setDeliveryChoice(opts.delivery);
   // Snapshot AFTER every control has been written, so it reflects the filtered
   // refs and anything syncSummaryToggle() normalised — this is the baseline
   // recomputePresetDirty() compares against.
@@ -681,7 +676,7 @@ function applyLoadedPreset(ref) {
   if (!composerTouched.size) return;
   for (const key of composerTouched) {
     if (key === "prompts") renderPromptMultiselect(promptSelect, promptsCache, now.prompts);
-    else if (key === "delivery") renderDeliveryMultiselect(deliverySelect, now.delivery);
+    else if (key === "delivery") setDeliveryChoice(now.delivery);
     else if (key === "language") form.language.value = now.language;
     else if (key in now) form[key].checked = now[key];
   }
@@ -777,7 +772,7 @@ function resetComposerForUserSwitch() {
   composerTouched.clear();
   promptsCache = [];
   promptsLoadedOk = false;
-  deliveryState.targetsShown = false;
+  deliveryState.wanted = null;
   presetsCache = [];
   selectedPresetRef = null;
   appliedPresetOptions = null;

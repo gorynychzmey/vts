@@ -780,20 +780,12 @@ function renderDeliverySelectors() {
   if (presetDeliveryField) presetDeliveryField.hidden = !has;
   // An empty list for want of an answer says nothing about what still exists.
   if (!deliveryState.targetsKnown) return;
-  // They could not be read when the preset was applied: it is they that count,
-  // unless something was ticked by hand.
-  const late = !deliveryState.targetsShown && !formInReprocessMode() && !composerTouched.has("delivery")
-    ? findPreset(selectedPresetRef) : null;
-  if (!formInReprocessMode()) deliveryState.targetsShown = true;
-  const chosen = late ? late.options?.delivery || [] : selectedDeliveryRefs(deliverySelect);
+  const chosen = deliveryState.wanted || selectedDeliveryRefs(deliverySelect);
+  deliveryState.wanted = null;
   // With no destination left as well: the ticks of the last one would stay in
   // the hidden field and go out with the next task, which is then refused.
   renderDeliveryMultiselect(deliverySelect, chosen);
-  if (appliedPresetOptions) {
-    appliedPresetOptions = dropDeletedFromApplied(
-      late ? { ...appliedPresetOptions, delivery: chosen } : appliedPresetOptions
-    );
-  }
+  appliedPresetOptions = dropDeletedFromApplied(appliedPresetOptions);
   // The dialog previews again only what did change.
   const lost = selectedDeliveryRefs(deliverySelect).length !== chosen.length;
   if (formInReprocessMode() ? lost : appliedPresetOptions) recomputePresetDirty();
@@ -806,8 +798,19 @@ function renderPresetDeliverySelect(selected) {
   renderDeliveryMultiselect(presetDeliverySelect, selected || []);
 }
 
+// Selects these in the form. While the destinations cannot be read there is
+// nothing to tick; the choice waits in `wanted` until they can.
+function setDeliveryChoice(refs) {
+  const list = Array.isArray(refs) ? refs : [];
+  deliveryState.wanted = deliveryState.targetsKnown ? null : list;
+  renderDeliveryMultiselect(
+    deliverySelect,
+    list.filter((d) => deliveryTargetsList().some((target) => target.id === d.deliver_to))
+  );
+}
+
 function resetDeliverySelection() {
-  renderDeliveryMultiselect(deliverySelect, []);
+  setDeliveryChoice([]);
 }
 
 // --- wiring -----------------------------------------------------------------
