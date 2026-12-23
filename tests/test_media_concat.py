@@ -522,9 +522,11 @@ def _with_timestamps(path: Path, setts: str) -> Path:
     return path
 
 
-def test_sound_that_arrives_in_bursts_is_not_cut(tmp_path):
-    # Packets of 20 ms, stamped by tens: ten with one time, then 0.2 s on.
-    clip = _with_timestamps(tmp_path / "bursts.mkv", "floor(N/20)*0.4/TB+mod(N\\,20)*0.001/TB")
+@pytest.mark.parametrize("packets", [20, 150])
+def test_sound_that_arrives_in_bursts_is_not_cut(tmp_path, packets):
+    # Packets of 20 ms: so many with almost one time, then a step.
+    clip = _with_timestamps(
+        tmp_path / "bursts.mkv", f"floor(N/{packets})*{packets * 0.02}/TB+mod(N\\,{packets})*0.001/TB")
     wav = tmp_path / "out.wav"
     extract_audio_16k_mono(clip, wav, tmp_path / "log.txt")
     assert _sound_by_time(wav).count(440) >= 98
@@ -544,3 +546,14 @@ def test_sound_that_starts_late_stays_late_in_a_transport_stream(tmp_path):
     wav = tmp_path / "out.wav"
     extract_audio_16k_mono(clip, wav, tmp_path / "log.txt")
     assert _sound_by_time(wav).index(880) in (19, 20, 21)
+
+
+def test_sparse_speech_keeps_its_times(tmp_path):
+    """A participant's track of a call: silence is not stored, only skipped."""
+    clip = _with_timestamps(tmp_path / "sparse.mkv", "PTS+floor(N/50)*300/TB")
+    wav = tmp_path / "out.wav"
+    extract_audio_16k_mono(clip, wav, tmp_path / "log.txt")
+    # A second of sound, 300 s of nothing, and so on.
+    assert abs(probe_duration(wav) - 10 * 301) < 1
+    assert _heard(wav, 5 * 301 + 0.3) == 440
+    assert _heard(wav, 5 * 301 + 150) == 0

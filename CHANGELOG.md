@@ -42,7 +42,7 @@ All notable changes to this project are documented in this file.
     pictures may still show for a moment, now without their sound, and the
     transcript keeps time with the player. (vts-ine0)
 - The transcript of a video whose sound starts later than its picture, or has
-  gaps of a second or more, keeps time with the player, a single file
+  gaps, keeps time with the player, a single file
   included. (vts-ine0)
 - The transcript of a file with several sound tracks is of the first track, the
   one the player plays. (vts-1hy7)

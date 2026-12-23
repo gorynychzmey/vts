@@ -181,9 +181,9 @@ def extract_audio_16k_mono(
                 return
 
 
-# Below this many bytes for a second of its length a file is not a long
-# recording but a short one with a jump in its timestamps.
-_LEAST_BYTES_PER_SECOND = 250
+# A longer pause is taken for a jump in the timestamps of a damaged file: filled,
+# it makes hours of silence and gigabytes.
+_LONGEST_PAUSE_S = 3600
 
 
 def _keep_time(path: Path, *, stop: threading.Event | None = None) -> list[str]:
@@ -194,7 +194,7 @@ def _keep_time(path: Path, *, stop: threading.Event | None = None) -> list[str]:
     """
     proc = run_child(
         ["ffprobe", "-v", "error", "-show_entries",
-         "format=format_name,start_time,duration,size:stream=codec_type,start_time",
+         "format=format_name,start_time:stream=codec_type,start_time",
          "-of", "json", str(path)], stop=stop,
     )
     payload = json.loads(proc.stdout or "{}")
@@ -206,19 +206,22 @@ def _keep_time(path: Path, *, stop: threading.Event | None = None) -> list[str]:
         except (TypeError, ValueError):
             return 0.0
 
-    if _seconds(fmt.get("size")) < _seconds(fmt.get("duration")) * _LEAST_BYTES_PER_SECOND:
-        return []
-    late = ""
+    wait = 0.0
     if fmt.get("format_name") == "mpegts":
         # Here ffmpeg counts from the start of the streams it reads, so the
         # wait for the sound is not in the timestamps it gives.
         sound = next((s for s in payload.get("streams") or [] if s.get("codec_type") == "audio"), {})
-        wait = _seconds(sound.get("start_time")) - _seconds(fmt.get("start_time"))
-        if wait > 0:
-            late = f"asetpts=PTS+{wait:.6f}/TB,"
-    # Only a second or more is put right. The filter not only fills but also
-    # cuts, and where timestamps come in bursts a finer setting cuts speech.
-    return ["-af", f"{late}aresample=async=1:min_hard_comp=1:first_pts=0"]
+        wait = max(0.0, _seconds(sound.get("start_time")) - _seconds(fmt.get("start_time")))
+    # aresample not only fills gaps but also cuts sound whose timestamps lie
+    # behind it, as they do where they come in bursts. So none is let through
+    # that is earlier than the end of the sound so far. The variables: 0 that
+    # end, 1 this frame's time, 2 what jumps have added.
+    times = (
+        f"st(1,PTS+{wait:.6f}/TB-ld(2));"
+        f"if(gt(ld(1)-ld(0),{_LONGEST_PAUSE_S}/TB),st(2,ld(2)+ld(1)-ld(0));st(1,ld(0)));"
+        "st(1,max(ld(1),ld(0)));st(0,ld(1)+NB_SAMPLES);ld(1)"
+    )
+    return ["-af", f"asetpts='{times}',aresample=async=1:min_hard_comp=0.3:first_pts=0"]
 
 
 def _count_sound_tracks(path: Path, *, stop: threading.Event | None = None) -> int:
