@@ -73,7 +73,9 @@ async function subscribedHere() {
     });
     return Boolean(status && status.subscribed);
   } catch {
-    return true; // no answer: go by the browser
+    // Unknown: offer to turn them on. That repeats harmlessly, while turning
+    // off could end the subscription of the browser's other user.
+    return false;
   }
 }
 
@@ -113,31 +115,14 @@ function loadUploadConfig() {
   return uploadConfigLoad;
 }
 
-async function subscribeToPush() {
-  pushStateSeq += 1;
-  if (!pushConfig || !pushConfig.public_key) {
-    window.alert(t("push.not_configured"));
-    return;
-  }
-  if (Notification.permission === "denied") {
-    window.alert(t("push.blocked"));
-    return;
-  }
-  setPushButtonState("pending");
+async function registerPushSubscription() {
+  const reg = await navigator.serviceWorker.ready;
+  const sub = await reg.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: urlBase64ToUint8Array(pushConfig.public_key),
+  });
+  const json = sub.toJSON();
   try {
-    if (Notification.permission !== "granted") {
-      const perm = await Notification.requestPermission();
-      if (perm !== "granted") {
-        setPushButtonState("idle");
-        return;
-      }
-    }
-    const reg = await navigator.serviceWorker.ready;
-    const sub = await reg.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(pushConfig.public_key),
-    });
-    const json = sub.toJSON();
     await api("/api/push/subscribe", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -148,10 +133,38 @@ async function subscribeToPush() {
         user_agent: navigator.userAgent,
       }),
     });
-    setPushButtonState("subscribed");
+  } catch (err) {
+    // The server holds this address for somebody else, with other keys. The
+    // browser would offer the same address for ever, so it drops it.
+    if (apiStatus(err) === 409) await sub.unsubscribe();
+    throw err;
+  }
+}
+
+async function subscribeToPush() {
+  if (!pushConfig || !pushConfig.public_key) {
+    window.alert(t("push.not_configured"));
+    return;
+  }
+  if (Notification.permission === "denied") {
+    window.alert(t("push.blocked"));
+    return;
+  }
+  pushStateSeq += 1;
+  setPushButtonState("pending");
+  try {
+    if (Notification.permission !== "granted") {
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") return;
+    }
+    await registerPushSubscription().catch((err) => {
+      if (apiStatus(err) !== 409) throw err;
+      return registerPushSubscription();
+    });
   } catch (err) {
     console.error("push subscribe failed", err);
-    setPushButtonState("idle");
+  } finally {
+    await refreshPushState();
   }
 }
 
@@ -169,12 +182,13 @@ async function unsubscribeFromPush() {
       await sub.unsubscribe();
     }
   } finally {
-    setPushButtonState("idle");
+    await refreshPushState();
   }
 }
 
+// A press does what the button says.
 async function togglePush() {
-  if (await subscribedHere()) {
+  if (pushToggleBtn.classList.contains("push-active")) {
     await unsubscribeFromPush();
   } else {
     await subscribeToPush();
