@@ -493,13 +493,14 @@ def archive_blocking_run(runs: list[Task]) -> Task | None:
 
 
 class ArchiveOutcome(NamedTuple):
-    """What `archive_recording` did: "archived", "in_progress" or "shared",
-    the runs it moved to `archived`, and with "in_progress" the status of the
-    run in the way."""
+    """What `archive_recording` did: "archived", "in_progress", "shared" or
+    "unsettled", the runs it moved to `archived`, with "in_progress" the
+    status of the run in the way, and with "unsettled" the refusal's code."""
 
     status: str
     moved: list[AnnouncedRun]
     blocking: TaskStatus | None = None
+    reason: str | None = None
 
 
 async def lock_for_archive(
@@ -542,6 +543,8 @@ async def archive_recording(
     the directory, and "shared", changing nothing, while another recording or
     a task outside this recording points at the same directory: stripping it
     would take that one's media too, unasked (the guard delete uses).
+    "unsettled", archiving nothing, while the files may be another version's
+    than the recording's rows say (`_settle_for_archive`).
     Otherwise stamps `archived_at` once, moves each finished run to `archived`
     (so it leaves Processing) and lists the recording: an archived recording
     is not in Processing, so it must be in the Library even without text.
@@ -565,6 +568,9 @@ async def archive_recording(
         recording_id=recording.id, task_id=recording.source_task_id,
     ):
         return ArchiveOutcome("shared", [])
+    refused = await _settle_for_archive(session, runs)
+    if refused is not None:
+        return ArchiveOutcome("unsettled", [], reason=refused)
     if recording.archived_at is None:
         recording.archived_at = utcnow()
     moved: list[AnnouncedRun] = []
@@ -575,6 +581,27 @@ async def archive_recording(
     repo.ensure_listed(recording)
     await session.flush()
     return ArchiveOutcome("archived", moved)
+
+
+async def _settle_for_archive(session: AsyncSession, runs: list[Task]) -> str | None:
+    """An archive keeps the files as they are for good: nothing settles them
+    afterwards, and the versions that hold the right ones go in time. So they
+    are settled first, and an archive that cannot have it is refused: returns
+    the refusal's code then, else None. So is one of a run with an edit that
+    still waits: applied later, it would find the media gone. The caller holds
+    the locks of an archive."""
+    from vts.services.reprocess import EditWaiting, FilesUnsettled, settle_files_or_refuse
+
+    for run in runs:
+        if run.pending_edit and TaskStatus(run.status) in (
+            TaskStatus.failed, TaskStatus.awaiting_input,
+        ):
+            return EditWaiting().reason
+        try:
+            await settle_files_or_refuse(session, run)
+        except FilesUnsettled as exc:
+            return exc.reason
+    return None
 
 
 async def strip_archived(
@@ -661,7 +688,8 @@ async def finish_archives(session: AsyncSession) -> int:
 
     It deletes user files, so it acts only on a recording that is archived
     when looked at under the locks an archive takes, and only where an archive
-    would act now: no run in progress, the directory nobody else's.
+    would act now: no run in progress, the directory nobody else's. The files
+    are the recording's own: the archive settled them before it committed.
     """
     from types import SimpleNamespace
 
