@@ -340,7 +340,7 @@ class TaskProcessor:
                     session, repo, task, logger, requeue=False,
                 ) is None or not await self._let_go_paused(session, repo, task_id, logger):
                     logger.info("task %s deleted mid-flight; exiting quietly", task_id)
-                    await self._drop_pause_request(task_id)
+                    await self._drop_pause_request(task_id, logger)
             except TaskAwaitingInput as e:
                 logger.info("task awaiting input: %s (step=%s)", task.id, e.step)
                 # An edit pending as the label wait begins is applied first.
@@ -362,7 +362,7 @@ class TaskProcessor:
                     await session.commit()
                 # A pause asked for during the step is moot: the run waits for
                 # the user anyway. Left up, it would refuse the dialog's Start.
-                await self._drop_pause_request(task_id)
+                await self._drop_pause_request(task_id, logger)
                 await announce_status(
                     self.bus, AnnouncedRun.of(task), TaskStatus.awaiting_input.value,
                     action="waiting for input", awaiting_step=e.step,
@@ -373,18 +373,18 @@ class TaskProcessor:
                 # (vts-d64). The session's aborted transaction is rolled back by
                 # the `async with self.session_factory()` context on exit.
                 logger.info("task %s deleted mid-flight; exiting quietly", task_id)
-                await self._drop_pause_request(task_id)
+                await self._drop_pause_request(task_id, logger)
             except DiarizationCancelled:
                 # Same as _TaskGone, but noticed from inside the step: only
                 # diarization runs long enough to be worth interrupting rather
                 # than waiting out. The user discarded it, so exit quietly.
                 logger.info("task %s cancelled during diarization; exiting quietly", task_id)
-                await self._drop_pause_request(task_id)
+                await self._drop_pause_request(task_id, logger)
             except DownloadCancelled:
                 # As above, from the other long step. The download child has
                 # already been killed by the progress callback that raised this.
                 logger.info("task %s cancelled during download; exiting quietly", task_id)
-                await self._drop_pause_request(task_id)
+                await self._drop_pause_request(task_id, logger)
             except asyncio.CancelledError:
                 # The worker pool interrupted us (WorkerPool.watch_cancels).
                 # A pause interrupts the same way a cancel does, so the flag
@@ -432,7 +432,7 @@ class TaskProcessor:
                 if locked is None:
                     await session.rollback()
                     logger.info("task %s deleted mid-flight; exiting quietly", task_id)
-                    await self._drop_pause_request(task_id)
+                    await self._drop_pause_request(task_id, logger)
                     return
                 task = locked
                 if task.status == TaskStatus.completed:
@@ -449,7 +449,7 @@ class TaskProcessor:
                 await session.commit()
                 # A pause asked for during the failed step is moot; left up,
                 # it would refuse the dialog's Start (vts-6ybt).
-                await self._drop_pause_request(task_id)
+                await self._drop_pause_request(task_id, logger)
                 # A failed rerun parks its results in a version and shows the
                 # recording's previous version again (vts-6ybt), before anyone
                 # is told: a page that reloads on the event must read the
@@ -573,7 +573,7 @@ class TaskProcessor:
             await repo.set_task_status(locked, TaskStatus.paused)
             await session.commit()
             if user_pause:
-                await self._drop_pause_request(run_id)
+                await self._drop_pause_request(run_id, logger)
             logger.info("paused between steps for the reprocess dialog")
             await announce_status(
                 self.bus, announced, TaskStatus.paused.value, action="pausing for an edit",
@@ -638,7 +638,7 @@ class TaskProcessor:
         task_id = task.id
         # A pause asked for during the last step is moot. Left up, it would
         # interrupt what follows.
-        await self._drop_pause_request(task_id)
+        await self._drop_pause_request(task_id, logger)
         try:
             await announce_status(
                 self.bus, AnnouncedRun.of(task), TaskStatus.completed.value, action="completing",
@@ -700,7 +700,7 @@ class TaskProcessor:
         except Exception:
             logger.exception("announcing the deliveries of task %s failed", task.id)
 
-    async def _drop_pause_request(self, task_id: uuid.UUID) -> None:
+    async def _drop_pause_request(self, task_id: uuid.UUID, logger: logging.Logger) -> None:
         """Withdraw a pause that means nothing any more. For a run whose
         outcome is committed: an unreachable Redis is logged, and what follows
         (the restore after a failure, the announcement) goes on. The flag
@@ -708,9 +708,7 @@ class TaskProcessor:
         try:
             await self.bus.clear_pause_request(task_id)
         except Exception:  # noqa: BLE001 - logged
-            logging.getLogger(__name__).warning(
-                "could not withdraw the pause of %s", task_id, exc_info=True,
-            )
+            logger.warning("could not withdraw the pause of %s", task_id, exc_info=True)
 
     async def _let_go_paused(
         self, session: AsyncSession, repo: Repo, task_id: uuid.UUID, logger: logging.Logger,

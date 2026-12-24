@@ -4,9 +4,9 @@ All notable changes to this project are documented in this file.
 
 ## 1.15.8 — Left-overs of the clean-up
 
-- A run that fails while Redis is away is still put right at once: a failed
-  reprocessing shows the previous version again without waiting for the
-  worker's next start. (vts-hirx)
+- A run that fails during a short interruption of Redis is still put right at
+  once: a failed reprocessing shows the previous version again without waiting
+  for the worker's next start. (vts-hirx)
 
 ## 1.15.7 — A compact form for new tasks, and interrupted work put right
 
