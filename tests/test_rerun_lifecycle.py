@@ -3643,3 +3643,108 @@ async def test_a_failed_delete_does_not_keep_the_rest_of_the_batch(
 
     assert await _run(factory, runs["a"].id) is not None
     assert await _run(factory, runs["b"].id) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True])
+async def test_a_canceled_rerun_is_deleted_next_to_a_newer_unfinished_one(
+    authed_app, client, tmp_path, monkeypatch, fails,
+):
+    """A canceled run is no unfinished one, so a newer run may be. The delete
+    must not make it a second one (uq_tasks_one_unfinished_run), and what the
+    newer run has is left alone. A delete that fails leaves it canceled."""
+    from vts.services import reprocess
+
+    app, factory = authed_app
+    app.state.redis = redis = _RecordingRedis()
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    old = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    async with factory() as session:
+        (await session.get(Task, old.id)).status = TaskStatus.canceled
+        await session.commit()
+    new = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    _write(root, "outputs/transcript.txt", "of the newer run")
+    files, shown = _files(root), await _recording_state(factory, rec_id)
+    body = {"task_ids": [str(old.id)]}
+
+    if fails:
+        async def _fail(*args, **kwargs):
+            raise OSError("disk full")
+
+        monkeypatch.setattr("vts.api._helpers.recordings.delete_task", _fail)
+        with pytest.raises(OSError):
+            await client.request("DELETE", "/api/tasks", json=body)
+        assert (await _run(factory, old.id)).status == TaskStatus.canceled
+        assert [
+            message["data"]["status"] for _channel, message in redis.published
+            if message.get("event") == "task_status"
+        ] == ["canceled"]
+    else:
+        resp = await client.request("DELETE", "/api/tasks", json=body)
+        assert (resp.status_code, resp.json()["results"]) == (200, {str(old.id): "deleted"})
+        assert await _run(factory, old.id) is None
+
+    assert (await _run(factory, new.id)).status == TaskStatus.queued
+    assert _files(root) == files
+    assert await _recording_state(factory, rec_id) == shown
+    assert reprocess.is_rerun(await _run(factory, new.id))
+
+
+@pytest.mark.asyncio
+async def test_a_delete_goes_on_when_the_cancel_request_cannot_be_sent(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    """Redis is away after the delete's mark is committed. No worker holds the
+    run, so nobody waits for that request: the delete must not stop half way."""
+    from vts.services.redis_bus import RedisBus
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    files, shown = _files(root), await _recording_state(factory, rec_id)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+
+    async def _away(self, task_id):
+        raise ConnectionError("redis is away")
+
+    monkeypatch.setattr(RedisBus, "request_cancel", _away)
+    resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run.id)]})
+
+    assert (resp.status_code, resp.json()["results"]) == (200, {str(run.id): "deleted"})
+    assert await _run(factory, run.id) is None
+    assert _files(root) == files
+    assert await _recording_state(factory, rec_id) == shown
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_request_a_worker_needs_is_not_lost_silently(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    """A worker holds one of the runs and could not be told: that is an error,
+    but the other run of the batch is deleted all the same."""
+    from vts.services.redis_bus import RedisBus
+
+    _app, factory = authed_app
+    runs = {}
+    for name in ("held", "free"):
+        _first, rec_id = await _seed(factory, tmp_path / name)
+        runs[name] = await _start(
+            factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"),
+        )
+    async with factory() as session:
+        (await session.get(Task, runs["held"].id)).status = TaskStatus.running
+        await session.commit()
+
+    async def _away(self, task_id):
+        raise ConnectionError("redis is away")
+
+    monkeypatch.setattr(RedisBus, "request_cancel", _away)
+    with pytest.raises(ConnectionError):
+        await client.request("DELETE", "/api/tasks", json={
+            "task_ids": [str(run.id) for run in runs.values()],
+        })
+
+    assert await _run(factory, runs["free"].id) is None
+    held = await _run(factory, runs["held"].id)
+    assert held.status == TaskStatus.running and held.options["delete_requested"]

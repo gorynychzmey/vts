@@ -997,8 +997,11 @@ async def delete_tasks(
             elif locked is not None and restores_on_delete(locked):
                 await request_delete(session, task)
                 # The status of a run whose delete has not happened: the pages
-                # offer to delete it again, and no worker takes it.
-                if locked.status != TaskStatus.failed:
+                # offer to delete it again, and no worker takes it. A canceled
+                # run stays as it is: no worker takes that one either, and a
+                # newer run may be the recording's one unfinished run already
+                # (uq_tasks_one_unfinished_run).
+                if _ts.in_processing(locked.status) and locked.status != TaskStatus.failed:
                     await repo.set_task_status(locked, TaskStatus.failed)
                 restoring.append(task)
             else:
@@ -1022,21 +1025,32 @@ async def delete_tasks(
     # Read before the commit expires the deleted rows' attributes.
     deleted = [AnnouncedRun.of(t) for t in tasks_to_delete]
     rerun_ids = [t.id for t in [*tasks_to_delete, *restoring, *deferred] if _is_rerun_task(t)]
-    restoring_runs = [(t.id, AnnouncedRun.of(t)) for t in restoring]
+    held_ids = {t.id for t in deferred}
+    restoring_runs = [(t.id, AnnouncedRun.of(t), TaskStatus(t.status)) for t in restoring]
     paused_deferred = [t.id for t in deferred if t.status == TaskStatus.paused]
     await session.commit()
     # Committed: a rerun's mark (or its deletion) is visible before the
     # worker is asked to let go of it.
-    await asyncio.gather(*[bus.request_cancel(run_id) for run_id in rerun_ids])
     failure: Exception | None = None
-    for run_id, announced in restoring_runs:
+    asked = await asyncio.gather(
+        *[bus.request_cancel(run_id) for run_id in rerun_ids], return_exceptions=True,
+    )
+    for run_id, answer in zip(rerun_ids, asked, strict=True):
+        if not isinstance(answer, BaseException):
+            continue
+        logger.error("could not ask for the cancel of rerun %s", run_id, exc_info=answer)
+        # Only a run a worker holds needs it. The others are deleted already or
+        # below, and must not be left half deleted for want of it.
+        if run_id in held_ids and isinstance(answer, Exception):
+            failure = failure or answer
+    for run_id, announced, status in restoring_runs:
         try:
             done = await finish_requested_delete(session, run_id, settings=settings)
         except Exception as exc:  # noqa: BLE001 - raised below, once the others are done
             logger.exception("deleting rerun %s failed", run_id)
             await session.rollback()
             await announce_status(
-                bus, announced, TaskStatus.failed.value, action="a failed delete",
+                bus, announced, status.value, action="a failed delete",
             )
             failure = failure or exc
             continue
