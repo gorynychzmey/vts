@@ -1,0 +1,48 @@
+name: Trial Image Build
+
+# The image build and its tests, as after a build-* tag, but before the tag and
+# without publishing. It exists because build-1.15.2 failed only after the tag:
+# the tests run inside the image too, and the image lacked git (vts-12zk).
+#
+# It cannot publish: the token may only read the repository, there is no
+# registry login, no secret is used, and PUSH_IMAGES=false makes build.sh skip
+# every write to a registry. The release build's cache is read anonymously;
+# where that is not possible the build is only slower.
+on:
+  push:
+    # Temporary, to see the first run before the merge.
+    branches: [fix/locked-deps]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trial-image-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build the image and test inside it
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build and test without publishing
+        shell: bash
+        env:
+          CONTAINER_ENGINE: docker
+          PUSH_IMAGES: "false"
+          IMAGE_REPO: localhost/vts-trial
+          CACHE_REPO: ${{ vars.GHCR_IMAGE_REPO }}
+        run: |
+          set -euo pipefail
+          export BUILDX_CACHE_REPO="${CACHE_REPO:-ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/vts}"
+          bash ./build.sh

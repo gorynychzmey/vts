@@ -11,6 +11,16 @@ BUILDX_CACHE_MODE="${BUILDX_CACHE_MODE:-max}"
 BUILDX_PLATFORM="${BUILDX_PLATFORM:-}"
 BUILDX_PROGRESS="${BUILDX_PROGRESS:-auto}"
 VERSION_OVERRIDE="${VERSION_OVERRIDE:-}"
+# false: build and test only. Nothing is written to a registry, the build cache
+# included, and the local `latest` tag stays where it is.
+PUSH_IMAGES="${PUSH_IMAGES:-true}"
+case "${PUSH_IMAGES}" in
+  true|false) ;;
+  *)
+    echo "Invalid PUSH_IMAGES value: ${PUSH_IMAGES} (expected: true|false)"
+    exit 1
+    ;;
+esac
 if [[ -n "${VERSION_OVERRIDE}" ]]; then
   VERSION="${VERSION_OVERRIDE}"
 else
@@ -24,8 +34,21 @@ fi
 
 VTS_IMAGE="${IMAGE_REPO}:${VERSION}"
 VTS_LATEST="${IMAGE_REPO}:latest"
-PYTEST_VERSION="${PYTEST_VERSION:-8.4.2}"
-PYTEST_ASYNCIO_VERSION="${PYTEST_ASYNCIO_VERSION:-0.26.0}"
+image_tags=(-t "${VTS_IMAGE}")
+if [[ "${PUSH_IMAGES}" == "true" ]]; then
+  image_tags+=(-t "${VTS_LATEST}")
+fi
+
+push_images() {
+  local engine="${1}"
+  if [[ "${PUSH_IMAGES}" != "true" ]]; then
+    echo "PUSH_IMAGES=false: ${VTS_IMAGE} was built and tested, nothing is pushed"
+    return
+  fi
+  echo "Pushing images"
+  "${engine}" push "${VTS_IMAGE}"
+  "${engine}" push "${VTS_LATEST}"
+}
 
 run_tests_in_container() {
   local runtime="${1}"
@@ -111,7 +134,7 @@ run_tests_in_container() {
   # despite @pytest.mark.asyncio, so guard explicitly. Eight consecutive
   # CI failures on 2026-05-22 traced to this gap.
   "${runtime}" "${run_args[@]}" "${VTS_IMAGE}" -lc \
-    "pip install -q pytest==${PYTEST_VERSION} pytest-asyncio==${PYTEST_ASYNCIO_VERSION} \
+    "pip install -q -r requirements-dev.txt \
      && python -c 'import pytest_asyncio; print(\"pytest-asyncio\", pytest_asyncio.__version__)' \
      && python -m pytest -q tests"
 }
@@ -168,35 +191,31 @@ if [[ "${use_buildx}" == "true" ]]; then
     common_args+=(--platform "${BUILDX_PLATFORM}")
   fi
 
+  cache_args=(--cache-from "type=registry,ref=${BUILDX_CACHE_REPO}:buildcache-vts")
+  if [[ "${PUSH_IMAGES}" == "true" ]]; then
+    cache_args+=(--cache-to "type=registry,ref=${BUILDX_CACHE_REPO}:buildcache-vts,mode=${BUILDX_CACHE_MODE}")
+  fi
+
   docker buildx build \
     -f docker/vts.Dockerfile \
     "${common_args[@]}" \
-    --cache-from "type=registry,ref=${BUILDX_CACHE_REPO}:buildcache-vts" \
-    --cache-to "type=registry,ref=${BUILDX_CACHE_REPO}:buildcache-vts,mode=${BUILDX_CACHE_MODE}" \
-    -t "${VTS_IMAGE}" \
-    -t "${VTS_LATEST}" \
+    "${cache_args[@]}" \
+    "${image_tags[@]}" \
     --load .
 
   run_tests_in_container "docker"
-
-  echo "Pushing images"
-  docker push "${VTS_IMAGE}"
-  docker push "${VTS_LATEST}"
+  push_images "docker"
 else
-  echo "Build mode: classic ${ENGINE} build + push"
+  echo "Build mode: classic ${ENGINE} build"
   "${ENGINE}" build \
     -f docker/vts.Dockerfile \
     --build-arg VTS_VERSION="${VERSION}" \
     --build-arg APT_MIRROR="${APT_MIRROR}" \
     --build-arg APT_SECURITY_MIRROR="${APT_SECURITY_MIRROR}" \
-    -t "${VTS_IMAGE}" \
-    -t "${VTS_LATEST}" .
+    "${image_tags[@]}" .
 
   run_tests_in_container "${ENGINE}"
-
-  echo "Pushing images"
-  "${ENGINE}" push "${VTS_IMAGE}"
-  "${ENGINE}" push "${VTS_LATEST}"
+  push_images "${ENGINE}"
 fi
 
 echo "Done"

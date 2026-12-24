@@ -729,6 +729,18 @@ export APT_SECURITY_MIRROR=http://deb.debian.org/debian-security
 ./build.sh
 ```
 
+`PUSH_IMAGES=false` builds the image and runs the tests in it, but writes
+nothing to a registry.
+
+### Trial image build
+
+`.github/workflows/trial-image-build.yml` runs `build.sh` with
+`PUSH_IMAGES=false` when a push to `main` changes `vts/__init__.py`, that is,
+when the version is bumped. It shows before the `build-*` tag whether the image
+builds and its tests pass. It can also be started by hand
+(`Actions -> Trial Image Build -> Run workflow`). It has no write access to the
+registry and does not start a deployment.
+
 ### Controlled GitHub Actions build
 
 Workflow: `.github/workflows/build-images.yml`
@@ -809,7 +821,8 @@ ssh-keyscan -H <your-hostname>
 - `build.sh` supports `docker buildx` registry cache (`cache-from` / `cache-to`).
 - Image version label is applied at the end of runtime stage, so version bumps do not invalidate heavy `apt`/`pip` layers.
 - Runtime images do not include test tooling.
-- Local test tooling is in `requirements-dev.txt`.
+- Test tooling is in `requirements-dev.txt`; `build.sh` installs it only in the throwaway test container.
+- Library versions are exact (`requirements.txt`, compiled from `requirements.in`; see `CONTRIBUTING.md`), so the `pip` layers change only with that file.
 - On Windows, fastest builds are typically from WSL2 with repository stored in Linux FS (`/home/<user>/...`), not under `C:\...`.
 
 ## API summary
