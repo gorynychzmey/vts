@@ -788,6 +788,48 @@ async def test_a_worker_stopped_right_after_the_completion_keeps_the_deliveries(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("committed", [True, False])
+async def test_a_lost_answer_to_the_completing_commit(
+    authed_app, redis, tmp_path, monkeypatch, committed,
+):
+    """The commit raises. When it went through all the same, the run stays
+    completed: as failed it would offer a Retry that delivers twice (vts-2la1)."""
+    _app, factory = authed_app
+    run_id = await _rerun_with_a_delivery(factory, tmp_path / "art")
+    _steps_that_tell_their_settings(monkeypatch, tmp_path / "art", {})
+    proc = _processor(factory, tmp_path, monkeypatch, _redis_bus(redis))
+    enqueue = proc._enqueue_deliveries
+
+    async def _then_break_the_commit(session, *args):
+        queued = await enqueue(session, *args)
+        commit = session.commit
+
+        async def _commit() -> None:
+            session.commit = commit
+            await (commit() if committed else session.rollback())
+            raise ConnectionError("connection lost during commit")
+
+        session.commit = _commit
+        return queued
+
+    monkeypatch.setattr(proc, "_enqueue_deliveries", _then_break_the_commit)
+    pushed = []
+
+    async def _push(_session, _user_id, payload) -> None:
+        pushed.append(payload["status"])
+
+    monkeypatch.setattr(proc._ctx, "send_push_safe", _push)
+    await proc.process_task(run_id)
+
+    ended = "completed" if committed else "failed"
+    stored = await _run(factory, run_id)
+    assert stored.status == TaskStatus(ended)
+    assert await _deliveries(factory, run_id) == (1 if committed else 0)
+    assert [e["status"] for e in _status_events(redis, run_id)][-1] == ended
+    assert pushed == [ended]
+
+
+@pytest.mark.asyncio
 async def test_a_delivery_that_cannot_be_queued_does_not_undo_the_completion(
     authed_app, redis, tmp_path, monkeypatch,
 ):

@@ -2251,6 +2251,41 @@ async def test_what_others_do_to_the_run_does_not_say_whether_the_edit_committed
 
 
 @pytest.mark.asyncio
+async def test_a_database_that_stays_away_does_not_keep_the_files(authed_app, tmp_path):
+    """The connection breaks as the edit commits, and nothing can be read any
+    more (vts-tidn). The files are put back all the same, and the caller gets
+    the error that happened."""
+    from vts.services.reprocess import apply_edit
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _rec_id, run_id = await _paused_rerun_from_transcription(factory, root)
+    files, versions = _files(root), {p.name for p in _versions(root)}
+
+    async with factory() as session:
+        async def _gone(*_args, **_kwargs):
+            raise ConnectionError("the database is away")
+
+        async def _commit():
+            assert _files(root) != files
+            await session.rollback()
+            session.scalar = session.refresh = session.execute = _gone
+            raise ConnectionError("connection lost during commit")
+
+        session.commit = _commit
+        with pytest.raises(ConnectionError, match="lost during commit"):
+            await apply_edit(
+                session, _Bus(), await session.get(Task, run_id),
+                options={**BASE_OPTIONS, "language": "en"},
+                start_stage=_stage("transcription"), resend=True,
+            )
+
+    assert _files(root) == files
+    # Whether the edit committed is not known, so what it cleared is kept.
+    assert versions < {p.name for p in _versions(root)}
+
+
+@pytest.mark.asyncio
 async def test_the_mark_of_an_edit_stays_on_the_run(authed_app, client, redis, tmp_path):
     """A bookkeeping id: in no answer and not in the recording's order."""
     from vts.services.recording_meta import recording_options_snapshot

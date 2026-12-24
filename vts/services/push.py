@@ -101,10 +101,12 @@ async def list_subscriptions(session: AsyncSession, user_id: uuid.UUID) -> list[
 
 _SEND_TIMEOUT_S = 30
 # The one above is for each read, so a server that sends byte by byte never
-# meets it. The caller waits no longer than this; the thread is left to finish.
+# meets it. This one is for the whole sending and frees the thread.
+_SEND_TOTAL_S = 45
+# The caller waits no longer than this, a wait for a free thread included.
 _SEND_DEADLINE_S = 60
-# Threads of their own: those left behind must not be missing where the worker
-# runs ffmpeg.
+# Threads of their own: those a slow server holds must not be missing where the
+# worker runs ffmpeg.
 _SENDERS = ThreadPoolExecutor(max_workers=8, thread_name_prefix="push")
 
 
@@ -116,16 +118,18 @@ def _send_sync(
 ) -> int:
     # Returns the HTTP status code from the push service; raises WebPushException
     # on 4xx/5xx with response attached.
-    response = webpush(
-        subscription_info=subscription_info,
-        data=data,
-        vapid_private_key=vapid_private_key,
-        vapid_claims={"sub": vapid_subject},
-        # The address came from a user, so it must not lead to our neighbours
-        # (vts-ktsy). pywebpush waits hours by default.
-        requests_session=public_session(),
-        timeout=_SEND_TIMEOUT_S,
-    )
+    # The address came from a user, so it must not lead to our neighbours
+    # (vts-ktsy), nor its server hold us up or fill the memory (vts-sgen).
+    with public_session(total_s=_SEND_TOTAL_S) as requests_session:
+        response = webpush(
+            subscription_info=subscription_info,
+            data=data,
+            vapid_private_key=vapid_private_key,
+            vapid_claims={"sub": vapid_subject},
+            requests_session=requests_session,
+            # pywebpush waits hours by default.
+            timeout=_SEND_TIMEOUT_S,
+        )
     return getattr(response, "status_code", 201)
 
 

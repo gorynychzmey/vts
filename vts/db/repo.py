@@ -2184,6 +2184,23 @@ class Repo:
         ).order_by(Speaker.name.asc())
         return list((await self.session.execute(stmt)).scalars().all())
 
+    @staticmethod
+    def _current_bindings(user_id: uuid.UUID) -> Any:
+        """(recording_id, speaker_id) of the user's labels as they stand: the
+        LATEST decision per label, the reduction of `_latest_names_by_label`.
+        A person a label was later taken from is not in it (vts-g4sv); one
+        since deleted has NULL for `speaker_id`."""
+        return (
+            select(MatchDecision.recording_id, MatchDecision.speaker_id)
+            .where(MatchDecision.user_id == user_id, MatchDecision.recording_id.isnot(None))
+            .distinct(MatchDecision.recording_id, MatchDecision.speaker_label)
+            .order_by(
+                MatchDecision.recording_id, MatchDecision.speaker_label,
+                MatchDecision.created_at.desc(), MatchDecision.id.desc(),
+            )
+            .subquery()
+        )
+
     async def diarized_recording_ids(self, user_id: uuid.UUID) -> list[uuid.UUID]:
         """Recordings with at least one label bound to a named person.
 
@@ -2193,44 +2210,27 @@ class Repo:
         return rows indistinguishable from the ones it excludes. By recording,
         so a rerun and a recording whose runs were deleted count (vts-6ybt).
         """
-        stmt = (
-            select(MatchDecision.recording_id)
-            .where(
-                MatchDecision.user_id == user_id,
-                MatchDecision.speaker_id.isnot(None),
-                MatchDecision.recording_id.isnot(None),
-            )
-            .distinct()
-        )
-        return [r[0] for r in (await self.session.execute(stmt)).all()]
+        now = self._current_bindings(user_id).c
+        stmt = select(now.recording_id).where(now.speaker_id.isnot(None)).distinct()
+        return list((await self.session.scalars(stmt)).all())
 
     async def recordings_featuring_speaker(
         self, user_id: uuid.UUID, speaker_id: uuid.UUID,
     ) -> list[uuid.UUID]:
-        """Recordings where this person was identified — the filter's backing
+        """Recordings where this person is identified — the filter's backing
         set, by recording like `diarized_recording_ids`."""
-        stmt = (
-            select(MatchDecision.recording_id)
-            .where(
-                MatchDecision.user_id == user_id,
-                MatchDecision.speaker_id == speaker_id,
-                MatchDecision.recording_id.isnot(None),
-            )
-            .distinct()
-        )
-        return [r[0] for r in (await self.session.execute(stmt)).all()]
+        now = self._current_bindings(user_id).c
+        stmt = select(now.recording_id).where(now.speaker_id == speaker_id).distinct()
+        return list((await self.session.scalars(stmt)).all())
 
     async def run_counts_by_speaker(self, user_id: uuid.UUID) -> dict[uuid.UUID, int]:
         """Per person, how many runs the recordings they are identified in have."""
+        now = self._current_bindings(user_id).c
         stmt = (
-            select(MatchDecision.speaker_id, func.count(func.distinct(Task.id)))
-            .join(Task, Task.recording_id == MatchDecision.recording_id)
-            .where(
-                MatchDecision.user_id == user_id,
-                MatchDecision.speaker_id.isnot(None),
-                Task.user_id == user_id,
-            )
-            .group_by(MatchDecision.speaker_id)
+            select(now.speaker_id, func.count(func.distinct(Task.id)))
+            .join(Task, Task.recording_id == now.recording_id)
+            .where(now.speaker_id.isnot(None), Task.user_id == user_id)
+            .group_by(now.speaker_id)
         )
         return {sid: int(n) for sid, n in (await self.session.execute(stmt)).all()}
 

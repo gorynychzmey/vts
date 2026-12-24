@@ -319,6 +319,8 @@ def test_stderr_tail_still_reaches_the_failure_message(
         textwrap.dedent(
             """
             import sys
+            # A tag in cp1251, printed by ffmpeg as it is (vts-r29y).
+            sys.stderr.buffer.write(b"title: \\xcb\\xe5\\xea\\n")
             sys.stderr.write("ffmpeg: Invalid data found when processing input\\n")
             sys.stderr.flush()
             sys.exit(3)

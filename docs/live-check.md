@@ -149,6 +149,22 @@ loginctl enable-linger            # so that it runs while you are signed out
 journalctl --user -u vts-live-check
 ```
 
+The scripts have to match the server: an old checkout looks for buttons that a
+new release may have moved. If nobody updates the checkout by hand, give the
+check one of its own and move it before each run. With
+`ExecStartPre=-%h/.local/bin/vts-live-check-checkout` in the unit (the `-` lets
+the check run from the last checkout when this step fails):
+
+```bash
+#!/bin/bash
+set -euo pipefail
+cd "$HOME/vts"
+version=$(curl -fsS --max-time 20 "$VTS_LIVE_CHECK_URL/api/version" | jq -er .version)
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+git fetch -q --tags origin
+git checkout -q --detach "build-$version"
+```
+
 A failed unit is what to alert on. Exit code 3 also makes the unit fail, and
 that is meant: it needs a look too, because it is either a long queue or a
 worker that takes nothing, and a unit that treated it as success would stay

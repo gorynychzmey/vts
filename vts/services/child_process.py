@@ -74,7 +74,8 @@ def run_child(
         raise ProcessStopped(command[0])
     proc = subprocess.Popen(
         command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, start_new_session=True,
+        # ffmpeg prints a file's tags as they are, and old ones are not UTF-8.
+        text=True, encoding="utf-8", errors="replace", start_new_session=True,
     )
     try:
         while True:

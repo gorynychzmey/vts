@@ -235,6 +235,51 @@ def format_metrics(text: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Transcript cleaning (vts-k3sq)
+# ---------------------------------------------------------------------------
+
+# From segment_prompt.md, without the words that often mean something ("там",
+# "like", "also"): their survival says nothing about the cleaning.
+_FILLERS = re.compile(
+    r"\b(?:ну|вот|типа|как бы|значит|короче|это самое|этот самый|э-э+|uh|um|you know|ähm?)\b",
+    re.IGNORECASE,
+)
+# Speech runs into a filler sooner than this, so a longer stretch taken over
+# letter by letter was mostly not edited.
+_LITERAL_RUN = 60
+
+
+def cleaning_metrics(cleaned: str, source: str) -> dict[str, Any]:
+    """Whether a cleaned transcript window was cleaned at all.
+
+    `compression_ratio` cannot tell: fillers are a few percent of the text, so
+    good cleaning and an echo of the input both come out near 1.
+
+    - `fillers_in_source`: filler words in the input.
+    - `filler_removed_pct`: how many percent of them are gone; None when there
+      were none. Measured: 75-94 for a cleaning, 1-8 for an echo.
+    - `literal_pct`: percent of the output inside stretches of 60 characters
+      or more that stand in the input letter by letter.
+    """
+    before = len(_FILLERS.findall(source))
+    after = len(_FILLERS.findall(cleaned))
+    removed = round(100 * max(before - after, 0) / before, 1) if before else None
+
+    source, cleaned = (" ".join(text.split()) for text in (source, cleaned))
+    runs = {source[i:i + _LITERAL_RUN] for i in range(len(source) - _LITERAL_RUN + 1)}
+    literal = covered = 0
+    for i in range(len(cleaned) - _LITERAL_RUN + 1):
+        if cleaned[i:i + _LITERAL_RUN] in runs:
+            literal += i + _LITERAL_RUN - max(i, covered)
+            covered = i + _LITERAL_RUN
+    return {
+        "fillers_in_source": before,
+        "filler_removed_pct": removed,
+        "literal_pct": round(100 * literal / len(cleaned), 1) if cleaned else 0.0,
+    }
+
+
+# ---------------------------------------------------------------------------
 # QualityAnalyzer — main interface
 # ---------------------------------------------------------------------------
 

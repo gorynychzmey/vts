@@ -19,9 +19,10 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -1613,6 +1614,14 @@ async def _lock_recording(session: AsyncSession, recording_id: uuid.UUID) -> Any
     )
 
 
+def _plain_row(recording: Recording) -> SimpleNamespace:
+    """The recording's columns as they are now, apart from its session."""
+    return SimpleNamespace(**{
+        column.key: copy.deepcopy(getattr(recording, column.key))
+        for column in inspect(Recording).column_attrs
+    })
+
+
 def _undo_edit_files(
     recording: Any, run_id: uuid.UUID, *, parked: dict | None, edit_version: str | None,
 ) -> bool:
@@ -1780,6 +1789,9 @@ async def apply_edit(
     was_status = TaskStatus(locked.status)
     run_id, owner_id, announced = locked.id, locked.user_id, AnnouncedRun.of(locked)
     parked = dict(locked.options) if is_parked(locked) else None
+    # What putting the files back reads. The rollback expires the row itself,
+    # and it cannot be read again when the database is what failed (vts-tidn).
+    before = _plain_row(recording)
     made: list[str] = []
     edit_id = str(uuid.uuid4())
     committing = False
@@ -1867,14 +1879,13 @@ async def apply_edit(
         if committed is not True:
             try:
                 await session.rollback()
-                await session.refresh(recording)
             except Exception:  # noqa: BLE001 - the files are put back regardless
                 logger.exception("rolling back an edit of run %s", run_id)
             files_back = _undo_edit_files(
-                recording, run_id, parked=parked, edit_version=made[0] if made else None,
+                before, run_id, parked=parked, edit_version=made[0] if made else None,
             )
             if files_back and committed is False:
-                _remove_versions(recording, made)
+                _remove_versions(before, made)
             raise
         if not isinstance(exc, Exception):
             # Interrupted, not failed: the edit stands, the caller stops.

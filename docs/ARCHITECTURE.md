@@ -211,9 +211,9 @@ Every task run emits structured metrics to a JSONL file (one JSON object per lin
 
 - `download`, `extract_audio`, `trim_initial_silence`, `segment_audio`, `detect_language`, `transcribe_segments`, `merge_transcript`, `prepare_llama_model`, `prepare_summary_chunks`, `summarize_windows`, `pack_window_notes`, `summarize_final` — wall time per pipeline step
 - `transcribe.segment` — per-segment ASR: `rtf`, `t_wall_ms`, `t_queue_ms`, `retries`
-- `summarize.segment` — per-window LLM: `llm_prompt_tokens`, `llm_completion_tokens`, `llm_tok_per_s`, `compression_ratio`, `redundancy_dup_sentence_ratio`, `number_mismatch_count`, `format`
-- `summarize.global` — final summary: same fields as above + `packing_triggered`
-- `task.final` — aggregates: `p50/p95` for RTF, tok/s, compression ratio, redundancy; worst-3 by number mismatch and redundancy
+- `summarize.segment` — per-window LLM: `llm_prompt_tokens`, `llm_completion_tokens`, `llm_tok_per_s`, `compression_ratio`, `redundancy_dup_sentence_ratio`, `number_mismatch_count`, `format`, and what tells a cleaned window from an echoed one, which `compression_ratio` cannot: `fillers_in_source`, `filler_removed_pct` (about 75–94 for a cleaning, below 10 for an echo), `literal_pct` (share of the output copied in stretches of 60 characters or more)
+- `summarize.global` — final summary: the fields of `summarize.segment` without those three, + `packing_triggered`
+- `task.final` — aggregates: `p50/p95` for RTF, tok/s, compression ratio, redundancy; `p50` for the cleaning fields; worst-3 by number mismatch and redundancy
 
 **Example JSONL line** (`summarize.segment`):
 

@@ -35,7 +35,7 @@ from vts.services.summarizer import (
     split_utterances,
 )
 from vts.services.storage import write_json
-from vts.metrics import QualityAnalyzer
+from vts.metrics import QualityAnalyzer, cleaning_metrics
 
 if TYPE_CHECKING:
     from vts.pipeline.context import PipelineContext
@@ -949,6 +949,7 @@ class SummarizeWindowsStep(Step):
                                 prompt_tokens=input_tokens,
                                 completion_tokens=actual_output_tokens,
                             ),
+                            **cleaning_metrics(raw, chunk),
                         })
                     window_path = summary_dir / f"window_{idx:02d}.txt"
                     window_path.write_text(raw, encoding="utf-8")

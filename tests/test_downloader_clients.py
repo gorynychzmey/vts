@@ -119,6 +119,8 @@ def test_find_single_ignores_ytdlp_partial_files(tmp_path):
     (tmp_path / "video.source.webm.part").write_bytes(b"cut short")
     (tmp_path / "video.source.webm.ytdl").write_bytes(b"{}")
     (tmp_path / "video.source.webm.part-Frag3").write_bytes(b"fragment")
+    # The copy yt-dlp's ffmpeg was repairing the finished file into (vts-jsd5).
+    (tmp_path / "video.source.temp.mp4").write_bytes(b"cut off")
     (tmp_path / "video.source.webm.part-Frag3.part").write_bytes(b"fragment")
 
     assert _find_single(tmp_path, "video.source.*") == tmp_path / "video.source.mp4"
@@ -209,7 +211,7 @@ def test_a_fragment_failure_goes_to_the_next_client_then_fails_readably(
 def test_leftovers_of_an_earlier_attempt_are_cleared_before_each_attempt(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
-    leftovers = ["audio.source.webm.part", "audio.source.webm.ytdl", "audio.source.webm.part-Frag3"]
+    leftovers = ["audio.source.temp.m4a", "audio.source.webm.part", "audio.source.webm.ytdl", "audio.source.webm.part-Frag3"]
     kept = ["video.source.mp4.part", "audio.source.m4a"]
     for name in leftovers + kept:
         (tmp_path / name).write_bytes(b"x")

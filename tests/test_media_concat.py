@@ -557,3 +557,27 @@ def test_sparse_speech_keeps_its_times(tmp_path):
     assert abs(probe_duration(wav) - 10 * 301) < 1
     assert _heard(wav, 5 * 301 + 0.3) == 440
     assert _heard(wav, 5 * 301 + 150) == 0
+
+
+@pytest.mark.parametrize("suffix", [".mp3", ".wav"])
+def test_tags_that_are_not_utf8_do_not_stop_the_extraction(tmp_path, suffix):
+    """ffmpeg prints the tags as they are, here in cp1251 (vts-r29y)."""
+    title = "Лекция".encode("cp1251")
+    source = tmp_path / f"old{suffix}"
+    if suffix == ".mp3":
+        _ffmpeg("-f", "lavfi", "-i", "sine=duration=1", "-map_metadata", "-1",
+                "-id3v2_version", "0", "-write_xing", "0", str(source))
+        # ID3v1: the last 128 bytes, fields of fixed length.
+        source.write_bytes(source.read_bytes() + b"TAG" + title.ljust(124, b"\0") + b"\xff")
+    else:
+        _ffmpeg("-f", "lavfi", "-i", "sine=duration=1", "-metadata", "title=ABCDEF", str(source))
+        data = source.read_bytes()
+        assert data.count(b"ABCDEF") == 1
+        source.write_bytes(data.replace(b"ABCDEF", title))
+    printed = subprocess.run(["ffmpeg", "-i", str(source)], capture_output=True).stderr
+    assert title in printed, "ffmpeg no longer prints the tag; the test proves nothing"
+
+    output = tmp_path / "audio_16k.wav"
+    extract_audio_16k_mono(source, output, tmp_path / "log.txt")
+
+    assert output.stat().st_size > 30_000  # one second of it

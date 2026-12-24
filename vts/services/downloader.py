@@ -173,6 +173,9 @@ def _run_download_subprocess(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        # The ffmpeg that yt-dlp starts prints tags in any encoding.
+        encoding="utf-8",
+        errors="replace",
         # A group of its own, so that the ffmpeg yt-dlp starts dies with it.
         start_new_session=True,
     )
@@ -479,14 +482,19 @@ def _run_process(
 
 def _is_partial_download(path: Path) -> bool:
     """A file yt-dlp is still writing, or left behind when it was killed:
-    `<name>.part`, `<name>.ytdl` (its resume state) and the fragments of a
-    segmented download (`<name>.part-Frag<N>`)."""
-    return path.name.endswith((".part", ".ytdl")) or ".part-Frag" in path.name
+    `<name>.part`, `<name>.ytdl` (its resume state), the fragments of a
+    segmented download (`<name>.part-Frag<N>`) and the copy its ffmpeg repairs
+    a finished file into (`<name>.temp.<ext>`, which then replaces the file)."""
+    return (
+        path.name.endswith((".part", ".ytdl"))
+        or ".part-Frag" in path.name
+        or path.suffixes[-2:-1] == [".temp"]
+    )
 
 
 def _discard_partials(outtmpl: str) -> None:
     """Remove what an earlier attempt left of the download `outtmpl` names:
-    `.part`, `.ytdl` and fragment files, never a finished file.
+    `.part`, `.ytdl`, `.temp` and fragment files, never a finished file.
 
     Called before every attempt, so each one starts clean. Another player
     client serves another stream (another format, other fragment URLs): a

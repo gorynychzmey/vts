@@ -15,6 +15,7 @@ from vts.metrics.aggregation import (
 from vts.metrics.emitter import MetricsEmitter
 from vts.metrics.quality import (
     QualityAnalyzer,
+    cleaning_metrics,
     compute_redundancy,
     extract_dates,
     extract_numbers,
@@ -363,6 +364,7 @@ class TestAggregation:
                 "t_wall_ms": 3000, "llm_tok_per_s": 14.5,
                 "compression_ratio": 0.38, "redundancy_dup_sentence_ratio": 0.05,
                 "number_mismatch_count": 1, "status": "ok",
+                "filler_removed_pct": 80.0, "literal_pct": 12.0,
             },
             {
                 "stage": "summarize.global",
@@ -375,5 +377,55 @@ class TestAggregation:
         assert result["p50_rtf"] is not None
         assert result["p95_rtf"] is not None
         assert result["p50_compression_ratio"] is not None
+        assert result["p50_filler_removed_pct"] == 80.0
+        assert result["p50_literal_pct"] == 12.0
         assert result["total_wall_ms_by_stage"]["transcribe.segment"] == 11000
         assert len(result["worst3_number_mismatch"]) <= 3
+
+
+# ---------------------------------------------------------------------------
+# Cleaning of a transcript window (vts-k3sq)
+# ---------------------------------------------------------------------------
+
+class TestCleaningMetrics:
+    SPOKEN = (
+        "Ну вот, мы, значит, посмотрели на отчёт за третий квартал и, короче, "
+        "решили перенести запуск. Это самое, типа, поставщик не успевает."
+    )
+
+    def test_an_echo_removes_nothing_and_is_all_literal(self):
+        assert cleaning_metrics(self.SPOKEN, self.SPOKEN) == {
+            "fillers_in_source": 6, "filler_removed_pct": 0.0, "literal_pct": 100.0,
+        }
+
+    def test_line_breaks_do_not_hide_an_echo(self):
+        assert cleaning_metrics(self.SPOKEN.replace(" ", "\n"), self.SPOKEN)["literal_pct"] == 100.0
+
+    def test_a_cleaned_window(self):
+        cleaned = (
+            "Мы посмотрели на отчёт за третий квартал и решили перенести запуск. "
+            "Поставщик, короче, не успевает."
+        )
+        result = cleaning_metrics(cleaned, self.SPOKEN)
+        assert result["filler_removed_pct"] == 83.3  # 5 of 6
+        assert result["literal_pct"] == 0.0
+
+    def test_only_the_copied_part_counts(self):
+        copied = "a sentence of the source that has well over sixty characters in it, copied"
+        cleaned = copied + " " + "x" * (len(copied) - 1)
+        assert cleaning_metrics(cleaned, "Before. " + copied + ". After")["literal_pct"] == 50.0
+
+    def test_words_that_contain_a_filler_are_not_fillers(self):
+        assert cleaning_metrics("", "Нужна вотчина, umbrella, значительно")["fillers_in_source"] == 0
+
+    @pytest.mark.parametrize("spoken", ["Uh, you know, um", "Äh, das ist, ähm, э-э-э"])
+    def test_other_languages(self, spoken):
+        assert cleaning_metrics("", spoken)["filler_removed_pct"] == 100.0
+        assert cleaning_metrics("", spoken)["fillers_in_source"] == 3
+
+    def test_nothing_to_remove_is_not_a_failure(self):
+        result = cleaning_metrics("Clean text.", "Clean text.")
+        assert result == {"fillers_in_source": 0, "filler_removed_pct": None, "literal_pct": 0.0}
+
+    def test_an_empty_answer(self):
+        assert cleaning_metrics("", self.SPOKEN)["literal_pct"] == 0.0

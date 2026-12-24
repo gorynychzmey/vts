@@ -106,6 +106,10 @@ def aggregate_task_metrics(
         for e in summarize_events
         if e.get("compression_ratio") is not None
     ]
+    filler_values, literal_values = (
+        [float(e[key]) for e in summarize_events if e.get(key) is not None]
+        for key in ("filler_removed_pct", "literal_pct")
+    )
     red_values = [
         float(e["redundancy_dup_sentence_ratio"])
         for e in summarize_events
@@ -176,6 +180,10 @@ def aggregate_task_metrics(
         "p95_llm_tok_per_s": _pct(tok_per_s_values, 95),
         "p50_compression_ratio": _pct(cr_values, 50),
         "p95_compression_ratio": _pct(cr_values, 95),
+        # Low together with a high literal share: the windows were echoed, not
+        # cleaned (vts-k3sq).
+        "p50_filler_removed_pct": _pct(filler_values, 50),
+        "p50_literal_pct": _pct(literal_values, 50),
         "p50_redundancy_dup_sentence_ratio": _pct(red_values, 50),
         "p95_redundancy_dup_sentence_ratio": _pct(red_values, 95),
         "worst3_number_mismatch": compute_worst_n(summarize_events, "number_mismatch_count", 3),

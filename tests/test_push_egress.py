@@ -1,16 +1,24 @@
 """Push notifications go to public https addresses only (vts-ktsy)."""
 from __future__ import annotations
 
+import contextlib
 import logging
 import socket
+import ssl
 import threading
 import time
 import types
 import uuid
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import requests
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+from cryptography.x509.oid import NameOID
 
 from vts.core.config import Settings
 from vts.services import public_http, push
@@ -75,14 +83,14 @@ def _resolve_to(monkeypatch, *addresses: str) -> None:
 def test_a_name_that_leads_inside_is_not_connected_to(monkeypatch, listener, addresses):
     _resolve_to(monkeypatch, *addresses)
     with pytest.raises(requests.ConnectionError) as caught:
-        public_session().post(f"https://push.example:{listener.getsockname()[1]}/x", timeout=2)
+        public_session(total_s=5).post(f"https://push.example:{listener.getsockname()[1]}/x", timeout=2)
     assert "not a public address" in str(caught.value)
     assert not _reached(listener)
 
 
 def test_plain_http_is_refused(listener):
     with pytest.raises(requests.exceptions.InvalidSchema):
-        public_session().post(f"http://127.0.0.1:{listener.getsockname()[1]}/x", timeout=2)
+        public_session(total_s=5).post(f"http://127.0.0.1:{listener.getsockname()[1]}/x", timeout=2)
     assert not _reached(listener)
 
 
@@ -104,8 +112,128 @@ def test_a_public_name_is_reached_by_the_checked_address_under_its_own_name(monk
     monkeypatch.setattr("urllib3.util.connection.create_connection", _connect)
     monkeypatch.setattr("urllib3.connection._ssl_wrap_socket_and_match_hostname", _wrap)
     with pytest.raises(requests.ConnectionError):
-        public_session().post("https://push.example/x", timeout=2)
+        public_session(total_s=5).post("https://push.example/x", timeout=2)
     assert (lookups, used, names) == (["push.example"], ["93.184.216.34"], ["push.example"])
+
+
+@pytest.fixture
+def push_server(monkeypatch, tmp_path):
+    """A real https server on loopback, taken for a public one. `answer` is
+    called with each connection once its request has come in."""
+    now = datetime.now(timezone.utc)
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "push.example")])
+    cert = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name)
+        .public_key(key.public_key()).serial_number(1)
+        .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName("push.example")]), False)
+        .sign(key, hashes.SHA256())
+    )
+    pem = tmp_path / "server.pem"
+    pem.write_bytes(cert.public_bytes(Encoding.PEM) + key.private_bytes(
+        Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(pem)
+    listening = socket.create_server(("127.0.0.1", 0))
+    over = threading.Event()
+    state = types.SimpleNamespace(
+        url=f"https://push.example:{listening.getsockname()[1]}/x", cert=str(pem), over=over,
+        answer=None, handshake=True)
+
+    def _serve(conn) -> None:
+        with contextlib.suppress(OSError), conn:
+            if state.handshake:
+                conn = context.wrap_socket(conn, server_side=True)
+                while b"\r\n\r\n" not in conn.recv(65536):
+                    pass
+            state.answer(conn)
+
+    def _accept() -> None:
+        with contextlib.suppress(OSError):
+            while True:
+                threading.Thread(target=_serve, args=(listening.accept()[0],), daemon=True).start()
+
+    threading.Thread(target=_accept, daemon=True).start()
+    _resolve_to(monkeypatch, "127.0.0.1")
+    monkeypatch.setattr(public_http, "is_blocked_address", lambda _address: False)
+    for proxy in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(proxy, raising=False)
+    yield state
+    over.set()
+    listening.close()
+
+
+def _drip(server, start: bytes, piece: bytes):
+    """Sends `start`, then `piece` again and again until the test is over."""
+    def _answer(conn) -> None:
+        conn.sendall(start)
+        while not server.over.wait(0.05):
+            conn.sendall(piece)
+    return _answer
+
+
+@pytest.mark.parametrize("answer", [
+    b"HTTP/1.1 201 Created\r\nContent-Encoding: gzip\r\nContent-Length: 100000000\r\n\r\n\x1f\x8b",
+    b"HTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\n\r\n",
+])
+def test_the_body_of_an_answer_is_not_read(push_server, answer):
+    """It could unpack to any size, or never end (vts-sgen)."""
+    push_server.answer = _drip(push_server, answer, b"1\r\nx\r\n")
+    started = time.monotonic()
+    with public_session(total_s=20) as session:
+        response = session.post(push_server.url, timeout=10, verify=push_server.cert)
+    assert (response.status_code, response.content) == (201, b"")
+    assert time.monotonic() - started < 5
+
+
+def test_a_redirect_is_followed_without_reading_its_body(push_server):
+    bodies = iter([
+        b"HTTP/1.1 307 Moved\r\nLocation: /y\r\nTransfer-Encoding: chunked\r\n\r\n",
+        b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n",
+    ])
+    push_server.answer = lambda conn: _drip(push_server, next(bodies), b"1\r\nx\r\n")(conn)
+    with public_session(total_s=20) as session:
+        assert session.post(push_server.url, timeout=10, verify=push_server.cert).status_code == 201
+
+
+@pytest.mark.parametrize("handshake, start, piece", [
+    (True, b"HTTP/1.1 201 Created\r\nX: ", b"x"),
+    (True, b"", b"HTTP/1.1 100 Continue\r\n\r\n"),
+    # A TLS record that announces 16 KB and never gets there.
+    (False, b"\x16\x03\x03\x40\x00", b"x"),
+])
+def test_an_answer_that_never_ends_does_not_keep_the_thread(push_server, handshake, start, piece):
+    """Every read gets its byte in time, so only the limit for all of it ends
+    this (vts-sgen)."""
+    push_server.handshake = handshake
+    push_server.answer = _drip(push_server, start, piece)
+    started = time.monotonic()
+    with public_session(total_s=1) as session, pytest.raises(requests.RequestException):
+        session.post(push_server.url, timeout=10, verify=push_server.cert)
+    assert 0.9 < time.monotonic() - started < 5
+
+
+def test_a_session_whose_time_is_up_connects_to_nothing(listener, monkeypatch):
+    _resolve_to(monkeypatch, "127.0.0.1")
+    monkeypatch.setattr(public_http, "is_blocked_address", lambda _address: False)
+    with public_session(total_s=0.01) as session:
+        time.sleep(0.2)
+        with pytest.raises(requests.RequestException):
+            session.post(f"https://push.example:{listener.getsockname()[1]}/x", timeout=2)
+    assert not _reached(listener)
+
+
+def test_a_closed_session_leaves_no_thread_and_no_socket(push_server):
+    push_server.answer = lambda conn: conn.sendall(b"HTTP/1.1 201 Created\r\n\r\n")
+    before = {t for t in threading.enumerate() if isinstance(t, threading.Timer)}
+    with public_session(total_s=60) as session:
+        session.post(push_server.url, timeout=10, verify=push_server.cert)
+        assert [t for t in threading.enumerate() if isinstance(t, threading.Timer) and t not in before]
+        [watched] = session.get_adapter(push_server.url)._limit._sockets
+    assert watched.fileno() == -1
+    time.sleep(0.2)
+    assert not [t for t in threading.enumerate() if isinstance(t, threading.Timer) and t not in before]
 
 
 def test_the_push_sender_uses_that_session(monkeypatch):

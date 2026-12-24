@@ -6,13 +6,20 @@ the web app cannot do: they talk to neighbours there. This closes it for one
 is about to use, so neither a name that resolves differently a moment later nor
 a redirect gets past it.
 
+The server is not trusted either (vts-sgen). Its answer is the status and the
+headers: the body is not read, and may be of any size once unpacked. And the
+session as a whole has a time limit; `timeout=` limits a single read, which a
+server that sends byte by byte never meets.
+
 An HTTPS proxy from the environment is honoured; what may be reached through it
 is then the proxy's decision.
 """
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import socket
+import threading
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -24,7 +31,56 @@ from urllib3.connectionpool import HTTPSConnectionPool
 from vts.services.egress_guard import BlockedAddress, is_blocked_address
 
 
-class _PublicConnection(HTTPSConnection):
+class _TimeLimit:
+    """Breaks the connections of a session once its time is up, whatever the
+    thread using them waits for. It holds a second descriptor of each socket:
+    the first one moves into the TLS layer."""
+
+    def __init__(self, seconds: float) -> None:
+        self._lock = threading.Lock()
+        self._sockets: list[socket.socket] = []
+        self._over = False
+        self._timer = threading.Timer(seconds, self._end)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def check(self) -> None:
+        if self._over:
+            raise TimeoutError("the time for this session is over")
+
+    def watch(self, sock: socket.socket) -> socket.socket:
+        with self._lock:
+            if not self._over:
+                self._sockets.append(sock.dup())
+                return sock
+        sock.close()
+        raise TimeoutError("the time for this session is over")
+
+    def _end(self) -> None:
+        with self._lock:
+            self._over = True
+            for sock in self._sockets:
+                with contextlib.suppress(OSError):
+                    sock.shutdown(socket.SHUT_RDWR)
+
+    def close(self) -> None:
+        self._timer.cancel()
+        with self._lock:
+            self._over = True
+            for sock in self._sockets:
+                sock.close()
+            self._sockets.clear()
+
+
+class _LimitedConnection(HTTPSConnection):
+    limit: _TimeLimit
+
+    def _new_conn(self) -> socket.socket:
+        self.limit.check()
+        return self.limit.watch(super()._new_conn())
+
+
+class _PublicConnection(_LimitedConnection):
     def _new_conn(self) -> socket.socket:
         name = self._dns_host
         found = socket.getaddrinfo(name, self.port, type=socket.SOCK_STREAM)
@@ -47,14 +103,38 @@ class _PublicConnection(HTTPSConnection):
         raise failure
 
 
-class _PublicPool(HTTPSConnectionPool):
-    ConnectionCls = _PublicConnection
+def _pool_of(connection: type[_LimitedConnection], limit: _TimeLimit) -> type[HTTPSConnectionPool]:
+    limited = type(connection.__name__, (connection,), {"limit": limit})
+    return type("_Pool", (HTTPSConnectionPool,), {"ConnectionCls": limited})
 
 
 class _PublicAdapter(HTTPAdapter):
+    def __init__(self, limit: _TimeLimit) -> None:
+        self._limit = limit
+        super().__init__()
+
     def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
         super().init_poolmanager(*args, **kwargs)
-        self.poolmanager.pool_classes_by_scheme = {"https": _PublicPool}
+        self.poolmanager.pool_classes_by_scheme = {
+            "https": _pool_of(_PublicConnection, self._limit),
+        }
+
+    def proxy_manager_for(self, *args: Any, **kwargs: Any) -> Any:
+        manager = super().proxy_manager_for(*args, **kwargs)
+        manager.pool_classes_by_scheme = {"https": _pool_of(_LimitedConnection, self._limit)}
+        return manager
+
+    def send(self, request: Any, stream: bool = False, *args: Any, **kwargs: Any) -> requests.Response:
+        response = super().send(request, True, *args, **kwargs)
+        # Read by nobody from here on, requests' own redirect handling included.
+        response.raw.close()
+        response._content = b""
+        response._content_consumed = True  # type: ignore[attr-defined]
+        return response
+
+    def close(self) -> None:
+        self._limit.close()
+        super().close()
 
 
 class _Refuse(BaseAdapter):
@@ -65,9 +145,10 @@ class _Refuse(BaseAdapter):
         return None
 
 
-def public_session() -> requests.Session:
+def public_session(*, total_s: float) -> requests.Session:
+    """Usable for `total_s` seconds from now. Close it."""
     session = requests.Session()
-    session.mount("https://", _PublicAdapter())
+    session.mount("https://", _PublicAdapter(_TimeLimit(total_s)))
     session.mount("http://", _Refuse())
     return session
 

@@ -265,6 +265,7 @@ class TaskProcessor:
             )
             self._task_metrics[str(task.id)] = emitter
             _task_wall_t0 = time.monotonic()
+            deliveries = 0
 
             try:
                 for step_name in build_dag_steps(task_options):
@@ -418,6 +419,26 @@ class TaskProcessor:
                     session, repo, task, logger, requeue=False,
                 ) is None:
                     logger.info("task %s deleted mid-flight; exiting quietly", task_id)
+                    return
+                # The error may be the answer to the completing commit getting
+                # lost on the way: the run is completed then, its deliveries
+                # are queued, and Retry would send them twice (vts-2la1).
+                locked = await repo.lock_task(task_id)
+                if locked is None:
+                    await session.rollback()
+                    logger.info("task %s deleted mid-flight; exiting quietly", task_id)
+                    await self.bus.clear_pause_request(task_id)
+                    return
+                task = locked
+                if task.status == TaskStatus.completed:
+                    await session.commit()
+                    logger.warning("task %s had completed all the same", task_id)
+                    recording_id = task.recording_id
+                    await self._after_completion(
+                        session, task, logger, emitter,
+                        started_at=_task_wall_t0, deliveries=deliveries,
+                    )
+                    await drop_versions_audio(self.session_factory, recording_id)
                     return
                 await repo.set_task_status(task, TaskStatus.failed, error_message=raw_error)
                 await session.commit()

@@ -141,3 +141,39 @@ async def test_list_reads_speaker_names_in_one_query(authed_app, client):
         event.remove(engine.sync_engine, "before_cursor_execute", _count)
     assert r.status_code == 200 and len(r.json()["items"]) == 3
     assert len(statements) == 1, statements
+
+
+@pytest.mark.asyncio
+async def test_speaker_filters_follow_the_latest_decision(authed_app):
+    """A label given to Anna and then to Boris is Boris's: Anna's filter must
+    not bring a recording that shows only his name (vts-g4sv)."""
+    _app, factory = authed_app
+    from datetime import UTC, datetime, timedelta
+
+    from vts.db.models import MatchDecision, Speaker
+    from vts.db.repo import Repo
+
+    moved, moved_runs = await _recording_with_runs(factory)
+    cleared, cleared_runs = await _recording_with_runs(factory, runs=1)
+    async with factory() as session:
+        anna, boris = Speaker(user_id=_USER, name="Anna"), Speaker(user_id=_USER, name="Boris")
+        session.add_all([anna, boris])
+        await session.flush()
+        start = datetime(2026, 1, 1, tzinfo=UTC)
+        for minute, (recording_id, run, person) in enumerate((
+            (moved, moved_runs[0], anna.id), (moved, moved_runs[1], boris.id),
+            (cleared, cleared_runs[0], anna.id), (cleared, cleared_runs[0], None),
+        )):
+            session.add(MatchDecision(
+                user_id=_USER, source_task_id=run, recording_id=recording_id,
+                speaker_label="SPEAKER_00", speaker_id=person, embedding_model="m",
+                outcome="bound", created_at=start + timedelta(minutes=minute),
+            ))
+        await session.commit()
+
+        repo = Repo(session)
+        assert await repo.recordings_featuring_speaker(_USER, anna.id) == []
+        assert await repo.recordings_featuring_speaker(_USER, boris.id) == [moved]
+        assert await repo.diarized_recording_ids(_USER) == [moved]
+        assert await repo.run_counts_by_speaker(_USER) == {boris.id: 2}
+        assert await repo.diarized_recording_ids(uuid.uuid4()) == []

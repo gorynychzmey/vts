@@ -2,6 +2,26 @@
 
 All notable changes to this project are documented in this file.
 
+## 1.15.6 — Small defects
+
+- Files with old tags are processed again. A title in an encoding other than
+  UTF-8, as many old MP3 and WAV files have it, stopped the extraction of the
+  sound. (vts-r29y)
+- A download that was interrupted while its file was being repaired is not
+  taken for a finished one. (vts-jsd5)
+- A push server that answers without end, or very slowly, holds the worker for
+  45 seconds at most, and the content of its answer is not read. (vts-sgen)
+- A run that is complete stays complete when the connection to the database
+  breaks at that very moment; it used to be shown as failed. (vts-2la1)
+- A transcript edit that the database refuses puts the files back also when the
+  database cannot be reached any more. (vts-tidn)
+- The filter by person, and the number of runs per person, follow the current
+  names. A recording whose voice was first given to one person and then to
+  another was still found under the first. (vts-g4sv)
+- The metrics tell whether the model cleaned a part of the transcript or only
+  repeated it: `fillers_in_source`, `filler_removed_pct` and `literal_pct` of
+  `summarize.segment`. (vts-k3sq)
+
 ## 1.15.5 — Deliveries to public addresses only, if wanted (vts-y2f6)
 
 - The new setting `delivery.allow_private_addresses` (default `true`) set to
