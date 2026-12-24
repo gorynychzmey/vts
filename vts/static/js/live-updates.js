@@ -558,6 +558,11 @@ function connectEvents() {
     // names the run's recording, which is what the library lists (vts-6ybt).
     scheduleLibraryLookup(payload.task_id, payload.data && payload.data.recording_id);
   });
+  // Its runs say so too, but a recording may have none left (vts-dzin).
+  state.eventSource.addEventListener("recording_deleted", (event) => {
+    const payload = JSON.parse(event.data);
+    scheduleLibraryLookup("", payload.data && payload.data.recording_id);
+  });
   state.eventSource.addEventListener("step", (event) => {
     const payload = JSON.parse(event.data);
     patchTaskStep(payload.task_id, payload.data.name, payload.data.status);

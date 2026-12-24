@@ -929,8 +929,8 @@ async def test_deleting_an_active_older_run_leaves_the_recording_state_alone(
 # ------------------------------------------------- a delete reaches other tabs
 
 
-def _status_events(redis) -> list[tuple[str, str, dict]]:
-    """(user_id, task_id, data) of every task_status event a request published."""
+def _status_events(redis, kind: str = "task_status") -> list[tuple[str, str, dict]]:
+    """(user_id, task_id, data) of every `kind` event a request published."""
     import json
 
     events = []
@@ -938,7 +938,7 @@ def _status_events(redis) -> list[tuple[str, str, dict]]:
         if not args[0].endswith("events"):
             continue
         msg = json.loads(args[1])
-        if msg.get("event") == "task_status":
+        if msg.get("event") == kind:
             events.append((msg["user_id"], msg["task_id"], msg["data"]))
     return events
 
@@ -987,6 +987,30 @@ async def test_delete_recording_announces_each_run_deleted(authed_app, client, t
         (str(USER_ID), str(ids["first"]), {"status": "deleted", "recording_id": str(ids["recording"])}),
         (str(USER_ID), str(ids["second"]), {"status": "deleted", "recording_id": str(ids["recording"])}),
     ])
+
+
+@pytest.mark.asyncio
+async def test_delete_of_a_recording_without_runs_is_announced(authed_app, client, tmp_path):
+    """No run is left to be announced as deleted, so only an event about the
+    recording itself reaches the library or its page in another tab."""
+    app, factory = authed_app
+    artifact_dir = tmp_path / "rec"
+    _seed_files(artifact_dir)
+    async with factory() as s:
+        recording_id = (await _first_run(s, artifact_dir, listed=True)).recording_id
+        await s.commit()
+    async with factory() as s:
+        task_id = await s.scalar(select(Task.id).where(Task.recording_id == recording_id))
+    assert await _delete_tasks(client, task_id) == {str(task_id): "deleted"}
+    # The recording outlived its run: nothing says that it is gone.
+    assert _status_events(app.state.redis, "recording_deleted") == []
+
+    r = await client.delete(f"/api/recordings/{recording_id}")
+    assert r.status_code == 200, r.text
+
+    assert _status_events(app.state.redis, "recording_deleted") == [
+        (str(USER_ID), "", {"recording_id": str(recording_id)}),
+    ]
 
 
 def _patch_mcp(monkeypatch, factory, redis):

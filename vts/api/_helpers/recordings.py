@@ -144,7 +144,7 @@ async def delete_recording_and_files(
         )
     ).all()
     run_ids = [run_id for run_id, _owner in runs]
-    recording_id = recording.id
+    recording_id, owner_id = recording.id, recording.user_id
     for run_id in run_ids:
         # One by one: a failure for one run must not skip the others.
         try:
@@ -174,6 +174,7 @@ async def delete_recording_and_files(
     await announce_deleted(
         bus, [AnnouncedRun(str(owner), str(run_id), recording_id) for run_id, owner in runs]
     )
+    await announce_recording_deleted(bus, owner_id, recording_id)
     if artifact is not None:
         await asyncio.to_thread(shutil.rmtree, artifact, True)
     return [str(r) for r in run_ids]
@@ -661,3 +662,18 @@ async def announce_deleted(bus: Any, deleted: list[AnnouncedRun]) -> None:
     """Say that each run is gone, as status `deleted`. Call it after the
     commit; best-effort, as `announce_archived`."""
     await _announce_status(bus, deleted, RUN_DELETED_STATUS, "delete")
+
+
+async def announce_recording_deleted(bus: Any, owner_id: Any, recording_id: Any) -> None:
+    """Say that a recording is gone (`recording_deleted`, no run named): it may
+    have had no run left to say it with (vts-dzin). Call it after the commit;
+    best-effort, as `announce_archived`."""
+    try:
+        await bus.publish_event(
+            user_id=str(owner_id), task_id="", event="recording_deleted",
+            data={"recording_id": str(recording_id)},
+        )
+    except Exception:  # noqa: BLE001 - logged
+        logger.warning(
+            "delete could not announce recording_id=%s", recording_id, exc_info=True,
+        )

@@ -38,6 +38,8 @@
 //                        transcript, so it streams into the Clean text tab
 //   delivery             any run of this recording: re-reads it (its runs
 //                        carry the deliveries)
+//   recording_deleted    this recording: re-reads it, which finds it gone (it
+//                        may have had no run whose task_status would say so)
 //   transcript_updated   re-reads the recording, its transcript with it
 //                        (coalesced; a voice resolution renames speakers)
 // A reconnect re-reads everything through record.js's onEventsResync.
@@ -340,6 +342,10 @@ export function mountLive(ctx) {
   });
   onServerEvent("segment_summary_text", (payload) => {
     if (mine(payload)) ctx.tabs?.appendStreaming("redacted", payload.data && payload.data.text);
+  });
+  onServerEvent("recording_deleted", (payload) => {
+    const named = String((payload && payload.data && payload.data.recording_id) || "");
+    if (ctx.recording && named === String(ctx.recording.id)) scheduleRefresh();
   });
   // A delivery of this recording, of whichever run, was queued, arrived,
   // failed or is to be tried again: the runs say which.

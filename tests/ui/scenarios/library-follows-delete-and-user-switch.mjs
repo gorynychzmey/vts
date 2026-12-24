@@ -55,6 +55,7 @@ export async function run() {
       rec("r-keep", "t-keep", "Admin keeps"),
       rec("r-gone", "t-gone", "Admin deletes"),
       rec("r-stuck", "t-stuck", "Server refuses"),
+      rec("r-runless", null, "No run left"),
     ],
     "diana@schlachtenja.de": [rec("r-diana", "t-diana", "Diana only")],
   };
@@ -78,6 +79,8 @@ export async function run() {
         if (taskIds.length) {
           items = items.filter((r) => taskIds.includes(r.source_task_id) && !goneRuns.has(r.source_task_id));
         }
+        const recIds = url.searchParams.getAll("recording_id");
+        if (recIds.length) items = items.filter((r) => recIds.includes(r.id));
         res.end(JSON.stringify({ items, total: (libraries[asUser] || []).length }));
         return;
       }
@@ -130,11 +133,11 @@ export async function run() {
 
     // --- SETUP GUARD ------------------------------------------------------
     const loaded = await page.waitForFunction(
-      () => document.querySelectorAll("#library-list [data-recording-id]").length === 3,
+      () => document.querySelectorAll("#library-list [data-recording-id]").length === 4,
       null, { timeout: 5000 },
     ).then(() => true).catch(() => false);
     if (!loaded) {
-      failures.push(`the library never showed the admin's 3 recordings (saw ${JSON.stringify(await titles(page))})`);
+      failures.push(`the library never showed the admin's 4 recordings (saw ${JSON.stringify(await titles(page))})`);
       return failures;
     }
 
@@ -153,11 +156,22 @@ export async function run() {
     ).then(() => true, () => false);
     if (!gone) failures.push("a recording deleted elsewhere stayed in the library after its task's event");
     const afterDelete = await titles(page);
-    if (JSON.stringify(afterDelete) !== JSON.stringify(["r-keep", "r-stuck"])) {
-      failures.push(`after the delete the library shows ${JSON.stringify(afterDelete)}, expected ["r-keep","r-stuck"]`);
+    if (JSON.stringify(afterDelete) !== JSON.stringify(["r-keep", "r-runless", "r-stuck"])) {
+      failures.push(`after the delete the library shows ${JSON.stringify(afterDelete)}, expected ["r-keep","r-runless","r-stuck"]`);
     }
     const count = await page.$eval("#library-count", (e) => e.textContent.trim()).catch(() => "");
-    if (count !== "2") failures.push(`the library count reads ${JSON.stringify(count)} after a deletion, expected "2"`);
+    if (count !== "3") failures.push(`the library count reads ${JSON.stringify(count)} after a deletion, expected "3"`);
+
+    // --- A2. THE SAME FOR A RECORDING WITHOUT RUNS (vts-dzin) --------------
+    // No run is left whose task_status would name it: only its own event does.
+    libraries[""] = libraries[""].filter((r) => r.id !== "r-runless");
+    push("recording_deleted", { task_id: "", data: { recording_id: "r-runless" } });
+    const runlessGone = await page.waitForFunction(
+      () => !document.querySelector('#library-list [data-recording-id="r-runless"]')
+        && document.getElementById("library-count")?.textContent.trim() === "2",
+      null, { timeout: 5000 },
+    ).then(() => true, () => false);
+    if (!runlessGone) failures.push(`a deleted recording without runs stayed in the library: ${JSON.stringify(await titles(page))}`);
     if (deletes.length) failures.push(`the library itself sent ${JSON.stringify(deletes)}; it deletes nothing`);
 
     // --- B. ONLY THE RUN WENT -> THE RECORDING STAYS -----------------------
