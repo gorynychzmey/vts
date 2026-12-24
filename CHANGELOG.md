@@ -14,8 +14,8 @@ All notable changes to this project are documented in this file.
   saved and the message says so. (vts-63dt)
 - Saving voices no longer holds up a retry, a change of settings, archiving or
   deletion of the recording while the voice samples are computed. (vts-63dt)
-- When the deletion of a paused or waiting reprocessing is refused, for want of
-  its files or of disk space, the run stays paused or waiting. It read "failed"
+- When the deletion of a paused or waiting reprocessing is refused because its
+  files cannot be reached, the run stays paused or waiting. It read "failed"
   and no longer asked for the names of the voices. (vts-63dt)
 - A recording can be archived although a version made by an earlier failure is
   damaged, once a later retry has put its files in order without it. While the

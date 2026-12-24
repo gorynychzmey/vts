@@ -464,12 +464,13 @@ async def _delete_run(client, run_id):
     return await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
 
 
-def _disk_full_for(monkeypatch, *names: str) -> None:
-    def _raise(*args, **kwargs):
-        raise OSError("disk full")
+def _no_space(*args, **kwargs):
+    raise OSError("disk full")
 
+
+def _disk_full_for(monkeypatch, *names: str) -> None:
     for name in names:
-        monkeypatch.setattr(reprocess, name, _raise)
+        monkeypatch.setattr(reprocess, name, _no_space)
 
 
 def _version_made_for(root: Path, reason: str) -> Path:
@@ -594,12 +595,19 @@ async def test_a_refused_delete_leaves_the_run_as_it_was(
         statuses.append((await _run(factory, task_id)).status)
         await clear(self, task_id)
 
+    woken = []
+
+    async def _wake(self):
+        woken.append((await _run(factory, run_id)).status)
+
     monkeypatch.setattr(type(bus), "clear_cancel_request", _clear)
+    monkeypatch.setattr(type(bus), "notify_queued", _wake)
     resp = await _delete_run(client, run_id)
 
     assert (resp.status_code, resp.json()) == (409, {"detail": "delete_unsettled"})
     assert await _state() == before
     assert statuses == [TaskStatus.failed]
+    assert woken == ([TaskStatus.queued] if status == "queued" else [])
     assert not await bus.is_cancel_requested(run_id)
     away.rename(root)
     assert (await _delete_run(client, run_id)).json()["results"] == {str(run_id): "deleted"}
@@ -627,6 +635,28 @@ async def test_a_refused_delete_whose_cancel_stays_up_leaves_the_run_failed(
     run = await _run(factory, run_id)
     assert run.status is TaskStatus.failed
     assert "delete_requested" not in run.options
+
+
+@pytest.mark.asyncio
+async def test_a_delete_that_stopped_while_replacing_files_lets_no_worker_at_them(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """Not refused but unfinished: the files may be a mix by now, so the run
+    does not go on, and the next delete finishes it."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _rec, run_id = await _paused_rerun_from_transcription(factory, root)
+    await _set(factory, run_id, status="queued")
+
+    with monkeypatch.context() as full:
+        full.setattr(recording_versions, "_swap_files", _no_space)
+        with pytest.raises(OSError, match="disk full"):
+            await _delete_run(client, run_id)
+    run = await _run(factory, run_id)
+    assert run.status is TaskStatus.failed
+    assert run.options["delete_requested"]
+
+    assert (await _delete_run(client, run_id)).json()["results"] == {str(run_id): "deleted"}
 
 
 @pytest.mark.asyncio

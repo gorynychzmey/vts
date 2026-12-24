@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from tests.mcp.test_speakers_view import mcp_for  # noqa: F401 - a fixture
@@ -483,6 +484,24 @@ async def test_the_mcp_view_lists_the_voices_of_the_version_shown(
         assert saved.structured_content["results"] == {"SPEAKER_01": "resolved"}
         shown = (await mcp.call_tool("show_speakers", args)).structured_content["voices"]
     assert [voice["label"] for voice in shown] == ["SPEAKER_00", "SPEAKER_01"]
+
+
+@pytest.mark.asyncio
+async def test_the_mcp_save_says_that_the_voices_have_changed(
+    mcp_for, redis, tmp_path, monkeypatch,
+):
+    mcp, factory = mcp_for
+    rec_id, _run_id = await _retry_that_died(factory, tmp_path / "art")
+
+    async def _changed(*_args, **_kwargs):
+        raise HTTPException(status_code=409, detail="voices_changed")
+
+    monkeypatch.setattr("vts.services.speaker_resolution.resolve_and_continue", _changed)
+    async with mcp:
+        refused = await mcp.call_tool("app_resolve_speakers", {
+            "recording_id": str(rec_id), "voices": {"SPEAKER_00": {"kind": "anonymous"}},
+        }, raise_on_error=False)
+    assert "nothing was saved" in refused.content[0].text
 
 
 @pytest.mark.asyncio
