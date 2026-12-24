@@ -4,7 +4,7 @@
 
 Every user-facing capability in VTS: what it acts on, what you can do, which states it moves through, which endpoint serves it, and where it lives in the interface. Rows are derived from the FastAPI route table, `vts/static/index.html`, the app scripts in `vts/static/js/`, `vts/static/i18n/en.js`, the `StrEnum`s in `vts/db/models.py`, and the Alembic migrations — nothing here is written from memory.
 
-**Counts:** 65 capabilities · 130 routes (99 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 527 English UI strings.
+**Counts:** 65 capabilities · 131 routes (100 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 527 English UI strings.
 
 ## Capabilities by entity
 
@@ -259,6 +259,7 @@ Machine-facing routes — the OAuth authorisation-server endpoints that MCP clie
 
 - `GET /`
 - `GET /.well-known/oauth-authorization-server`
+- `GET /.well-known/oauth-protected-resource`
 - `GET /.well-known/oauth-protected-resource/mcp`
 - `GET /authorize`
 - `POST /authorize`

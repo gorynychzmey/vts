@@ -866,7 +866,7 @@ Auth endpoints (active when `oauth_enabled=true`):
 MCP OAuth endpoints (mounted at host root per RFC 8414 / 9728):
 
 - `GET /.well-known/oauth-authorization-server`
-- `GET /.well-known/oauth-protected-resource`
+- `GET /.well-known/oauth-protected-resource/mcp`, the same without `/mcp`
 - `/authorize`, `/token`, `/register`, `/consent`
 - `GET /mcp/auth/callback` — FastMCP's provider redirect target (`mcp_path` configurable)
 

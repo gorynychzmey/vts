@@ -36,3 +36,34 @@ async def test_oauth_disabled_server_has_no_oauth_routes(monkeypatch) -> None:
     paths = {getattr(r, "path", None) for r in app.routes}
     assert "/authorize" not in paths
     assert "/token" not in paths
+
+
+async def test_the_metadata_address_of_a_401_can_be_read(monkeypatch) -> None:
+    """A client told to sign in goes to the address in the header (RFC 9728).
+    FastMCP names it without the path the app is mounted at (vts-9daj)."""
+    import re
+
+    import httpx
+    from starlette.applications import Starlette
+    from starlette.routing import Mount
+
+    monkeypatch.setenv("VTS_OAUTH_ENABLED", "true")
+    monkeypatch.setenv("VTS_OAUTH_CLIENT_ID", "test.apps.googleusercontent.com")
+    monkeypatch.setenv("VTS_OAUTH_CLIENT_SECRET", "super-secret-value")
+    monkeypatch.setenv("VTS_PUBLIC_BASE_URL", "https://vts.example")
+
+    from vts.mcp import build_mcp_app_with_wellknown
+
+    mcp_app, routes = build_mcp_app_with_wellknown("/mcp")
+    app = Starlette(routes=[*routes, Mount("/mcp", mcp_app)])
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="https://vts.example",
+    ) as client:
+        refused = await client.post("/mcp/", json={})
+        assert refused.status_code == 401
+        [address] = re.findall(r'resource_metadata="([^"]+)"', refused.headers["www-authenticate"])
+        for known in (address, "https://vts.example/.well-known/oauth-protected-resource/mcp"):
+            answer = await client.get(known)
+            assert answer.status_code == 200, known
+            assert answer.json()["resource"] == "https://vts.example/mcp"
+            assert answer.json()["authorization_servers"]

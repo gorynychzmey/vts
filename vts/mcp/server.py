@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from fastmcp import FastMCP
+from starlette.routing import Route
 
 from vts.core.config import get_settings
 from vts.mcp.auth import OAuthOrApiTokenAuth
@@ -159,6 +160,11 @@ def build_mcp_app_with_wellknown(mcp_path: str) -> tuple[Any, list]:
     routes: list = []
     if server.auth is not None:
         routes = list(server.auth.get_routes(mcp_path=mcp_path))
+        # The app does not know where it is mounted, so its 401 names the
+        # document's address without `mcp_path`. Serve it there too (vts-9daj).
+        root = "/.well-known/oauth-protected-resource"
+        for route in [r for r in routes if r.path == root + mcp_path]:
+            routes.append(Route(root, route.endpoint, methods=route.methods))
     return app, routes
 
 
