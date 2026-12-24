@@ -54,6 +54,11 @@ async function serve({ presets = [preset()], prompts = PROMPTS, targets = [targe
         if (server.refusal) return send({ detail: server.refusal }, 422);
         return send({ id: `00000000-0000-4000-8000-00000000000${server.posts.length}`, status: "queued", options: {}, steps: [] });
       }
+      if (path === "/api/tasks/upload" && req.method === "POST") {
+        await new Promise((resolve) => { req.on("data", () => {}); req.on("end", resolve); });
+        server.posts.push("upload");
+        return send({ detail: server.refusal }, 422);
+      }
       if (path === "/api/presets/p1" && req.method === "PATCH") {
         server.patches.push(await readJson(req));
         return send({ status: "ok" });
@@ -201,6 +206,20 @@ export async function run() {
       await send(page, server);
       await page.waitForSelector("#task-settings", { state: "visible", timeout: 3000 }).catch(() => {});
       expect("settings after a refusal about a setting", await shown(page, "#task-settings"), true);
+    });
+
+    await group("refused file", {}, WIDTHS[0], async ({ page, server, expect }) => {
+      await page.click(".source-type-radio-group label:has(#source-type-file)");
+      await page.setInputFiles("#file-input", { name: "a.mp3", mimeType: "audio/mpeg", buffer: Buffer.alloc(100, 1) });
+      server.refusal = "unknown prompt: user:b2";
+      await send(page, server);
+      await page.waitForSelector("#task-settings", { state: "visible", timeout: 3000 }).catch(() => {});
+      expect("settings after a refused upload", await shown(page, "#task-settings"), true);
+    });
+
+    const tagged = { presets: [preset({ tags: ["g1"] })], tags: [{ id: "g1", name: "Work", count: 1 }] };
+    await group("a preset with tags", tagged, WIDTHS[0], async ({ page, expect }) => {
+      expect("summary on load", await summaryIs(page, `${SUMMARY} · Tags: Work`), `${SUMMARY} · Tags: Work`);
     });
 
     await group("data not loaded", { before: (s) => { s.promptsFail = true; } }, WIDTHS[0], async ({ page, server, expect }) => {

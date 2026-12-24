@@ -181,7 +181,7 @@ function uploadFileWithProgress(gate, fd, fileName) {
       } else {
         let msg = `HTTP ${xhr.status}`;
         try { msg = JSON.parse(xhr.responseText)?.detail || msg; } catch (_) {}
-        reject(new Error(msg));
+        reject(Object.assign(new Error(msg), { status: xhr.status }));
       }
     };
     xhr.onerror = () => reject(new Error(t("error.network")));

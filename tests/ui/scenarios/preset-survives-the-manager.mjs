@@ -3,7 +3,7 @@
 // and that applied the default preset over the one the person had picked;
 // opening the manager reads the prompts, and that ticked the default prompt
 // again. The task then ran with settings nobody had chosen.
-import { launch } from "../harness.mjs";
+import { launch, openTaskSettings } from "../harness.mjs";
 import { errorWatcher, json, readJson } from "../journey-kit.mjs";
 import { startRecordServer, waitUntil } from "../record-stub.mjs";
 import { statusFlags } from "../record-media-fixture.mjs";
@@ -62,6 +62,7 @@ export async function run() {
     const open = async () => {
       await page.goto(stub.baseUrl, { waitUntil: "load" });
       await expectForm("Everyday", { prompts: ["b1"] }, "at first");
+      await openTaskSettings(page);
     };
     const read = () => page.evaluate(() => ({
       pill: document.getElementById("preset-pill-label").textContent.trim(),

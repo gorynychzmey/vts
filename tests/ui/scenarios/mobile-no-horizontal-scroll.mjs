@@ -63,6 +63,9 @@ export async function run() {
         const page = await context.newPage();
         await page.setViewportSize({ width, height: 900 });
         await page.goto(baseUrl, { waitUntil: "networkidle" });
+        await settled(page);
+        const collapsed = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        if (collapsed > 0) failures.push(`[${locale}@${width}] collapsed form: page scrolls horizontally by ${collapsed}px`);
         await openTaskSettings(page);
         // Pure layout wait: the assertions below only read geometry, so waiting
         // for layout to stop moving is both stricter and faster than a guess.

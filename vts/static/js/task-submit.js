@@ -128,7 +128,8 @@ function dropWhatWasSent({ url, files }) {
 // The server's refusals name the option at fault in words ("diarize requires
 // transcript", "unknown prompt: …", "Unknown delivery target: …").
 function refusalNamesASetting(err) {
-  return apiStatus(err) === 422
+  // The single-request upload carries the status beside the message.
+  return (err.status || apiStatus(err)) === 422
     && /prompt|diariz|speaker|transcript|deliver|language|audio_only|\btags?\b/i.test(apiErrorDetail(err));
 }
 
