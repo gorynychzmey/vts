@@ -21,11 +21,14 @@ between the two never leaves a row pointing at a directory that is gone.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
+import threading
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from contextlib import suppress
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeVar
 
 from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -44,6 +47,8 @@ from vts.services.recording_state import (
 
 # The audit line of a delete goes out under this name.
 logger = logging.getLogger("vts.api.recordings")
+
+_T = TypeVar("_T")
 
 
 async def _directory_claimed_elsewhere(
@@ -131,7 +136,6 @@ async def delete_recording_and_files(
     mid-stage. Cancelling is best-effort: an unreachable Redis must not turn
     "delete this" into an error the user cannot act on.
     """
-    import asyncio
     import shutil
 
     # The runs first, then the recording, in id order: the order every other
@@ -313,7 +317,6 @@ async def finish_requested_delete(
     commits once, and removes a directory that may go. Returns the run for
     the `deleted` announcement, or None when there was nothing to delete.
     """
-    import asyncio
     import shutil
 
     from sqlalchemy import select
@@ -345,7 +348,6 @@ async def remove_files_of_deleted_run(
     removed while the run or its recording exists, wherever they point now, or
     while another recording or run points there.
     """
-    import asyncio
     import shutil
 
     if not artifact_dir or await session.scalar(select(Task.id).where(Task.id == run_id)):
@@ -589,7 +591,6 @@ async def strip_archived(
     stands; the next worker start (`finish_archives`) or archiving the
     recording again strips it.
     """
-    import asyncio
     from types import SimpleNamespace
 
     from vts.api._helpers import artifact_store
@@ -621,10 +622,42 @@ async def strip_archived(
             await session.rollback()
 
 
+async def _look_in_thread(look: Callable[[], _T]) -> _T:
+    """Run a function that only reads files in a daemon thread. Unlike
+    `asyncio.to_thread`'s, nothing waits for it, neither a cancelled caller nor
+    the end of the process: on a disk that does not answer it may never end."""
+    loop = asyncio.get_running_loop()
+    answer: asyncio.Future[_T] = loop.create_future()
+
+    def _settle(result: Any, error: BaseException | None) -> None:
+        if answer.done():
+            return
+        if error is not None:
+            answer.set_exception(error)
+        else:
+            answer.set_result(result)
+
+    def _run() -> None:
+        result, error = None, None
+        try:
+            result = look()
+        except Exception as exc:  # noqa: BLE001 - raised in the caller
+            error = exc
+        # The loop is closed when the process went on without this thread.
+        with suppress(RuntimeError):
+            loop.call_soon_threadsafe(_settle, result, error)
+
+    threading.Thread(target=_run, name="look-at-files", daemon=True).start()
+    return await answer
+
+
 async def finish_archives(session: AsyncSession) -> int:
-    """At the worker's start: free the media an archive left behind because
-    the process ended after its commit, or a file could not be deleted
+    """Once after the worker's start: free the media an archive left behind
+    because the process ended after its commit, or a file could not be deleted
     (vts-3lb4). Returns how many recordings were freed.
+
+    Runs beside the queue. A cancelled call leaves the look at the directories
+    behind, but waits for a deletion: the recording's locks must outlive it.
 
     It deletes user files, so it acts only on a recording that is archived
     when looked at under the locks an archive takes, and only where an archive
@@ -650,7 +683,7 @@ async def finish_archives(session: AsyncSession) -> int:
         return found
 
     repo, freed = Repo(session), 0
-    for recording_id in await run_in_thread(_unfinished):
+    for recording_id in await _look_in_thread(_unfinished):
         try:
             recording = await session.get(Recording, recording_id, populate_existing=True)
             if recording is not None:

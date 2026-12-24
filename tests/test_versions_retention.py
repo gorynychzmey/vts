@@ -722,20 +722,11 @@ async def test_the_loop_ticks_after_the_delay_then_on_the_interval(monkeypatch, 
     ]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("days", [60, 0])
-async def test_worker_loop_runs_and_cancels_the_sweep(monkeypatch, days):
-    """Also with 0, which keeps versions but not their audio."""
-    log: list[str] = []
+def stub_worker_loop(monkeypatch, *, days: int = 60) -> asyncio.Event:
+    """`worker_loop` with nothing real around it: no Redis, no runs, no
+    recovery, and background loops that do nothing. Returns the event set once
+    it serves the queue."""
     ticking = asyncio.Event()
-
-    async def _loop():
-        log.append("started")
-        try:
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            log.append("cancelled")
-            raise
 
     async def _nothing(*args, **kwargs):
         return None
@@ -773,9 +764,29 @@ async def test_worker_loop_runs_and_cancels_the_sweep(monkeypatch, days):
     for name in ("RedisBus", "LaneManager", "TaskProcessor"):
         monkeypatch.setattr(worker_main, name, lambda *a, **k: SimpleNamespace())
     monkeypatch.setattr(worker_main, "WorkerPool", _Pool)
-    monkeypatch.setattr(worker_main, "recover_pending_tasks", _nothing)
-    monkeypatch.setattr(worker_main, "reconcile_diarization_jobs", _nothing)
+    for name in ("recover_pending_tasks", "reconcile_diarization_jobs"):
+        monkeypatch.setattr(worker_main, name, _nothing)
+    monkeypatch.setattr(worker_main, "_finish_archives", _nothing)
     monkeypatch.setattr(worker_main, "delivery_loop", _forever)
+    monkeypatch.setattr(worker_main, "_versions_gc_loop", _forever)
+    return ticking
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("days", [60, 0])
+async def test_worker_loop_runs_and_cancels_the_sweep(monkeypatch, days):
+    """Also with 0, which keeps versions but not their audio."""
+    log: list[str] = []
+    ticking = stub_worker_loop(monkeypatch, days=days)
+
+    async def _loop():
+        log.append("started")
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            log.append("cancelled")
+            raise
+
     monkeypatch.setattr(worker_main, "_versions_gc_loop", _loop)
 
     worker = asyncio.create_task(worker_main.worker_loop())

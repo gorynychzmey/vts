@@ -8,7 +8,8 @@ while a run of it is still in progress.
 from __future__ import annotations
 
 import asyncio
-import logging
+import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1110,7 +1111,7 @@ async def _start_worker(factory, monkeypatch) -> None:
     from vts.worker import main as worker_main
 
     monkeypatch.setattr(worker_main, "SessionLocal", factory)
-    await worker_main.recover_pending_tasks(logging.getLogger("test"))
+    await worker_main._finish_archives()
 
 
 async def _change(factory, model, id_, **values) -> None:
@@ -1220,3 +1221,151 @@ async def test_a_recording_no_longer_archived_under_the_lock_keeps_its_media(
 
     assert looked == [rec_a]
     assert _tree(root_a) == before
+
+
+@pytest.mark.asyncio
+async def test_a_disk_that_does_not_answer_holds_up_neither_the_queue_nor_the_stop(
+    authed_app, tmp_path, monkeypatch,
+):
+    """The look at an archived recording's directory never returns. The worker
+    serves its queue all the same, and stops when asked to: nothing waits for
+    that thread, the end of the process included."""
+    from tests.test_versions_retention import stub_worker_loop
+    from vts.api._helpers import artifact_store
+    from vts.worker import main as worker_main
+
+    _app, factory = authed_app
+    seeded = await _two_recordings(factory, tmp_path)
+    await _change(factory, Recording, seeded["a"][0], archived_at=datetime.now(timezone.utc))
+    recover, finish = worker_main.recover_pending_tasks, worker_main._finish_archives
+    ticking = stub_worker_loop(monkeypatch)
+    monkeypatch.setattr(worker_main, "SessionLocal", factory)
+    monkeypatch.setattr(worker_main, "recover_pending_tasks", recover)
+    monkeypatch.setattr(worker_main, "_finish_archives", finish)
+    looking, release, thread = threading.Event(), threading.Event(), []
+
+    def _never_answers(artifact_dir):
+        thread.append(threading.current_thread())
+        looking.set()
+        release.wait(60)
+        return False
+
+    monkeypatch.setattr(artifact_store, "archive_unfinished", _never_answers)
+    try:
+        worker = asyncio.create_task(worker_main.worker_loop())
+        assert await asyncio.to_thread(looking.wait, 5)
+        await asyncio.wait_for(ticking.wait(), timeout=5)
+        worker.cancel()
+        done, _pending = await asyncio.wait({worker}, timeout=5)
+        assert done and worker.cancelled()
+        assert thread[0].is_alive() and thread[0].daemon
+    finally:
+        release.set()
+
+
+@pytest.mark.asyncio
+async def test_a_failing_archive_sweep_is_logged_and_the_worker_goes_on(
+    authed_app, monkeypatch, caplog,
+):
+    from vts.worker import main as worker_main
+
+    _app, factory = authed_app
+
+    async def _fail(session):
+        raise OSError("no such device")
+
+    monkeypatch.setattr(worker_main, "SessionLocal", factory)
+    monkeypatch.setattr(worker_main, "finish_archives", _fail)
+    await worker_main._finish_archives()
+
+    assert "freeing the media of archived recordings failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_an_archive_that_stopped_half_way_is_finished_whatever_its_log_says(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    """The process ended after the first file was gone. The log still holds
+    what the run wrote, not the archive's marker."""
+    from vts.api._helpers import artifact_store
+
+    _app, factory = authed_app
+    seeded = await _two_recordings(factory, tmp_path)
+    _rec, run_a, root = seeded["a"]
+    (root / "media" / "video.mkv").write_bytes(b"video")
+    (root / "logs").mkdir(exist_ok=True)
+    log = root / "logs" / "task.log"
+    log.write_text("download finished\ntranscription RTF 0.31\n", encoding="utf-8")
+    real, gone = artifact_store.Path.unlink, []
+
+    def _stops_after_one(self, *args, **kwargs):
+        if gone:
+            raise SystemError("the process ended")
+        gone.append(self)
+        real(self, *args, **kwargs)
+
+    with monkeypatch.context() as stopping:
+        stopping.setattr(artifact_store.Path, "unlink", _stops_after_one)
+        await client.post("/api/tasks/archive", json={"task_ids": [str(run_a)]})
+    assert len(gone) == 1 and _media(root)
+    assert "transcription RTF" in log.read_text(encoding="utf-8")
+
+    await _start_worker(factory, monkeypatch)
+
+    assert _media(root) == []
+    assert log.read_text(encoding="utf-8") == "__VTS_LOG_ARCHIVED__\n"
+    assert (root / "outputs" / "transcript.txt").is_file()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other", ["a second sweep", "an archive request"])
+async def test_two_that_free_the_same_media_take_turns(
+    authed_app, client, tmp_path, monkeypatch, other,
+):
+    """Both have seen that the media is there before either deletes it."""
+    from vts.api._helpers import artifact_store
+    from vts.api._helpers import recordings as helpers
+
+    _app, factory = authed_app
+    seeded = await _two_recordings(factory, tmp_path)
+    rec_a, run_a, root = seeded["a"]
+    await _change(factory, Recording, rec_a, archived_at=datetime.now(timezone.utc))
+    await _change(factory, Task, run_a, status=TaskStatus.archived)
+    both_there = threading.Barrier(2, timeout=5)
+    real_look, real_strip = artifact_store.archive_unfinished, artifact_store.archive_artifact_dir
+    inside, most, strips = [], [], []
+
+    def _look(artifact_dir):
+        found = real_look(artifact_dir)
+        if artifact_dir == str(root):
+            both_there.wait()
+        return found
+
+    def _strip(artifact_dir, kept):
+        inside.append(1)
+        most.append(len(inside))
+        time.sleep(0.2)
+        real_strip(artifact_dir, kept)
+        strips.append(artifact_dir)
+        inside.pop()
+
+    monkeypatch.setattr(artifact_store, "archive_unfinished", _look)
+    monkeypatch.setattr(artifact_store, "archive_artifact_dir", _strip)
+
+    async def _sweep():
+        async with factory() as session:
+            return await helpers.finish_archives(session)
+
+    async def _request():
+        await asyncio.to_thread(both_there.wait)
+        async with factory() as session:
+            await helpers.strip_archived(session, Repo(session), recording_ids=[rec_a])
+
+    await asyncio.wait_for(
+        asyncio.gather(_sweep(), _sweep() if other == "a second sweep" else _request()),
+        timeout=10,
+    )
+
+    assert strips == [str(root)] * 2
+    assert max(most) == 1
+    assert _tree(root) == ["logs/task.log", "outputs/summary.md", "outputs/transcript.txt"]
