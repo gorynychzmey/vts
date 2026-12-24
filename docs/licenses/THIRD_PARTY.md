@@ -248,8 +248,8 @@ operator needs a legal basis; the product documentation should say so.
 
 | Component | Version | License | Note |
 |---|---|---|---|
-| pytest | 8.4.2 | MIT | `requirements-dev.txt` |
-| pytest-asyncio | 0.26.0 | Apache-2.0 | `requirements-dev.txt` |
+| pytest | 9.2.0 | MIT | `requirements-dev.txt` |
+| pytest-asyncio | 1.5.0 | Apache-2.0 | `requirements-dev.txt` |
 | iniconfig, pluggy | observed | MIT | pytest dependencies |
 | Playwright (`tests/ui`) | `^1.40.0`, observed 1.61.1 | Apache-2.0 | Browser binaries it downloads (Chromium) are BSD-style plus third-party; never shipped |
 | Builder toolchain (gcc, cargo, rustc) | Debian 13 | GPL / MIT / Apache-2.0 | Builder stage only |
