@@ -608,7 +608,7 @@ def _swap_files(
     With `lost_ok`, a file the version should hold and lost is logged, and
     what lies in its place stays: there is nothing better to put there."""
     files = manifest.get("files", [])
-    lost = {rel for rel in files if _is_gone(source / rel)} if lost_ok else set()
+    lost = {rel for rel in files if is_gone(source / rel)} if lost_ok else set()
     if lost:
         logger.error("version %s lost %s", source.name, ", ".join(sorted(lost)))
     for path in _unfinished_copies(root):
@@ -628,7 +628,7 @@ def _swap_files(
             copy.unlink(missing_ok=True)
 
 
-def _is_gone(path: Path) -> bool:
+def is_gone(path: Path) -> bool:
     """Whether the file is certainly not there. `Path.is_file` says no as well
     when the disk only did not answer; here that is raised."""
     try:

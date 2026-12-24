@@ -1057,3 +1057,82 @@ async def test_undoing_an_edit_waits_for_whoever_has_the_run(
 
     assert await _run(factory, run_id) is None
     assert _files(root)[T] == (base / T).read_bytes()
+
+
+# --- a disk that is not there --------------------------------------------------
+
+
+async def _start_the_worker(monkeypatch, factory) -> None:
+    import logging
+
+    from vts.worker import main as worker_main
+
+    monkeypatch.setattr(worker_main, "SessionLocal", factory)
+    await worker_main.recover_pending_tasks(logging.getLogger("test"))
+
+
+async def _retry_that_died(factory, run_id) -> None:
+    async with factory() as session:
+        await reprocess.on_rerun_retry(session, await session.get(Task, run_id))
+        # The process ends here: nothing commits.
+        await session.rollback()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("left", ["nothing", "a directory without versions"])
+@pytest.mark.parametrize("run_of", ["a paused rerun", "a parked rerun"])
+async def test_a_rerun_is_not_deleted_while_its_recordings_files_are_away(
+    authed_app, client, redis, tmp_path, monkeypatch, run_of, left,
+):
+    """The data disk was not mounted. That read as a version lost for good:
+    the run went, and nothing was left that knew of the right files."""
+    _app, factory = authed_app
+    root, away = tmp_path / "art", tmp_path / "away"
+    rec_id, run_id = await _RUNS[run_of](factory, root)
+    parked = _files(root)
+    if run_of == "a parked rerun":
+        await _retry_that_died(factory, run_id)
+    own = _files(root)
+    base = root / "versions" / (await _run(factory, run_id)).options["base_version"]
+    root.rename(away)
+    if left != "nothing":
+        root.mkdir()
+
+    resp = await _delete_run(client, run_id)
+    assert (resp.status_code, resp.json()) == (409, {"detail": "delete_unsettled"})
+    if run_of == "a parked rerun":
+        assert await _archive(client, rec_id, run_id, "the recording") == "files_unsettled"
+
+    # A delete that was asked for earlier is tried at every start.
+    await _set(factory, run_id, status="failed", options={
+        **(await _run(factory, run_id)).options, "delete_requested": True,
+    })
+    await _start_the_worker(monkeypatch, factory)
+    assert (await _run(factory, run_id)).options["delete_requested"] is True
+    assert not root.exists() or list(root.iterdir()) == []
+
+    if left != "nothing":
+        root.rmdir()
+    away.rename(root)
+    assert _files(root) == own
+    await _start_the_worker(monkeypatch, factory)
+    assert await _run(factory, run_id) is None
+    expected = parked[T] if run_of == "a parked rerun" else (base / T).read_bytes()
+    assert _files(root)[T] == expected != own[T]
+
+
+@pytest.mark.asyncio
+async def test_a_recording_whose_files_are_gone_can_be_deleted_with_its_runs(
+    authed_app, client, tmp_path,
+):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _paused_rerun_from_transcription(factory, root)
+    shutil.rmtree(root)
+
+    resp = await client.delete(f"/api/recordings/{rec_id}")
+
+    assert resp.is_success, resp.text
+    assert await _run(factory, run_id) is None
+    async with factory() as session:
+        assert await session.get(Recording, rec_id) is None

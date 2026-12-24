@@ -63,6 +63,7 @@ from vts.services.recording_versions import (
     VERSION_LOST,
     VERSIONS_DIR,
     annotate_version,
+    is_gone,
     is_unpublished_version_dir,
     is_version_dir,
     publish_version_dir,
@@ -1197,6 +1198,15 @@ def _dir_only(owner: Any) -> SimpleNamespace:
     return SimpleNamespace(artifact_dir=owner.artifact_dir)
 
 
+def _versions_away(recording: Any) -> bool:
+    """Whether the directory of the recording's versions is not there at all.
+    While a rerun of it has not completed, its base version lies there, and
+    nothing removes the directory: then the disk is away (not mounted, or an
+    empty mount), and nothing can be said about any version. Only one missing
+    next to the others is lost. Blocking."""
+    return is_gone(Path(recording.artifact_dir) / VERSIONS_DIR)
+
+
 def _versions_made_for(
     recording: Any, options: dict, reason: str, *, lost_ok: bool = False,
 ) -> Iterator[tuple[str, dict]]:
@@ -1206,7 +1216,10 @@ def _versions_made_for(
     A version older than the run's base is not looked at: a mark on one is an
     edit's that committed and made the new base, so it means nothing, and an
     old damaged version stops nobody. Raises VersionUnreadable for a damaged
-    one among the others, unless `lost_ok`: it may hold a mark."""
+    one among the others, unless `lost_ok`: it may hold a mark. And, whatever
+    `lost_ok`, when a rerun's versions are away (`_versions_away`)."""
+    if is_rerun_options(options) and _versions_away(recording):
+        raise VersionUnreadable(f"the versions of {recording.artifact_dir} are not there")
     root = Path(recording.artifact_dir) / VERSIONS_DIR
     if not root.is_dir():
         return
@@ -1437,7 +1450,8 @@ async def on_rerun_deleted(session: AsyncSession, run: Task, *, settings: Any = 
 
     A version that is damaged gives back what it still has, and the run goes:
     trying again would not help. An error that may pass (a full disk) is
-    raised, for those last two as FilesUnsettled, and nothing is lost.
+    raised, for those last two as FilesUnsettled, and nothing is lost. So is
+    a disk that is away, for every rerun (`_versions_away`).
 
     Returns whether the recording's state was settled here; the caller then
     skips the generic state rule for deleted runs. Whatever the run's state,
@@ -1481,10 +1495,15 @@ async def on_rerun_deleted(session: AsyncSession, run: Task, *, settings: Any = 
 
 async def _has_manifest(recording: Any, version_id: str) -> bool:
     """Whether a version's manifest is there and whole. An error that may pass
-    is raised."""
+    is raised, and FilesUnsettled when the disk is away (`_versions_away`)."""
+    owner = _dir_only(recording)
     try:
-        await run_in_thread(version_manifest, _dir_only(recording), version_id)
-    except VERSION_LOST:
+        await run_in_thread(version_manifest, owner, version_id)
+    except VERSION_LOST as exc:
+        # Looked at after the failure: the disk may have gone just now.
+        if await run_in_thread(_versions_away, owner):
+            logger.error("the versions of recording %s are not there", recording.id)
+            raise FilesUnsettled() from exc
         logger.exception("version %s of recording %s is lost", version_id, recording.id)
         return False
     return True
