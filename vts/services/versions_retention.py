@@ -45,7 +45,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, TypeVar
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from vts.api._helpers.artifact_store import DERIVED_AUDIO_GLOBS, is_derived_audio
@@ -225,7 +225,7 @@ async def _sweep_recording(
 ) -> None:
     """Remove one recording's expired versions and the working audio of the
     others, under its lock. The caller ends the transaction."""
-    from vts.api._helpers.recordings import _directory_claimed_elsewhere
+    from vts.api._helpers.recordings import _directory_claimed_elsewhere, recording_runs
 
     recording = await session.scalar(
         select(Recording).where(Recording.id == recording_id).with_for_update(skip_locked=True)
@@ -236,14 +236,8 @@ async def _sweep_recording(
         return
     if not recording.artifact_dir:
         return
-    # The recording's runs, and the one a legacy recording reaches only
-    # through `source_task_id`.
-    runs = (await session.execute(
-        select(Task.status, Task.options).where(or_(
-            Task.recording_id == recording.id, Task.id == recording.source_task_id,
-        ))
-    )).all()
-    if any(_may_need_versions(status, options) for status, options in runs):
+    runs = await recording_runs(session, recording)
+    if any(_may_need_versions(run.status, run.options) for run in runs):
         result.unfinished += 1
         return
     if await _directory_claimed_elsewhere(

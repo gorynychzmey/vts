@@ -397,6 +397,15 @@ export async function run() {
       const refreshed = await page.waitForFunction(() => window.__refreshes === 1, null, { timeout: 2000 }).then(() => true, () => false);
       if (!refreshed) fail(`d: the page re-read ${await page.evaluate(() => window.__refreshes)} times after a 201, expected 1`);
 
+      // A re-read that fails after an action is handed to the live re-reads.
+      const resyncs = await page.evaluate(async () => {
+        const { reread } = await import("/static/js/record/load.js");
+        let count = 0;
+        await reread({ refresh: async () => { throw new Error("offline"); }, live: { resync: () => { count += 1; } } }, "a test");
+        return count;
+      });
+      if (resyncs !== 1) fail(`d: a failed re-read asked the live re-reads ${resyncs} times, expected 1`);
+
       // f: a 409 being_edited stays open with the message.
       nextToken = "tok-1";
       if (!(await openFor(page, rec(REC_DANGLING), { run: { id: "run-1", status: "queued", options: DANGLING_OPTIONS } }))) fail("f: the dialog did not open");

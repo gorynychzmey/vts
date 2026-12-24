@@ -27,6 +27,8 @@
 // the lock's token itself, so a lock whose answer never came can be given back
 // too. A finished recording takes no lock.
 
+import { reread } from "./load.js";
+
 const dialog = document.getElementById("reprocess-dialog");
 const slot = document.getElementById("reprocess-form-slot");
 const stageSelect = document.getElementById("reprocess-stage");
@@ -255,16 +257,6 @@ function closeDialog() {
   });
 }
 
-async function reread(ctx) {
-  if (typeof ctx.refresh !== "function") return;
-  try {
-    await ctx.refresh();
-  } catch (err) {
-    console.warn("re-reading the recording after a start failed", err);
-    ctx.live?.resync();
-  }
-}
-
 async function start() {
   const s = session;
   if (!s || startBtn.disabled) return;
@@ -324,7 +316,7 @@ async function start() {
   // The key lets a refusal of this change take the line's place (record/live.js).
   if (pending) showToast(t("reprocess.pending_toast"), { key: `edit:${s.run.id}` });
   // The page follows the run: the new one, or the edited one.
-  await reread(s.ctx);
+  if (typeof s.ctx.refresh === "function") await reread(s.ctx, "a start");
 }
 
 // ---- the edit lock ----

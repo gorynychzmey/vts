@@ -18,6 +18,7 @@
 // whichever run made it.
 import { deletingRun } from "./actions.js";
 import { retryDeliveries, standingFailures } from "./deliveries.js";
+import { reread } from "./load.js";
 
 const TITLES = { parked: "record.notice.rerun_failed", failed: "record.notice.failed" };
 
@@ -95,15 +96,7 @@ export function mountNotice(ctx) {
       }
       const { runtime, action } = taken;
       await performRunAction(runtime, action, {
-        refresh: async () => {
-          try {
-            await ctx.refresh();
-          } catch (err) {
-            // The live re-reads try again by themselves.
-            console.warn("re-reading the recording after continuing its run failed", err);
-            ctx.live?.resync();
-          }
-        },
+        refresh: () => reread(ctx, "continuing its run"),
       });
     } finally {
       busy = false;

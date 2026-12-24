@@ -5,6 +5,8 @@
 // ES module. It uses the classic scripts' globals: api, apiErrorText,
 // showToast, isHttpUrl and t.
 
+import { reread } from "./load.js";
+
 // The reasons Manage delivery's connection test already words.
 const CHECK_REASONS = ["unreachable", "unauthorized", "not_found", "timeout", "not_allowed"];
 
@@ -130,11 +132,5 @@ export async function retryDeliveries(ctx, deliveries) {
   } catch (err) {
     showToast(apiErrorText(err));
   }
-  try {
-    await ctx.refresh();
-  } catch (err) {
-    // The live re-reads try again by themselves.
-    console.warn("re-reading the recording after retrying a delivery failed", err);
-    ctx.live?.resync();
-  }
+  await reread(ctx, "retrying a delivery");
 }

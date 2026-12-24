@@ -562,8 +562,7 @@ async function loadFirstPage() {
   // (see the epoch check below and in loadNextPage).
   const myEpoch = ++p.epoch;
   p.loading = true;
-  // clearNewTasksBanner() is defined in Task 6; guard until it lands.
-  if (typeof clearNewTasksBanner === "function") clearNewTasksBanner();
+  clearNewTasksBanner();
   updateSentinel();
   try {
     let tasks;

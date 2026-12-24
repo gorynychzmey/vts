@@ -191,6 +191,25 @@ async def test_nothing_goes_while_the_recording_has_an_unfinished_run(
 
 
 @pytest.mark.asyncio
+async def test_an_unfinished_run_without_the_link_is_still_the_recordings(authed_app, tmp_path):
+    """A legacy run reaches its recording only through `source_task_id`."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first, _rec = await _seed(factory, root)
+    _version(root, "001-20260110T080000")
+    async with factory() as session:
+        run = await session.get(Task, first)
+        run.recording_id = None
+        run.status = TaskStatus.paused
+        await session.commit()
+
+    done = await _sweep(factory)
+
+    assert (done.removed, done.unfinished) == (0, 1)
+    assert _names(root) == ["001-20260110T080000"]
+
+
+@pytest.mark.asyncio
 async def test_a_run_that_became_unfinished_after_the_first_look_is_seen(
     authed_app, tmp_path, monkeypatch,
 ):

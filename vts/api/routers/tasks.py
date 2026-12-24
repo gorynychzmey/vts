@@ -536,9 +536,7 @@ async def get_task(
     settings: Settings = Depends(get_settings_dep),
 ) -> TaskOut:
     repo = Repo(session)
-    task = await repo.get_task_for_user(uuid.UUID(user.id), task_id)
-    if task is None:
-        raise HTTPException(status_code=404, detail="Task not found")
+    task = await _task_or_404(repo, user, task_id)
     queue_positions = await _get_cached_queue_positions(redis, repo, settings.redis_prefix)
     lane_positions = await _get_lane_positions(redis, settings.redis_prefix)
     asr_progress = await repo.get_asr_progress_for_tasks([task.id])
@@ -567,9 +565,7 @@ async def update_task(
     settings: Settings = Depends(get_settings_dep),
 ) -> TaskOut:
     repo = Repo(session)
-    task = await repo.get_task_for_user(uuid.UUID(user.id), task_id)
-    if task is None:
-        raise HTTPException(status_code=404, detail="Task not found")
+    task = await _task_or_404(repo, user, task_id)
     task.source_title = normalize_display_name(payload.display_name)
     # Carry it through to the recording, which is what the library shows — but
     # only if nobody has named the recording itself (vts-lib2).
