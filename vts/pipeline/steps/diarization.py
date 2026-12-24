@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import threading
 import time
 from pathlib import Path
@@ -113,13 +114,35 @@ class DiarizeStep(Step):
             return True
 
         output = st.dirs["outputs"] / "diarization.json"
-        if output.exists():
-            return True
-
+        previews_index = st.dirs["outputs"] / "speaker_previews.json"
         # The whole audio, never the per-chunk WAVs: chunks are cut by duration
         # for parallel transcription, so the same person in two chunks would get
         # two different speaker tags.
         audio_path = ctx.transcribe_audio_path(st.dirs)
+        if output.exists():
+            # Without the index an earlier run was interrupted while cutting
+            # the preview clips (vts-xc5l): cut them, the diarization stands.
+            if not previews_index.exists():
+                if audio_path.exists():
+                    stored = json.loads(output.read_text(encoding="utf-8"))
+                    # Back into the working audio's time, see below.
+                    offset = source_offset(st.dirs["outputs"])
+                    try:
+                        await self._cut_previews(
+                            ctx, st, audio_path,
+                            shift_spans(stored.get("segments") or [], -offset),
+                        )
+                    except Exception:  # noqa: BLE001 - logged
+                        # They help to name voices, and nothing else needs
+                        # them. Every Retry of the run comes back here, so a
+                        # clip that cannot be cut would fail it for good.
+                        st.logger.warning(
+                            "could not cut the voice preview clips", exc_info=True,
+                        )
+                else:
+                    st.logger.warning("no audio to cut the voice preview clips from")
+            return True
+
         if not audio_path.exists():
             raise RuntimeError(f"Missing audio for diarization: {audio_path}")
 
@@ -233,17 +256,25 @@ class DiarizeStep(Step):
         # (vts-kb4z). `payload` keeps the working-audio times for cutting the
         # preview clips below, which come out of that same trimmed file.
         offset = source_offset(st.dirs["outputs"])
+        # A rerun leaves the previous run's index in place. It goes first: an
+        # index next to diarization.json means that the clips are its own.
+        previews_index.unlink(missing_ok=True)
         write_json(output, {**payload, "segments": shift_spans(payload["segments"], offset)})
         st.logger.info("diarization finished: speakers=%s", payload.get("num_speakers"))
+        await self._cut_previews(ctx, st, audio_path, payload["segments"])
+        return True
 
-        # Cut representative preview clips per speaker, so a human can later
-        # listen to who's who when naming voices (vts-80i). A separate artifact
-        # from diarization.json: already_done above only keys on the latter, so
-        # this never affects idempotency of the diarize step itself.
+    async def _cut_previews(
+        self, ctx: "PipelineContext", st: StepState, audio_path: Path, segments: list[dict],
+    ) -> None:
+        """Cut representative preview clips per speaker, so a human can later
+        listen to who's who when naming voices (vts-80i), then write their
+        index, last: it says that the clips are complete. `segments` are in
+        the working audio's time."""
         previews: dict[str, list[dict]] = {}
-        for label in {s["speaker"] for s in payload["segments"]}:
+        for label in {s["speaker"] for s in segments}:
             spans = select_preview_spans(
-                payload["segments"], str(label),
+                segments, str(label),
                 count=ctx.settings.speaker_preview_count,
                 clip_seconds=ctx.settings.speaker_preview_seconds,
                 min_segment=ctx.settings.speaker_preview_min_segment,
@@ -257,5 +288,3 @@ class DiarizeStep(Step):
                 clips.append({"path": str(clip_path), "start": span["start"], "end": span["end"]})
             previews[str(label)] = clips
         write_json(st.dirs["outputs"] / "speaker_previews.json", previews)
-
-        return True

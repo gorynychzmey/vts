@@ -7,8 +7,10 @@ cancelled run leaves the previous results whole, search included.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import threading
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,7 +32,9 @@ from vts.db.models import (
     User,
 )
 from vts.db.repo import Repo
+from vts.services import recording_versions
 from vts.services.recording_versions import restore_version, snapshot_version, version_manifest
+from vts.services.reprocess_stages import Stage
 
 _USER = uuid.UUID("00000000-0000-0000-0000-0000000000b7")
 
@@ -551,3 +555,136 @@ async def test_a_failed_database_restore_leaves_the_files_alone(factory, tmp_pat
         await session.rollback()
 
     assert (root / "outputs/summary.md").read_text(encoding="utf-8") == "# the current run's summary"
+
+
+# --- copying off the event loop (vts-isid) -----------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_snapshot_and_a_restore_copy_off_the_event_loop(
+    factory, tmp_path, copies_leave_the_loop_free,
+):
+    root = tmp_path / "art"
+    async with factory() as session:
+        _task, recording, _kept, _gone = await _seed(session, root)
+        version_id = await snapshot_version(session, recording, reason="r", include_asr=True)
+        assert len(copies_leave_the_loop_free) == len(_OWNED)
+        await restore_version(session, recording, version_id, settings=_SETTINGS)
+        assert len(copies_leave_the_loop_free) == 2 * len(_OWNED)
+
+
+@pytest.mark.asyncio
+async def test_a_snapshot_cancelled_while_copying_leaves_nothing(factory, tmp_path, monkeypatch):
+    """The copying thread cannot be stopped: the caller returns once it has
+    ended, and only then is the unfinished version removed. Otherwise the
+    thread would go on writing into a directory that is gone."""
+    root = tmp_path / "art"
+    real, started, go_on = recording_versions.shutil.copy2, threading.Event(), threading.Event()
+    copied = []
+
+    def _copy(src, dst, *args, **kwargs):
+        started.set()
+        go_on.wait(10)
+        copied.append(real(src, dst, *args, **kwargs))
+
+    async with factory() as session:
+        _task, recording, _kept, _gone = await _seed(session, root)
+        monkeypatch.setattr(recording_versions.shutil, "copy2", _copy)
+        caller = asyncio.ensure_future(
+            snapshot_version(session, recording, reason="r", include_asr=False)
+        )
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        caller.cancel()
+        await asyncio.sleep(0.05)
+        assert not caller.done(), "the caller left while the thread was still copying"
+        go_on.set()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+
+    assert len(copied) == len(_OWNED)
+    assert list((root / "versions").iterdir()) == []
+
+
+# --- files change over whole (vts-isid) ----------------------------------------
+
+
+# The name a copy has until it is whole.
+_HALF = ".{}.restoring"
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["restored", "disk full"])
+def test_a_reader_never_finds_a_file_missing_or_cut_off(tmp_path, monkeypatch, fails):
+    """Pages read the files while a version's are put back: each is the old one
+    or the new one, whole, at every moment. So also when a copy fails."""
+    root, source = tmp_path / "art", tmp_path / "version"
+    names = ["outputs/transcript.txt", "summary/final.md"]
+    for rel in names:
+        _write(root, rel, "of the run")
+        _write(source, rel, "of the version")
+    _write(root, "summary/results/user__new.md", "only the run has it")
+    real, copied = recording_versions.shutil.copy2, []
+
+    def _copy(src, dst, *args, **kwargs):
+        copied.append(src)
+        Path(dst).write_text("of the ver", encoding="utf-8")
+        for rel in names:
+            assert (root / rel).read_text(encoding="utf-8") in ("of the run", "of the version")
+        if fails and len(copied) == 2:
+            raise OSError("disk full")
+        return real(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(recording_versions.shutil, "copy2", _copy)
+    swap = lambda: recording_versions._swap_files(  # noqa: E731
+        root, source, [*names, "summary/results/user__new.md"], {"files": names},
+    )
+    if fails:
+        with pytest.raises(OSError):
+            swap()
+    else:
+        swap()
+
+    found = {
+        p.relative_to(root).as_posix(): p.read_text(encoding="utf-8")
+        for p in root.rglob("*") if p.is_file()
+    }
+    assert found == {
+        names[0]: "of the version", names[1]: "of the run" if fails else "of the version",
+    }
+
+
+def test_a_copy_left_by_a_process_that_died_is_no_artefact_and_goes(tmp_path):
+    """It lies in the very directories whose every file counts as a result."""
+    from vts.api._helpers.artifact_store import (
+        archive_artifact_dir, stage_output_files, stage_version_files,
+    )
+
+    root = tmp_path / "art"
+    kept = ["outputs/transcript.txt", "segments/seg_0.wav", "summary/results/user__memo.md"]
+    left = [
+        str(Path(rel).with_name(_HALF.format(Path(rel).name)))
+        for rel in [*kept, "outputs/preview_SPEAKER_00_0.wav", "summary/window_01.txt"]
+    ]
+    for rel in kept + left:
+        _write(root, rel, "x")
+    recording = SimpleNamespace(
+        artifact_dir=str(root), transcript_path=None, summary_path=None, redacted_path=None,
+        prompt_results=[],
+    )
+
+    owned = recording_versions._owned_files(recording)
+    assert owned == ["outputs/transcript.txt", "summary/results/user__memo.md"]
+    for listed in (stage_output_files, stage_version_files):
+        assert set(listed(root, Stage.download, prompts_to_compute=set())) == set(kept)
+    # What the steps look for.
+    assert [p.name for p in (root / "segments").glob("*.wav")] == ["seg_0.wav"]
+
+    version = _write(root, "versions/001-x/outputs/transcript.txt", "of the version").parents[1]
+    in_version = _write(root, f"versions/001-x/{left[0]}", "a version is never touched")
+    recording_versions._swap_files(root, version, [], {"files": ["outputs/transcript.txt"]})
+    assert not [rel for rel in left if (root / rel).exists()]
+    assert in_version.exists()
+
+    _write(root, left[2], "x")
+    archive_artifact_dir(str(root), recording)
+    assert not (root / left[2]).exists() and (root / kept[2]).exists()

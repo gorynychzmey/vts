@@ -621,6 +621,9 @@ async def archive_recording_endpoint(
                 "archiving would delete its media."
             ),
         )
+    if result.status == "unsettled":
+        # A code the page has a sentence for (`reprocess.error.*`).
+        raise HTTPException(status_code=409, detail=result.reason)
     await session.commit()
     await strip_archived(session, repo, recording_ids=[recording_id])
     # Every run the archive moved leaves Processing: say so, so a list open in

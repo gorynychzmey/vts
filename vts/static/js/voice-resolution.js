@@ -574,7 +574,9 @@ async function submitVoiceResolutions(continueTask) {
     // which reads exactly like a button that does nothing.
     console.error("Failed to save voice resolutions", err);
     setVoiceSaveBusy(false, pressedBtn);
-    showVoiceDialogError(t("voices.dialog.save_failed", { error: err?.message || String(err) }));
+    // The sentence around it has its own full stop.
+    const reason = actionErrorText(err).replace(/\.$/, "");
+    showVoiceDialogError(t("voices.dialog.save_failed", { error: reason }));
     return;
   }
   setVoiceSaveBusy(false, pressedBtn);

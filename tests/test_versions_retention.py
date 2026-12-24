@@ -499,7 +499,7 @@ async def test_a_removal_that_stops_half_way_is_finished_by_the_next_sweep(
     recording = SimpleNamespace(artifact_dir=str(root))
     with pytest.raises(FileNotFoundError):
         version_manifest(recording, half)
-    assert list(_retry_versions(recording, first)) == []
+    assert list(_retry_versions(recording, first, {})) == []
     assert _next_version_id(recording).startswith("001-")
     left = _size(root / "versions" / remains)
 
@@ -741,20 +741,11 @@ async def test_the_loop_ticks_after_the_delay_then_on_the_interval(monkeypatch, 
     ]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("days", [60, 0])
-async def test_worker_loop_runs_and_cancels_the_sweep(monkeypatch, days):
-    """Also with 0, which keeps versions but not their audio."""
-    log: list[str] = []
+def stub_worker_loop(monkeypatch, *, days: int = 60) -> asyncio.Event:
+    """`worker_loop` with nothing real around it: no Redis, no runs, no
+    recovery, and background loops that do nothing. Returns the event set once
+    it serves the queue."""
     ticking = asyncio.Event()
-
-    async def _loop():
-        log.append("started")
-        try:
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            log.append("cancelled")
-            raise
 
     async def _nothing(*args, **kwargs):
         return None
@@ -792,9 +783,29 @@ async def test_worker_loop_runs_and_cancels_the_sweep(monkeypatch, days):
     for name in ("RedisBus", "LaneManager", "TaskProcessor"):
         monkeypatch.setattr(worker_main, name, lambda *a, **k: SimpleNamespace())
     monkeypatch.setattr(worker_main, "WorkerPool", _Pool)
-    monkeypatch.setattr(worker_main, "recover_pending_tasks", _nothing)
-    monkeypatch.setattr(worker_main, "reconcile_diarization_jobs", _nothing)
+    for name in ("recover_pending_tasks", "reconcile_diarization_jobs"):
+        monkeypatch.setattr(worker_main, name, _nothing)
+    monkeypatch.setattr(worker_main, "_finish_archives", _nothing)
     monkeypatch.setattr(worker_main, "delivery_loop", _forever)
+    monkeypatch.setattr(worker_main, "_versions_gc_loop", _forever)
+    return ticking
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("days", [60, 0])
+async def test_worker_loop_runs_and_cancels_the_sweep(monkeypatch, days):
+    """Also with 0, which keeps versions but not their audio."""
+    log: list[str] = []
+    ticking = stub_worker_loop(monkeypatch, days=days)
+
+    async def _loop():
+        log.append("started")
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            log.append("cancelled")
+            raise
+
     monkeypatch.setattr(worker_main, "_versions_gc_loop", _loop)
 
     worker = asyncio.create_task(worker_main.worker_loop())
@@ -805,3 +816,62 @@ async def test_worker_loop_runs_and_cancels_the_sweep(monkeypatch, days):
         await asyncio.wait_for(worker, timeout=5)
 
     assert log == ["started", "cancelled"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loop", ["_versions_gc_loop", "_finish_archives"])
+async def test_a_removal_that_does_not_end_holds_up_only_the_end_of_the_worker(
+    monkeypatch, loop,
+):
+    """It is waited for, as the locks it holds must outlive it. On a disk that
+    does not answer that takes for ever, and meanwhile deliveries went on and
+    Redis stayed open: the worker was killed with both."""
+    ticking = stub_worker_loop(monkeypatch)
+    log: list[str] = []
+    removed = asyncio.Event()
+
+    async def _removing():
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await removed.wait()
+            log.append("removed")
+            raise
+
+    async def _delivering(*args):
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            log.append("deliveries stopped")
+            raise
+
+    make_redis = worker_main.make_redis
+
+    def _redis(url):
+        redis = make_redis(url)
+
+        async def _close():
+            log.append("redis closed")
+
+        redis.aclose = _close
+        return redis
+
+    monkeypatch.setattr(worker_main, loop, _removing)
+    monkeypatch.setattr(worker_main, "delivery_loop", _delivering)
+    monkeypatch.setattr(worker_main, "make_redis", _redis)
+
+    worker = asyncio.create_task(worker_main.worker_loop())
+    await asyncio.wait_for(ticking.wait(), timeout=5)
+    await asyncio.sleep(0)
+    worker.cancel()
+    for _ in range(100):
+        if "redis closed" in log:
+            break
+        await asyncio.sleep(0.01)
+    assert log == ["deliveries stopped", "redis closed"]
+    assert not worker.done()
+
+    removed.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(worker, timeout=5)
+    assert log == ["deliveries stopped", "redis closed", "removed"]

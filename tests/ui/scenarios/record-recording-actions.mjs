@@ -8,7 +8,8 @@
 //     again (About processing shows them archived), and the menu offers
 //     neither Archive nor Download.
 //  c. Archive answered 409 shows the server's reason; the page is unchanged
-//     (media, no archived note, Archive still offered).
+//     (media, no archived note, Archive still offered). A reason that is a
+//     code shows as its sentence; so does that of a refused cancel.
 //  d. The newest run is running: "Cancel processing" shows and Archive does
 //     not. Cancel sends DELETE /api/tasks {"task_ids": [<run>]}; when that
 //     took the recording too, the page shows the deleted state.
@@ -55,6 +56,9 @@ const RETRY_DONE_T = `${base}b2`;
 
 const NO_CAPS = { can_resolve_speakers: false };
 const REFUSAL = "A run of this recording is still in progress.";
+// Refusals the server words as a code (`reprocess.error.*`).
+const UNSETTLED = "The recording's files could not be put back in order after a change that was interrupted. Try again later. If that keeps failing, cancel the task.";
+const NOT_DELETED = "The recording's own files could not be put back: the server's disk may be full. The task was not deleted. Try again later.";
 
 function blocks() {
   return [0, 1, 2].map((b) => ({
@@ -125,6 +129,8 @@ export async function run() {
   };
   const gone = new Set();
   let failTagPut = false;
+  let archiveRefusal = REFUSAL;
+  let refuseDelete = false;
 
   const api = recordApi(Object.values(recs), Object.fromEntries(Object.keys(recs).map((id) => [id, blocks()])));
   api["/api/status-config"] = { status_flags: statusFlags() };
@@ -160,13 +166,17 @@ export async function run() {
       const body = await readBody(req);
       writes.push({ method: req.method, path, body });
       if (req.method === "POST" && path === `/api/recordings/${REFUSE}/archive`) {
-        json(res, { detail: REFUSAL }, 409);
+        json(res, { detail: archiveRefusal }, 409);
         return true;
       }
       if (req.method === "POST" && path === `/api/recordings/${ARCH}/archive`) {
         recs[ARCH] = { ...recs[ARCH], has_media: false, archived_at: "2026-12-14T10:00:00Z" };
         tasks[ARCH_T] = { ...tasks[ARCH_T], status: "archived" };
         json(res, { status: "archived" });
+        return true;
+      }
+      if (req.method === "DELETE" && path === "/api/tasks" && refuseDelete) {
+        json(res, { detail: "delete_unsettled" }, 409);
         return true;
       }
       if (req.method === "DELETE" && path === "/api/tasks") {
@@ -324,9 +334,14 @@ export async function run() {
         if (!(await mediaShown(page))) fail("refused: the media went away although the archive was refused");
         if ((await archivedNote(page)) !== null) fail("refused: the archived note shows although the archive was refused");
         await checkMatrix(page, "refused after", ["rename", "tags", "download", "reprocess", "archive", "delete"]);
+        archiveRefusal = "files_unsettled";
+        if (await choose(page, "refused by code", "archive")) {
+          const worded = await waitUntil(() => dialogs.some((d) => d.type === "alert" && d.message === UNSETTLED), 4000);
+          if (!worded) fail(`refused by code: expected its sentence, dialogs ${JSON.stringify(dialogs.slice(-2))}`);
+        }
       }
-      // The alert is the expected outcome here.
-      const rest = errors.filter((e) => e !== `alert: ${REFUSAL}`);
+      // The alerts are the expected outcome here.
+      const rest = errors.filter((e) => ![`alert: ${REFUSAL}`, `alert: ${UNSETTLED}`].includes(e));
       if (rest.length) fail(`refused: ${rest.join("; ")}`);
       await context.close();
     }
@@ -387,7 +402,16 @@ export async function run() {
     {
       const { context, page, errors, ok } = await openRecording(RETRY, "retried");
       if (ok) {
-        await checkMatrix(page, "retried", ["rename", "tags", "download", "reprocess", "cancel", "archive", "delete"]);
+        const offered = ["rename", "tags", "download", "reprocess", "cancel", "archive", "delete"];
+        await checkMatrix(page, "retried", offered);
+        // Refused first: the run stays, and the page says why.
+        refuseDelete = true;
+        if (await choose(page, "cancel refused", "cancel")) {
+          const said = await waitUntil(() => dialogs.some((d) => d.type === "alert" && d.message === NOT_DELETED), 4000);
+          if (!said) fail(`cancel refused: expected its sentence, dialogs ${JSON.stringify(dialogs.slice(-2))}`);
+          await checkMatrix(page, "cancel refused after", offered);
+        }
+        refuseDelete = false;
         const from = writes.length;
         if (await choose(page, "retried", "cancel")) {
           const chip = await page.waitForFunction(
@@ -404,7 +428,8 @@ export async function run() {
           await checkMatrix(page, "retried after", ["rename", "tags", "download", "reprocess", "archive", "delete"]);
         }
       }
-      if (errors.length) fail(`retried: ${errors.join("; ")}`);
+      const rest = errors.filter((e) => e !== `alert: ${NOT_DELETED}`);
+      if (rest.length) fail(`retried: ${rest.join("; ")}`);
       await context.close();
     }
 

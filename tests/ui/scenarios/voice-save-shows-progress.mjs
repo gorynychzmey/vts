@@ -72,8 +72,8 @@ function makeServer(state) {
         state.posts += 1;
         setTimeout(() => {
           if (state.failSave) {
-            res.statusCode = 500;
-            res.end(JSON.stringify({ detail: "sidecar unavailable" }));
+            res.statusCode = state.refusal ? 409 : 500;
+            res.end(JSON.stringify({ detail: state.refusal || "sidecar unavailable" }));
           } else {
             res.end(JSON.stringify({ results: { SPEAKER_00: "ok", SPEAKER_01: "ok" } }));
           }
@@ -185,6 +185,9 @@ export async function run() {
       const el = document.getElementById("voice-dialog-error");
       return el && !el.classList.contains("hidden") && el.offsetHeight > 0 ? el.textContent.trim() : "";
     });
+    if (error.includes("{") || error.includes("..")) {
+      failures.push(`the error line shows the raw answer: ${JSON.stringify(error)}`);
+    }
     if (!(await dialogOpen(page, "voice-resolution-dialog"))) {
       failures.push("a failed save closed the dialog, dropping the user's choices");
     }
@@ -195,6 +198,20 @@ export async function run() {
     }
     if (after.save.disabled || after.cont.disabled || after.cancel.disabled) {
       failures.push("after a failed save the buttons stayed disabled; the user cannot retry");
+    }
+
+    // --- C. A REFUSAL'S CODE SHOWS AS ITS SENTENCE ------------------------
+    state.refusal = "files_unsettled";
+    await clickReal(page, "#voice-save");
+    const want = "Could not save the voice labels: The recording's files could not be put back in order after a "
+      + "change that was interrupted. Try again later. If that keeps failing, cancel the task. Please try again.";
+    const worded = await page.waitForFunction(
+      (text) => document.getElementById("voice-dialog-error")?.textContent.trim() === text,
+      want, { timeout: SAVE_DELAY_MS + 4000 },
+    ).then(() => true).catch(() => false);
+    if (!worded) {
+      const shown = await page.textContent("#voice-dialog-error");
+      failures.push(`a refused save should say why in words; got ${JSON.stringify(shown)}`);
     }
   } finally {
     await browser.close();

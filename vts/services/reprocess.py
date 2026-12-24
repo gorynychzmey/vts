@@ -9,7 +9,9 @@ the new run.
 """
 from __future__ import annotations
 
+import asyncio
 import copy
+import functools
 import hashlib
 import json
 import logging
@@ -49,6 +51,7 @@ from vts.db.models import (
 )
 from vts.db.repo import Repo
 from vts.pipeline.types import build_dag_steps
+from vts.pipeline.steps.base import run_in_thread
 from vts.pipeline.steps.transcription import normalize_language
 from vts.services.prompt_registry import ref_key, unknown_prompt_error
 from vts.services.delivery_submit import DeliveryValidationError, validate_delivery_refs
@@ -57,8 +60,9 @@ from vts.services.recording_state import EDIT_ID_KEY, is_parked_rerun_options, i
 from vts.services.redis_bus import AnnouncedRun, announce_status, task_status_data
 from vts.services import task_status
 from vts.services.recording_versions import (
-    annotate_version,
+    VERSION_LOST,
     VERSIONS_DIR,
+    annotate_version,
     is_unpublished_version_dir,
     is_version_dir,
     publish_version_dir,
@@ -70,6 +74,7 @@ from vts.services.recording_versions import (
     settle_version_dir,
     snapshot_version,
     version_manifest,
+    version_number,
 )
 from vts.services.speaker_registry import AUTOMATIC_OUTCOMES
 from vts.services.reprocess_stages import (
@@ -834,7 +839,7 @@ async def start_reprocess(
         raise
     # Committed: the moved files are the version's for good.
     try:
-        settle_version(recording, version_id)
+        await run_in_thread(settle_version, _dir_only(recording), version_id)
     except OSError:
         logger.warning("could not settle version %s of %s", version_id, recording.id, exc_info=True)
 
@@ -915,6 +920,16 @@ class RunBeingDeleted(ReprocessRefused):
         super().__init__(409, "being_deleted")
 
 
+def is_being_parked(run: Any) -> bool:
+    """Whether a failed rerun's results are in its partial version while the
+    recording does not show its base yet: `on_rerun_failed` is between its two
+    steps, or stopped there. The files may be a mix of both by now."""
+    return (
+        TaskStatus(run.status) is TaskStatus.failed and is_rerun(run) and not is_parked(run)
+        and bool(run.options.get("partial_version"))
+    )
+
+
 def is_being_deleted(run: Any) -> bool:
     options = run.options if isinstance(run.options, dict) else {}
     return bool(options.get("delete_requested"))
@@ -945,7 +960,7 @@ async def _snapshot_for_run(
     )
 
 
-def _settle_base_version(run: Any, options: Any) -> None:
+async def _settle_base_version(run: Any, options: Any) -> None:
     """Settle the run's base version, should settling it after the start
     have failed. Once the run completes or is deleted, a pending flag would
     let a later recovery sweep (which no longer finds the run) move the
@@ -954,7 +969,7 @@ def _settle_base_version(run: Any, options: Any) -> None:
     if not version_id or not getattr(run, "artifact_dir", None):
         return
     try:
-        settle_version(run, version_id)
+        await run_in_thread(settle_version, _dir_only(run), version_id)
     except FileNotFoundError:
         # A completed run's base goes once it is old enough
         # (`versions_retention`); an unfinished one must have its base.
@@ -977,7 +992,7 @@ async def on_rerun_completed(session: AsyncSession, run: Task) -> None:
     merged = await merge_run_options(
         session, run.id, drop=("partial_version", "base_restored"), rerun_completed=True,
     )
-    _settle_base_version(run, merged.options if merged is not None else run.options)
+    await _settle_base_version(run, merged.options if merged is not None else run.options)
     recording = await Repo(session).recording_for_task(run.id)
     if recording is not None:
         Repo.mark_recording_new(recording)
@@ -1020,6 +1035,8 @@ async def on_rerun_failed(session: AsyncSession, run: Task, *, settings: Any = N
     if recording is None:
         await session.commit()
         return
+    # What is kept as the run's results must be the run's.
+    await settle_edit_files(session, locked)
     if not locked.options.get("partial_version"):
         options = dict(locked.options)
         partial = await _snapshot_for_run(
@@ -1035,7 +1052,7 @@ async def on_rerun_failed(session: AsyncSession, run: Task, *, settings: Any = N
     options = dict(locked.options)
     # From here on a mark means "a Retry of the parked run": one left from
     # before says nothing about the files the base's restore puts in place.
-    _clear_swap_marks(recording, run_id)
+    await run_in_thread(_clear_swap_marks, _dir_only(recording), run_id, options)
     await restore_version(session, recording, options["base_version"], settings=settings)
     locked.options = {**options, "base_restored": True}
     await session.commit()
@@ -1108,6 +1125,33 @@ async def recover_failed_reruns(session: AsyncSession, *, settings: Any = None) 
     return finished
 
 
+# --- files that are not the ones the rows describe -----------------------------
+#
+# Files cannot be part of a commit, so three things a run does replace the
+# recording's files before the rows are committed, or after. What lies there if
+# the process ends in between, or putting it back fails, is a mix of two
+# versions. Each leaves what is needed to finish it, whoever comes next:
+#
+# - an edit in place (`apply_edit`) keeps the files in an `edit-<run id>`
+#   version and marks it (`EDIT_SWAP`) before it touches the first one;
+# - a Retry of a parked run (`on_rerun_retry`) keeps them in a `retry-<run id>`
+#   version and marks that (`SWAPPED_FOR`);
+# - a failure (`on_rerun_failed`) and a delete (`on_rerun_deleted`) commit
+#   what they are about to do first (`partial_version`, `delete_requested`):
+#   until it is done, only a Retry, an edit or a delete may go on, and each
+#   starts by putting a whole version in place.
+#
+# `settle_edit_files` undoes the first two. The marks are a stack of at most
+# two: an edit of a parked run begins with a Retry, so its mark lies on top.
+# The top one is undone and its mark removed before the next is looked at, so
+# that a settle which stops anywhere leaves a state it could have started
+# from, and the next one goes on from there. An undo reads only versions,
+# whose files never change, so doing it twice gives the same files.
+#
+# Nothing is marked twice: whoever is about to make a mark settles first, and
+# does not go on when that fails.
+
+
 # In the manifest of a `retry-<run id>` version: the partial version whose files
 # the Retry was about to put in place of the ones this version holds. Only a
 # Retry of a parked run writes it: for one whose base was never restored there
@@ -1118,42 +1162,202 @@ async def recover_failed_reruns(session: AsyncSession, *, settings: Any = None) 
 SWAPPED_FOR = "swapped_for"
 
 
-def _retry_versions(recording: Any, run_id: uuid.UUID) -> Iterator[tuple[str, dict]]:
-    """The run's `retry-<run id>` versions: (version id, manifest)."""
+# In the manifest of an `edit-<run id>` version: the id of the edit that was
+# about to clear or replace the files this version holds. Written before the
+# first of them is touched. While it is there they may be another version's,
+# and the run must not go on over them. The edit committed when the run carries
+# its id (`EDIT_ID_KEY`): then the files are the run's, and the mark, which the
+# next settle removes, means nothing. It is not removed after the commit: by
+# then the run may be another process's.
+EDIT_SWAP = "edit_swap"
+
+
+class VersionUnreadable(ValueError):
+    """A version that may hold a mark cannot be read: whether the files are
+    the run's own is not known."""
+
+
+class FilesUnsettled(ReprocessRefused):
+    """The recording's files could not be made the ones its rows describe, and
+    what was asked for would build on them, or lose the right ones."""
+
+    def __init__(self) -> None:
+        super().__init__(409, "files_unsettled")
+
+
+class EditWaiting(ReprocessRefused):
+    """An edit of the run is stored and not applied yet."""
+
+    def __init__(self) -> None:
+        super().__init__(409, "edit_waiting")
+
+
+def _dir_only(owner: Any) -> SimpleNamespace:
+    """What finding a recording's versions needs of it, for a thread."""
+    return SimpleNamespace(artifact_dir=owner.artifact_dir)
+
+
+def _versions_made_for(
+    recording: Any, options: dict, reason: str, *, lost_ok: bool = False,
+) -> Iterator[tuple[str, dict]]:
+    """The run's versions made for `reason`: (version id, manifest), in the
+    order they were made. `options` are the run's. Blocking.
+
+    A version older than the run's base is not looked at: a mark on one is an
+    edit's that committed and made the new base, so it means nothing, and an
+    old damaged version stops nobody. Raises VersionUnreadable for a damaged
+    one among the others, unless `lost_ok`: it may hold a mark."""
     root = Path(recording.artifact_dir) / VERSIONS_DIR
     if not root.is_dir():
         return
+    base = options.get("base_version")
+    oldest = version_number(base) if base else 0
     for directory in sorted(root.iterdir()):
-        if not is_version_dir(directory):
+        if not is_version_dir(directory) or version_number(directory.name) <= oldest:
             continue
-        manifest = _read_manifest(directory)
-        if isinstance(manifest, dict) and manifest.get("reason") == f"retry-{run_id}":
+        try:
+            manifest = version_manifest(recording, directory.name)
+        except FileNotFoundError:
+            # What is left of a version whose removal stopped half way.
+            continue
+        except ValueError as exc:
+            if not lost_ok:
+                raise VersionUnreadable(f"version {directory.name} cannot be read") from exc
+            logger.exception("version %s of %s cannot be read", directory.name, root)
+            continue
+        if manifest.get("reason") == reason:
             yield directory.name, manifest
 
 
-def _clear_swap_marks(recording: Any, run_id: uuid.UUID) -> None:
-    for version_id, manifest in _retry_versions(recording, run_id):
+def _retry_versions(
+    recording: Any, run_id: uuid.UUID, options: dict, *, lost_ok: bool = False,
+) -> Iterator[tuple[str, dict]]:
+    return _versions_made_for(recording, options, f"retry-{run_id}", lost_ok=lost_ok)
+
+
+def _marked_edits(
+    recording: Any, run_id: uuid.UUID, options: dict, *, lost_ok: bool = False,
+) -> list[tuple[str, str]]:
+    """The run's edits whose mark is there: (version id, edit id). Blocking."""
+    return [
+        (version_id, str(manifest[EDIT_SWAP]))
+        for version_id, manifest in _versions_made_for(
+            recording, options, f"edit-{run_id}", lost_ok=lost_ok,
+        )
+        if manifest.get(EDIT_SWAP)
+    ]
+
+
+def _clear_swap_marks(recording: Any, run_id: uuid.UUID, options: dict) -> None:
+    for version_id, manifest in _retry_versions(recording, run_id, options):
         if manifest.get(SWAPPED_FOR) is not None:
             annotate_version(recording, version_id, **{SWAPPED_FOR: None})
 
 
-def _undo_retry_swap(recording: Any, run_id: uuid.UUID, options: dict) -> bool:
+def _undo_retry_swap(
+    recording: Any, run_id: uuid.UUID, options: dict, *, lost_ok: bool = False,
+) -> None:
     """Put back the files a Retry of the parked run replaced without
     committing, exactly as they were: the base version's, stage media
     included, then the Retry's own copy over them, which holds what the user
     changed while the run was parked. Nothing is touched when no Retry got
-    that far (`SWAPPED_FOR`). `options` are the parked run's. Returns whether
-    there was anything to undo."""
+    that far (`SWAPPED_FOR`). `options` are the parked run's. Blocking, see
+    `restore_version_files`."""
     partial = options.get("partial_version")
     if not partial:
-        return False
-    for version_id, manifest in _retry_versions(recording, run_id):
+        return
+    for version_id, manifest in _retry_versions(recording, run_id, options, lost_ok=lost_ok):
         if manifest.get(SWAPPED_FOR) == partial:
-            restore_version_files(recording, options["base_version"])
-            restore_version_files(recording, version_id)
+            restore_version_files(recording, options["base_version"], lost_ok=lost_ok)
+            restore_version_files(recording, version_id, lost_ok=lost_ok)
             annotate_version(recording, version_id, **{SWAPPED_FOR: None})
-            return True
+            return
+    if lost_ok and _unreadable_since(recording, options):
+        # One of those may have been the Retry's copy, whose mark is lost with
+        # it. The base is what the recording showed, but for changes since.
+        restore_version_files(recording, options["base_version"], lost_ok=True)
+
+
+def _unreadable_since(recording: Any, options: dict) -> bool:
+    """Whether a version that may be the run's cannot be read."""
+    try:
+        for _ in _versions_made_for(recording, options, ""):
+            pass
+    except VersionUnreadable:
+        return True
     return False
+
+
+def _put_back_files(
+    recording: Any, run_id: uuid.UUID, options: dict, marked: list[tuple[str, str]], *,
+    lost_ok: bool = False,
+) -> None:
+    """Make the files the ones the run's rows describe (`settle_edit_files`).
+    Each swap is undone, then its mark removed, then the one below it: were a
+    mark to stay while the swap below is undone, doing this again would put
+    the upper one's files back over the right ones. Blocking."""
+    for version_id, edit_id in reversed(marked):
+        if edit_id != options.get(EDIT_ID_KEY):
+            restore_version_files(recording, version_id, lost_ok=lost_ok)
+            logger.warning(
+                "put back the files of run %s from %s: an edit of it did not commit",
+                run_id, version_id,
+            )
+        annotate_version(recording, version_id, **{EDIT_SWAP: None})
+    if is_parked_rerun_options(options):
+        _undo_retry_swap(recording, run_id, options, lost_ok=lost_ok)
+
+
+async def settle_edit_files(session: AsyncSession, run: Task, *, lost_ok: bool = False) -> None:
+    """Put back what an edit or a Retry of the run replaced without
+    committing, when the process ended in between or putting it back failed
+    (`EDIT_SWAP`, `SWAPPED_FOR`): the recording's files are then another
+    version's than its rows say.
+
+    For whoever is about to use the files as the run's own, or to keep them as
+    they are for good: the worker before the first step, an edit, a Retry, a
+    failure, a delete, an archive, naming voices. It raises when they cannot
+    be put back, and the caller must not go on. An edit that did commit keeps
+    its files; only its mark goes. May be repeated, whatever happened to the
+    last call. The caller has locked the run and read it afresh, and commits.
+
+    With `lost_ok` (a delete: the run goes, and must be able to) a damaged
+    version gives back what it still has; an error that may pass still raises."""
+    status = TaskStatus(run.status)
+    if not (task_status.in_processing(status) or status is TaskStatus.canceled):
+        return
+    repo = Repo(session)
+    recording = await repo.recording_for_task(run.id)
+    if recording is None or not recording.artifact_dir or recording.archived_at is not None:
+        return
+    options = dict(run.options or {})
+    marked = await run_in_thread(
+        _marked_edits, _dir_only(recording), run.id, options, lost_ok=lost_ok,
+    )
+    if not marked and not is_parked(run):
+        return
+    recording = await _lock_recording(session, recording.id)
+    if recording is None:
+        return
+    newest = await repo.latest_task_for_recording(recording.user_id, recording.id)
+    if newest is None or newest.id != run.id:
+        # The files are a newer run's.
+        return
+    await run_in_thread(
+        _put_back_files, _plain_row(recording), run.id, options, marked, lost_ok=lost_ok,
+    )
+
+
+async def settle_files_or_refuse(
+    session: AsyncSession, run: Task, *, lost_ok: bool = False,
+) -> None:
+    """`settle_edit_files` for a user's request: FilesUnsettled when it cannot
+    be done. The database's errors are raised as they are."""
+    try:
+        await settle_edit_files(session, run, lost_ok=lost_ok)
+    except (OSError, ValueError, KeyError) as exc:
+        logger.exception("the files of run %s could not be put back", run.id)
+        raise FilesUnsettled() from exc
 
 
 async def on_rerun_retry(session: AsyncSession, run: Task, *, settings: Any = None) -> None:
@@ -1179,25 +1383,23 @@ async def on_rerun_retry(session: AsyncSession, run: Task, *, settings: Any = No
     recording = await _fresh_recording(session, run.id)
     if recording is None:
         return
+    # An edit or a Retry that died after its swap: their copies, not the files
+    # they left, are what the recording's rows describe.
+    await settle_edit_files(session, locked)
     options = dict(locked.options)
     partial = options.get("partial_version")
     if partial:
         # The recording's own results and rows only: the stage's media and
         # derived files are in the base version already.
         parked = is_parked(locked)
-        if parked:
-            # A Retry that died after its swap: its copy, not the files it
-            # left, is what the recording's rows describe.
-            _undo_retry_swap(recording, run.id, options)
         kept = await snapshot_version(
             session, recording, reason=f"retry-{run.id}", include_asr=False,
         )
         await restore_version(
             session, recording, partial, settings=settings,
-            before_swap=(
-                (lambda: annotate_version(recording, kept, **{SWAPPED_FOR: partial}))
-                if parked else None
-            ),
+            before_swap=functools.partial(
+                annotate_version, _dir_only(recording), kept, **{SWAPPED_FOR: partial},
+            ) if parked else None,
         )
     options.pop("partial_version", None)
     options.pop("base_restored", None)
@@ -1209,13 +1411,13 @@ async def on_rerun_retry(session: AsyncSession, run: Task, *, settings: Any = No
 async def undo_failed_retry(session: AsyncSession, run_id: uuid.UUID) -> Task | None:
     """A Retry (`on_rerun_retry` up to its commit) raised: roll it back and,
     when the run still reads as parked, put back the files the Retry may have
-    replaced already (`_restore_parked_files`). Decided on the
+    replaced already (`settle_edit_files`). Decided on the
     row read afresh: a commit that raised may have gone through, and then the
     run's own files stay. Commits; returns the run as it is, or None."""
     await session.rollback()
     run = await _lock_run(session, run_id)
     if run is not None and is_parked(run) and TaskStatus(run.status) is TaskStatus.failed:
-        await _restore_parked_files(session, run)
+        await settle_edit_files(session, run)
     await session.commit()
     return run
 
@@ -1230,56 +1432,73 @@ async def on_rerun_deleted(session: AsyncSession, run: Task, *, settings: Any = 
     What the run had transcribed is first kept as `deleted-<run id>`, ASR
     included (unless a failure already kept it). A completed rerun changes
     nothing (its results are current). A parked one has its base back
-    already; only the files a Retry that failed to commit replaced are put
-    back (`_restore_parked_files`).
+    already, and a first run has none; only the files a Retry or an edit that
+    failed to commit replaced are put back (`settle_edit_files`).
+
+    A version that is damaged gives back what it still has, and the run goes:
+    trying again would not help. An error that may pass (a full disk) is
+    raised, for those last two as FilesUnsettled, and nothing is lost.
 
     Returns whether the recording's state was settled here; the caller then
     skips the generic state rule for deleted runs. Whatever the run's state,
     its base version is settled: with the run gone, a pending flag would let
     the recovery sweep take the version's files out.
     """
-    _settle_base_version(run, run.options)
-    if not is_rerun(run):
-        return False
-    status = TaskStatus(run.status)
-    if is_parked(run):
-        if status is TaskStatus.failed:
-            await _restore_parked_files(session, run)
-        return False
-    if not (task_status.in_processing(status) or status is TaskStatus.canceled):
-        return False
+    await _settle_base_version(run, run.options)
     repo = Repo(session)
-    recording = await repo.recording_for_task(run.id)
-    if recording is None:
-        return False
-    newest = await repo.latest_task_for_recording(recording.user_id, recording.id)
-    if newest is None or newest.id != run.id:
-        return False
-    options = dict(run.options)
+    recording = None
+    if restores_on_delete(run) and not is_parked(run):
+        recording = await repo.recording_for_task(run.id)
+        if recording is not None:
+            newest = await repo.latest_task_for_recording(recording.user_id, recording.id)
+            if newest is None or newest.id != run.id:
+                recording = None
+    options = dict(run.options or {})
+    if recording is None or not await _has_manifest(recording, options["base_version"]):
+        # Nothing is restored: the files stay, so they must be the rows'.
+        await settle_files_or_refuse(session, run, lost_ok=True)
+        if recording is None:
+            return False
+        # The base is lost. The recording keeps what the run made of it.
+        if recording.state == RecordingState.processing:
+            recording.state = RecordingState.incomplete
+            await session.flush()
+        return True
+    # Not a condition here, the base replaces them all.
+    settled = await _try_settle_edit_files(session, run)
     transcribed = await session.scalar(
         select(AsrSegment.id).where(AsrSegment.task_id == run.id).limit(1)
     )
-    if transcribed is not None and not options.get("partial_version"):
+    if transcribed is not None and settled and not options.get("partial_version"):
         await _snapshot_for_run(
             session, recording, options, reason=f"deleted-{run.id}", include_asr=True,
         )
-    await restore_version(session, recording, options["base_version"], settings=settings)
+    await restore_version(
+        session, recording, options["base_version"], settings=settings, lost_ok=True,
+    )
     return True
 
 
-async def _restore_parked_files(session: AsyncSession, run: Task) -> None:
-    """Undo what a Retry of the parked run did to the recording's files
-    without committing (`_undo_retry_swap`): the rows rolled back, and
-    nothing else would ever put the files back. In the usual case there is
-    nothing to undo, and no file is touched."""
-    repo = Repo(session)
-    recording = await repo.recording_for_task(run.id)
-    if recording is None or recording.archived_at is not None:
-        return
-    newest = await repo.latest_task_for_recording(recording.user_id, recording.id)
-    if newest is None or newest.id != run.id:
-        return
-    _undo_retry_swap(recording, run.id, run.options)
+async def _has_manifest(recording: Any, version_id: str) -> bool:
+    """Whether a version's manifest is there and whole. An error that may pass
+    is raised."""
+    try:
+        await run_in_thread(version_manifest, _dir_only(recording), version_id)
+    except VERSION_LOST:
+        logger.exception("version %s of recording %s is lost", version_id, recording.id)
+        return False
+    return True
+
+
+async def _try_settle_edit_files(session: AsyncSession, run: Task) -> bool:
+    """`settle_edit_files` for a caller that goes on without it. The database's
+    errors are raised: nothing goes on after those."""
+    try:
+        await settle_edit_files(session, run)
+    except (OSError, ValueError, KeyError):
+        logger.exception("the files of run %s could not be put back", run.id)
+        return False
+    return True
 
 
 def defers_delete(run: Any, *, pause_requested: bool = False) -> bool:
@@ -1303,10 +1522,19 @@ def defers_delete(run: Any, *, pause_requested: bool = False) -> bool:
     return status is TaskStatus.paused and pause_requested
 
 
+def restores_on_delete(run: Any) -> bool:
+    """Whether deleting `run` may put files of the recording back
+    (`on_rerun_deleted`)."""
+    status = TaskStatus(run.status)
+    return is_rerun(run) and (
+        task_status.in_processing(status) or status is TaskStatus.canceled
+    )
+
+
 async def request_delete(session: AsyncSession, run: Task) -> None:
-    """Mark a worker-held rerun for deletion, on its freshly locked row; the
-    caller commits, then asks the worker to cancel it. Nothing is touched
-    until the worker lets go."""
+    """Mark a rerun for deletion, on its freshly locked row, before anything
+    of it is touched; the caller commits. One a worker holds is then asked to
+    be cancelled, and is deleted once the worker has let go."""
     await merge_run_options(session, run.id, delete_requested=True)
 
 
@@ -1449,7 +1677,7 @@ async def _recover_interrupted_start(
         # copy of what the start cleared (rows included). Finish the publish.
         published = publish_version_dir(directory)
         if published is not None:
-            settle_version_dir(published)
+            await run_in_thread(settle_version_dir, published)
             logger.warning(
                 "published %s of recording %s, left unpublished by a start that committed",
                 published.name, recording_id,
@@ -1465,7 +1693,7 @@ async def _recover_interrupted_start(
     if not _is_pending_start(manifest):
         return 0
     if run_exists:
-        settle_version_dir(directory)
+        await run_in_thread(settle_version_dir, directory)
         return 0
     moved = [rel for rel in manifest.get("moved_in") or [] if isinstance(rel, str)]
     if _move_back(root, directory, moved):
@@ -1622,30 +1850,37 @@ def _plain_row(recording: Recording) -> SimpleNamespace:
     })
 
 
-def _undo_edit_files(
-    recording: Any, run_id: uuid.UUID, *, parked: dict | None, edit_version: str | None,
-) -> bool:
-    """An edit failed before its commit; its rows rolled back. Put back the
-    files those rows describe, undoing in reverse: what the edit cleared (its
-    own version), then for a run that was parked (`parked`: its options) what
-    the Retry's restore had replaced. Returns whether the files are back
-    (trivially, when nothing was moved)."""
+async def _undo_edit_files(session: AsyncSession, run_id: uuid.UUID, made: list[str]) -> None:
+    """An edit failed before its commit and its rows are rolled back: put back
+    the files those rows describe (`settle_edit_files`), then remove the
+    versions the edit made (`made`), which are copies. Under the run's lock:
+    the rollback has let go of it, and a delete, or a worker the run fell to,
+    may have settled the files and gone on since. Commits.
+
+    When any of it fails, the marks stay for whoever uses the files next."""
     try:
-        if edit_version is not None:
-            restore_version_files(recording, edit_version)
-        if parked is not None:
-            _undo_retry_swap(recording, run_id, parked)
-    except Exception:  # noqa: BLE001 - the versions still hold the files
-        logger.exception(
-            "an edit of recording %s failed and its files could not be put back", recording.id,
-        )
-        return False
-    return True
+        run = await Repo(session).lock_task(run_id)
+        if run is not None:
+            await settle_edit_files(session, run)
+            recording = await Repo(session).recording_for_task(run_id)
+            if recording is not None and recording.artifact_dir:
+                # Not one the run names: another edit may have been built on it.
+                named = {run.options.get("base_version"), run.options.get("partial_version")}
+                await run_in_thread(
+                    _remove_versions, _dir_only(recording),
+                    [version_id for version_id in made if version_id not in named],
+                )
+        await session.commit()
+    except Exception:  # noqa: BLE001 - logged, the edit's own failure is raised
+        logger.exception("the files of run %s could not be put back after an edit", run_id)
+        try:
+            await session.rollback()
+        except Exception:  # noqa: BLE001 - logged above
+            pass
 
 
 def _remove_versions(recording: Any, version_ids: list[str]) -> None:
-    """Remove the versions a failed edit made. They are copies: the files
-    and rows they hold are back where they were, so nothing is lost."""
+    """Blocking."""
     root = Path(recording.artifact_dir) / VERSIONS_DIR
     for version_id in version_ids:
         shutil.rmtree(root / version_id, ignore_errors=True)
@@ -1714,10 +1949,10 @@ async def _edit_committed(
 
     A known gap: it is fooled when a second edit of the run (another page's
     dialog) commits between this one's commit and this read, since the run
-    then carries the second one's id. This edit reads as not committed, its
-    files are put back and the versions it made removed, although the second
-    edit was built on it. That takes a lost commit answer and another page's
-    lock and Start within the same moment, so it is accepted."""
+    then carries the second one's id. This edit is then answered as failed,
+    although the second was built on it; the files stay the second one's,
+    which has settled this one's mark. That takes a lost commit answer and
+    another page's lock and Start within the same moment, so it is accepted."""
     try:
         await session.rollback()
         run = await Repo(session).lock_task(run_id)
@@ -1740,6 +1975,7 @@ async def apply_edit(
     lock_token: uuid.UUID | None = None,
     settings: Any = None,
     requeue: bool = True,
+    edit_id: str | None = None,
 ) -> None:
     """Apply an edit to an unfinished run, queue it, and COMMIT.
 
@@ -1760,7 +1996,8 @@ async def apply_edit(
       base is taken from there: the old one lacks the earlier stage's files;
     - a start after it: only the settings change.
 
-    `pending_edit` is cleared and the run queued; with `requeue=False` (the
+    `pending_edit` is cleared, the run carries `edit_id` (a stored edit's, else
+    a new one) and is queued; with `requeue=False` (the
     worker letting go of the run for another reason: a user's pause, a label
     wait, a failure) its status is left to the caller, and nothing is
     announced. With `lock_token` the dialog's lock is released last
@@ -1774,8 +2011,11 @@ async def apply_edit(
     the versions it made. A commit that raised is judged by
     what the database holds (`_edit_committed`): an edit that went through
     stands, its files stay cleared; one that did not is undone like any other
-    failure. When the database cannot say, the files are put back and the
-    versions stay.
+    failure. When the database cannot say, neither the rows nor the files that
+    belong to them are known, and nothing more is touched. The mark on what the
+    edit replaced (`EDIT_SWAP`) stays in every case but an undone edit's, and
+    the files are settled before anything uses them (`settle_edit_files`), as
+    here at the start.
     """
     from vts.services import edit_lock
 
@@ -1784,16 +2024,15 @@ async def apply_edit(
     recording = await _lock_recording(session, locked.recording_id)
     if recording is None:
         raise edit_lock.RunGone()
+    # Before the snapshot below takes what lies there for the run's results,
+    # and before a refusal ends this.
+    await settle_edit_files(session, locked)
     await check_edit(repo, recording, locked, locked.user_id, options, start_stage)
 
     was_status = TaskStatus(locked.status)
     run_id, owner_id, announced = locked.id, locked.user_id, AnnouncedRun.of(locked)
-    parked = dict(locked.options) if is_parked(locked) else None
-    # What putting the files back reads. The rollback expires the row itself,
-    # and it cannot be read again when the database is what failed (vts-tidn).
-    before = _plain_row(recording)
     made: list[str] = []
-    edit_id = str(uuid.uuid4())
+    edit_id = edit_id or str(uuid.uuid4())
     committing = False
     try:
         if was_status is TaskStatus.failed:
@@ -1824,6 +2063,9 @@ async def apply_edit(
                     session, recording, reason=f"edit-{run_id}", include_asr=include_asr,
                     stage_spec=stage_spec,
                 ))
+                await run_in_thread(
+                    annotate_version, _dir_only(recording), made[0], **{EDIT_SWAP: edit_id},
+                )
             if rebase:
                 # The base holds only what the run replaced from its own start;
                 # what it kept before that start (ASR included) is held by no
@@ -1879,13 +2121,10 @@ async def apply_edit(
         if committed is not True:
             try:
                 await session.rollback()
-            except Exception:  # noqa: BLE001 - the files are put back regardless
+            except Exception:  # noqa: BLE001 - logged, the edit's failure is raised
                 logger.exception("rolling back an edit of run %s", run_id)
-            files_back = _undo_edit_files(
-                before, run_id, parked=parked, edit_version=made[0] if made else None,
-            )
-            if files_back and committed is False:
-                _remove_versions(before, made)
+            if committed is False:
+                await _undo_edit_files(session, run_id, made)
             raise
         if not isinstance(exc, Exception):
             # Interrupted, not failed: the edit stands, the caller stops.
@@ -1909,18 +2148,25 @@ async def apply_edit(
 
 @dataclass(frozen=True)
 class PendingEdit:
-    """What a Start stores for the worker in `Task.pending_edit`."""
+    """What a Start stores for the worker in `Task.pending_edit`.
+
+    `edit_id` names one that the Start itself is about to apply: the run
+    carries it once the edit is applied (`EDIT_ID_KEY`), by whoever did."""
 
     options: dict
     start_stage: Stage
     resend: bool
+    edit_id: str | None = None
 
     def to_json(self) -> dict:
-        return {
+        stored = {
             "options": copy.deepcopy(self.options),
             "start_stage": self.start_stage.value,
             "resend": bool(self.resend),
         }
+        if self.edit_id is not None:
+            stored[EDIT_ID_KEY] = self.edit_id
+        return stored
 
     @classmethod
     def from_json(cls, stored: dict) -> PendingEdit:
@@ -1928,6 +2174,7 @@ class PendingEdit:
             options=dict(stored["options"]),
             start_stage=Stage(stored["start_stage"]),
             resend=bool(stored.get("resend", True)),
+            edit_id=stored.get(EDIT_ID_KEY),
         )
 
     @classmethod
@@ -1987,11 +2234,16 @@ async def submit_edit(
     `order_fingerprint` the dialog was opened on: when the run's settings are
     others by now (the waiting edit was dropped), the start would bring back
     values nobody chose, and is refused with 409 `settings_changed`.
+
+    An edit that fails while it is applied is not applied later either. Should
+    the database be away so long that this cannot be seen to, EditStored (409
+    `edit_stored`) says that it still will be.
     """
     from vts.services import edit_lock
 
     repo = Repo(session)
-    locked = await _editable_run(session, run.id, lock_token)
+    run_id = run.id
+    locked = await _editable_run(session, run_id, lock_token)
     pause_requested = await bus.is_pause_requested(locked.id)
     if pause_requested and TaskStatus(locked.status) is TaskStatus.paused:
         # Ruling P: a pause is pending, the worker is finishing its step
@@ -2012,16 +2264,146 @@ async def submit_edit(
     if waiting is not None:
         start_stage = min(start_stage, waiting.start_stage)
     if not holds_edit_for_worker(locked, pause_requested=False):
-        await apply_edit(
-            session, bus, locked, options=options, start_stage=start_stage, resend=resend,
-            lock_token=lock_token, settings=settings,
-        )
-        return True
-    locked.pending_edit = PendingEdit(options, start_stage, resend).to_json()
+        # Stored first: applying swaps files before its commit. If the process
+        # ends in between, the edit is applied again from the start, by the
+        # worker's start or at the first step boundary after a Resume (vts-isid).
+        edit_id = str(uuid.uuid4())
+        stored = PendingEdit(options, start_stage, resend, edit_id).to_json()
+        previous = locked.pending_edit
+        locked.pending_edit = stored
+        await session.commit()
+        try:
+            locked = await _editable_run(session, run_id, lock_token)
+            # A worker's start may have applied it meanwhile: not twice.
+            applied = _carries_edit(locked, edit_id)
+            if not applied and not holds_edit_for_worker(locked, pause_requested=False):
+                await apply_edit(
+                    session, bus, locked, options=options, start_stage=start_stage,
+                    resend=resend, lock_token=lock_token, settings=settings, edit_id=edit_id,
+                )
+                return True
+        except Exception as exc:
+            outcome = await _withdraw_edit(session, run_id, stored, previous)
+            if outcome == "unknown":
+                raise EditStored() from exc
+            if outcome == "withdrawn" or isinstance(exc, RunBeingDeleted):
+                raise
+            logger.warning(
+                "the edit of run %s failed here, but was applied", run_id, exc_info=True,
+            )
+            applied = True
+        if applied:
+            await _queue_applied_edit(session, bus, run_id, lock_token, settings=settings)
+            return True
+        # Taken by a worker meanwhile (its lock had expired): it applies it.
+    else:
+        stored = PendingEdit(options, start_stage, resend).to_json()
+    locked.pending_edit = stored
     locked.edit_lock_token = None
     locked.edit_lock_until = None
     await session.commit()
     return False
+
+
+class EditStored(ReprocessRefused):
+    """The edit could not be applied now, and could not be withdrawn: it is
+    applied when the run goes on, or at the worker's next start."""
+
+    def __init__(self) -> None:
+        super().__init__(409, "edit_stored")
+
+
+def _carries_edit(run: Any, edit_id: str) -> bool:
+    return (run.options or {}).get(EDIT_ID_KEY) == edit_id
+
+
+async def _queue_applied_edit(
+    session: AsyncSession, bus: Any, run_id: uuid.UUID, lock_token: uuid.UUID, *,
+    settings: Any = None,
+) -> None:
+    """The dialog's edit was applied by a worker that had no run to go on with
+    (`settle_pending_edit` keeps the status). The Start also meant "run it":
+    release the dialog's lock and queue the run, as `apply_edit` does. A lock
+    that is another dialog's by now keeps the run as it is. Commits."""
+    from vts.services import edit_lock
+
+    try:
+        run = await Repo(session).lock_task(run_id)
+        if run is None:
+            raise edit_lock.RunGone()
+        announced = None
+        if run.edit_lock_token == lock_token:
+            if TaskStatus(run.status) in _SETTLED_ON_RELEASE:
+                await on_rerun_retry(session, run, settings=settings)
+                async with unfinished_run_guard(session):
+                    await Repo(session).set_task_status(run, TaskStatus.queued)
+                    await session.flush()
+                await bus.clear_cancel_request(run_id)
+                await bus.clear_pause_request(run_id)
+                announced = AnnouncedRun.of(run)
+            run.edit_lock_token = None
+            run.edit_lock_until = None
+            run.paused_for_edit = False
+        async with unfinished_run_guard(session):
+            await session.commit()
+    except Exception:
+        try:
+            await undo_failed_retry(session, run_id)
+        except Exception:  # noqa: BLE001 - the next Retry puts the files back
+            logger.exception("settling the files of run %s", run_id)
+        raise
+    try:
+        await bus.notify_queued()
+    except Exception:  # noqa: BLE001 - committed, and the worker polls
+        logger.warning("applying an edit could not wake the worker", exc_info=True)
+    if announced is not None:
+        await announce_status(
+            bus, announced, TaskStatus.queued.value, action="applying an edit",
+        )
+
+
+# How long a failed Start waits before each further try to withdraw its stored
+# edit: the database may be back in a moment.
+_WITHDRAW_PAUSES_S = (0.5, 1.0, 2.0)
+
+
+async def _withdraw_edit(
+    session: AsyncSession, run_id: uuid.UUID, stored: dict, previous: dict | None,
+) -> Literal["withdrawn", "applied", "unknown"]:
+    """An edit that failed, and is answered so, must not be applied later:
+    what waited before it waits again. "applied" when the run carries the edit
+    after all (a worker applied it, or its commit had gone through), "unknown"
+    when the database could not be asked, and the edit is stored still."""
+    for pause in (*_WITHDRAW_PAUSES_S, None):
+        try:
+            await session.rollback()
+            locked = await Repo(session).lock_task(run_id)
+            applied = locked is not None and _carries_edit(locked, stored[EDIT_ID_KEY])
+            if locked is not None and locked.pending_edit == stored:
+                locked.pending_edit = previous
+            await session.commit()
+            break
+        except Exception:  # noqa: BLE001 - the edit's own failure is raised
+            logger.warning("could not withdraw the failed edit of run %s", run_id, exc_info=True)
+        if pause is None:
+            return "unknown"
+        await asyncio.sleep(pause)
+    await _settle_dropped_edit(session, run_id)
+    return "applied" if applied else "withdrawn"
+
+
+async def _settle_dropped_edit(session: AsyncSession, run_id: uuid.UUID) -> None:
+    """An edit will not be applied (again): its files are settled now, should
+    they not be, so that the recording's page shows what its rows say.
+    Best-effort, the run does not go on without it. Commits."""
+    try:
+        run = await Repo(session).lock_task(run_id)
+        if run is not None:
+            await settle_edit_files(session, run)
+        await session.commit()
+    except Exception:  # noqa: BLE001 - logged, tried again before the run goes on
+        logger.exception("the files of run %s could not be put back", run_id)
+        await session.rollback()
 
 
 # The statuses a run a worker let go of keeps while its pending edit is
@@ -2048,6 +2430,7 @@ async def drop_pending_edit(
     locked.pending_edit = None
     announced, status = AnnouncedRun.of(locked), TaskStatus(locked.status)
     await session.commit()
+    await _settle_dropped_edit(session, run_id)
     logger.warning("dropping the reprocess dialog's edit of %s: %s", run_id, reason)
     await announce_status(
         bus, announced, status.value, action="dropping an edit", edit_refused=reason,
@@ -2076,6 +2459,7 @@ async def apply_pending_edit(
             session, bus, locked,
             options=edit.options, start_stage=edit.start_stage, resend=edit.resend,
             settings=settings, requeue=requeue(edit) if callable(requeue) else requeue,
+            edit_id=edit.edit_id,
         )
     except ReprocessRefused as exc:
         await session.rollback()

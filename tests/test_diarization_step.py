@@ -1,5 +1,7 @@
+import asyncio
 import json
 import subprocess
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -176,6 +178,133 @@ async def test_speaker_times_are_on_the_source_timeline(tmp_path: Path) -> None:
         check=True, capture_output=True, text=True,
     ).stdout)
     assert duration == pytest.approx(5.0, abs=0.05)
+
+
+class _TwoVoices(_FakeBackend):
+    async def diarize(self, audio_path: Path, timeout_seconds: int = 1800, **kwargs) -> dict:
+        self.calls.append(audio_path)
+        return {"segments": [
+            {"start": 0.0, "end": 3.0, "speaker": "SPEAKER_00"},
+            {"start": 3.0, "end": 6.0, "speaker": "SPEAKER_01"},
+        ], "num_speakers": 2}
+
+
+async def _interrupted_while_cutting(ctx, st, monkeypatch) -> None:
+    """Run the step, interrupted once the first preview clip is there."""
+    from vts.pipeline.steps import diarization as module
+
+    real, cut = module._cut_wav, []
+
+    def _cut(*args, **kwargs) -> None:
+        if cut:
+            raise asyncio.CancelledError
+        real(*args, **kwargs)
+        cut.append(args)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(module, "_cut_wav", _cut)
+        with pytest.raises(asyncio.CancelledError):
+            await DiarizeStep().run(ctx, st)
+    assert cut, "setup: interrupted before the first clip"
+
+
+@pytest.mark.parametrize("stale_index", [False, True], ids=["first run", "rerun"])
+async def test_an_interrupted_clip_cutting_is_finished_by_the_next_run(
+    tmp_path: Path, monkeypatch, stale_index: bool,
+) -> None:
+    """A run interrupted while cutting the voice preview clips cuts them when
+    it goes on, at the same times, without diarizing again (vts-xc5l). A rerun
+    finds the previous run's index there, which says nothing about its own."""
+    dirs = _dirs(tmp_path)
+    _write_silent_wav(dirs["media"] / "audio_16k_trimmed.wav", seconds=6.0)
+    (dirs["outputs"] / "audio_preprocess.json").write_text(
+        json.dumps({"trimmed_seconds": 2.5}), encoding="utf-8"
+    )
+    index = dirs["outputs"] / "speaker_previews.json"
+    if stale_index:
+        index.write_text(json.dumps({"SPEAKER_07": []}), encoding="utf-8")
+    backend = _TwoVoices()
+    ctx, st = _ctx(backend), _state(tmp_path, dirs, {"diarize": True})
+
+    await _interrupted_while_cutting(ctx, st, monkeypatch)
+    diarization = (dirs["outputs"] / "diarization.json").read_text(encoding="utf-8")
+    await DiarizeStep().run(ctx, st)
+
+    clips = {
+        label: dirs["outputs"] / f"preview_{label}_0.wav" for label in ("SPEAKER_00", "SPEAKER_01")
+    }
+    assert json.loads(index.read_text(encoding="utf-8")) == {
+        "SPEAKER_00": [{"path": str(clips["SPEAKER_00"]), "start": 0.0, "end": 3.0}],
+        "SPEAKER_01": [{"path": str(clips["SPEAKER_01"]), "start": 3.0, "end": 6.0}],
+    }
+    assert all(clip.is_file() for clip in clips.values())
+    assert len(backend.calls) == 1
+    assert (dirs["outputs"] / "diarization.json").read_text(encoding="utf-8") == diarization
+
+
+async def test_a_clip_that_cannot_be_cut_does_not_fail_a_diarized_run(
+    tmp_path: Path, monkeypatch, caplog,
+) -> None:
+    """The run was interrupted while cutting, and goes on with a clip that
+    cannot be cut: the clips are a help for naming voices, the diarization is
+    there. No index says the clips are complete, so a step that runs again cuts
+    them."""
+    from vts.pipeline.steps import diarization as module
+
+    dirs = _dirs(tmp_path)
+    _write_silent_wav(dirs["media"] / "audio_16k_trimmed.wav", seconds=6.0)
+    ctx, st = _ctx(_TwoVoices()), _state(tmp_path, dirs, {"diarize": True})
+    await _interrupted_while_cutting(ctx, st, monkeypatch)
+
+    def _broken(*args, **kwargs) -> None:
+        raise RuntimeError("ffmpeg failed: exit 1")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(module, "_cut_wav", _broken)
+        assert await DiarizeStep().run(ctx, st) is True
+    assert "voice preview clips" in caplog.text
+    index = dirs["outputs"] / "speaker_previews.json"
+    assert not index.exists()
+
+    await _interrupted_while_cutting(ctx, st, monkeypatch)
+    await DiarizeStep().run(ctx, st)
+    assert set(json.loads(index.read_text(encoding="utf-8"))) == {"SPEAKER_00", "SPEAKER_01"}
+
+
+async def test_a_stop_while_the_clips_are_cut_again_is_no_failed_clip(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """A delete or a stopping worker cancels the step; its child then ends
+    with an ordinary exception, which must not make the step look done."""
+    from vts.pipeline.steps import diarization as module
+    from vts.services.child_process import ProcessStopped
+
+    dirs = _dirs(tmp_path)
+    _write_silent_wav(dirs["media"] / "audio_16k_trimmed.wav", seconds=6.0)
+    ctx, st = _ctx(_TwoVoices()), _state(tmp_path, dirs, {"diarize": True})
+    await _interrupted_while_cutting(ctx, st, monkeypatch)
+    cutting = threading.Event()
+
+    def _until_stopped(*args, stop: threading.Event, **kwargs) -> None:
+        cutting.set()
+        assert stop.wait(5)
+        raise ProcessStopped("ffmpeg")
+
+    monkeypatch.setattr(module, "_cut_wav", _until_stopped)
+    step = asyncio.create_task(DiarizeStep().run(ctx, st))
+    assert await asyncio.to_thread(cutting.wait, 5)
+    step.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await step
+
+
+async def test_missing_clips_do_not_fail_a_diarized_run_without_audio(tmp_path: Path) -> None:
+    dirs = _dirs(tmp_path)
+    (dirs["outputs"] / "diarization.json").write_text('{"segments": []}', encoding="utf-8")
+    backend = _FakeBackend()
+
+    assert await DiarizeStep().run(_ctx(backend), _state(tmp_path, dirs, {"diarize": True})) is True
+    assert backend.calls == []
 
 
 async def test_step_already_done_when_artifact_exists(tmp_path: Path) -> None:

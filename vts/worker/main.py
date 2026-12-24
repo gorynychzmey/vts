@@ -19,6 +19,7 @@ from vts.core.logging import configure_logging
 from vts.db.models import Task, TaskStatus, utcnow
 from vts.api._helpers.recordings import (
     announce_deleted,
+    finish_archives,
     finish_requested_delete,
     finish_requested_deletes,
     remove_files_of_deleted_run,
@@ -70,8 +71,11 @@ _UNHELD_SWEEP_S = 5.0
 _FAILABLE_UNDELETED = frozenset((*WORKER_HELD_STATUSES, TaskStatus.canceled))
 
 # How long each start-up recovery sweep may take before the worker gives up
-# on it, logs, and starts anyway: a sweep that hangs (a lock never granted, a
-# stalled disk) must not keep the queue from being served. As the API's.
+# on it, logs, and starts anyway: a sweep that hangs (a lock never granted)
+# must not keep the queue from being served. As the API's. It does not bound a
+# file operation on a disk that does not answer: files being put back are
+# waited for, since no run may start while they are. What only frees space is
+# no such sweep (`_finish_archives`).
 _START_UP_SWEEP_TIMEOUT_S = 600.0
 
 
@@ -134,6 +138,20 @@ async def recover_pending_tasks(
         except Exception:  # noqa: BLE001 - recovery must never break startup
             log.warning("settling pending edits failed", exc_info=True)
     return recovered_running
+
+
+async def _finish_archives() -> None:
+    """Free the media an archive did not get to delete (`finish_archives`),
+    once, beside the queue: no run needs it, and a disk that does not answer
+    must not keep the worker from its runs."""
+    log = logging.getLogger("vts.worker")
+    try:
+        async with SessionLocal() as session:
+            freed = await finish_archives(session)
+        if freed:
+            log.info("freed the media of archived recordings: %s", freed)
+    except Exception:  # noqa: BLE001 - logged, the next start tries again
+        log.warning("freeing the media of archived recordings failed", exc_info=True)
 
 
 async def reconcile_diarization_jobs(processor: TaskProcessor, log: logging.Logger) -> None:
@@ -751,6 +769,7 @@ async def worker_loop() -> None:
     upload_gc_task: asyncio.Task[None] | None = None
     session_gc_task: asyncio.Task[None] | None = None
     versions_gc_task: asyncio.Task[None] | None = None
+    archives_task: asyncio.Task[None] | None = None
     delivery_task: asyncio.Task[None] | None = None
     pubsub = None
     pool = WorkerPool(
@@ -790,6 +809,8 @@ async def worker_loop() -> None:
         # Also with a retention of 0: the versions' working audio goes anyway.
         versions_gc_task = asyncio.create_task(_versions_gc_loop())
 
+        archives_task = asyncio.create_task(_finish_archives())
+
         delivery_task = asyncio.create_task(
             delivery_loop(SessionLocal, settings, redis)
         )
@@ -820,10 +841,13 @@ async def worker_loop() -> None:
             session_gc_task.cancel()
             with suppress(asyncio.CancelledError):
                 await session_gc_task
-        if versions_gc_task is not None:
-            versions_gc_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await versions_gc_task
+        # These two may be in the middle of deleting files, and end only when
+        # that has: the row locks they hold must outlive it. A disk that does
+        # not answer must not keep the rest from being closed, so they are
+        # waited for last.
+        file_tasks = [task for task in (versions_gc_task, archives_task) if task is not None]
+        for file_task in file_tasks:
+            file_task.cancel()
         if delivery_task is not None:
             delivery_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -833,6 +857,9 @@ async def worker_loop() -> None:
                 await pubsub.unsubscribe(notify_channel)
                 await pubsub.aclose()
         await redis.aclose()
+        for file_task in file_tasks:
+            with suppress(asyncio.CancelledError):
+                await file_task
 
 
 async def _run_worker() -> None:

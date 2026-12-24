@@ -21,17 +21,21 @@ between the two never leaves a row pointing at a directory that is gone.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
+import threading
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from contextlib import suppress
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeVar
 
 from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vts.db.models import AsrSegment, Recording, Task, TaskStatus
 from vts.db.repo import Repo
+from vts.pipeline.steps.base import run_in_thread
 from vts.services import task_status
 from vts.services.redis_bus import AnnouncedRun, announce_status
 from vts.services.recording_state import (
@@ -43,6 +47,8 @@ from vts.services.recording_state import (
 
 # The audit line of a delete goes out under this name.
 logger = logging.getLogger("vts.api.recordings")
+
+_T = TypeVar("_T")
 
 
 async def _directory_claimed_elsewhere(
@@ -130,7 +136,6 @@ async def delete_recording_and_files(
     mid-stage. Cancelling is best-effort: an unreachable Redis must not turn
     "delete this" into an error the user cannot act on.
     """
-    import asyncio
     import shutil
 
     # The runs first, then the recording, in id order: the order every other
@@ -144,7 +149,7 @@ async def delete_recording_and_files(
         )
     ).all()
     run_ids = [run_id for run_id, _owner in runs]
-    recording_id = recording.id
+    recording_id, owner_id = recording.id, recording.user_id
     for run_id in run_ids:
         # One by one: a failure for one run must not skip the others.
         try:
@@ -174,6 +179,7 @@ async def delete_recording_and_files(
     await announce_deleted(
         bus, [AnnouncedRun(str(owner), str(run_id), recording_id) for run_id, owner in runs]
     )
+    await announce_recording_deleted(bus, owner_id, recording_id)
     if artifact is not None:
         await asyncio.to_thread(shutil.rmtree, artifact, True)
     return [str(r) for r in run_ids]
@@ -311,7 +317,6 @@ async def finish_requested_delete(
     commits once, and removes a directory that may go. Returns the run for
     the `deleted` announcement, or None when there was nothing to delete.
     """
-    import asyncio
     import shutil
 
     from sqlalchemy import select
@@ -343,7 +348,6 @@ async def remove_files_of_deleted_run(
     removed while the run or its recording exists, wherever they point now, or
     while another recording or run points there.
     """
-    import asyncio
     import shutil
 
     if not artifact_dir or await session.scalar(select(Task.id).where(Task.id == run_id)):
@@ -489,13 +493,14 @@ def archive_blocking_run(runs: list[Task]) -> Task | None:
 
 
 class ArchiveOutcome(NamedTuple):
-    """What `archive_recording` did: "archived", "in_progress" or "shared",
-    the runs it moved to `archived`, and with "in_progress" the status of the
-    run in the way."""
+    """What `archive_recording` did: "archived", "in_progress", "shared" or
+    "unsettled", the runs it moved to `archived`, with "in_progress" the
+    status of the run in the way, and with "unsettled" the refusal's code."""
 
     status: str
     moved: list[AnnouncedRun]
     blocking: TaskStatus | None = None
+    reason: str | None = None
 
 
 async def lock_for_archive(
@@ -538,6 +543,8 @@ async def archive_recording(
     the directory, and "shared", changing nothing, while another recording or
     a task outside this recording points at the same directory: stripping it
     would take that one's media too, unasked (the guard delete uses).
+    "unsettled", archiving nothing, while the files may be another version's
+    than the recording's rows say (`_settle_for_archive`).
     Otherwise stamps `archived_at` once, moves each finished run to `archived`
     (so it leaves Processing) and lists the recording: an archived recording
     is not in Processing, so it must be in the Library even without text.
@@ -561,6 +568,9 @@ async def archive_recording(
         recording_id=recording.id, task_id=recording.source_task_id,
     ):
         return ArchiveOutcome("shared", [])
+    refused = await _settle_for_archive(session, runs)
+    if refused is not None:
+        return ArchiveOutcome("unsettled", [], reason=refused)
     if recording.archived_at is None:
         recording.archived_at = utcnow()
     moved: list[AnnouncedRun] = []
@@ -571,6 +581,27 @@ async def archive_recording(
     repo.ensure_listed(recording)
     await session.flush()
     return ArchiveOutcome("archived", moved)
+
+
+async def _settle_for_archive(session: AsyncSession, runs: list[Task]) -> str | None:
+    """An archive keeps the files as they are for good: nothing settles them
+    afterwards, and the versions that hold the right ones go in time. So they
+    are settled first, and an archive that cannot have it is refused: returns
+    the refusal's code then, else None. So is one of a run with an edit that
+    still waits: applied later, it would find the media gone. The caller holds
+    the locks of an archive."""
+    from vts.services.reprocess import EditWaiting, FilesUnsettled, settle_files_or_refuse
+
+    for run in runs:
+        if run.pending_edit and TaskStatus(run.status) in (
+            TaskStatus.failed, TaskStatus.awaiting_input,
+        ):
+            return EditWaiting().reason
+        try:
+            await settle_files_or_refuse(session, run)
+        except FilesUnsettled as exc:
+            return exc.reason
+    return None
 
 
 async def strip_archived(
@@ -584,9 +615,9 @@ async def strip_archived(
     recording at a time, its row locked and read afresh: a delete coming in
     between waits, or has taken the row, and then the directory is its to
     remove. A directory that cannot be stripped is logged and the archive
-    stands; archiving the recording again strips it again.
+    stands; the next worker start (`finish_archives`) or archiving the
+    recording again strips it.
     """
-    import asyncio
     from types import SimpleNamespace
 
     from vts.api._helpers import artifact_store
@@ -616,6 +647,99 @@ async def strip_archived(
         except Exception:  # noqa: BLE001 - logged, the archive is committed
             logger.exception("could not free the media of archived task %s", task_id)
             await session.rollback()
+
+
+async def _look_in_thread(look: Callable[[], _T]) -> _T:
+    """Run a function that only reads files in a daemon thread. Unlike
+    `asyncio.to_thread`'s, nothing waits for it, neither a cancelled caller nor
+    the end of the process: on a disk that does not answer it may never end."""
+    loop = asyncio.get_running_loop()
+    answer: asyncio.Future[_T] = loop.create_future()
+
+    def _settle(result: Any, error: BaseException | None) -> None:
+        if answer.done():
+            return
+        if error is not None:
+            answer.set_exception(error)
+        else:
+            answer.set_result(result)
+
+    def _run() -> None:
+        result, error = None, None
+        try:
+            result = look()
+        except Exception as exc:  # noqa: BLE001 - raised in the caller
+            error = exc
+        # The loop is closed when the process went on without this thread.
+        with suppress(RuntimeError):
+            loop.call_soon_threadsafe(_settle, result, error)
+
+    threading.Thread(target=_run, name="look-at-files", daemon=True).start()
+    return await answer
+
+
+async def finish_archives(session: AsyncSession) -> int:
+    """Once after the worker's start: free the media an archive left behind
+    because the process ended after its commit, or a file could not be deleted
+    (vts-3lb4). Returns how many recordings were freed.
+
+    Runs beside the queue. A cancelled call leaves the look at the directories
+    behind, but waits for a deletion: the recording's locks must outlive it.
+
+    It deletes user files, so it acts only on a recording that is archived
+    when looked at under the locks an archive takes, and only where an archive
+    would act now: no run in progress, the directory nobody else's. The files
+    are the recording's own: the archive settled them before it committed.
+    """
+    from types import SimpleNamespace
+
+    from vts.api._helpers import artifact_store
+
+    archived = (await session.execute(
+        select(Recording.id, Recording.artifact_dir).where(Recording.archived_at.is_not(None))
+    )).all()
+    await session.commit()
+
+    def _unfinished() -> list[uuid.UUID]:
+        found = []
+        for recording_id, artifact_dir in archived:
+            try:
+                if artifact_store.archive_unfinished(artifact_dir):
+                    found.append(recording_id)
+            except OSError:
+                logger.exception("could not look at archived recording %s", recording_id)
+        return found
+
+    repo, freed = Repo(session), 0
+    for recording_id in await _look_in_thread(_unfinished):
+        try:
+            recording = await session.get(Recording, recording_id, populate_existing=True)
+            if recording is not None:
+                await lock_for_archive(session, repo, [recording])
+                recording = await _lock_recording(session, recording_id)
+            if (
+                recording is not None
+                and recording.archived_at is not None
+                and archive_blocking_run(await recording_runs(session, recording)) is None
+                and not await _directory_claimed_elsewhere(
+                    session, recording.artifact_dir,
+                    recording_id=recording.id, task_id=recording.source_task_id,
+                )
+            ):
+                await run_in_thread(
+                    artifact_store.archive_artifact_dir, recording.artifact_dir,
+                    SimpleNamespace(
+                        transcript_path=recording.transcript_path,
+                        summary_path=recording.summary_path,
+                    ),
+                )
+                freed += 1
+                logger.info("freed the media of archived recording %s", recording_id)
+            await session.commit()
+        except Exception:  # noqa: BLE001 - logged, the others still get theirs
+            logger.exception("could not free the media of archived recording %s", recording_id)
+            await session.rollback()
+    return freed
 
 
 async def _announce_status(
@@ -661,3 +785,18 @@ async def announce_deleted(bus: Any, deleted: list[AnnouncedRun]) -> None:
     """Say that each run is gone, as status `deleted`. Call it after the
     commit; best-effort, as `announce_archived`."""
     await _announce_status(bus, deleted, RUN_DELETED_STATUS, "delete")
+
+
+async def announce_recording_deleted(bus: Any, owner_id: Any, recording_id: Any) -> None:
+    """Say that a recording is gone (`recording_deleted`, no run named): it may
+    have had no run left to say it with (vts-dzin). Call it after the commit;
+    best-effort, as `announce_archived`."""
+    try:
+        await bus.publish_event(
+            user_id=str(owner_id), task_id="", event="recording_deleted",
+            data={"recording_id": str(recording_id)},
+        )
+    except Exception:  # noqa: BLE001 - logged
+        logger.warning(
+            "delete could not announce recording_id=%s", recording_id, exc_info=True,
+        )

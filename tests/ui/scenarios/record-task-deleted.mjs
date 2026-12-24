@@ -20,6 +20,8 @@
 //     the page stays a recording without a task — no notice, Share and ⋮
 //     stay (Archive and Delete too: they are the recording's); events of the task are ignored, but a reconnect still re-reads
 //     the recording and shows what changed while the stream was down.
+//     Deleted later, without a run whose event would say so
+//     (recording_deleted, vts-dzin), it says that it was deleted.
 import { launch } from "../harness.mjs";
 import { startRecordServer, openRecordPage, waitUntil } from "../record-stub.mjs";
 import { silentWav, recording, recordApi, answerLookup, statusFlags } from "../record-media-fixture.mjs";
@@ -73,6 +75,7 @@ export async function run() {
   // while the stream is down.
   let survTaskGone = false;
   let survEntries = blocks();
+  let survGone = false;
   // Part 4: the next read of HOLD_TASK is held open until the scenario
   // answers it with what the task was when the read arrived.
   let holdNext = false;
@@ -100,6 +103,10 @@ export async function run() {
       if (runsPath && runOf[runsPath[1]] && !(delGone && runsPath[1] === DEL_ID) && !(goneGone && runsPath[1] === GONE_ID)) {
         const id = runOf[runsPath[1]];
         json(res, id === SURV_TASK && survTaskGone ? [] : [tasks[id]]);
+        return true;
+      }
+      if (survGone && path.startsWith(`/api/recordings/${SURV_ID}`)) {
+        json(res, { detail: "Recording not found" }, 404);
         return true;
       }
       const taskPath = /^\/api\/tasks\/([^/]+)$/.exec(path);
@@ -346,7 +353,7 @@ export async function run() {
     {
       const connections = stub.eventConnections();
       const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${SURV_ID}`, {
-        allowStatus: (p, st) => st === 404 && survTaskGone && p === `/api/tasks/${SURV_TASK}`,
+        allowStatus: (p, st) => st === 404 && ((survTaskGone && p === `/api/tasks/${SURV_TASK}`) || (survGone && p.includes(SURV_ID))),
       });
       await page.waitForFunction(() => document.querySelectorAll("#record-panel-transcript .cue").length === 4
         && !!document.getElementById("record-tab-processing"), null, { timeout: 5000 }).catch(() => {});
@@ -387,6 +394,17 @@ export async function run() {
       if (JSON.stringify(state) !== JSON.stringify({ cues: 5, log: false, notFound: false })) {
         fail(`after the reconnect: ${JSON.stringify(state)}, expected 5 cues, no About processing tab, not "not found"`);
       }
+      // Another recording's delete is not this page's. Its own comes only once
+      // that has been seen to: reads asked for together are merged into one.
+      const otherReads = survReads();
+      stub.push("recording_deleted", { task_id: "", data: { recording_id: DEL_ID } });
+      if (await waitUntil(() => survReads() > otherReads, 1000)) fail("another recording's delete made the page read its own again");
+      survGone = true;
+      stub.push("recording_deleted", { task_id: "", data: { recording_id: SURV_ID } });
+      const told = await page.waitForFunction(() => !document.getElementById("record-deleted").hidden, null, { timeout: 5000 })
+        .then(() => true, () => false);
+      if (!told) fail("a recording without runs was deleted elsewhere, and its page does not say so");
+      if (told && survReads() !== otherReads + 1) fail(`the delete was read for ${survReads() - otherReads} times, expected 1`);
       if (errors.length) fail(`surviving recording: ${errors.join("; ")}`);
       await page.close();
     }

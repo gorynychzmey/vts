@@ -34,7 +34,12 @@ from vts.services.diarization.merge import speaker_label_word, speaker_shares
 from vts.services.indexing import reindex_task
 from vts.services.redis_bus import RedisBus
 from vts.services.voice_labels import voice_display_labels
-from vts.services.reprocess import unfinished_run_guard
+from vts.services.reprocess import (
+    FilesUnsettled,
+    is_being_parked,
+    settle_files_or_refuse,
+    unfinished_run_guard,
+)
 
 
 # A fragment this close to one the person already has is that same fragment.
@@ -130,16 +135,24 @@ async def resolve_and_continue(
     task = await repo.get_task_for_user(user_id, task_id, lock=True)
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
+    if not is_parked_rerun_options(task.options) and not is_being_parked(task):
+        # Before anything is read from the recording's files: an edit that died
+        # may have left another version's, and what is written over those is
+        # lost when they are put back (vts-isid).
+        try:
+            await settle_files_or_refuse(session, task)
+        except FilesUnsettled as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.reason) from exc
     if not can_resolve_speakers_task(task):
         raise HTTPException(status_code=409, detail="cannot_resolve_speakers")
     if continue_task and (task.options or {}).get("delete_requested"):
         # The run's delete was requested: it is not queued again (vts-6ybt).
         raise HTTPException(status_code=409, detail="being_deleted")
-    if is_parked_rerun_options(task.options):
-        # A failed rerun whose recording is back at its previous version: the
-        # voices on disk are the previous version's, not this run's, and it
-        # continues only through Retry, which first brings its own results
-        # back (vts-6ybt). Queued from here it would run over the old ones.
+    if is_parked_rerun_options(task.options) or is_being_parked(task):
+        # A failed rerun whose recording is back at its previous version, or on
+        # its way there: the voices on disk are the previous version's, not this
+        # run's, and it continues only through Retry, which first brings its own
+        # results back (vts-6ybt). Queued from here it would run over the old ones.
         raise HTTPException(status_code=409, detail="not_current_run")
 
     artifact_dir = Path(task.artifact_dir)

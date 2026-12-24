@@ -18,6 +18,7 @@ raises RuntimeError before any fixture has a chance to run.
 from __future__ import annotations
 
 import uuid
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
@@ -155,3 +156,27 @@ async def client(authed_app):
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
         yield c
+
+
+@pytest_asyncio.fixture
+async def copies_leave_the_loop_free(monkeypatch):
+    """Every file copy of a version waits for the event loop to turn once, and
+    fails when it does not: made on the loop itself, it would keep it from
+    turning for as long as it takes (vts-isid). Yields the names copied."""
+    import asyncio
+    import threading
+
+    from vts.services import recording_versions
+
+    loop = asyncio.get_running_loop()
+    real, copied = recording_versions.shutil.copy2, []
+
+    def _copy(src, dst, *args, **kwargs):
+        turned = threading.Event()
+        loop.call_soon_threadsafe(turned.set)
+        assert turned.wait(2), f"copying {src} blocked the event loop"
+        copied.append(Path(src).name)
+        return real(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(recording_versions.shutil, "copy2", _copy)
+    yield copied

@@ -10,6 +10,8 @@
 //  c. A Start on settings the run no longer has (409 settings_changed) says
 //     so in en, ru and de, keeps the dialog open with Start off, asks no
 //     preview after that, and closing gives the lock back.
+//  d. A Start whose changes the server could only store (409 edit_stored)
+//     says that they will be applied, and cannot be sent a second time.
 import { launch } from "../harness.mjs";
 import { startRecordServer, openRecordPage, waitUntil } from "../record-stub.mjs";
 import { silentWav, recording, recordApi, answerLookup } from "../record-media-fixture.mjs";
@@ -28,6 +30,11 @@ const CHANGED = {
   en: "The settings changed meanwhile; reopen the dialog.",
   ru: "Настройки тем временем изменились; откройте диалог заново.",
   de: "Die Einstellungen haben sich inzwischen geändert; öffnen Sie den Dialog erneut.",
+};
+const STORED = {
+  en: "Your changes are saved but could not be applied yet. They will be applied when the task goes on.",
+  ru: "Изменения сохранены, но применить их сейчас не удалось. Они применятся, когда задача продолжится.",
+  de: "Ihre Änderungen sind gespeichert, konnten aber noch nicht angewendet werden. Sie werden angewendet, sobald die Aufgabe weiterläuft.",
 };
 
 const readBody = (req) => new Promise((resolve) => {
@@ -171,6 +178,19 @@ export async function run() {
       await page.click("#reprocess-close-btn");
       await closed(page);
       if (!(await waitUntil(() => released.length === before + 1, 3000))) fail(`c ${locale}: closing did not give the lock back`);
+
+      // d
+      await openDialog(page);
+      await page.selectOption("#reprocess-stage", "clean_text");
+      await page.waitForFunction(() => !document.getElementById("reprocess-start-btn").disabled, null, { timeout: 3000 });
+      startAnswer = [409, { detail: "edit_stored" }];
+      await page.click("#reprocess-start-btn");
+      await page.waitForFunction(() => !document.getElementById("reprocess-error").hidden, null, { timeout: 3000 }).catch(() => {});
+      const d = await state(page);
+      if (d.error !== STORED[locale] || !d.open || d.start) fail(`d ${locale}: after the answer ${JSON.stringify(d)}`);
+      await page.click("#reprocess-close-btn");
+      await closed(page);
+      if (!(await waitUntil(() => released.length === before + 2, 3000))) fail(`d ${locale}: closing did not give the lock back`);
       if (errors.length) fail(`${locale}: ${errors.join("; ")}`);
       await page.close();
     }
