@@ -234,6 +234,7 @@ window.__VTS_I18N.ru = {
 "new_task.no_transcript": "Без транскрипта",
 "new_task.summary_delivery": "Доставка: {names}",
 "new_task.summary_tags": "Теги: {names}",
+"new_task.summary_standard_prompt": "Стандартная сводка",
 "processing.title": "Обработка",
 "tasks.load_more": "Загрузить ещё",
 "processing.no_more": "Больше запусков нет",

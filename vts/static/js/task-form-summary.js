@@ -1,7 +1,8 @@
 // task-form-summary.js — the collapsed new-task form: what its settings are now,
 // in one line, and opening them (vts-esuy).
 // Classic script: shares the global scope with the files index.html loads before it.
-// Earlier scripts call renderTaskSettingsSummary() behind a typeof check.
+// Earlier scripts call renderTaskSettingsSummary() behind a typeof check; the
+// first of those calls with a dictionary is bootstrap's syncSourceType().
 
 const taskSettings = document.getElementById("task-settings");
 const taskSettingsToggle = document.getElementById("task-settings-toggle");
@@ -18,6 +19,8 @@ function firstAndMore(names) {
 
 // What a task created now would be made with; what is off is left out.
 function taskSettingsSummaryParts() {
+  // Without a dictionary t() answers with the key: better no line.
+  if (!I18N[state.locale]) return [];
   const parts = [];
   const withTranscript = form.transcript.checked;
   if (form.audio_only.checked && getSourceType() !== "file") parts.push(t("new_task.audio_only"));
@@ -31,6 +34,8 @@ function taskSettingsSummaryParts() {
       .map((ref) => promptsCache.find((p) => p.source === ref.source && p.id === ref.id))
       .filter(Boolean)
       .map(promptDisplayName);
+    // A task sent without the list gets the server's standard summary.
+    if (promptsReadFailed && !promptsLoadedOk) prompts.push(t("new_task.summary_standard_prompt"));
     parts.push(firstAndMore(prompts));
   }
   const targets = selectedDeliveryRefs(deliverySelect)
@@ -45,10 +50,17 @@ function taskSettingsSummaryParts() {
   return parts.filter(Boolean);
 }
 
+// Hiding what holds the focus would drop it to <body>.
+function moveFocusToSettingsToggle(hiding) {
+  if (hiding.contains(document.activeElement)) taskSettingsToggle.focus({ preventScroll: true });
+}
+
 function renderTaskSettingsSummary() {
   taskSettingsSummary.textContent = taskSettingsSummaryParts().join(" · ");
   taskSettingsSummary.hidden = !taskSettings.hidden;
-  taskSettingsChanged.hidden = !(findPreset(selectedPresetRef) && presetDirty);
+  const changed = Boolean(findPreset(selectedPresetRef) && presetDirty);
+  if (!changed) moveFocusToSettingsToggle(taskSettingsChanged);
+  taskSettingsChanged.hidden = !changed;
   // The preset menu's own label: "save as new" or "save changes".
   taskSettingsSave.textContent = document.getElementById("preset-save-label")?.textContent || "";
 }
@@ -58,11 +70,13 @@ function setTaskSettingsOpen(open) {
     taskSettings.querySelectorAll(".prompt-select.open").forEach((container) => {
       setPromptPopoverOpen(container, false);
     });
+    moveFocusToSettingsToggle(taskSettings);
   }
   taskSettings.hidden = !open;
   taskSettingsToggle.setAttribute("aria-expanded", String(open));
   taskSettingsToggleLabel.dataset.i18n = open ? "new_task.collapse" : "new_task.customize";
-  taskSettingsToggleLabel.textContent = t(taskSettingsToggleLabel.dataset.i18n);
+  // Before the dictionary is there the markup's own text stays.
+  if (I18N[state.locale]) taskSettingsToggleLabel.textContent = t(taskSettingsToggleLabel.dataset.i18n);
   renderTaskSettingsSummary();
 }
 
@@ -72,5 +86,3 @@ taskSettingsSummary.addEventListener("click", () => {
   taskSettingsToggle.focus({ preventScroll: true });
 });
 taskSettingsSave.addEventListener("click", () => void savePresetClicked());
-
-renderTaskSettingsSummary();

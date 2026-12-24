@@ -234,6 +234,7 @@ window.__VTS_I18N.de = {
 "new_task.no_transcript": "Ohne Transkript",
 "new_task.summary_delivery": "Zustellung: {names}",
 "new_task.summary_tags": "Tags: {names}",
+"new_task.summary_standard_prompt": "Standard-Zusammenfassung",
 "processing.title": "Verarbeitung",
 "tasks.load_more": "Mehr laden",
 "processing.no_more": "Keine weiteren Läufe",

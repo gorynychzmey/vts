@@ -5,6 +5,8 @@ let promptsCache = [];
 // Whether promptsCache is this user's list. A failed first read leaves the
 // picker empty, which must not be taken for "no prompts chosen" (vts-kmkv).
 let promptsLoadedOk = false;
+// Whether reading it has failed; says nothing once it has been read.
+let promptsReadFailed = false;
 
 // The name the backend gives the user's copy of the vendor prompt when it
 // creates it (SystemPromptDef "summary" in vts/services/prompt_registry.py).
@@ -356,6 +358,10 @@ async function loadPrompts() {
     return true;
   } catch (err) {
     console.error("Failed to load prompts", err);
+    if (gate === composerGate) {
+      promptsReadFailed = true;
+      refreshTaskSettingsSummary();
+    }
     return false;
   }
 }
@@ -776,6 +782,7 @@ function resetComposerForUserSwitch() {
   composerTouched.clear();
   promptsCache = [];
   promptsLoadedOk = false;
+  promptsReadFailed = false;
   deliveryState.wanted = null;
   presetsCache = [];
   selectedPresetRef = null;

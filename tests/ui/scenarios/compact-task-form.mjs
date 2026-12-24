@@ -23,11 +23,25 @@ const preset = (over = {}) => ({
 });
 const SUMMARY = "Transcript · Speakers · Summary +2 · Delivery: Outline · Russian";
 const CHANGED = "Transcript · Summary +2 · Delivery: Outline · Russian · Tags: work";
+const NO_PROMPTS_READ = "Transcript · Speakers · Standard summary · Delivery: Outline · Russian";
+// A dictionary key shown in place of its text.
+const RAW_KEY = /\b(new_task|prompt|preset)\.[a-z_]/;
+const LECTURE = {
+  source: "user", id: "p2", name: "Lecture", editable: true,
+  options: {
+    language: "de", audio_only: false, transcript: true, diarize: false, speaker_no_manual_stop: false,
+    prompts: [{ source: "user", id: "b2" }], delivery: [{ deliver_to: "t2" }], tags: [],
+  },
+};
 const LONG = "Averyveryveryveryveryveryveryveryveryveryveryveryveryverylongname";
 const MARKUP = "<img src=x onerror=window.__injected=1>";
 
 async function serve({ presets = [preset()], prompts = PROMPTS, targets = [target("t1", "Outline")], tags = [] } = {}) {
-  const server = { posts: [], patches: [], refusal: null, promptsFail: false, presetsGate: null };
+  const server = {
+    posts: [], patches: [], refusal: null, promptsFail: false, presetsGate: null,
+    // Dictionaries: held until the promise resolves, or answered with 404.
+    dictGate: null, dictFail: "", postGate: null, promptsGate: null,
+  };
   server.stub = await startRecordServer({
     api: {
       "/api/speakers": [], "/api/tasks/count": { total: 0 },
@@ -49,8 +63,14 @@ async function serve({ presets = [preset()], prompts = PROMPTS, targets = [targe
         res.end(JSON.stringify(body));
         return true;
       };
+      if (path.startsWith("/static/i18n/")) {
+        if (server.dictFail && path.endsWith(`/${server.dictFail}.js`)) return send({}, 404);
+        if (server.dictGate) await server.dictGate;
+        return false;
+      }
       if (path === "/api/tasks" && req.method === "POST") {
         server.posts.push(await readJson(req));
+        if (server.postGate) await server.postGate;
         if (server.refusal) return send({ detail: server.refusal }, 422);
         return send({ id: `00000000-0000-4000-8000-00000000000${server.posts.length}`, status: "queued", options: {}, steps: [] });
       }
@@ -64,6 +84,7 @@ async function serve({ presets = [preset()], prompts = PROMPTS, targets = [targe
         return send({ status: "ok" });
       }
       if (path === "/api/prompts" && server.promptsFail) return send({ detail: "down" }, 500);
+      if (path === "/api/prompts" && server.promptsGate) await server.promptsGate;
       if (path === "/api/presets" && server.presetsGate) await server.presetsGate;
       return false;
     },
@@ -74,6 +95,10 @@ async function serve({ presets = [preset()], prompts = PROMPTS, targets = [targe
 const shown = (page, sel) => page.locator(sel).isVisible();
 const text = async (page, sel) => ((await page.locator(sel).count()) ? (await page.locator(sel).textContent()).trim() : null);
 const expanded = (page) => page.locator("#task-settings-toggle").getAttribute("aria-expanded", { timeout: 2000 }).catch(() => null);
+const focused = (page) => page.evaluate(() => {
+  const el = document.activeElement;
+  return el?.id || el?.className || el?.tagName;
+});
 const sideways = (page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 
 // Waits for the summary to read `want`; answers what it reads in the end.
@@ -104,6 +129,7 @@ export async function run() {
     const toggle = () => page.click("#task-settings-toggle");
     try {
       if (options.before) options.before(server);
+      if (options.init) await page.addInitScript(options.init);
       await page.goto(server.stub.baseUrl, { waitUntil: "domcontentloaded" });
       if (!options.before) await page.waitForSelector(`#preset-pill-label:text-is('${options.presets?.[0]?.name || "Meeting"}')`);
       await body({ page, server, fail, expect, toggle });
@@ -184,6 +210,8 @@ export async function run() {
         expect("body sent while collapsed", server.posts[1], server.posts[0]);
         expect("what was sent", [server.posts[1]?.diarize, server.posts[1]?.audio_only, server.posts[1]?.language], [false, true, "de"]);
         expect("tags were sent", server.posts[1]?.tags, ["work"]);
+        expect("prompts were sent", server.posts[1]?.prompts, PROMPTS.map(ref));
+        expect("delivery was sent", server.posts[1]?.delivery, [{ deliver_to: "t1" }]);
 
         await page.reload({ waitUntil: "domcontentloaded" });
         await summaryIs(page, SUMMARY);
@@ -222,8 +250,17 @@ export async function run() {
       expect("summary on load", await summaryIs(page, `${SUMMARY} · Tags: Work`), `${SUMMARY} · Tags: Work`);
     });
 
-    await group("data not loaded", { before: (s) => { s.promptsFail = true; } }, WIDTHS[0], async ({ page, server, expect }) => {
+    await group("data not loaded", { before: (s) => { s.promptsFail = true; } }, WIDTHS[0], async ({ page, server, expect, toggle }) => {
       await page.waitForSelector("#preset-pill-label:text-is('Meeting')");
+      expect("summary without the prompts", await summaryIs(page, NO_PROMPTS_READ), NO_PROMPTS_READ);
+      await toggle();
+      await page.uncheck("#transcript");
+      await toggle();
+      const off = "No transcript · Delivery: Outline";
+      expect("no prompt part without a transcript", await summaryIs(page, off), off);
+      await toggle();
+      await page.check("#transcript");
+      await toggle();
       await fillUrl(page);
       await page.click("#submit-btn");
       await page.waitForSelector("#task-form-error:not(.hidden)");
@@ -308,7 +345,7 @@ export async function run() {
       const want = "Transcript · Speakers · Summary +2 · Delivery: Outline · German";
       expect("summary after the preset arrived", await summaryIs(page, want), want);
       for (const seen of await page.evaluate(() => window.__seen)) {
-        if (/undefined|null|^\s*·|·\s*$|·\s*·/.test(seen || "")) fail(`the summary read ${JSON.stringify(seen)}`);
+        if (/undefined|null|^\s*·|·\s*$|·\s*·/.test(seen || "") || RAW_KEY.test(seen || "")) fail(`the summary read ${JSON.stringify(seen)}`);
       }
     });
 
@@ -329,6 +366,147 @@ export async function run() {
       const want = "Транскрипт · Спикеры · Сводка +2 · Доставка: Outline · Русский";
       expect("summary in ru", await summaryIs(page, want), want);
       expect("toggle in ru", await text(page, "#task-settings-toggle"), "Настроить");
+      await page.click("#locale-toggle-btn");
+      const german = "Transkript · Sprecher · Zusammenfassung +2 · Zustellung: Outline · Russisch";
+      expect("summary in de", await summaryIs(page, german), german);
+    });
+    // Every text the line ever had, from before the scripts run.
+    const watchSummary = () => {
+      window.__seen = [];
+      new MutationObserver(() => {
+        const el = document.getElementById("task-settings-summary");
+        if (el) window.__seen.push(el.textContent);
+      }).observe(document, { childList: true, characterData: true, subtree: true });
+    };
+    const rawSeen = (page) => page.evaluate((source) => window.__seen.filter((s) => new RegExp(source).test(s)), RAW_KEY.source);
+
+    let arrive;
+    const slowDictionary = {
+      init: watchSummary,
+      before: (s) => { s.dictGate = new Promise((r) => { arrive = r; }); },
+    };
+    await group("slow dictionary", slowDictionary, WIDTHS[0], async ({ page, expect, toggle }) => {
+      await page.waitForSelector("#task-settings-summary", { state: "attached" });
+      expect("summary before the dictionary", await text(page, "#task-settings-summary"), "");
+      // Opened and closed while the dictionary is still on its way.
+      await toggle();
+      expect("button before the dictionary", await text(page, "#task-settings-toggle"), "Customize");
+      await toggle();
+      expect("summary after two presses", await text(page, "#task-settings-summary"), "");
+      arrive();
+      expect("summary once loaded", await summaryIs(page, SUMMARY), SUMMARY);
+      expect("raw keys in the line", await rawSeen(page), []);
+    });
+
+    const noGerman = {
+      init: () => localStorage.setItem("vts_locale", "de"),
+      before: (s) => { s.dictFail = "de"; },
+    };
+    await group("a dictionary that fails", noGerman, WIDTHS[0], async ({ page, expect }) => {
+      expect("summary in the fallback language", await summaryIs(page, SUMMARY), SUMMARY);
+    });
+
+    await group("focus: save changes", {}, { width: 390, height: 500 }, async ({ page, server, expect, toggle }) => {
+      await page.addStyleTag({ content: "body { min-height: 4000px; }" });
+      await toggle();
+      await page.uncheck("#diarize");
+      // The button that will take the focus is scrolled out of the window.
+      await page.evaluate(() => {
+        const save = document.getElementById("task-settings-save");
+        save.focus();
+        window.scrollTo(0, window.scrollY + save.getBoundingClientRect().top - 20);
+      });
+      const at = await page.evaluate(() => window.scrollY);
+      expect("the toggle is out of the window", await page.$eval("#task-settings-toggle", (el) => el.getBoundingClientRect().bottom < 0), true);
+      await page.keyboard.press("Enter");
+      await waitUntil(() => server.patches.length === 1, 3000);
+      await page.waitForSelector("#task-settings-changed", { state: "hidden" });
+      expect("focus after the save", await focused(page), "task-settings-toggle");
+      expect("scroll position", await page.evaluate(() => window.scrollY), at);
+    });
+
+    await group("focus: elsewhere when the line hides", {}, WIDTHS[1], async ({ page, expect, toggle }) => {
+      await toggle();
+      await page.uncheck("#diarize");
+      await page.check("#diarize");
+      await page.waitForSelector("#task-settings-changed", { state: "hidden" });
+      expect("focus stays on the setting", await focused(page), "diarize");
+      await page.uncheck("#diarize");
+      await page.focus("#url");
+      await page.evaluate(() => document.getElementById("task-settings-save").click());
+      await page.waitForSelector("#task-settings-changed", { state: "hidden" });
+      expect("focus stays on the link", await focused(page), "url");
+    });
+
+    await group("focus: collapsed without moving it", {}, WIDTHS[1], async ({ page, expect, toggle }) => {
+      await toggle();
+      await page.focus("#diarize");
+      // As assistive technology presses a button: the focus stays where it is.
+      await page.evaluate(() => document.getElementById("task-settings-toggle").click());
+      expect("focus", await focused(page), "task-settings-toggle");
+    });
+
+    const settingsToHold = {
+      "a checkbox": "#diarize",
+      "the prompt picker": "#prompt-select .prompt-select-toggle",
+      "the delivery picker": "#delivery-select .prompt-select-toggle",
+    };
+    for (const [what, selector] of Object.entries(settingsToHold)) {
+      await group(`focus: sent with ${what} focused`, {}, WIDTHS[1], async ({ page, server, expect, toggle }) => {
+        let answer;
+        server.postGate = new Promise((r) => { answer = r; });
+        await toggle();
+        await fillUrl(page);
+        await send(page, server);
+        await page.focus(selector);
+        answer();
+        await page.waitForSelector("#task-settings", { state: "hidden" });
+        expect("focus", await focused(page), "task-settings-toggle");
+      });
+    }
+
+    await group("focus: sent from the link", {}, WIDTHS[1], async ({ page, server, expect, toggle }) => {
+      await toggle();
+      await fillUrl(page);
+      await page.press("#url", "Enter");
+      await waitUntil(() => server.posts.length === 1, 3000);
+      await page.waitForSelector("#task-settings", { state: "hidden" });
+      expect("focus", await focused(page), "url");
+    });
+
+    // Still on their way is not failed: no standard summary is announced.
+    let deliver;
+    const slowPrompts = { before: (s) => { s.promptsGate = new Promise((r) => { deliver = r; }); } };
+    await group("slow prompts", slowPrompts, WIDTHS[0], async ({ page, expect }) => {
+      await page.waitForSelector("#preset-pill-label:text-is('Meeting')", { timeout: 2000 }).catch(() => {});
+      const waiting = "Transcript";
+      expect("summary while the prompts are read", await summaryIs(page, waiting), waiting);
+      deliver();
+      expect("summary with the prompts", await summaryIs(page, SUMMARY), SUMMARY);
+    });
+
+    // The line says what the form holds, whatever changed it.
+    await group("preset switch", { presets: [preset(), LECTURE], targets: [target("t1", "Outline"), target("t2", "Archive")] }, WIDTHS[0], async ({ page, expect }) => {
+      expect("summary on load", await summaryIs(page, SUMMARY), SUMMARY);
+      await page.click("#preset-pill");
+      await page.click("#preset-menu-list .pick-row:has-text('Lecture')");
+      const want = "Transcript · Tasks · Delivery: Archive · German";
+      expect("summary of the other preset", await summaryIs(page, want), want);
+    });
+
+    await group("pickers", { targets: [target("t1", "Outline"), target("t2", "Archive")] }, WIDTHS[1], async ({ page, expect, toggle }) => {
+      const pick = async (picker, row) => {
+        await toggle();
+        await page.click(`${picker} .prompt-select-toggle`);
+        await page.click(`${picker} label:has-text('${row}')`);
+        await toggle();
+      };
+      await pick("#prompt-select", "Summary");
+      const prompts = "Transcript · Speakers · Tasks +1 · Delivery: Outline · Russian";
+      expect("after the prompt picker", await summaryIs(page, prompts), prompts);
+      await pick("#delivery-select", "Archive");
+      const both = "Transcript · Speakers · Tasks +1 · Delivery: Outline +1 · Russian";
+      expect("after the delivery picker", await summaryIs(page, both), both);
     });
   } finally {
     await browser.close();

@@ -234,6 +234,7 @@ window.__VTS_I18N.en = {
 "new_task.no_transcript": "No transcript",
 "new_task.summary_delivery": "Delivery: {names}",
 "new_task.summary_tags": "Tags: {names}",
+"new_task.summary_standard_prompt": "Standard summary",
 "processing.title": "Processing",
 "tasks.load_more": "Load more",
 "processing.no_more": "No more runs",

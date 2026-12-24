@@ -253,6 +253,8 @@ async function sendTask(gate) {
     dropWhatWasSent(sent);
     return;
   }
+  // Asked before the pickers are built anew, which drops their focus.
+  const focusWasInSettings = taskSettings.contains(document.activeElement);
   form.reset();
   const presetPicked = composerTouched.has("preset");
   composerTouched.clear();
@@ -271,6 +273,7 @@ async function sendTask(gate) {
   syncSummaryToggle();
   syncSourceType();
   setTaskSettingsOpen(false);
+  if (focusWasInSettings) taskSettingsToggle.focus({ preventScroll: true });
   if (created && created.id) {
     // Claim it before rendering, so a task_status event still in flight for
     // this task cannot flag it as new (vts-3iw).
