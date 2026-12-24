@@ -264,6 +264,20 @@ def _is_history(artifact_root: Path, file_path: Path) -> bool:
     return len(rel) == 2 and rel[0] == "logs" and rel[1].endswith(".log") and rel[1] != "task.log"
 
 
+def archive_unfinished(artifact_dir: str) -> bool:
+    """True when `archive_artifact_dir` has not got to its end in this
+    directory: the log marker it writes after the last file is gone is not
+    there. Blocking."""
+    root = Path(artifact_dir)
+    if not artifact_dir or not root.is_dir():
+        return False
+    try:
+        log = (root / "logs" / "task.log").read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return True
+    return log.strip() != ARCHIVED_LOG_MESSAGE
+
+
 def archive_artifact_dir(artifact_dir: str, recording: Any | None) -> None:
     """Strip an artifact directory down to what its recording owns.
 
@@ -325,6 +339,7 @@ def archive_artifact_dir(artifact_dir: str, recording: Any | None) -> None:
             continue
         file_path.unlink(missing_ok=True)
 
+    # Last of the files: `archive_unfinished` goes by it.
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_path.write_text(f"{ARCHIVED_LOG_MESSAGE}\n", encoding="utf-8")
 

@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vts.db.models import AsrSegment, Recording, Task, TaskStatus
 from vts.db.repo import Repo
+from vts.pipeline.steps.base import run_in_thread
 from vts.services import task_status
 from vts.services.redis_bus import AnnouncedRun, announce_status
 from vts.services.recording_state import (
@@ -585,7 +586,8 @@ async def strip_archived(
     recording at a time, its row locked and read afresh: a delete coming in
     between waits, or has taken the row, and then the directory is its to
     remove. A directory that cannot be stripped is logged and the archive
-    stands; archiving the recording again strips it again.
+    stands; the next worker start (`finish_archives`) or archiving the
+    recording again strips it.
     """
     import asyncio
     from types import SimpleNamespace
@@ -617,6 +619,65 @@ async def strip_archived(
         except Exception:  # noqa: BLE001 - logged, the archive is committed
             logger.exception("could not free the media of archived task %s", task_id)
             await session.rollback()
+
+
+async def finish_archives(session: AsyncSession) -> int:
+    """At the worker's start: free the media an archive left behind because
+    the process ended after its commit, or a file could not be deleted
+    (vts-3lb4). Returns how many recordings were freed.
+
+    It deletes user files, so it acts only on a recording that is archived
+    when looked at under the locks an archive takes, and only where an archive
+    would act now: no run in progress, the directory nobody else's.
+    """
+    from types import SimpleNamespace
+
+    from vts.api._helpers import artifact_store
+
+    archived = (await session.execute(
+        select(Recording.id, Recording.artifact_dir).where(Recording.archived_at.is_not(None))
+    )).all()
+    await session.commit()
+
+    def _unfinished() -> list[uuid.UUID]:
+        found = []
+        for recording_id, artifact_dir in archived:
+            try:
+                if artifact_store.archive_unfinished(artifact_dir):
+                    found.append(recording_id)
+            except OSError:
+                logger.exception("could not look at archived recording %s", recording_id)
+        return found
+
+    repo, freed = Repo(session), 0
+    for recording_id in await run_in_thread(_unfinished):
+        try:
+            recording = await session.get(Recording, recording_id, populate_existing=True)
+            if recording is not None:
+                await lock_for_archive(session, repo, [recording])
+                recording = await _lock_recording(session, recording_id)
+            if (
+                recording is not None
+                and recording.archived_at is not None
+                and archive_blocking_run(await recording_runs(session, recording)) is None
+                and not await _directory_claimed_elsewhere(
+                    session, recording.artifact_dir,
+                    recording_id=recording.id, task_id=recording.source_task_id,
+                )
+            ):
+                await run_in_thread(
+                    artifact_store.archive_artifact_dir, recording.artifact_dir,
+                    SimpleNamespace(
+                        transcript_path=recording.transcript_path,
+                        summary_path=recording.summary_path,
+                    ),
+                )
+                freed += 1
+            await session.commit()
+        except Exception:  # noqa: BLE001 - logged, the others still get theirs
+            logger.exception("could not free the media of archived recording %s", recording_id)
+            await session.rollback()
+    return freed
 
 
 async def _announce_status(

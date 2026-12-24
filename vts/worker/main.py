@@ -22,6 +22,7 @@ from sqlalchemy import select
 from vts.db.models import Task, TaskStatus, utcnow
 from vts.api._helpers.recordings import (
     announce_deleted,
+    finish_archives,
     finish_requested_delete,
     finish_requested_deletes,
     remove_files_of_deleted_run,
@@ -135,6 +136,16 @@ async def recover_pending_tasks(
                 log.info("applied pending edits on paused runs: %s", len(settled))
         except Exception:  # noqa: BLE001 - recovery must never break startup
             log.warning("settling pending edits failed", exc_info=True)
+    # Archived recordings whose media an archive did not get to delete.
+    try:
+        async with SessionLocal() as session:
+            freed = await asyncio.wait_for(
+                finish_archives(session), timeout=_START_UP_SWEEP_TIMEOUT_S,
+            )
+        if freed:
+            log.info("freed the media of archived recordings: %s", freed)
+    except Exception:  # noqa: BLE001 - recovery must never break startup
+        log.warning("freeing the media of archived recordings failed", exc_info=True)
     return recovered_running
 
 

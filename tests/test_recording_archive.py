@@ -8,6 +8,7 @@ while a run of it is still in progress.
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1100,3 +1101,122 @@ async def test_every_run_of_a_recording_in_the_batch_answers_archived(
     assert r.json()["results"] == {
         runs[1]: "archived", old: "cannot_archive:archived", runs[0]: "archived",
     }
+
+
+# --- finishing an archive at the worker's start (vts-3lb4) -------------------
+
+
+async def _start_worker(factory, monkeypatch) -> None:
+    from vts.worker import main as worker_main
+
+    monkeypatch.setattr(worker_main, "SessionLocal", factory)
+    await worker_main.recover_pending_tasks(logging.getLogger("test"))
+
+
+async def _change(factory, model, id_, **values) -> None:
+    async with factory() as s:
+        row = await s.get(model, id_)
+        for name, value in values.items():
+            setattr(row, name, value)
+        await s.commit()
+
+
+@pytest.mark.asyncio
+async def test_a_worker_start_frees_the_media_an_archive_left_behind(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    """Both archives committed and then deleted nothing. One of them still
+    cannot delete at the start: the other is freed all the same."""
+    from vts.api._helpers import artifact_store
+
+    _app, factory = authed_app
+    seeded = await _two_recordings(factory, tmp_path)
+    rec_a, run_a, root_a = seeded["a"]
+    _rec_b, run_b, root_b = seeded["b"]
+    for root in (root_a, root_b):
+        (root / "versions" / "v1").mkdir(parents=True)
+        (root / "versions" / "v1" / "manifest.json").write_text("{}", encoding="utf-8")
+        (root / "logs").mkdir(exist_ok=True)
+        (root / "logs" / f"{uuid.uuid4()}.log").write_text("rerun", encoding="utf-8")
+    real_strip = artifact_store.archive_artifact_dir
+    broken = {str(root_a), str(root_b)}
+
+    def _strip(artifact_dir, recording):
+        if artifact_dir in broken:
+            raise PermissionError("read-only")
+        real_strip(artifact_dir, recording)
+
+    monkeypatch.setattr(artifact_store, "archive_artifact_dir", _strip)
+    await client.post("/api/tasks/archive", json={"task_ids": [str(run_a), str(run_b)]})
+    kept = {
+        root: [p for p in _tree(root) if p not in _media(root) and p != "logs/task.log"]
+        for root in (root_a, root_b)
+    }
+    assert _media(root_a) == _media(root_b) == ["media/audio.original.m4a"]
+
+    broken.remove(str(root_b))
+    await _start_worker(factory, monkeypatch)
+    assert _media(root_a) == ["media/audio.original.m4a"]
+    assert _tree(root_b) == sorted([*kept[root_b], "logs/task.log"])
+
+    broken.clear()
+    await _start_worker(factory, monkeypatch)
+    assert _tree(root_a) == sorted([*kept[root_a], "logs/task.log"])
+    assert (await _recording(factory, rec_a)).archived_at is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["not archived", "run in progress", "shared directory", "archive finished"],
+)
+async def test_a_worker_start_leaves_other_media_alone(
+    authed_app, client, tmp_path, monkeypatch, case,
+):
+    _app, factory = authed_app
+    seeded = await _two_recordings(factory, tmp_path)
+    rec_a, run_a, root_a = seeded["a"]
+    rec_b, run_b, _root_b = seeded["b"]
+    now = datetime.now(timezone.utc)
+    if case != "not archived":
+        await _change(factory, Recording, rec_a, archived_at=now)
+        await _change(factory, Task, run_a, status=TaskStatus.archived)
+    if case == "run in progress":
+        await _change(factory, Task, run_a, status=TaskStatus.paused)
+    if case == "shared directory":
+        await _change(factory, Recording, rec_b, artifact_dir=str(root_a))
+    if case == "archive finished":
+        (root_a / "logs").mkdir(exist_ok=True)
+        (root_a / "logs" / "task.log").write_text("__VTS_LOG_ARCHIVED__\n", encoding="utf-8")
+    before = _tree(root_a)
+    assert _media(root_a)
+
+    await _start_worker(factory, monkeypatch)
+
+    assert _tree(root_a) == before
+
+
+@pytest.mark.asyncio
+async def test_a_recording_no_longer_archived_under_the_lock_keeps_its_media(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    """Archived when the sweep listed it, not any more once it holds the locks."""
+    from vts.api._helpers import recordings as helpers
+
+    _app, factory = authed_app
+    seeded = await _two_recordings(factory, tmp_path)
+    rec_a, run_a, root_a = seeded["a"]
+    await _change(factory, Recording, rec_a, archived_at=datetime.now(timezone.utc))
+    await _change(factory, Task, run_a, status=TaskStatus.archived)
+    before = _tree(root_a)
+    real_lock, looked = helpers.lock_for_archive, []
+
+    async def _lock(session, repo, recordings, **kwargs):
+        looked.append(recordings[0].id)
+        await _change(factory, Recording, rec_a, archived_at=None)
+        await real_lock(session, repo, recordings, **kwargs)
+
+    monkeypatch.setattr(helpers, "lock_for_archive", _lock)
+    await _start_worker(factory, monkeypatch)
+
+    assert looked == [rec_a]
+    assert _tree(root_a) == before
