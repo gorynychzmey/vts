@@ -13,6 +13,13 @@ function reprocessRefusalText(code) {
   return text === key ? String(code) : text;
 }
 
+// Why the server refused an action on a recording: a code it has a sentence
+// for (`reprocess.error.*`), else what apiErrorText makes of the error.
+function actionErrorText(err) {
+  const code = apiStatus(err) === 409 ? apiErrorDetail(err) : "";
+  return code ? reprocessRefusalText(code) : apiErrorText(err);
+}
+
 // Give the recording a name of its own. Returns the server's RecordingOut.
 async function renameRecording(recordingId, name) {
   return api(`/api/recordings/${encodeURIComponent(recordingId)}`, {
@@ -34,8 +41,8 @@ async function saveRecordingTags(recordingId, names) {
 
 // Archive the recording: its media goes, its text and results stay, and it
 // can no longer be reprocessed. False when the user declined. The server
-// refuses (409) while a run of it is in progress; that error is thrown for
-// the caller to show (apiErrorText reads the server's reason).
+// refuses (409) while a run of it is in progress, or its files are not in
+// order; that error is thrown for the caller to show (actionErrorText).
 async function archiveRecordingConfirmed(recordingId) {
   if (!window.confirm(t("confirm.archive_recording"))) return false;
   await api(`/api/recordings/${encodeURIComponent(recordingId)}/archive`, { method: "POST" });

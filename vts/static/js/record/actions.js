@@ -6,9 +6,8 @@
 // archiveRecordingConfirmed, deleteRecordingConfirmed, cancelRunConfirmed),
 // the voice dialog (openVoiceDialog), the share dialog (openShareDialog), the
 // tag field (createTagField, showCardTagsError, loadTags), closeAllMenus,
-// onServerEvent, statusPred, displayNameFor, api, apiErrorText, apiErrorDetail
-// and t — all
-// defined by the time a module runs.
+// onServerEvent, statusPred, displayNameFor, api, apiErrorText, apiErrorDetail,
+// actionErrorText and t — all defined by the time a module runs.
 //
 // The markup is fixed in index.html inside #record-actions, a node
 // record/side.js moves between the side column and the title row; it is
@@ -418,7 +417,7 @@ export function mountActions(ctx, slotEl) {
       await action(item);
     } catch (err) {
       console.error(`${name} failed`, err);
-      window.alert(apiErrorText(err));
+      window.alert(actionErrorText(err));
     }
   }
 
