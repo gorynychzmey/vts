@@ -1284,6 +1284,7 @@ async def test_names_given_through_the_run_shown_outlive_a_retry_that_died(
     rec_id, run_id = await _parked_rerun(factory, root, "transcription")
     _write(root, "outputs/transcript.json", json.dumps({"entries": [
         {"start": 0.0, "end": 1.0, "speaker": "SPEAKER_00", "text": "of the base"},
+        {"start": 1.0, "end": 2.0, "speaker": "SPEAKER_01", "text": "bb"},
     ]}))
     _write(root, "outputs/speaker_matches.json", '{"SPEAKER_00": {}}')
     async with factory() as session:
