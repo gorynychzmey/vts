@@ -10,8 +10,10 @@ name: Trial Image Build
 # where that is not possible the build is only slower.
 on:
   push:
-    # Temporary, to see the first run before the merge.
-    branches: [fix/locked-deps]
+    branches: [main]
+    # Holds nothing but the version.
+    paths:
+      - vts/__init__.py
   workflow_dispatch:
 
 permissions:
