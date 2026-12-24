@@ -1344,10 +1344,10 @@ async def _is_newest_run(repo: Repo, recording: Any, run: Task) -> bool:
     return newest is not None and newest.id == run.id
 
 
-async def settle_names(session: AsyncSession, run: Task) -> None:
+async def settle_names(session: AsyncSession, run: Task, *, lost_ok: bool = False) -> None:
     """Put back the transcript that naming voices replaced without committing
-    (`voice_names_undo`). Whatever run it is, finished ones included: the
-    names are the recording's. The caller has locked the run."""
+    (`voice_names_undo`, also for `lost_ok`). Whatever run it is, finished ones
+    included: the names are the recording's. The caller has locked the run."""
     recording = await Repo(session).recording_for_task(run.id)
     # A legacy task without a recording holds the transcript itself.
     owner = recording or run
@@ -1356,7 +1356,7 @@ async def settle_names(session: AsyncSession, run: Task) -> None:
     if not await run_in_thread(undo_copies, owner.artifact_dir):
         return
     if recording is None or await Repo(session).lock_recording(recording.id) is not None:
-        await settle_transcript(session, owner.artifact_dir)
+        await settle_transcript(session, owner.artifact_dir, lost_ok=lost_ok)
 
 
 async def settle_edit_files(session: AsyncSession, run: Task, *, lost_ok: bool = False) -> None:
@@ -1377,7 +1377,7 @@ async def settle_edit_files(session: AsyncSession, run: Task, *, lost_ok: bool =
 
     What naming voices left is settled first (`settle_names`): an edit or a
     Retry settles before it begins, so nothing of theirs lies below it."""
-    await settle_names(session, run)
+    await settle_names(session, run, lost_ok=lost_ok)
     status = TaskStatus(run.status)
     if not (task_status.in_processing(status) or status is TaskStatus.canceled):
         return
@@ -1585,8 +1585,10 @@ async def _has_manifest(recording: Any, version_id: str) -> bool:
 
 async def _try_settle_edit_files(session: AsyncSession, run: Task) -> bool:
     """`settle_edit_files` for a caller that goes on without it. The database's
-    errors are raised: nothing goes on after those."""
+    errors are raised: nothing goes on after those. A damaged copy of the
+    transcript does not count: the files are the run's own all the same."""
     try:
+        await settle_names(session, run, lost_ok=True)
         await settle_edit_files(session, run)
     except (OSError, ValueError, KeyError):
         logger.exception("the files of run %s could not be put back", run.id)

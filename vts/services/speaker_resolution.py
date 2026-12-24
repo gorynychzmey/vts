@@ -39,6 +39,7 @@ from vts.services.indexing import reindex_task
 from vts.services.redis_bus import RedisBus
 from vts.services.voice_names_undo import (
     forget_transcript,
+    is_committed,
     keep_transcript,
     settle_transcript,
 )
@@ -279,27 +280,38 @@ async def _embed(diarization: Any, voices: _Voices) -> dict[str, list[float]]:
 
 
 async def _settle_failed_save(
-    session: AsyncSession, recording_id: uuid.UUID | None, artifact_dir: str,
+    session: AsyncSession, task_id: uuid.UUID, recording_id: uuid.UUID | None,
+    artifact_dir: str, decision_id: uuid.UUID | None,
 ) -> bool:
     """A save raised after it began to write the transcript: put back what the
     rows describe. Returns whether it was committed all the same (the
     connection broke after the server had committed); the lock waits for a
     commit the server is still working on. When any of this fails, the copy
-    stays for whoever uses the files next. Commits."""
+    stays for whoever uses the files next. Commits.
+
+    Told by the row of its own `decision_id`, not by the copies: another save
+    may have settled this one's meanwhile, and left its own there. Replaced by
+    another save it was saved all the same; its row is gone only when a version
+    came back or a new run began, and then so are its names."""
+    committed = False
     try:
         await session.rollback()
-        committed = False
-        if recording_id is None or await Repo(session).lock_recording(recording_id) is not None:
-            committed = await settle_transcript(session, artifact_dir)
+        repo = Repo(session)
+        locked = await (
+            repo.lock_recording(recording_id) if recording_id is not None
+            else repo.lock_task(task_id)
+        )
+        if locked is not None:
+            committed = decision_id is not None and await is_committed(session, decision_id)
+            await settle_transcript(session, artifact_dir)
         await session.commit()
-        return committed
     except Exception:  # noqa: BLE001 - logged, the save's own failure is raised
         logger.exception("the transcript in %s could not be settled", artifact_dir)
         try:
             await session.rollback()
         except Exception:  # noqa: BLE001 - logged above
             pass
-        return False
+    return committed
 
 
 async def resolve_task_speakers(
@@ -512,7 +524,9 @@ async def resolve_and_continue(
         await reindex_task(session, task, settings)
         await session.commit()
     except BaseException as exc:
-        committed = await _settle_failed_save(session, recording_id, artifact_dir)
+        committed = await _settle_failed_save(
+            session, task_id, recording_id, artifact_dir, decision_id,
+        )
         if not committed or not isinstance(exc, Exception):
             raise
         logger.warning("the commit of a save of task %s raised after it went through", task_id,

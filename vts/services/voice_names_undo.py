@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 _PREFIX, _SUFFIX = ".before-naming.", ".json"
 _FILES = ("transcript.json", "transcript.txt")
+TRANSCRIPT_FILES = tuple(f"outputs/{name}" for name in _FILES)
 
 
 def undo_copies(artifact_dir: str | Path) -> list[Path]:
@@ -39,23 +40,33 @@ def undo_copies(artifact_dir: str | Path) -> list[Path]:
 
 def _keep(artifact_dir: str, decision_id: uuid.UUID) -> Path:
     outputs = Path(artifact_dir) / "outputs"
-    held = {
+    held = {}
+    for name in _FILES:
+        try:
+            data = (outputs / name).read_bytes()
+        except FileNotFoundError:
+            continue
         # Any bytes survive the way there and back.
-        name: (outputs / name).read_bytes().decode("utf-8", "surrogateescape")
-        for name in _FILES if (outputs / name).is_file()
-    }
+        held[name] = data.decode("utf-8", "surrogateescape")
     copy = outputs / f"{_PREFIX}{decision_id}{_SUFFIX}"
     write_bytes_atomic(copy, json.dumps(held).encode("ascii"), sync=True)
     return copy
 
 
-def _put_back(copy: Path) -> None:
+def _read(copy: Path) -> dict[str, bytes]:
+    """What a copy holds; ValueError when it is damaged. Told before any file
+    is touched: one that names no files would remove the transcript."""
     held = json.loads(copy.read_text(encoding="ascii"))
+    if not isinstance(held, dict) or not all(isinstance(text, str) for text in held.values()):
+        raise ValueError(f"{copy} holds no transcript")
+    return {name: text.encode("utf-8", "surrogateescape") for name, text in held.items()}
+
+
+def _put_back(copy: Path) -> None:
+    held = _read(copy)
     for name in _FILES:
         if name in held:
-            write_bytes_atomic(
-                copy.with_name(name), held[name].encode("utf-8", "surrogateescape"),
-            )
+            write_bytes_atomic(copy.with_name(name), held[name])
         else:
             copy.with_name(name).unlink(missing_ok=True)
 
@@ -65,24 +76,38 @@ async def keep_transcript(artifact_dir: str, decision_id: uuid.UUID) -> None:
     await run_in_thread(_keep, artifact_dir, decision_id)
 
 
-async def settle_transcript(session: AsyncSession, artifact_dir: str) -> bool:
+async def settle_transcript(
+    session: AsyncSession, artifact_dir: str, *, lost_ok: bool = False,
+) -> None:
     """Make the transcript the one the rows describe, after a save that may not
     have been committed. The caller holds the recording's lock, so no save is
     under way, and nobody has removed the decisions since: whoever replaces
-    them settles first. Returns whether a save was committed. May be repeated,
-    wherever the last call stopped; raises when the files cannot be put back."""
-    committed = False
+    them settles first. May be repeated, wherever the last call stopped; raises
+    when the files cannot be put back.
+
+    With `lost_ok` (a delete, which must be able to go through) a damaged copy
+    is logged and goes, and the transcript stays as it lies there. An error
+    that may pass still raises."""
     for copy in await run_in_thread(undo_copies, artifact_dir):
-        decision_id = uuid.UUID(copy.name[len(_PREFIX):-len(_SUFFIX)])
-        if await session.get(MatchDecision, decision_id, populate_existing=True) is not None:
-            committed = True
-        else:
-            await run_in_thread(_put_back, copy)
-            logger.warning(
-                "put back the transcript in %s: naming its voices was not committed", artifact_dir,
-            )
+        try:
+            decision_id = uuid.UUID(copy.name[len(_PREFIX):-len(_SUFFIX)])
+            if not await is_committed(session, decision_id):
+                await run_in_thread(_put_back, copy)
+                logger.warning(
+                    "put back the transcript in %s: naming its voices was not committed",
+                    artifact_dir,
+                )
+        except ValueError:
+            if not lost_ok:
+                raise
+            logger.exception("%s is damaged; the transcript may show names not stored", copy)
         await run_in_thread(copy.unlink, missing_ok=True)
-    return committed
+
+
+async def is_committed(session: AsyncSession, decision_id: uuid.UUID) -> bool:
+    """Whether the save that brought this decision was committed. A later save
+    of the same voices adds rows and leaves it."""
+    return await session.get(MatchDecision, decision_id, populate_existing=True) is not None
 
 
 async def forget_transcript(artifact_dir: str, decision_id: uuid.UUID) -> None:

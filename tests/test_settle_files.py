@@ -1363,6 +1363,30 @@ async def test_a_damaged_version_settled_by_a_later_retry_stops_nobody(
 
 
 @pytest.mark.asyncio
+async def test_an_edits_damaged_copy_does_not_keep_an_archive_back_once_the_run_has_failed(
+    authed_app, client, redis, tmp_path,
+):
+    """The failure read it and found no mark before it made the partial
+    version. No Retry has said so since."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _paused_rerun_from_transcription(factory, root)
+    base = (await _run(factory, run_id)).options["base_version"]
+    await _start_an_edit(client, factory, redis, run_id)
+    await _set(factory, run_id, status="failed")
+    async with factory() as session:
+        assert await reprocess.recover_failed_reruns(session) == [run_id]
+    options = (await _run(factory, run_id)).options
+    edited = _version_made_for(root, "edit-")
+    assert options["base_version"] == base < edited.name < options["partial_version"]
+    (edited / "manifest.json").write_text("{")
+    shown = _files(root)
+
+    assert await _archive(client, rec_id, run_id, "the recording") == "archived"
+    assert _files(root)[T] == shown[T]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("damaged", ["retry-", "edit-"])
 async def test_an_archive_is_refused_while_a_damaged_version_may_hold_the_right_files(
     authed_app, client, redis, tmp_path, monkeypatch, damaged,

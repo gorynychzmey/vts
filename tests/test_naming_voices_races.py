@@ -39,7 +39,9 @@ from tests.test_speaker_api import _FakeDiarizationBackend, _override_diarizatio
 # Read here: conftest replaces it for the app under test.
 from vts.api.main import _recover_interrupted_starts_in_background as _the_apis_start
 from vts.db.models import MatchDecision, Recording, Speaker, Task
+from vts.db.repo import Repo
 from vts.services import recording_versions, reprocess, speaker_resolution
+from vts.services.voice_names_undo import undo_copies
 
 T = "outputs/transcript.txt"
 J = "outputs/transcript.json"
@@ -178,11 +180,13 @@ async def test_computing_the_embeddings_holds_up_nobody_and_a_stale_save_changes
 
 
 @pytest.mark.asyncio
-async def test_a_clip_that_changed_while_it_was_embedded_is_not_saved_for_the_person(
-    authed_app, client, redis, tmp_path,
+@pytest.mark.parametrize("changed", ["the clip", "the diarization", "where the clips are from"])
+async def test_voices_that_changed_while_they_were_embedded_are_not_saved(
+    authed_app, client, redis, tmp_path, changed,
 ):
     """The embedding is of the voice that was there. The run itself is still
-    the current one: only its voices are others."""
+    the current one: only its voices are others. The clip alone does not tell:
+    it may sound the same and be another label's now, or another model's."""
     app, factory = authed_app
     root = tmp_path / "art"
     rec_id, _first, run_id = await _rerun(factory, root)
@@ -191,7 +195,17 @@ async def test_a_clip_that_changed_while_it_was_embedded_is_not_saved_for_the_pe
 
     saving = asyncio.create_task(_name(client, run_id, fragment=True))
     await asyncio.wait_for(backend.started.wait(), timeout=10)
-    _voices(root, "cut again")
+    if changed == "the clip":
+        _write(root, "outputs/preview_SPEAKER_00_0.wav", b"RIFF cut again")
+    elif changed == "the diarization":
+        _write(root, "outputs/diarization.json", json.dumps({
+            "embedding_model": "ecapa", "segments": [],
+        }))
+    else:
+        clip = root / "outputs/preview_SPEAKER_00_0.wav"
+        _write(root, "outputs/speaker_previews.json", json.dumps({
+            "SPEAKER_00": [{"path": str(clip), "start": 7.0, "end": 8.0}],
+        }))
     files = _files(root)
     backend.go.set()
     resp = await asyncio.wait_for(saving, timeout=10)
@@ -372,6 +386,122 @@ async def test_a_save_whose_commit_went_through_unanswered_stands(
     assert not list((root / "outputs").glob(".*"))
 
 
+async def _failed_save(factory, redis, monkeypatch, run_id, outcome: str) -> tuple:
+    """A save whose commit raised (`_name_with_a_commit_that`), held once its
+    locks are gone and before it looks whether it was committed. Returns
+    (the save, what lets it go on)."""
+    released, go = asyncio.Event(), asyncio.Event()
+    real = speaker_resolution._settle_failed_save
+
+    async def _settle(session, *args, **kwargs):
+        await session.rollback()
+        released.set()
+        await go.wait()
+        return await real(session, *args, **kwargs)
+
+    monkeypatch.setattr(speaker_resolution, "_settle_failed_save", _settle)
+    saving = asyncio.create_task(_name_with_a_commit_that(factory, redis, run_id, outcome))
+    await asyncio.wait_for(released.wait(), timeout=10)
+    return saving, go
+
+
+@pytest.mark.asyncio
+async def test_a_save_that_is_not_committed_does_not_take_the_next_ones_for_its_own(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """It found the other's copy, saw that one was committed, and answered that
+    its own names were saved."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _finished(factory, root)
+    saving, go = await _failed_save(factory, redis, monkeypatch, run_id, "lost")
+
+    committed, forget = asyncio.Event(), asyncio.Event()
+    real = speaker_resolution.forget_transcript
+
+    async def _forget(*args):
+        committed.set()
+        await forget.wait()
+        await real(*args)
+
+    monkeypatch.setattr(speaker_resolution, "forget_transcript", _forget)
+    other = asyncio.create_task(_name(client, run_id, name="Ben"))
+    await asyncio.wait_for(committed.wait(), timeout=10)
+    assert len(undo_copies(root)) == 1
+    go.set()
+    # Before the save itself: on success it would wait in `_forget`, too.
+    await asyncio.wait({saving}, timeout=1)
+    forget.set()
+
+    with pytest.raises(ConnectionError):
+        await asyncio.wait_for(saving, timeout=10)
+    assert (await asyncio.wait_for(other, timeout=10)).status_code == 200
+    assert await _names(factory, rec_id) == {"SPEAKER_00": "Ben"}
+    assert b"Ben: base one" in _files(root)[T]
+    assert undo_copies(root) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("settled_by", ["another save", "the next start"])
+async def test_a_committed_save_is_answered_as_saved_whoever_settled_its_copy(
+    authed_app, client, redis, tmp_path, monkeypatch, settled_by,
+):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _finished(factory, root)
+    saving, go = await _failed_save(factory, redis, monkeypatch, run_id, "unanswered")
+    if settled_by == "another save":
+        assert (await _name(client, run_id, name="Ben")).status_code == 200
+    else:
+        async with factory() as session:
+            await reprocess.recover_interrupted_starts(session)
+    assert undo_copies(root) == []
+    go.set()
+
+    results, _queued = await asyncio.wait_for(saving, timeout=10)
+
+    assert results == {"SPEAKER_00": "resolved"}
+    shown = "Ben" if settled_by == "another save" else "Zoe"
+    assert await _names(factory, rec_id) == {"SPEAKER_00": shown}
+    assert f"{shown}: base one".encode() in _files(root)[T]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_save_waits_for_the_one_under_way(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """That one's names are in the transcript and not committed yet: put back
+    now, they would be stored and not shown."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _finished(factory, root)
+    saving, go = await _failed_save(factory, redis, monkeypatch, run_id, "lost")
+
+    written, commit = asyncio.Event(), asyncio.Event()
+    real = speaker_resolution.rerender_transcript
+
+    async def _rerender(*args, **kwargs):
+        await real(*args, **kwargs)
+        written.set()
+        await commit.wait()
+
+    monkeypatch.setattr(speaker_resolution, "rerender_transcript", _rerender)
+    other = asyncio.create_task(_name(client, run_id, name="Ben"))
+    await asyncio.wait_for(written.wait(), timeout=10)
+    go.set()
+    try:
+        await _wait_until_blocked(factory)
+    finally:
+        commit.set()
+        resp = await asyncio.wait_for(other, timeout=10)
+        with pytest.raises(ConnectionError):
+            await asyncio.wait_for(saving, timeout=10)
+
+    assert resp.status_code == 200, resp.text
+    assert await _names(factory, rec_id) == {"SPEAKER_00": "Ben"}
+    assert b"Ben: base one" in _files(root)[T]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("next_one", [
     "the next start", "another save", "an archive", "a new run", "a delete of the run",
@@ -419,6 +549,146 @@ async def test_a_save_that_died_is_settled_by_whoever_comes_next(
         # It renders the transcript itself, from the rows.
         assert b"Zoe" not in text
     assert not list((root / "outputs").glob(".*"))
+
+
+async def _died_with_a_copy_that(factory, redis, root: Path, holds: bytes) -> tuple:
+    """A save that died uncommitted, whose copy of the transcript reads
+    `holds`. Returns (rec_id, run_id, the copy)."""
+    rec_id, run_id = await _finished(factory, root)
+    with pytest.raises(_Died):
+        await _name_with_a_commit_that(factory, redis, run_id, "died")
+    [copy] = undo_copies(root)
+    copy.write_bytes(holds)
+    return rec_id, run_id, copy
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("holds", [
+    b"{", b"[]", b'{"transcript.txt": 1}', b"\xff",
+], ids=["cut off", "no names", "no text", "no ascii"])
+async def test_a_damaged_copy_of_the_transcript_does_not_keep_the_run_from_its_delete(
+    authed_app, client, redis, tmp_path, holds,
+):
+    """Trying again would not help. What it held is not known, so what lies
+    there stays."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id, copy = await _died_with_a_copy_that(factory, redis, root, holds)
+    left = {rel: data for rel, data in _files(root).items() if rel in (T, J)}
+    assert len(left) == 2
+
+    # Whoever builds on the files does not: they may not be the rows'.
+    resp = await client.post(f"/api/recordings/{rec_id}/archive")
+    assert (resp.status_code, resp.json()) == (409, {"detail": "files_unsettled"})
+    assert copy.exists()
+
+    resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+    assert (resp.status_code, resp.json()) == (200, {"results": {str(run_id): "deleted"}})
+    assert not copy.exists()
+    assert {rel: _files(root)[rel] for rel in left} == left
+
+
+@pytest.mark.asyncio
+async def test_a_copy_of_the_transcript_the_disk_does_not_give_refuses_the_delete(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """That may pass, and the copy is the only one."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _rec, run_id = await _finished(factory, root)
+    before = _files(root)
+    with pytest.raises(_Died):
+        await _name_with_a_commit_that(factory, redis, run_id, "died")
+    [copy] = undo_copies(root)
+    real = Path.read_text
+
+    def _read_text(path, *args, **kwargs):
+        if path == copy:
+            raise OSError("the disk did not answer")
+        return real(path, *args, **kwargs)
+
+    with monkeypatch.context() as away:
+        away.setattr(Path, "read_text", _read_text)
+        resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+    assert (resp.status_code, resp.json()) == (409, {"detail": "delete_unsettled"})
+    assert copy.exists()
+
+    resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+    assert resp.json() == {"results": {str(run_id): "deleted"}}
+    assert (_files(root)[T], _files(root)[J]) == (before[T], before[J])
+
+
+@pytest.mark.asyncio
+async def test_a_damaged_copy_does_not_cost_a_deleted_rerun_what_it_transcribed(
+    authed_app, client, redis, tmp_path,
+):
+    """Its results are kept in a version only when the files are its own. They
+    are: only the names in them may not be stored."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, _first, run_id = await _rerun(factory, root)
+    async with factory() as session:
+        await Repo(session).add_asr_segment(
+            task_id=run_id, recording_id=rec_id, segment_index=0, start_sec=0.0, end_sec=1.0,
+            text="rerun one", raw_json={},
+        )
+        await session.commit()
+    copy = root / f"outputs/.before-naming.{uuid.uuid4()}.json"
+    copy.write_text("{")
+
+    resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+
+    assert resp.json() == {"results": {str(run_id): "deleted"}}
+    assert _files(root)[T] == b"Speaker 1: base one\n\nSpeaker 2: base two"
+    kept = [
+        version for version in _versions(root)
+        if json.loads((version / "manifest.json").read_text())["reason"] == f"deleted-{run_id}"
+    ]
+    assert [b"rerun one" in (version / T).read_bytes() for version in kept] == [True]
+
+
+# --- a version put back while a save's copy lies there ------------------------
+
+
+@pytest.mark.parametrize("version", [
+    "lost another file", "lost the transcript", "never held it", "lost its manifest and transcript",
+])
+def test_a_version_that_comes_back_takes_the_copy_of_the_transcript_it_replaces_with_it(
+    tmp_path, version,
+):
+    """A copy that outlives its transcript would be put over the version's by
+    the next settle. One whose transcript stays may be all there is."""
+    root = tmp_path / "art"
+    _voices(root, "of the run")
+    _write(root, "summary/final.md", "summary")
+    copy = root / f"outputs/.before-naming.{uuid.uuid4()}.json"
+    copy.write_text("{}")
+    source = root / "versions/001-x"
+    held = [T, J, "summary/final.md"]
+    if version == "never held it":
+        held = ["summary/final.md"]
+    for rel in held:
+        _write(source, rel, "of the version")
+    if version == "lost another file":
+        (source / "summary/final.md").unlink()
+    elif version.startswith("lost"):
+        (source / T).unlink()
+    current = [T, J, "summary/final.md"]
+    if version == "lost its manifest and transcript":
+        # Nobody can say what it held: what is found, over nothing removed.
+        (source / J).unlink()
+        held, current = ["summary/final.md"], []
+
+    recording_versions._swap_files(root, source, current, {"files": held}, lost_ok=True)
+
+    stays = version not in ("lost another file", "never held it")
+    assert copy.exists() == stays
+    if version == "lost another file":
+        assert (root / T).read_text() == "of the version"
+    elif version == "never held it":
+        assert not (root / T).exists()
+    else:
+        assert b"of the run" in (root / T).read_bytes()
 
 
 @pytest.mark.asyncio

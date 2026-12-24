@@ -77,7 +77,7 @@ from vts.db.models import (
 from vts.db.repo import Repo
 from vts.pipeline.steps.base import run_in_thread
 from vts.services.reprocess_stages import Stage
-from vts.services.voice_names_undo import undo_copies
+from vts.services.voice_names_undo import TRANSCRIPT_FILES, undo_copies
 
 logger = logging.getLogger(__name__)
 
@@ -617,8 +617,10 @@ def _swap_files(
             return
     for path in _unfinished_copies(root):
         path.unlink(missing_ok=True)
-    if not lost:
+    going = (set(current_files) | set(files)) - lost
+    if all(rel in going or rel not in lost and is_gone(root / rel) for rel in TRANSCRIPT_FILES):
         # Of the transcript that goes: over the version's it would be wrong.
+        # Of one that stays, it may be the only good copy.
         for path in undo_copies(root):
             path.unlink(missing_ok=True)
     for rel in set(current_files) - set(files):
