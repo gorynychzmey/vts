@@ -466,6 +466,27 @@ export async function run() {
       });
     }
 
+    await group("focus: sent with the toggle scrolled away", {}, { width: 390, height: 500 }, async ({ page, server, expect, toggle }) => {
+      // Scroll anchoring off: only the focus could move the page.
+      await page.addStyleTag({ content: "body { min-height: 4000px; } * { overflow-anchor: none; }" });
+      let answer;
+      server.postGate = new Promise((r) => { answer = r; });
+      await toggle();
+      await fillUrl(page);
+      await send(page, server);
+      await page.evaluate(() => {
+        const picker = document.querySelector("#delivery-select .prompt-select-toggle");
+        picker.focus({ preventScroll: true });
+        window.scrollTo(0, window.scrollY + picker.getBoundingClientRect().top - 20);
+      });
+      const at = await page.evaluate(() => window.scrollY);
+      expect("the toggle is out of the window", await page.$eval("#task-settings-toggle", (el) => el.getBoundingClientRect().bottom < 0), true);
+      answer();
+      await page.waitForSelector("#task-settings", { state: "hidden" });
+      expect("focus", await focused(page), "task-settings-toggle");
+      expect("scroll position", await page.evaluate(() => window.scrollY), at);
+    });
+
     await group("focus: sent from the link", {}, WIDTHS[1], async ({ page, server, expect, toggle }) => {
       await toggle();
       await fillUrl(page);
@@ -479,7 +500,6 @@ export async function run() {
     let deliver;
     const slowPrompts = { before: (s) => { s.promptsGate = new Promise((r) => { deliver = r; }); } };
     await group("slow prompts", slowPrompts, WIDTHS[0], async ({ page, expect }) => {
-      await page.waitForSelector("#preset-pill-label:text-is('Meeting')", { timeout: 2000 }).catch(() => {});
       const waiting = "Transcript";
       expect("summary while the prompts are read", await summaryIs(page, waiting), waiting);
       deliver();

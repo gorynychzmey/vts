@@ -55,7 +55,12 @@ async function serve(users) {
       const id = path.split("/").pop();
       if (path === "/api/me") return json(res, { requested_by: ADMIN, acting_as: actingAs, is_admin: true });
       if (path === "/api/presets") return json(res, data.presets);
-      if (path === "/api/prompts") return json(res, data.prompts);
+      if (path === "/api/prompts") {
+        // A user's prompts: unreadable, or held until the promise resolves.
+        if (data.promptsFail) return json(res, { detail: "down" }, 500);
+        await data.promptsGate;
+        return json(res, data.prompts);
+      }
       if (path === "/api/delivery-targets") return json(res, data.targets);
       if (path === "/api/tags") return json(res, data.tags);
       const change = async (list) => {
@@ -108,7 +113,8 @@ export async function run() {
     try {
       await page.goto(stub.baseUrl, { waitUntil: "load" });
       await body({ page, expectLine, open });
-      if (errors.length) failures.push(`${label}: page errors: ${errors.join(" | ")}`);
+      const unexpected = errors.filter((e) => !(users[ADMIN].promptsFail && e.includes("Failed to load prompts")));
+      if (unexpected.length) failures.push(`${label}: page errors: ${unexpected.join(" | ")}`);
     } catch (err) {
       failures.push(`${label}: ${String(err.message || err).split("\n")[0]}`);
     } finally {
@@ -183,6 +189,18 @@ export async function run() {
       await page.selectOption("#admin-user-select", OTHER);
       await page.click("#admin-apply-btn");
       await expectLine("after the switch", "Transcript · Speakers · Tasks · Delivery: Outline · German");
+    });
+    // One user's failed read says nothing about the next one's, still out.
+    let deliver;
+    const unread = { ...userData({ presets: false }), promptsFail: true };
+    const late = { ...userData({ presets: false }), promptsGate: new Promise((r) => { deliver = r; }) };
+    await group("another user after a failed read", { [ADMIN]: unread, [OTHER]: late }, async ({ page, expectLine }) => {
+      await expectLine("on load", "Transcript · Standard summary");
+      await page.selectOption("#admin-user-select", OTHER);
+      await page.click("#admin-apply-btn");
+      await expectLine("while the other's prompts are read", "Transcript");
+      deliver();
+      await expectLine("once read", "Transcript · Summary");
     });
   } finally {
     await browser.close();
