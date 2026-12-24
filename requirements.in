@@ -28,7 +28,8 @@ deno==2.9.8
 # download open to a man-in-the-middle) and its `default` extra now requires
 # certifi>=2026.10.19. The extra now sets that floor too; the explicit pin stays
 # so the floor survives if the extra is ever dropped again (prod once had
-# 2026.07.22). No upper bound: a newer bundle is always wanted.
+# 2026.07.22). No upper bound; a newer bundle comes with
+# a new requirements.txt.
 certifi>=2026.10.19
 fastmcp>=3.3,<4
 authlib>=1.6,<2

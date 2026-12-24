@@ -34,7 +34,7 @@ pip install -r requirements-dev.txt
 included. The local environment, CI and the image all install it, so a new
 version arrives only as a commit. It is compiled from `requirements.in`, which
 lists what VTS uses directly and the versions it accepts. Do not edit
-`requirements.txt` by hand.
+`requirements.txt` by hand. It is for Linux; on Windows use WSL or a container.
 
 Compile with Python 3.14 on Linux, the platform of CI and of the image, with
 [pip-tools](https://github.com/jazzband/pip-tools) in an environment of its own:

@@ -133,8 +133,11 @@ run_tests_in_container() {
   # async tests silently report 'passed' if pytest-asyncio is missing
   # despite @pytest.mark.asyncio, so guard explicitly. Eight consecutive
   # CI failures on 2026-05-22 traced to this gap.
+  # The --no-index line comes first and fails if the image lacks a runtime
+  # library: requirements-dev.txt would fetch it and hide that.
   "${runtime}" "${run_args[@]}" "${VTS_IMAGE}" -lc \
-    "pip install -q -r requirements-dev.txt \
+    "pip install -q --no-index -r requirements.txt \
+     && pip install -q -r requirements-dev.txt \
      && python -c 'import pytest_asyncio; print(\"pytest-asyncio\", pytest_asyncio.__version__)' \
      && python -m pytest -q tests"
 }
