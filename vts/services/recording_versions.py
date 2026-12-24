@@ -57,6 +57,8 @@ from vts.api._helpers.artifact_store import (
     RECORDING_OWNED_RELPATHS,
     WINDOW_TEXT_GLOB,
     _load_transcript_entries,
+    is_restoring,
+    restoring_path,
     stage_version_files,
 )
 from vts.api._helpers.base import _is_path_within
@@ -111,7 +113,10 @@ def _owned_files(recording: Any) -> list[str]:
     found: set[str] = set()
 
     def keep(path: Path) -> None:
-        if not path.is_file() or not _is_path_within(root_resolved, path):
+        if (
+            not path.is_file() or is_restoring(path)
+            or not _is_path_within(root_resolved, path)
+        ):
             return
         rel = path.resolve().relative_to(root_resolved).as_posix()
         # A version never contains another version.
@@ -325,7 +330,7 @@ def settle_version_dir(directory: Path) -> None:
 
 
 def _copy_files(source: Path, target: Path, relpaths: list[str]) -> None:
-    """Copy files between two directories, at the same relpaths. Blocking."""
+    """Copy files into a version being built, at the same relpaths. Blocking."""
     for rel in relpaths:
         dest = target / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -505,10 +510,36 @@ async def restore_version(
 
 
 def _swap_files(root: Path, source: Path, current_files: list[str], manifest: dict) -> None:
-    """The current owned set goes, the version's comes back. Blocking."""
-    for rel in current_files:
+    """The current owned set goes, the version's comes back. Blocking.
+
+    Pages read these files meanwhile, so each one that the version holds too
+    is replaced whole: copied beside it, then renamed over it. First goes what
+    the version does not hold, which also makes room, and the unfinished
+    copies of a swap whose process died."""
+    files = manifest.get("files", [])
+    for path in _unfinished_copies(root):
+        path.unlink(missing_ok=True)
+    for rel in set(current_files) - set(files):
         (root / rel).unlink(missing_ok=True)
-    _copy_files(source, root, manifest.get("files", []))
+    for rel in files:
+        dest = root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        copy = restoring_path(dest)
+        try:
+            shutil.copy2(source / rel, copy)
+            copy.replace(dest)
+        finally:
+            copy.unlink(missing_ok=True)
+
+
+def _unfinished_copies(root: Path) -> list[Path]:
+    """In the recording's own directories; a version's files never change."""
+    return [
+        path
+        for child in (root.iterdir() if root.is_dir() else ())
+        if child.is_dir() and child.name != VERSIONS_DIR
+        for path in child.rglob("*") if is_restoring(path)
+    ]
 
 
 def restore_version_files(recording: Any, version_id: str) -> None:

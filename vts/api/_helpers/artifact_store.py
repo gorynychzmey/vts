@@ -45,6 +45,21 @@ RECORDING_OWNED_RELPATHS: tuple[str, ...] = (
 # Every file under this directory is a prompt result and is kept as well.
 RECORDING_OWNED_DIR = "summary/results"
 
+# The name a file being put back from a version has until its copy is whole
+# (`recording_versions._swap_files`). One that a process which died left behind
+# is no artefact, not even in a directory whose every file is one. The suffix
+# keeps it from the patterns the steps look for (`*.wav`, `window_*.txt`).
+_RESTORING_SUFFIX = ".restoring"
+
+
+def restoring_path(path: Path) -> Path:
+    return path.with_name(f".{path.name}{_RESTORING_SUFFIX}")
+
+
+def is_restoring(path: Path) -> bool:
+    return path.name.startswith(".") and path.name.endswith(_RESTORING_SUFFIX)
+
+
 # What the clean-text stage builds the prompts from. Not kept by archiving, but
 # versioned: a restored summary must not sit next to a failed run's notes.
 CLEAN_TEXT_RELPATHS: tuple[str, ...] = (
@@ -191,7 +206,10 @@ def stage_output_files(
     found: set[str] = set()
     for pattern in patterns:
         for path in root.glob(pattern):
-            if path.is_file() and _is_path_within(root_resolved, path):
+            if (
+                path.is_file() and not is_restoring(path)
+                and _is_path_within(root_resolved, path)
+            ):
                 rel = path.resolve().relative_to(root_resolved).as_posix()
                 if rel not in kept:
                     found.add(rel)
@@ -217,7 +235,10 @@ def stage_version_files(
             continue
         for pattern in patterns:
             for path in root.glob(pattern):
-                if path.is_file() and _is_path_within(root_resolved, path):
+                if (
+                    path.is_file() and not is_restoring(path)
+                    and _is_path_within(root_resolved, path)
+                ):
                     found.add(path.resolve().relative_to(root_resolved).as_posix())
     return sorted(found)
 
@@ -317,7 +338,10 @@ def archive_artifact_dir(artifact_dir: str, recording: Any | None) -> None:
     results_dir = artifact_root / RECORDING_OWNED_DIR
     if results_dir.is_dir():
         for path in results_dir.rglob("*"):
-            if path.is_file() and _is_path_within(root_resolved, path):
+            if (
+                path.is_file() and not is_restoring(path)
+                and _is_path_within(root_resolved, path)
+            ):
                 keep_files.add(path.resolve())
 
     log_path = artifact_root / "logs" / "task.log"
