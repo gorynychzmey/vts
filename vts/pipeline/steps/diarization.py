@@ -127,9 +127,18 @@ class DiarizeStep(Step):
                     stored = json.loads(output.read_text(encoding="utf-8"))
                     # Back into the working audio's time, see below.
                     offset = source_offset(st.dirs["outputs"])
-                    await self._cut_previews(
-                        ctx, st, audio_path, shift_spans(stored.get("segments") or [], -offset),
-                    )
+                    try:
+                        await self._cut_previews(
+                            ctx, st, audio_path,
+                            shift_spans(stored.get("segments") or [], -offset),
+                        )
+                    except Exception:  # noqa: BLE001 - logged
+                        # They help to name voices, and nothing else needs
+                        # them. Every Retry of the run comes back here, so a
+                        # clip that cannot be cut would fail it for good.
+                        st.logger.warning(
+                            "could not cut the voice preview clips", exc_info=True,
+                        )
                 else:
                     st.logger.warning("no audio to cut the voice preview clips from")
             return True
