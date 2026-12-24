@@ -214,6 +214,55 @@ def test_an_answer_that_never_ends_does_not_keep_the_thread(push_server, handsha
     assert 0.9 < time.monotonic() - started < 5
 
 
+def test_a_connection_nobody_accepts_ends_with_the_time_limit(monkeypatch):
+    """The socket is not there yet for the limit to close, and there may be
+    several addresses to wait for (vts-sgen)."""
+    _resolve_to(monkeypatch, "127.0.0.1", "127.0.0.2")
+    monkeypatch.setattr(public_http, "is_blocked_address", lambda _address: False)
+    waited = []
+
+    def _connect(_address, timeout, **_kwargs):
+        waited.append(timeout)
+        time.sleep(min(timeout, 3))
+        raise TimeoutError("nobody there")
+
+    monkeypatch.setattr("urllib3.util.connection.create_connection", _connect)
+    started = time.monotonic()
+    with public_session(total_s=0.5) as session, pytest.raises(requests.RequestException):
+        session.post("https://push.example/x", timeout=30)
+    assert time.monotonic() - started < 2
+    assert len(waited) == 1 and waited[0] <= 0.5
+
+
+def test_a_proxy_that_never_finishes_its_answer_is_left(push_server, monkeypatch):
+    push_server.handshake = False
+    push_server.answer = _drip(push_server, b"HTTP/1.1 200 OK\r\nX: ", b"x")
+    port = push_server.url.rsplit(":", 1)[1].removesuffix("/x")
+    monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{port}")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    started = time.monotonic()
+    with public_session(total_s=1) as session, pytest.raises(requests.RequestException):
+        session.post("https://push.example/x", timeout=10)
+    assert 0.9 < time.monotonic() - started < 5
+
+
+def test_the_limit_keeps_the_way_a_proxy_pool_connects():
+    """A SOCKS pool brings its own connection class (it needs PySocks, which is
+    not installed here)."""
+    class _Socks(public_http.HTTPSConnection):
+        def _new_conn(self):
+            return "through the proxy"
+
+    class _SocksPool(public_http.HTTPSConnectionPool):
+        ConnectionCls = _Socks
+
+    limit = MagicMock(watch=lambda sock: f"limited {sock}")
+    pool = public_http._pool_of(public_http._LimitedConnection, limit, _SocksPool)
+    assert issubclass(pool, _SocksPool)
+    assert pool.ConnectionCls("push.example")._new_conn() == "limited through the proxy"
+
+
 def test_a_session_whose_time_is_up_connects_to_nothing(listener, monkeypatch):
     _resolve_to(monkeypatch, "127.0.0.1")
     monkeypatch.setattr(public_http, "is_blocked_address", lambda _address: False)

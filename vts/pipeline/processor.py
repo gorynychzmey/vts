@@ -903,24 +903,28 @@ class TaskProcessor:
         try:
             await self._clone_from_donor(session, repo, task, donor)
             await session.commit()
+        except Exception as exc:
+            clone_logger.warning("donor clone failed (donor=%s): %s", donor.id, exc)
+            # The clone writes through this session, so a mid-way failure
+            # leaves it dirty; roll back before the pipeline runs on top of a
+            # half-applied clone, then re-load the task the rollback expired.
+            await session.rollback()
+            locked = await repo.lock_task(task_id)
+            if locked is None or locked.status != TaskStatus.completed:
+                return locked
+            # Only the answer to the commit was lost (vts-2la1).
+            await session.commit()
+            task = locked
+        try:
             await self.bus.publish_event(
                 user_id=str(task.user_id),
                 task_id=str(task.id),
                 event="task_status",
                 data=task_status_data(TaskStatus.completed.value, task.recording_id),
             )
-            return None
-        except Exception as exc:
-            clone_logger.warning(
-                "donor clone failed (donor=%s), falling back to normal pipeline: %s",
-                donor.id,
-                exc,
-            )
-            # The clone writes through this session, so a mid-way failure
-            # leaves it dirty; roll back before the pipeline runs on top of a
-            # half-applied clone, then re-load the task the rollback expired.
-            await session.rollback()
-            return await repo.get_task_by_id(task_id)
+        except Exception:  # noqa: BLE001 - the task is done all the same
+            clone_logger.warning("could not announce the cloned task", exc_info=True)
+        return None
 
     async def _run_step(
         self,

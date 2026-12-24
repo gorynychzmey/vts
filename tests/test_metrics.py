@@ -418,10 +418,16 @@ class TestCleaningMetrics:
     def test_words_that_contain_a_filler_are_not_fillers(self):
         assert cleaning_metrics("", "Нужна вотчина, umbrella, значительно")["fillers_in_source"] == 0
 
-    @pytest.mark.parametrize("spoken", ["Uh, you know, um", "Äh, das ist, ähm, э-э-э"])
+    @pytest.mark.parametrize("spoken", ["Uh, you know, um", "Um, you\nknow. Uh", "Äh, das ist, ähm, э-э-э"])
     def test_other_languages(self, spoken):
         assert cleaning_metrics("", spoken)["filler_removed_pct"] == 100.0
         assert cleaning_metrics("", spoken)["fillers_in_source"] == 3
+
+    def test_the_german_preposition_is_not_a_filler(self):
+        spoken = "Ähm, wir treffen uns um zehn Uhr, um das Budget zu besprechen. Uh, es geht um drei Punkte."
+        cleaned = "Wir treffen uns um zehn Uhr, um das Budget zu besprechen. Es geht um drei Punkte."
+        result = cleaning_metrics(cleaned, spoken)
+        assert (result["fillers_in_source"], result["filler_removed_pct"]) == (2, 100.0)
 
     def test_nothing_to_remove_is_not_a_failure(self):
         result = cleaning_metrics("Clean text.", "Clean text.")

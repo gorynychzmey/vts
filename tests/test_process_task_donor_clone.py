@@ -233,6 +233,47 @@ async def test_clone_failure_rolls_back_and_falls_back_to_the_pipeline(
 
 
 @pytest.mark.asyncio
+async def test_a_clone_whose_commit_answer_is_lost_does_not_run_again(
+    tmp_path, monkeypatch
+) -> None:
+    """The commit went through and only its answer was lost (vts-2la1)."""
+    _engine, session_factory, tid = await _make_engine_and_task(tmp_path)
+    bus = _CapturingBus()
+    proc = _make_processor(session_factory, bus)
+
+    async def _find_donor(self, **kwargs):
+        return SimpleNamespace(id=uuid.uuid4())
+
+    monkeypatch.setattr("vts.db.repo.Repo.find_completed_donor", _find_donor)
+
+    async def _clone(self, session, repo, task, found_donor):
+        await repo.set_task_status(task, TaskStatus.completed)
+        commit = session.commit
+
+        async def _commit() -> None:
+            session.commit = commit
+            await commit()
+            raise ConnectionError("connection lost during commit")
+
+        session.commit = _commit
+
+    monkeypatch.setattr(TaskProcessor, "_clone_from_donor", _clone)
+    ran: list = []
+
+    async def _run_step(self, *a, **kw):
+        ran.append(a)
+
+    monkeypatch.setattr(TaskProcessor, "_run_step", _run_step)
+
+    await proc.process_task(tid)
+
+    assert ran == []
+    assert _statuses(bus) == [TaskStatus.completed.value]
+    async with session_factory() as check:
+        assert (await check.get(Task, tid)).status == TaskStatus.completed
+
+
+@pytest.mark.asyncio
 async def test_feature_flag_off_skips_the_lookup_entirely(
     tmp_path, monkeypatch
 ) -> None:

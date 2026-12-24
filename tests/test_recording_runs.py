@@ -177,3 +177,10 @@ async def test_speaker_filters_follow_the_latest_decision(authed_app):
         assert await repo.diarized_recording_ids(_USER) == [moved]
         assert await repo.run_counts_by_speaker(_USER) == {boris.id: 2}
         assert await repo.diarized_recording_ids(uuid.uuid4()) == []
+
+        # Deleting Boris does not give the voice back to Anna.
+        await session.delete(boris)
+        await session.commit()
+        assert await repo.recordings_featuring_speaker(_USER, anna.id) == []
+        assert await repo.diarized_recording_ids(_USER) == []
+        assert await repo.run_counts_by_speaker(_USER) == {}

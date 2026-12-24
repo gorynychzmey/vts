@@ -20,6 +20,7 @@ import contextlib
 import ipaddress
 import socket
 import threading
+import time
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -40,13 +41,18 @@ class _TimeLimit:
         self._lock = threading.Lock()
         self._sockets: list[socket.socket] = []
         self._over = False
+        self._deadline = time.monotonic() + seconds
         self._timer = threading.Timer(seconds, self._end)
         self._timer.daemon = True
         self._timer.start()
 
-    def check(self) -> None:
-        if self._over:
+    def for_connecting(self, wanted: Any) -> float:
+        """The timeout for a connection about to be made: `wanted`, or what is
+        left. `watch` gets the socket only once it is connected."""
+        left = self._deadline - time.monotonic()
+        if self._over or left <= 0:
             raise TimeoutError("the time for this session is over")
+        return min(wanted, left) if isinstance(wanted, int | float) else left
 
     def watch(self, sock: socket.socket) -> socket.socket:
         with self._lock:
@@ -76,7 +82,7 @@ class _LimitedConnection(HTTPSConnection):
     limit: _TimeLimit
 
     def _new_conn(self) -> socket.socket:
-        self.limit.check()
+        self.timeout = self.limit.for_connecting(self.timeout)
         return self.limit.watch(super()._new_conn())
 
 
@@ -103,9 +109,15 @@ class _PublicConnection(_LimitedConnection):
         raise failure
 
 
-def _pool_of(connection: type[_LimitedConnection], limit: _TimeLimit) -> type[HTTPSConnectionPool]:
-    limited = type(connection.__name__, (connection,), {"limit": limit})
-    return type("_Pool", (HTTPSConnectionPool,), {"ConnectionCls": limited})
+def _pool_of(
+    connection: type[_LimitedConnection], limit: _TimeLimit,
+    base: type[HTTPSConnectionPool] = HTTPSConnectionPool,
+) -> type[HTTPSConnectionPool]:
+    """`base` with its connections made by `connection`; what a SOCKS pool's
+    own connections do stays."""
+    kinds = (connection,) if issubclass(connection, base.ConnectionCls) else (connection, base.ConnectionCls)
+    limited = type(connection.__name__, kinds, {"limit": limit})
+    return type("_Pool", (base,), {"ConnectionCls": limited})
 
 
 class _PublicAdapter(HTTPAdapter):
@@ -119,9 +131,12 @@ class _PublicAdapter(HTTPAdapter):
             "https": _pool_of(_PublicConnection, self._limit),
         }
 
-    def proxy_manager_for(self, *args: Any, **kwargs: Any) -> Any:
-        manager = super().proxy_manager_for(*args, **kwargs)
-        manager.pool_classes_by_scheme = {"https": _pool_of(_LimitedConnection, self._limit)}
+    def proxy_manager_for(self, proxy: str, **kwargs: Any) -> Any:
+        known = proxy in self.proxy_manager
+        manager = super().proxy_manager_for(proxy, **kwargs)
+        if not known:
+            pool = manager.pool_classes_by_scheme["https"]
+            manager.pool_classes_by_scheme = {"https": _pool_of(_LimitedConnection, self._limit, pool)}
         return manager
 
     def send(self, request: Any, stream: bool = False, *args: Any, **kwargs: Any) -> requests.Response:
@@ -146,7 +161,8 @@ class _Refuse(BaseAdapter):
 
 
 def public_session(*, total_s: float) -> requests.Session:
-    """Usable for `total_s` seconds from now. Close it."""
+    """Usable for `total_s` seconds from now, only the lookup of a name is not
+    cut short. Close it."""
     session = requests.Session()
     session.mount("https://", _PublicAdapter(_TimeLimit(total_s)))
     session.mount("http://", _Refuse())

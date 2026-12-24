@@ -15,6 +15,7 @@ import contextlib
 import json
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select, text
@@ -819,8 +820,11 @@ async def test_a_lost_answer_to_the_completing_commit(
         pushed.append(payload["status"])
 
     monkeypatch.setattr(proc._ctx, "send_push_safe", _push)
+    dropped = AsyncMock()
+    monkeypatch.setattr("vts.pipeline.processor.drop_versions_audio", dropped)
     await proc.process_task(run_id)
 
+    assert dropped.await_count == (1 if committed else 0)
     ended = "completed" if committed else "failed"
     stored = await _run(factory, run_id)
     assert stored.status == TaskStatus(ended)

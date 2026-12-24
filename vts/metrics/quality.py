@@ -239,9 +239,10 @@ def format_metrics(text: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 # From segment_prompt.md, without the words that often mean something ("там",
-# "like", "also"): their survival says nothing about the cleaning.
+# "like", "also"): their survival says nothing about the cleaning. "um" is a
+# German preposition as well, which no punctuation follows.
 _FILLERS = re.compile(
-    r"\b(?:ну|вот|типа|как бы|значит|короче|это самое|этот самый|э-э+|uh|um|you know|ähm?)\b",
+    r"\b(?:ну|вот|типа|как бы|значит|короче|это самое|этот самый|э-э+|uh|um(?=[,.…?!-]|$)|you know|ähm?)\b",
     re.IGNORECASE,
 )
 # Speech runs into a filler sooner than this, so a longer stretch taken over
@@ -261,11 +262,11 @@ def cleaning_metrics(cleaned: str, source: str) -> dict[str, Any]:
     - `literal_pct`: percent of the output inside stretches of 60 characters
       or more that stand in the input letter by letter.
     """
+    source, cleaned = (" ".join(text.split()) for text in (source, cleaned))
     before = len(_FILLERS.findall(source))
     after = len(_FILLERS.findall(cleaned))
     removed = round(100 * max(before - after, 0) / before, 1) if before else None
 
-    source, cleaned = (" ".join(text.split()) for text in (source, cleaned))
     runs = {source[i:i + _LITERAL_RUN] for i in range(len(source) - _LITERAL_RUN + 1)}
     literal = covered = 0
     for i in range(len(cleaned) - _LITERAL_RUN + 1):

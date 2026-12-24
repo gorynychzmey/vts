@@ -159,7 +159,7 @@ the check run from the last checkout when this step fails):
 #!/bin/bash
 set -euo pipefail
 cd "$HOME/vts"
-version=$(curl -fsS --max-time 20 "$VTS_LIVE_CHECK_URL/api/version" | jq -er .version)
+version=$(curl -fsS --max-time 20 "${VTS_LIVE_CHECK_URL%/}/api/version" | jq -er .version)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 git fetch -q --tags origin
 git checkout -q --detach "build-$version"
