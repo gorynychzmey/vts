@@ -80,9 +80,11 @@ from vts.services.redis_bus import RedisBus, announce_status, task_status_data
 from vts.services.speaker_resolution import unresolved_voices_by_task
 from vts.services.storage import task_dir
 from vts.services.reprocess import (
+    FilesUnsettled,
     ReprocessRefused,
     defers_delete,
     lock_run_for_delete,
+    merge_run_options,
     on_rerun_retry,
     request_delete,
     restores_on_delete,
@@ -937,6 +939,8 @@ async def delete_tasks(
     artifacts_to_remove: list[Path] = []
     tasks_to_delete: list = []
     deferred: list = []
+    refused: list = []
+    failure: Exception | None = None
     # Reruns no worker holds whose delete puts files back. That cannot be part
     # of the commit, so their mark is committed first: if the process ends in
     # between, the run is not resumed over the previous version's files, and
@@ -1014,24 +1018,31 @@ async def delete_tasks(
             # unless the run left nothing behind (vts-6ybt). Deleting
             # everything is DELETE /api/recordings/{id}. The directory comes
             # back only when it may go, and goes after the commit.
-            artifact = await cancel_and_delete_run(session, repo, task, settings=settings)
+            try:
+                artifact = await cancel_and_delete_run(session, repo, task, settings=settings)
+            except FilesUnsettled as exc:
+                # Before anything of this run was written: it stays as it is.
+                refused.append(task)
+                failure = failure or exc
+                continue
             if artifact is not None:
                 artifacts_to_remove.append(artifact)
         for task in deferred:
             results[str(task.id)] = "deleting"
         tasks_to_delete = [
-            t for t in tasks_to_delete if t not in deferred and t not in restoring
+            t for t in tasks_to_delete
+            if t not in deferred and t not in restoring and t not in refused
         ]
     # Read before the commit expires the deleted rows' attributes.
     deleted = [AnnouncedRun.of(t) for t in tasks_to_delete]
     rerun_ids = [t.id for t in [*tasks_to_delete, *restoring, *deferred] if _is_rerun_task(t)]
     held_ids = {t.id for t in deferred}
     restoring_runs = [(t.id, AnnouncedRun.of(t), TaskStatus(t.status)) for t in restoring]
+    kept_ids = [t.id for t in refused]
     paused_deferred = [t.id for t in deferred if t.status == TaskStatus.paused]
     await session.commit()
     # Committed: a rerun's mark (or its deletion) is visible before the
     # worker is asked to let go of it.
-    failure: Exception | None = None
     asked = await asyncio.gather(
         *[bus.request_cancel(run_id) for run_id in rerun_ids], return_exceptions=True,
     )
@@ -1046,6 +1057,15 @@ async def delete_tasks(
     for run_id, announced, status in restoring_runs:
         try:
             done = await finish_requested_delete(session, run_id, settings=settings)
+        except FilesUnsettled as exc:
+            # The marks on its versions still say what to put back, so it may
+            # go on as before: it is no run whose delete is under way.
+            await session.rollback()
+            await _withdraw_delete(session, run_id)
+            await announce_status(bus, announced, status.value, action="a refused delete")
+            kept_ids.append(run_id)
+            failure = failure or exc
+            continue
         except Exception as exc:  # noqa: BLE001 - raised below, once the others are done
             logger.exception("deleting rerun %s failed", run_id)
             await session.rollback()
@@ -1073,9 +1093,29 @@ async def delete_tasks(
     await asyncio.gather(
         *[asyncio.to_thread(shutil.rmtree, artifact, True) for artifact in artifacts_to_remove]
     )
+    for run_id in kept_ids:
+        # Asked for above; left up, it would cancel the run when it goes on.
+        try:
+            await bus.clear_cancel_request(run_id)
+        except Exception:  # noqa: BLE001 - a Resume withdraws it as well
+            logger.warning("could not withdraw the cancel of %s", run_id, exc_info=True)
+    if isinstance(failure, FilesUnsettled):
+        raise HTTPException(status_code=failure.status_code, detail="delete_unsettled") from failure
     if failure is not None:
         raise failure
     return BatchResultOut(results=results)
+
+
+async def _withdraw_delete(session: AsyncSession, run_id: uuid.UUID) -> None:
+    """A delete was refused: take its mark off the run, which can then be
+    resumed again. Commits. Should that fail, the mark stays, and the next
+    delete or the worker's start finishes it."""
+    try:
+        await merge_run_options(session, run_id, drop=("delete_requested",))
+        await session.commit()
+    except Exception:  # noqa: BLE001 - logged, the delete is refused in any case
+        logger.exception("could not withdraw the delete of rerun %s", run_id)
+        await session.rollback()
 
 
 @router.post("/api/tasks/archive", response_model=BatchResultOut)
@@ -1137,6 +1177,8 @@ async def archive_tasks(
             results[tid] = f"cannot_archive:{outcome.blocking.value}"
         elif outcome.status == "shared":
             results[tid] = "cannot_archive:shared"
+        elif outcome.reason is not None:
+            results[tid] = f"cannot_archive:{outcome.reason}"
         else:
             results[tid] = "archived"
     await session.commit()
