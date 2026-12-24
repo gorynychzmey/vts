@@ -26,15 +26,17 @@ from vts.services.recording_state import is_parked_rerun_options
 from vts.api._helpers.artifact_store import recording_label_language
 from vts.api._helpers.serialization import can_resolve_speakers_task
 from vts.core.config import Settings
-from vts.db.models import Recording, TaskStatus
+from vts.db.models import Recording, Task, TaskStatus
 from vts.db.repo import Repo
 from vts.pipeline.rerender import load_speaker_matches, rerender_transcript, resolve_noise_labels
 from vts.pipeline.steps.transcription import effective_language
+from vts.services import task_status
 from vts.services.diarization.merge import speaker_label_word, speaker_shares
 from vts.services.indexing import reindex_task
 from vts.services.redis_bus import RedisBus
 from vts.services.voice_labels import voice_display_labels
 from vts.services.reprocess import (
+    WORKER_HELD_STATUSES,
     FilesUnsettled,
     is_being_parked,
     settle_files_or_refuse,
@@ -89,6 +91,33 @@ async def _continue_waiting_run(
     return True
 
 
+async def _lock_run_with_newest(
+    repo: Repo, user_id: uuid.UUID, task_id: uuid.UUID,
+) -> tuple[Task | None, Task | None]:
+    """The run, locked, and the newest run of its recording, locked too, when
+    that is another one that stopped before its end: a failed rerun, say,
+    whose recording shows the run before it again. The files are the newest
+    run's to put in order (`settle_edit_files`).
+
+    In id order, as an archive or a delete locks several runs of a recording.
+    One a worker holds is left alone: its files were settled before its first
+    step, and the lock would hold up the worker."""
+    task = await repo.get_task_for_user(user_id, task_id)
+    if task is None:
+        return None, None
+    newest = None
+    if task.recording_id is not None:
+        newest = await repo.latest_task_for_recording(user_id, task.recording_id)
+    if newest is not None and (
+        newest.id == task_id or not task_status.in_processing(newest.status)
+        or newest.status in WORKER_HELD_STATUSES
+    ):
+        newest = None
+    ids = {task_id} if newest is None else {task_id, newest.id}
+    locked = {run_id: await repo.lock_task(run_id) for run_id in sorted(ids, key=str)}
+    return locked[task_id], locked[newest.id] if newest is not None else None
+
+
 async def resolve_task_speakers(
     session: AsyncSession,
     *,
@@ -132,7 +161,7 @@ async def resolve_and_continue(
     # the same overlap fails outright on uq_recordings_source_task. The lock is
     # released by the first commit below, by which point the fragments are
     # written, so the waiting save sees them and replaces rather than adds.
-    task = await repo.get_task_for_user(user_id, task_id, lock=True)
+    task, newest = await _lock_run_with_newest(repo, user_id, task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
     if not is_parked_rerun_options(task.options) and not is_being_parked(task):
@@ -141,6 +170,8 @@ async def resolve_and_continue(
         # lost when they are put back (vts-isid).
         try:
             await settle_files_or_refuse(session, task)
+            if newest is not None:
+                await settle_files_or_refuse(session, newest)
         except FilesUnsettled as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.reason) from exc
     if not can_resolve_speakers_task(task):

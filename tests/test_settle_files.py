@@ -1270,3 +1270,65 @@ async def test_the_workers_start_looks_only_at_parked_runs(
         await reprocess.settle_parked_reruns(session)
 
     assert seen == [parked]
+
+
+@pytest.mark.asyncio
+async def test_names_given_through_the_run_shown_outlive_a_retry_that_died(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """While a rerun is parked the recording points at the run before it, and
+    the MCP view names the voices of that one. The names went into the failed
+    run's files, and with them once the right ones were put back."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _parked_rerun(factory, root, "transcription")
+    _write(root, "outputs/transcript.json", json.dumps({"entries": [
+        {"start": 0.0, "end": 1.0, "speaker": "SPEAKER_00", "text": "of the base"},
+    ]}))
+    _write(root, "outputs/speaker_matches.json", '{"SPEAKER_00": {}}')
+    async with factory() as session:
+        shown = (await session.get(Recording, rec_id)).source_task_id
+    assert shown != run_id
+    await _retry_that_died(factory, run_id)
+    left = _files(root)
+
+    with monkeypatch.context() as full:
+        _disk_full_for(full, "restore_version_files")
+        resp = await _name_a_voice(client, shown)
+    assert (resp.status_code, resp.json()) == (409, {"detail": "files_unsettled"})
+    assert _files(root) == left
+
+    resp = await _name_a_voice(client, shown)
+    assert resp.status_code == 200, resp.text
+    named = _files(root)
+    assert b"Zoe" in named[T] and b"of the base" in named[T]
+    assert _swap_marks(root) == []
+    await _settle(factory, run_id)
+    assert _files(root) == named
+
+
+@pytest.mark.asyncio
+async def test_naming_voices_locks_the_runs_in_the_order_an_archive_does(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """Both take two runs of one recording: in another order each would wait
+    for the other's."""
+    from vts.db.repo import Repo
+
+    _app, factory = authed_app
+    real, locked = Repo.lock_task, []
+
+    async def _lock_task(self, task_id):
+        locked.append(task_id)
+        return await real(self, task_id)
+
+    # Random ids: enough of them that the newer run's sorts first in one.
+    for n in range(8):
+        rec_id, run_id = await _parked_rerun(factory, tmp_path / f"art{n}", "prompts")
+        async with factory() as session:
+            shown = (await session.get(Recording, rec_id)).source_task_id
+        with monkeypatch.context() as watching:
+            watching.setattr(Repo, "lock_task", _lock_task)
+            locked.clear()
+            await _name_a_voice(client, shown)
+        assert locked[:2] == sorted([shown, run_id], key=str)
