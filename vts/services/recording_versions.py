@@ -37,12 +37,15 @@ such a run must do without.
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
+import os
 import re
 import shutil
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -84,6 +87,11 @@ _MANIFEST = "manifest.json"
 _DECISIONS = "decisions.json"
 _ASR = "asr.json"
 _ID_PATTERN = re.compile(r"^(\d{3,})-")
+
+# What reading a version raises when the version itself is damaged: a file of
+# it is gone, or is not what it was. Trying again cannot help. Any other
+# OSError (a full disk, an I/O error) may pass.
+VERSION_LOST = (FileNotFoundError, NotADirectoryError, ValueError)
 
 ASR_FIELDS: tuple[str, ...] = (
     "segment_index", "start_sec", "end_sec", "text", "raw_json", "payload", "task_id",
@@ -269,6 +277,14 @@ def is_version_dir(directory: Path) -> bool:
     return _ID_PATTERN.match(directory.name) is not None
 
 
+def version_number(version_id: str) -> int:
+    """The number a version's id starts with; later versions have higher ones."""
+    match = _ID_PATTERN.match(version_id)
+    if match is None:
+        raise ValueError(f"not a version id: {version_id!r}")
+    return int(match.group(1))
+
+
 def publish_version_dir(directory: Path) -> Path | None:
     """Rename an unpublished version directory into place. None when a
     version of that id already exists: the directory is then left as is."""
@@ -288,26 +304,71 @@ def publish_version(recording: Any, version_id: str) -> Path:
 
 def _write_manifest(directory: Path, manifest: dict) -> None:
     """Write a manifest whole or not at all: a partly written one would read
-    as a broken version."""
-    tmp = directory / f"{_MANIFEST}.tmp"
-    tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(directory / _MANIFEST)
+    as a broken version.
+
+    On the disk before it takes the old one's place, so that a power cut does
+    not leave an empty file under the name. The temporary name is this
+    write's own; one that a process which died leaves behind is in no
+    manifest, so nothing lists or restores it, and it goes with the version."""
+    tmp = directory / f".{_MANIFEST}.{uuid.uuid4().hex}.tmp"
+    try:
+        with tmp.open("w", encoding="utf-8") as handle:
+            json.dump(manifest, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        tmp.replace(directory / _MANIFEST)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+@contextmanager
+def _manifest_locked(directory: Path) -> Iterator[None]:
+    """One change of a version's manifest at a time, whichever process makes
+    it: of two that read it at once, one would write the other's change away.
+    Held for a moment only, and gone with the process."""
+    held = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(held)
+
+
+def _update_manifest(directory: Path, change: Callable[[dict], dict | None]) -> None:
+    """Replace a published version's manifest by what `change` makes of it;
+    None leaves it as it is. Blocking."""
+    with _manifest_locked(directory):
+        changed = change(_load_manifest(directory))
+        if changed is not None:
+            _write_manifest(directory, changed)
+
+
+def _load_manifest(directory: Path) -> dict:
+    manifest = json.loads((directory / _MANIFEST).read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise ValueError(f"the manifest of {directory.name} is not an object")
+    return manifest
 
 
 def settle_version(recording: Any, version_id: str) -> None:
     """The run a version was made for is committed: its moved files are the
     version's for good, and the recovery sweep must leave it alone."""
-    directory = _versions_root(recording) / version_id
-    manifest = version_manifest(recording, version_id)
-    if manifest.get("pending_move"):
-        _write_manifest(directory, {**manifest, "pending_move": False})
+    settle_version_dir(_versions_root(recording) / version_id)
+
+
+def settle_version_dir(directory: Path) -> None:
+    _update_manifest(
+        directory,
+        lambda manifest: (
+            {**manifest, "pending_move": False} if manifest.get("pending_move") else None
+        ),
+    )
 
 
 def annotate_version(recording: Any, version_id: str, **entries: Any) -> None:
     """Set entries of a published version's manifest."""
-    _write_manifest(
-        _versions_root(recording) / version_id,
-        {**version_manifest(recording, version_id), **entries},
+    _update_manifest(
+        _versions_root(recording) / version_id, lambda manifest: {**manifest, **entries},
     )
 
 
@@ -315,18 +376,15 @@ def drop_from_manifest(directory: Path, dropped: Callable[[str], bool]) -> None:
     """Take the files `dropped` names out of a published version's manifest
     and mark it `audio_dropped`. Before the files go: a manifest never lists
     one that is gone, as restoring removes the current files first."""
-    manifest = json.loads((directory / _MANIFEST).read_text(encoding="utf-8"))
-    files = [rel for rel in manifest["files"] if not dropped(rel)]
-    moved = [rel for rel in manifest.get("moved_in") or [] if not dropped(rel)]
-    _write_manifest(
-        directory, {**manifest, "files": files, "moved_in": moved, "audio_dropped": True},
-    )
+    def _without(manifest: dict) -> dict:
+        return {
+            **manifest,
+            "files": [rel for rel in manifest["files"] if not dropped(rel)],
+            "moved_in": [rel for rel in manifest.get("moved_in") or [] if not dropped(rel)],
+            "audio_dropped": True,
+        }
 
-
-def settle_version_dir(directory: Path) -> None:
-    manifest = json.loads((directory / _MANIFEST).read_text(encoding="utf-8"))
-    if manifest.get("pending_move"):
-        _write_manifest(directory, {**manifest, "pending_move": False})
+    _update_manifest(directory, _without)
 
 
 def _copy_files(source: Path, target: Path, relpaths: list[str]) -> None:
@@ -396,18 +454,17 @@ async def _fill_version(
         "moved_in": sorted(moved_in),
         "pending_move": bool(moved_in),
     }
-    _write_manifest(target, manifest)
+    await run_in_thread(_write_manifest, target, manifest)
 
 
 def version_manifest(recording: Any, version_id: str) -> dict:
     """The manifest of one of the recording's versions."""
-    path = _versions_root(recording) / version_id / _MANIFEST
-    return json.loads(path.read_text(encoding="utf-8"))
+    return _load_manifest(_versions_root(recording) / version_id)
 
 
 async def restore_version(
     session: AsyncSession, recording: Any, version_id: str, *, settings: Any = None,
-    before_swap: Callable[[], None] | None = None,
+    before_swap: Callable[[], None] | None = None, lost_ok: bool = False,
 ) -> None:
     """Make a version the recording's current results again.
 
@@ -429,7 +486,12 @@ async def restore_version(
     files raises before the caller commits, so the rows roll back; the files
     the swap already wrote are the version's, which is still on disk and can
     be restored again. `before_swap` is called between the two: a caller that
-    must know later whether the files were touched leaves its mark there.
+    must know later whether the files were touched leaves its mark there; it
+    is called in a thread.
+
+    With `lost_ok`, a version that is damaged (`VERSION_LOST`) gives back what
+    it still has: what it lost stays as it is now, and is logged. Its manifest
+    must be readable all the same, as nothing can be restored without.
     """
     source = _versions_root(recording) / version_id
     manifest = version_manifest(recording, version_id)
@@ -461,8 +523,38 @@ async def restore_version(
 
     # Speaker bindings, ids kept. Nothing references match_decisions, but
     # voice samples and the player name speakers through these exact rows.
-    stored = json.loads((source / _DECISIONS).read_text(encoding="utf-8"))
-    rows = [_decision_from_json(row) for row in stored]
+    try:
+        stored = json.loads((source / _DECISIONS).read_text(encoding="utf-8"))
+        rows = [_decision_from_json(row) for row in stored]
+    except VERSION_LOST:
+        if not lost_ok:
+            raise
+        logger.exception("version %s lost its speaker bindings", version_id)
+        rows = None
+    if rows is not None:
+        await _replace_decisions(session, recording, rows)
+
+    # ASR segments, only when the version holds them. Inserted directly rather
+    # than through add_asr_segment, which recomputes `payload` from `raw_json`
+    # and would wipe a decomposed row's word data.
+    if manifest.get("has_asr"):
+        try:
+            asr = json.loads((source / _ASR).read_text(encoding="utf-8"))
+        except VERSION_LOST:
+            if not lost_ok:
+                raise
+            logger.exception("version %s lost its transcription segments", version_id)
+        else:
+            await _replace_segments(session, recording, asr)
+
+    if before_swap is not None:
+        await run_in_thread(before_swap)
+    await run_in_thread(_swap_files, root, source, current_files, manifest, lost_ok=lost_ok)
+
+    await _reindex_restored(session, recording, settings)
+
+
+async def _replace_decisions(session: AsyncSession, recording: Any, rows: list[dict]) -> None:
     for column, model in _DECISION_REFS.items():
         wanted = {row[column] for row in rows if row.get(column) is not None}
         present = await _existing_ids(session, model, wanted)
@@ -478,50 +570,54 @@ async def restore_version(
         session.add(MatchDecision(**row))
     await session.flush()
 
-    # ASR segments, only when the version holds them. Inserted directly rather
-    # than through add_asr_segment, which recomputes `payload` from `raw_json`
-    # and would wipe a decomposed row's word data.
-    if manifest.get("has_asr"):
-        asr = json.loads((source / _ASR).read_text(encoding="utf-8"))
-        fields = asr["fields"]
-        segments = [dict(zip(fields, row, strict=True)) for row in asr["rows"]]
-        wanted = {uuid.UUID(s["task_id"]) for s in segments if s.get("task_id")}
-        present = await _existing_ids(session, Task, wanted)
-        await Repo(session).clear_asr_for_recording(recording.id)
-        for segment in segments:
-            seg_task = uuid.UUID(segment["task_id"]) if segment.get("task_id") else None
-            session.add(AsrSegment(
-                recording_id=recording.id,
-                task_id=seg_task if seg_task in present else None,
-                segment_index=segment["segment_index"],
-                start_sec=segment["start_sec"],
-                end_sec=segment["end_sec"],
-                text=segment["text"],
-                raw_json=segment.get("raw_json") or {},
-                payload=segment.get("payload"),
-            ))
-        await session.flush()
 
-    if before_swap is not None:
-        before_swap()
-    await run_in_thread(_swap_files, root, source, current_files, manifest)
-
-    await _reindex_restored(session, recording, settings)
+async def _replace_segments(session: AsyncSession, recording: Any, asr: dict) -> None:
+    fields = asr["fields"]
+    segments = [dict(zip(fields, row, strict=True)) for row in asr["rows"]]
+    wanted = {uuid.UUID(s["task_id"]) for s in segments if s.get("task_id")}
+    present = await _existing_ids(session, Task, wanted)
+    await Repo(session).clear_asr_for_recording(recording.id)
+    for segment in segments:
+        seg_task = uuid.UUID(segment["task_id"]) if segment.get("task_id") else None
+        session.add(AsrSegment(
+            recording_id=recording.id,
+            task_id=seg_task if seg_task in present else None,
+            segment_index=segment["segment_index"],
+            start_sec=segment["start_sec"],
+            end_sec=segment["end_sec"],
+            text=segment["text"],
+            raw_json=segment.get("raw_json") or {},
+            payload=segment.get("payload"),
+        ))
+    await session.flush()
 
 
-def _swap_files(root: Path, source: Path, current_files: list[str], manifest: dict) -> None:
+def _swap_files(
+    root: Path, source: Path, current_files: list[str], manifest: dict, *,
+    lost_ok: bool = False,
+) -> None:
     """The current owned set goes, the version's comes back. Blocking.
 
     Pages read these files meanwhile, so each one that the version holds too
     is replaced whole: copied beside it, then renamed over it. First goes what
     the version does not hold, which also makes room, and the unfinished
-    copies of a swap whose process died."""
+    copies of a swap whose process died.
+
+    Doing it again, after it stopped anywhere, gives the same files.
+
+    With `lost_ok`, a file the version should hold and lost is logged, and
+    what lies in its place stays: there is nothing better to put there."""
     files = manifest.get("files", [])
+    lost = {rel for rel in files if _is_gone(source / rel)} if lost_ok else set()
+    if lost:
+        logger.error("version %s lost %s", source.name, ", ".join(sorted(lost)))
     for path in _unfinished_copies(root):
         path.unlink(missing_ok=True)
     for rel in set(current_files) - set(files):
         (root / rel).unlink(missing_ok=True)
     for rel in files:
+        if rel in lost:
+            continue
         dest = root / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         copy = restoring_path(dest)
@@ -530,6 +626,16 @@ def _swap_files(root: Path, source: Path, current_files: list[str], manifest: di
             copy.replace(dest)
         finally:
             copy.unlink(missing_ok=True)
+
+
+def _is_gone(path: Path) -> bool:
+    """Whether the file is certainly not there. `Path.is_file` says no as well
+    when the disk only did not answer; here that is raised."""
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    return False
 
 
 def _unfinished_copies(root: Path) -> list[Path]:
@@ -542,19 +648,40 @@ def _unfinished_copies(root: Path) -> list[Path]:
     ]
 
 
-def restore_version_files(recording: Any, version_id: str) -> None:
+def restore_version_files(recording: Any, version_id: str, *, lost_ok: bool = False) -> None:
     """Put a version's files back, and nothing else: for a recording whose
     rows already are that version's (a rollback brought them back) while its
     files may not be. Removes what the recording owns by its current rows and
     what the version's stage set covers, then copies the version's files.
     Blocking: called in a thread, with a recording detached from its session
-    (`reprocess._plain_row`)."""
+    (`reprocess._plain_row`).
+
+    With `lost_ok`, a damaged version (`VERSION_LOST`) gives back what it
+    still has, as in `restore_version`; without its manifest, that is every
+    file found in it."""
     source = _versions_root(recording) / version_id
-    manifest = version_manifest(recording, version_id)
+    try:
+        manifest = version_manifest(recording, version_id)
+    except VERSION_LOST:
+        if not lost_ok:
+            raise
+        logger.exception("version %s lost its manifest", version_id)
+        manifest = {"files": _held_files(source)}
     current_files = sorted(
         set(_owned_files(recording)) | set(_stage_files(recording, manifest.get("stage")))
     )
-    _swap_files(Path(recording.artifact_dir), source, current_files, manifest)
+    _swap_files(
+        Path(recording.artifact_dir), source, current_files, manifest, lost_ok=lost_ok,
+    )
+
+
+def _held_files(source: Path) -> list[str]:
+    """The recording's files in a version whose manifest cannot say which:
+    all but the version's own, which lie at its top."""
+    return sorted(
+        path.relative_to(source).as_posix() for path in source.rglob("*")
+        if path.is_file() and path.parent != source
+    )
 
 
 async def _reindex_restored(session: AsyncSession, recording: Any, settings: Any) -> None:
