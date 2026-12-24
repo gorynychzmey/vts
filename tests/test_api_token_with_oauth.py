@@ -261,7 +261,9 @@ async def test_the_oauth_routes_are_exactly_the_login_providers_own(oauth_server
     alone = build_mcp_auth_provider(get_settings(), None)
     alone.set_mcp_path("/")
     _app, routes = build_mcp_app_with_wellknown("/mcp")
-    assert _routes(routes) == _routes(alone.get_routes(mcp_path="/mcp"))
+    # And the address a 401 names for the metadata (vts-9daj).
+    announced = ("/.well-known/oauth-protected-resource", ("GET", "HEAD", "OPTIONS"))
+    assert _routes(routes) == sorted([*_routes(alone.get_routes(mcp_path="/mcp")), announced])
     assert {"/authorize", "/token", "/register", "/mcp/auth/callback"} <= {r.path for r in routes}
 
 
