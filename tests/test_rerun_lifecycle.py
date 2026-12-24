@@ -3600,6 +3600,8 @@ async def test_a_delete_that_ended_after_the_files_were_back_is_finished(
         with pytest.raises(OSError):
             await client.request("DELETE", "/api/tasks", json=body)
 
+    # Failed: what the pages offer to delete again.
+    assert (await _run(factory, run.id)).status == TaskStatus.failed
     assert await _resume(client, run.id) == "cannot_resume:being_deleted"
     if by == "a second delete":
         again = await client.request("DELETE", "/api/tasks", json=body)

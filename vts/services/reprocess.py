@@ -1240,14 +1240,11 @@ async def on_rerun_deleted(session: AsyncSession, run: Task, *, settings: Any = 
     the recovery sweep take the version's files out.
     """
     _settle_base_version(run, run.options)
-    if not is_rerun(run):
+    if not restores_on_delete(run):
         return False
-    status = TaskStatus(run.status)
     if is_parked(run):
-        if status is TaskStatus.failed:
+        if TaskStatus(run.status) is TaskStatus.failed:
             await _restore_parked_files(session, run)
-        return False
-    if not (task_status.in_processing(status) or status is TaskStatus.canceled):
         return False
     repo = Repo(session)
     recording = await repo.recording_for_task(run.id)
@@ -1307,7 +1304,10 @@ def defers_delete(run: Any, *, pause_requested: bool = False) -> bool:
 def restores_on_delete(run: Any) -> bool:
     """Whether deleting `run` may put files of the recording back
     (`on_rerun_deleted`)."""
-    return is_rerun(run) and task_status.in_processing(TaskStatus(run.status))
+    status = TaskStatus(run.status)
+    return is_rerun(run) and (
+        task_status.in_processing(status) or status is TaskStatus.canceled
+    )
 
 
 async def request_delete(session: AsyncSession, run: Task) -> None:
@@ -2029,17 +2029,17 @@ async def submit_edit(
         previous = locked.pending_edit
         locked.pending_edit = stored
         await session.commit()
-        locked = await _editable_run(session, run_id, lock_token)
-        if not holds_edit_for_worker(locked, pause_requested=False):
-            try:
+        try:
+            locked = await _editable_run(session, run_id, lock_token)
+            if not holds_edit_for_worker(locked, pause_requested=False):
                 await apply_edit(
                     session, bus, locked, options=options, start_stage=start_stage,
                     resend=resend, lock_token=lock_token, settings=settings,
                 )
-            except Exception:
-                await _withdraw_edit(session, run_id, stored, previous)
-                raise
-            return True
+                return True
+        except Exception:
+            await _withdraw_edit(session, run_id, stored, previous)
+            raise
         # Taken by a worker meanwhile (its lock had expired): it applies it.
     locked.pending_edit = stored
     locked.edit_lock_token = None

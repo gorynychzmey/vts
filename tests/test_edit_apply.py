@@ -2448,3 +2448,32 @@ async def test_a_run_taken_while_its_edit_was_stored_is_left_to_the_worker(
     assert (run.status, run.edit_lock_token) == (TaskStatus.running, None)
     assert run.pending_edit["options"]["language"] == "en"
     assert _files(root) == files
+
+
+@pytest.mark.asyncio
+async def test_an_edit_refused_after_it_was_stored_is_not_applied_later(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """Another page took the lock over in between: this Start answers 409."""
+    from vts.services import edit_lock, reprocess
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _paused_rerun_from_transcription(factory, root)
+    held = await _lock(client, run_id)
+    real, calls = reprocess._editable_run, []
+
+    async def _refused_the_second_time(session, *args):
+        calls.append(1)
+        if len(calls) == 2:
+            raise edit_lock.LockLost()
+        return await real(session, *args)
+
+    monkeypatch.setattr(reprocess, "_editable_run", _refused_the_second_time)
+    resp = await _edit(
+        client, rec_id, token=held["token"],
+        options={**BASE_OPTIONS, "language": "en"}, start_stage="transcription",
+    )
+
+    assert resp.status_code == 409
+    assert (await _run(factory, run_id)).pending_edit is None

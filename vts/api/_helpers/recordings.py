@@ -673,6 +673,7 @@ async def finish_archives(session: AsyncSession) -> int:
                     ),
                 )
                 freed += 1
+                logger.info("freed the media of archived recording %s", recording_id)
             await session.commit()
         except Exception:  # noqa: BLE001 - logged, the others still get theirs
             logger.exception("could not free the media of archived recording %s", recording_id)

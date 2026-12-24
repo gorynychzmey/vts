@@ -76,7 +76,7 @@ from vts.db.repo import Repo
 from vts.services import edit_lock
 from vts.services import task_status as _ts
 from vts.services.auth import AuthenticatedUser
-from vts.services.redis_bus import RedisBus, task_status_data
+from vts.services.redis_bus import RedisBus, announce_status, task_status_data
 from vts.services.speaker_resolution import unresolved_voices_by_task
 from vts.services.storage import task_dir
 from vts.services.reprocess import (
@@ -996,6 +996,10 @@ async def delete_tasks(
                 deferred.append(task)
             elif locked is not None and restores_on_delete(locked):
                 await request_delete(session, task)
+                # The status of a run whose delete has not happened: the pages
+                # offer to delete it again, and no worker takes it.
+                if locked.status != TaskStatus.failed:
+                    await repo.set_task_status(locked, TaskStatus.failed)
                 restoring.append(task)
             else:
                 doomed.append(task)
@@ -1018,19 +1022,22 @@ async def delete_tasks(
     # Read before the commit expires the deleted rows' attributes.
     deleted = [AnnouncedRun.of(t) for t in tasks_to_delete]
     rerun_ids = [t.id for t in [*tasks_to_delete, *restoring, *deferred] if _is_rerun_task(t)]
-    restoring_ids = [t.id for t in restoring]
+    restoring_runs = [(t.id, AnnouncedRun.of(t)) for t in restoring]
     paused_deferred = [t.id for t in deferred if t.status == TaskStatus.paused]
     await session.commit()
     # Committed: a rerun's mark (or its deletion) is visible before the
     # worker is asked to let go of it.
     await asyncio.gather(*[bus.request_cancel(run_id) for run_id in rerun_ids])
     failure: Exception | None = None
-    for run_id in restoring_ids:
+    for run_id, announced in restoring_runs:
         try:
             done = await finish_requested_delete(session, run_id, settings=settings)
         except Exception as exc:  # noqa: BLE001 - raised below, once the others are done
             logger.exception("deleting rerun %s failed", run_id)
             await session.rollback()
+            await announce_status(
+                bus, announced, TaskStatus.failed.value, action="a failed delete",
+            )
             failure = failure or exc
             continue
         # None: another request finished it meanwhile, and announced it.
