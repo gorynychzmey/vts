@@ -32,8 +32,8 @@ from vts.services.reprocess import (
     is_being_deleted,
     on_rerun_failed,
     recover_failed_reruns,
-    settle_parked_reruns,
     recover_interrupted_starts,
+    settle_parked_reruns,
     settle_paused_pending_edits,
     settle_pending_edit,
 )

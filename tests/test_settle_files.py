@@ -1142,12 +1142,15 @@ async def test_a_recording_whose_files_are_gone_can_be_deleted_with_its_runs(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("base_is", ["gone", "without its manifest", "without its files"])
+@pytest.mark.parametrize("base_is", [
+    "gone", "without its manifest", "without its files", "half removed",
+])
 async def test_a_base_that_is_lost_takes_no_file_of_the_recording_with_it(
     authed_app, client, redis, tmp_path, base_is,
 ):
     """Another version cannot be read, so the base was put back to be safe:
-    with nothing in it, that removed every file of the recording."""
+    with nothing in it, that removed every file of the recording, and without
+    a manifest every file it no longer had."""
     _app, factory = authed_app
     root = tmp_path / "art"
     _rec, run_id = await _parked_rerun(factory, root, "transcription")
@@ -1158,9 +1161,10 @@ async def test_a_base_that_is_lost_takes_no_file_of_the_recording_with_it(
         shutil.rmtree(base)
     else:
         for path in list(base.iterdir()):
-            if path.is_dir():
+            # Of the half removed one, the transcript is left, as it is now.
+            if path.is_dir() and not (base_is == "half removed" and path.name == "outputs"):
                 shutil.rmtree(path)
-        if base_is == "without its manifest":
+        if base_is != "without its files":
             (base / "manifest.json").unlink()
     _write(root / "versions/009-20260101T000000", "manifest.json", "{")
 

@@ -1216,9 +1216,11 @@ def _versions_made_for(
     A version older than the run's base is not looked at: a mark on one is an
     edit's that committed and made the new base, so it means nothing, and an
     old damaged version stops nobody. Nor is the run's partial version, which
-    is made for a failure: only an edit's or a Retry's own copy is marked. Raises VersionUnreadable for a damaged
-    one among the others, unless `lost_ok`: it may hold a mark. And, whatever
-    `lost_ok`, when a rerun's versions are away (`_versions_away`)."""
+    is made for a failure: only an edit's or a Retry's own copy is marked.
+
+    Raises VersionUnreadable for a damaged one among the others, unless
+    `lost_ok`: it may hold a mark. And, whatever `lost_ok`, when a rerun's
+    versions are away (`_versions_away`)."""
     if is_rerun_options(options) and _versions_away(recording):
         raise VersionUnreadable(f"the versions of {recording.artifact_dir} are not there")
     root = Path(recording.artifact_dir) / VERSIONS_DIR

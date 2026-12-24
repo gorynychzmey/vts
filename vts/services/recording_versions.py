@@ -660,8 +660,9 @@ def restore_version_files(recording: Any, version_id: str, *, lost_ok: bool = Fa
     (`reprocess._plain_row`).
 
     With `lost_ok`, a damaged version (`VERSION_LOST`) gives back what it
-    still has, as in `restore_version`; without its manifest, that is every
-    file found in it, and nothing at all when there is none."""
+    still has, as in `restore_version`. Without its manifest, that is every
+    file found in it, and nothing is removed: nobody can tell a file the
+    version did not hold from one it lost."""
     source = _versions_root(recording) / version_id
     try:
         manifest = version_manifest(recording, version_id)
@@ -669,10 +670,11 @@ def restore_version_files(recording: Any, version_id: str, *, lost_ok: bool = Fa
         if not lost_ok:
             raise
         logger.exception("version %s lost its manifest", version_id)
-        manifest = {"files": _held_files(source)}
-        if not manifest["files"]:
-            # Not a version without files: one that says nothing about them.
-            return
+        _swap_files(
+            Path(recording.artifact_dir), source, [], {"files": _held_files(source)},
+            lost_ok=True,
+        )
+        return
     current_files = sorted(
         set(_owned_files(recording)) | set(_stage_files(recording, manifest.get("stage")))
     )
