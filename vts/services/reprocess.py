@@ -9,6 +9,7 @@ the new run.
 """
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
 import json
@@ -1839,6 +1840,7 @@ async def apply_edit(
     lock_token: uuid.UUID | None = None,
     settings: Any = None,
     requeue: bool = True,
+    edit_id: str | None = None,
 ) -> None:
     """Apply an edit to an unfinished run, queue it, and COMMIT.
 
@@ -1859,7 +1861,8 @@ async def apply_edit(
       base is taken from there: the old one lacks the earlier stage's files;
     - a start after it: only the settings change.
 
-    `pending_edit` is cleared and the run queued; with `requeue=False` (the
+    `pending_edit` is cleared, the run carries `edit_id` (a stored edit's, else
+    a new one) and is queued; with `requeue=False` (the
     worker letting go of the run for another reason: a user's pause, a label
     wait, a failure) its status is left to the caller, and nothing is
     announced. With `lock_token` the dialog's lock is released last
@@ -1897,7 +1900,7 @@ async def apply_edit(
     # and it cannot be read again when the database is what failed (vts-tidn).
     before = _plain_row(recording)
     made: list[str] = []
-    edit_id = str(uuid.uuid4())
+    edit_id = edit_id or str(uuid.uuid4())
     committing = False
     try:
         if was_status is TaskStatus.failed:
@@ -2021,18 +2024,25 @@ async def apply_edit(
 
 @dataclass(frozen=True)
 class PendingEdit:
-    """What a Start stores for the worker in `Task.pending_edit`."""
+    """What a Start stores for the worker in `Task.pending_edit`.
+
+    `edit_id` names one that the Start itself is about to apply: the run
+    carries it once the edit is applied (`EDIT_ID_KEY`), by whoever did."""
 
     options: dict
     start_stage: Stage
     resend: bool
+    edit_id: str | None = None
 
     def to_json(self) -> dict:
-        return {
+        stored = {
             "options": copy.deepcopy(self.options),
             "start_stage": self.start_stage.value,
             "resend": bool(self.resend),
         }
+        if self.edit_id is not None:
+            stored[EDIT_ID_KEY] = self.edit_id
+        return stored
 
     @classmethod
     def from_json(cls, stored: dict) -> PendingEdit:
@@ -2040,6 +2050,7 @@ class PendingEdit:
             options=dict(stored["options"]),
             start_stage=Stage(stored["start_stage"]),
             resend=bool(stored.get("resend", True)),
+            edit_id=stored.get(EDIT_ID_KEY),
         )
 
     @classmethod
@@ -2099,6 +2110,10 @@ async def submit_edit(
     `order_fingerprint` the dialog was opened on: when the run's settings are
     others by now (the waiting edit was dropped), the start would bring back
     values nobody chose, and is refused with 409 `settings_changed`.
+
+    An edit that fails while it is applied is not applied later either. Should
+    the database be away so long that this cannot be seen to, EditStored (409
+    `edit_stored`) says that it still will be.
     """
     from vts.services import edit_lock
 
@@ -2124,27 +2139,41 @@ async def submit_edit(
     waiting = PendingEdit.of(locked)
     if waiting is not None:
         start_stage = min(start_stage, waiting.start_stage)
-    stored = PendingEdit(options, start_stage, resend).to_json()
     if not holds_edit_for_worker(locked, pause_requested=False):
         # Stored first: applying swaps files before its commit. If the process
         # ends in between, the edit is applied again from the start, by the
-        # worker's start or at the first step boundary after a Resume, rather
-        # than the run going on over another version's files (vts-isid).
+        # worker's start or at the first step boundary after a Resume (vts-isid).
+        edit_id = str(uuid.uuid4())
+        stored = PendingEdit(options, start_stage, resend, edit_id).to_json()
         previous = locked.pending_edit
         locked.pending_edit = stored
         await session.commit()
         try:
             locked = await _editable_run(session, run_id, lock_token)
-            if not holds_edit_for_worker(locked, pause_requested=False):
+            # A worker's start may have applied it meanwhile: not twice.
+            applied = _carries_edit(locked, edit_id)
+            if not applied and not holds_edit_for_worker(locked, pause_requested=False):
                 await apply_edit(
                     session, bus, locked, options=options, start_stage=start_stage,
-                    resend=resend, lock_token=lock_token, settings=settings,
+                    resend=resend, lock_token=lock_token, settings=settings, edit_id=edit_id,
                 )
                 return True
-        except Exception:
-            await _withdraw_edit(session, run_id, stored, previous)
-            raise
+        except Exception as exc:
+            outcome = await _withdraw_edit(session, run_id, stored, previous)
+            if outcome == "unknown":
+                raise EditStored() from exc
+            if outcome == "withdrawn" or isinstance(exc, RunBeingDeleted):
+                raise
+            logger.warning(
+                "the edit of run %s failed here, but was applied", run_id, exc_info=True,
+            )
+            applied = True
+        if applied:
+            await _queue_applied_edit(session, bus, run_id, lock_token, settings=settings)
+            return True
         # Taken by a worker meanwhile (its lock had expired): it applies it.
+    else:
+        stored = PendingEdit(options, start_stage, resend).to_json()
     locked.pending_edit = stored
     locked.edit_lock_token = None
     locked.edit_lock_until = None
@@ -2152,19 +2181,105 @@ async def submit_edit(
     return False
 
 
+class EditStored(ReprocessRefused):
+    """The edit could not be applied now, and could not be withdrawn: it is
+    applied when the run goes on, or at the worker's next start."""
+
+    def __init__(self) -> None:
+        super().__init__(409, "edit_stored")
+
+
+def _carries_edit(run: Any, edit_id: str) -> bool:
+    return (run.options or {}).get(EDIT_ID_KEY) == edit_id
+
+
+async def _queue_applied_edit(
+    session: AsyncSession, bus: Any, run_id: uuid.UUID, lock_token: uuid.UUID, *,
+    settings: Any = None,
+) -> None:
+    """The dialog's edit was applied by a worker that had no run to go on with
+    (`settle_pending_edit` keeps the status). The Start also meant "run it":
+    release the dialog's lock and queue the run, as `apply_edit` does. A lock
+    that is another dialog's by now keeps the run as it is. Commits."""
+    from vts.services import edit_lock
+
+    try:
+        run = await Repo(session).lock_task(run_id)
+        if run is None:
+            raise edit_lock.RunGone()
+        announced = None
+        if run.edit_lock_token == lock_token:
+            if TaskStatus(run.status) in _SETTLED_ON_RELEASE:
+                await on_rerun_retry(session, run, settings=settings)
+                async with unfinished_run_guard(session):
+                    await Repo(session).set_task_status(run, TaskStatus.queued)
+                    await session.flush()
+                await bus.clear_cancel_request(run_id)
+                await bus.clear_pause_request(run_id)
+                announced = AnnouncedRun.of(run)
+            run.edit_lock_token = None
+            run.edit_lock_until = None
+            run.paused_for_edit = False
+        async with unfinished_run_guard(session):
+            await session.commit()
+    except Exception:
+        try:
+            await undo_failed_retry(session, run_id)
+        except Exception:  # noqa: BLE001 - the next Retry puts the files back
+            logger.exception("settling the files of run %s", run_id)
+        raise
+    try:
+        await bus.notify_queued()
+    except Exception:  # noqa: BLE001 - committed, and the worker polls
+        logger.warning("applying an edit could not wake the worker", exc_info=True)
+    if announced is not None:
+        await announce_status(
+            bus, announced, TaskStatus.queued.value, action="applying an edit",
+        )
+
+
+# How long a failed Start waits before each further try to withdraw its stored
+# edit: the database may be back in a moment.
+_WITHDRAW_PAUSES_S = (0.5, 1.0, 2.0)
+
+
 async def _withdraw_edit(
     session: AsyncSession, run_id: uuid.UUID, stored: dict, previous: dict | None,
-) -> None:
-    """An edit that failed, and was answered so, must not be applied later:
-    what waited before it waits again."""
+) -> Literal["withdrawn", "applied", "unknown"]:
+    """An edit that failed, and is answered so, must not be applied later:
+    what waited before it waits again. "applied" when the run carries the edit
+    after all (a worker applied it, or its commit had gone through), "unknown"
+    when the database could not be asked, and the edit is stored still."""
+    for pause in (*_WITHDRAW_PAUSES_S, None):
+        try:
+            await session.rollback()
+            locked = await Repo(session).lock_task(run_id)
+            applied = locked is not None and _carries_edit(locked, stored[EDIT_ID_KEY])
+            if locked is not None and locked.pending_edit == stored:
+                locked.pending_edit = previous
+            await session.commit()
+            break
+        except Exception:  # noqa: BLE001 - the edit's own failure is raised
+            logger.warning("could not withdraw the failed edit of run %s", run_id, exc_info=True)
+        if pause is None:
+            return "unknown"
+        await asyncio.sleep(pause)
+    await _settle_dropped_edit(session, run_id)
+    return "applied" if applied else "withdrawn"
+
+
+async def _settle_dropped_edit(session: AsyncSession, run_id: uuid.UUID) -> None:
+    """An edit will not be applied (again): its files are settled now, should
+    they not be, so that the recording's page shows what its rows say.
+    Best-effort, the run does not go on without it. Commits."""
     try:
-        await session.rollback()
-        locked = await Repo(session).lock_task(run_id)
-        if locked is not None and locked.pending_edit == stored:
-            locked.pending_edit = previous
+        run = await Repo(session).lock_task(run_id)
+        if run is not None:
+            await settle_edit_files(session, run)
         await session.commit()
-    except Exception:  # noqa: BLE001 - the edit's own failure is raised
-        logger.exception("could not withdraw the failed edit of run %s", run_id)
+    except Exception:  # noqa: BLE001 - logged, tried again before the run goes on
+        logger.exception("the files of run %s could not be put back", run_id)
+        await session.rollback()
 
 
 # The statuses a run a worker let go of keeps while its pending edit is
@@ -2191,6 +2306,7 @@ async def drop_pending_edit(
     locked.pending_edit = None
     announced, status = AnnouncedRun.of(locked), TaskStatus(locked.status)
     await session.commit()
+    await _settle_dropped_edit(session, run_id)
     logger.warning("dropping the reprocess dialog's edit of %s: %s", run_id, reason)
     await announce_status(
         bus, announced, status.value, action="dropping an edit", edit_refused=reason,
@@ -2219,6 +2335,7 @@ async def apply_pending_edit(
             session, bus, locked,
             options=edit.options, start_stage=edit.start_stage, resend=edit.resend,
             settings=settings, requeue=requeue(edit) if callable(requeue) else requeue,
+            edit_id=edit.edit_id,
         )
     except ReprocessRefused as exc:
         await session.rollback()

@@ -300,7 +300,8 @@ async function start() {
     }
     // The form shows settings the run no longer has: only opening it again
     // helps. The lock stays this dialog's and goes back when it closes.
-    if (code === "settings_changed") s.outdated = true;
+    // The same once the server kept these changes to apply them later.
+    if (code === "settings_changed" || code === "edit_stored") s.outdated = true;
     const message = code ? reprocessRefusalText(code) : t("reprocess.error.failed", { message: apiErrorText(err) });
     if (session !== s) {
       // The dialog was closed meanwhile: the lock goes back now.

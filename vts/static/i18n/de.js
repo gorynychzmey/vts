@@ -84,6 +84,7 @@ window.__VTS_I18N.de = {
 "reprocess.error.being_edited": "Diese Aufgabe wird gerade in einem anderen Fenster bearbeitet.",
 "reprocess.error.lock_lost": "Die Bearbeitungssitzung ist abgelaufen. Die Aufgabe ist möglicherweise noch pausiert: Setzen Sie sie auf dieser Seite oder in der Liste „Verarbeitung“ fort.",
 "reprocess.error.settings_changed": "Die Einstellungen haben sich inzwischen geändert; öffnen Sie den Dialog erneut.",
+"reprocess.error.edit_stored": "Ihre Änderungen sind gespeichert, konnten aber noch nicht angewendet werden. Sie werden angewendet, sobald die Aufgabe weiterläuft.",
 "reprocess.error.run_gone": "Die Aufgabe wurde gelöscht. Schließen Sie diesen Dialog.",
 "reprocess.error.lock_required": "Die Aufgabe wird verarbeitet. Öffnen Sie den Dialog erneut, um ihre Einstellungen zu ändern.",
 "reprocess.error.pausing": "Die Aufgabe wird angehalten. Versuchen Sie es gleich noch einmal.",

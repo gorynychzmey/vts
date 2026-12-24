@@ -84,6 +84,7 @@ window.__VTS_I18N.en = {
 "reprocess.error.being_edited": "This task is being edited in another window.",
 "reprocess.error.lock_lost": "The editing session expired. The task may still be paused: resume it on this page or from the Processing list.",
 "reprocess.error.settings_changed": "The settings changed meanwhile; reopen the dialog.",
+"reprocess.error.edit_stored": "Your changes are saved but could not be applied yet. They will be applied when the task goes on.",
 "reprocess.error.run_gone": "The task was deleted. Close this dialog.",
 "reprocess.error.lock_required": "The task is being processed. Reopen this dialog to change its settings.",
 "reprocess.error.pausing": "The task is pausing. Try again in a moment.",
