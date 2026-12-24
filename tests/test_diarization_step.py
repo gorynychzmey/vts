@@ -1,6 +1,7 @@
 import asyncio
 import json
 import subprocess
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -246,7 +247,8 @@ async def test_a_clip_that_cannot_be_cut_does_not_fail_a_diarized_run(
 ) -> None:
     """The run was interrupted while cutting, and goes on with a clip that
     cannot be cut: the clips are a help for naming voices, the diarization is
-    there. A later run may still cut them. An interruption is no such failure."""
+    there. No index says the clips are complete, so a step that runs again cuts
+    them."""
     from vts.pipeline.steps import diarization as module
 
     dirs = _dirs(tmp_path)
@@ -267,6 +269,33 @@ async def test_a_clip_that_cannot_be_cut_does_not_fail_a_diarized_run(
     await _interrupted_while_cutting(ctx, st, monkeypatch)
     await DiarizeStep().run(ctx, st)
     assert set(json.loads(index.read_text(encoding="utf-8"))) == {"SPEAKER_00", "SPEAKER_01"}
+
+
+async def test_a_stop_while_the_clips_are_cut_again_is_no_failed_clip(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """A delete or a stopping worker cancels the step; its child then ends
+    with an ordinary exception, which must not make the step look done."""
+    from vts.pipeline.steps import diarization as module
+    from vts.services.child_process import ProcessStopped
+
+    dirs = _dirs(tmp_path)
+    _write_silent_wav(dirs["media"] / "audio_16k_trimmed.wav", seconds=6.0)
+    ctx, st = _ctx(_TwoVoices()), _state(tmp_path, dirs, {"diarize": True})
+    await _interrupted_while_cutting(ctx, st, monkeypatch)
+    cutting = threading.Event()
+
+    def _until_stopped(*args, stop: threading.Event, **kwargs) -> None:
+        cutting.set()
+        assert stop.wait(5)
+        raise ProcessStopped("ffmpeg")
+
+    monkeypatch.setattr(module, "_cut_wav", _until_stopped)
+    step = asyncio.create_task(DiarizeStep().run(ctx, st))
+    assert await asyncio.to_thread(cutting.wait, 5)
+    step.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await step
 
 
 async def test_missing_clips_do_not_fail_a_diarized_run_without_audio(tmp_path: Path) -> None:
