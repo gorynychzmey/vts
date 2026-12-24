@@ -1,6 +1,6 @@
 # Compact new-task form (vts-esuy)
 
-Status: waiting for Victor's approval.
+Status: approved by Victor on 2026-12-24.
 
 ## Why
 
@@ -40,7 +40,7 @@ Decided by Victor (2026-12-06, 2026-12-24):
   only.
 - Tags are collapsed with the other settings.
 
-Proposed, for his approval:
+Approved with this document:
 
 - The summary describes the settings as they are now, not the stored preset:
   audio only, transcript, speakers, "no stop for review", prompts (first name
