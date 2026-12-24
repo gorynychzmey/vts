@@ -128,6 +128,11 @@ async def wake_on_message(
                 wakeup.set()
         except OUTAGE_ERRORS as exc:
             redis_outage.failed(exc)
+        except Exception:  # noqa: BLE001 - logged
+            # Refused, not away: asking again would not help, and the loop
+            # still looks for work by itself every few seconds.
+            logger.exception("the subscription to %s ended", channel)
+            return
         finally:
             # A new one each time: closing it also gives its connection back.
             if pubsub is not None:

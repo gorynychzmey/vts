@@ -559,7 +559,7 @@ async def test_a_request_repeated_to_a_silent_redis_is_repeated_again(
 @pytest.mark.parametrize("error", [
     DataError("invalid input of type: 'UUID'"), ResponseError("WRONGTYPE"), NoPermissionError("NOPERM"),
 ])
-async def test_a_refused_command_is_not_taken_for_an_outage(redis, monkeypatch, error):
+async def test_a_refused_command_is_not_taken_for_an_outage(redis, monkeypatch, error, caplog):
     async def _refuse(*args, **kwargs):
         raise error
 
@@ -569,10 +569,10 @@ async def test_a_refused_command_is_not_taken_for_an_outage(redis, monkeypatch, 
     with pytest.raises(type(error)):
         await _redis_bus(redis).publish_event(user_id="u", task_id="t", event="phase", data={})
     monkeypatch.setattr(_PubSub, "subscribe", _refuse)
-    with pytest.raises(type(error)):
-        await asyncio.wait_for(
-            outage_mod.wake_on_message(redis, "c", asyncio.Event()), timeout=1,
-        )
+    await asyncio.wait_for(
+        outage_mod.wake_on_message(redis, "c", asyncio.Event()), timeout=1,
+    )
+    assert "the subscription to c ended" in caplog.text
     assert outage_mod.redis_outage._away_since is None
 
 
