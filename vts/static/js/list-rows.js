@@ -308,12 +308,8 @@ function refitChangedRowTags() {
 watchRowList(document.getElementById("task-list"));
 watchRowList(document.getElementById("library-list"));
 
-// The tags of a row changed: fit them (a row not on the page yet is fitted
-// when the list receives it).
-function watchRowTags(box) {
-  fitRowTags(box);
-}
-
+// Also called when a row's tags change; a row not on the page yet is fitted
+// when the list receives it.
 function fitRowTags(box) {
   const chips = Array.from(box.querySelectorAll(":scope > .tag-chip:not(.tag-more)"));
   box.querySelectorAll(":scope > .tag-more").forEach((el) => el.remove());
@@ -360,23 +356,15 @@ function recordingRowSpeakers(names) {
   return more > 0 ? `${shown} ${t("library.more_speakers", { n: more })}` : shown;
 }
 
-// A rerun that failed is parked: the recording shows its previous version
-// again (its state is that version's) while the failed run waits in
-// Processing for Retry (vts-6ybt). The row keeps its content line and says
-// that the reprocessing failed.
-function hasParkedFailedRun(recording) {
-  // The server says so (`newest_run.parked`): the run's own markers decide,
-  // not a guess from its status and the recording's pointer.
-  const newest = recording.newest_run;
-  return Boolean(newest && newest.parked);
-}
-
 // Archived first: an archived recording has lost its media whatever state its
 // last run left it in.
 function recordingRowNote(recording) {
   if (recording.archived_at) return t("library.state_archived");
   if (recording.state === "processing") return t("library.state_processing");
-  if (hasParkedFailedRun(recording)) return t("library.state_rerun_failed");
+  // A failed rerun is parked: the recording shows its previous version again
+  // while the run waits in Processing for Retry (vts-6ybt). The server says so
+  // from the run's own markers.
+  if (recording.newest_run?.parked) return t("library.state_rerun_failed");
   if (recording.state === "incomplete") return t("library.state_incomplete");
   return "";
 }

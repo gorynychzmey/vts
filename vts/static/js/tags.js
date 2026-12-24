@@ -520,7 +520,7 @@ function renderTaskTags(taskEl) {
   row.replaceChildren(...tags.map((tag) => buildTagChip(tag.name)));
   row.classList.toggle("hidden", !tags.length);
   // A list row has one line for them: show the chips that fit whole.
-  if (taskEl.classList.contains("list-row")) watchRowTags(row);
+  if (taskEl.classList.contains("list-row")) fitRowTags(row);
 }
 
 // A card's tags changed: its runtime, and for a library card the recording the

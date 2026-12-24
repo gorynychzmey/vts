@@ -10,15 +10,12 @@ import uuid
 from typing import Any
 
 from redis.asyncio import Redis
-
-from vts.services.redis_client import make_redis
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from vts.core.config import get_settings
 from vts.core.failures import classify_failure_code
 from vts.core.logging import configure_logging
-from sqlalchemy import select
-
 from vts.db.models import Task, TaskStatus, utcnow
 from vts.api._helpers.recordings import (
     announce_deleted,
@@ -40,6 +37,7 @@ from vts.db.session import SessionLocal
 from vts.delivery.consumer import delivery_loop
 from vts.pipeline.processor import TaskProcessor
 from vts.services.redis_bus import AnnouncedRun, RedisBus, announce_status
+from vts.services.redis_client import make_redis
 from vts.services.step_weights_recompute import recompute_all_users
 from vts.services.upload_session import delete_abandoned_sessions, find_abandoned_sessions
 from vts.services.versions_retention import sweep_versions
