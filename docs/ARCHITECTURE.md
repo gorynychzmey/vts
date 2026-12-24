@@ -735,8 +735,10 @@ nothing to a registry.
 ### Trial image build
 
 `.github/workflows/trial-image-build.yml` runs `build.sh` with
-`PUSH_IMAGES=false` when a push to `main` changes `vts/__init__.py`, that is,
-when the version is bumped. It shows before the `build-*` tag whether the image
+`PUSH_IMAGES=false` when a push to `main` bumps the version
+(`vts/__init__.py`) or changes what the image is built from:
+`docker/vts.Dockerfile`, `.dockerignore`, `build.sh`, `requirements.txt` or
+`requirements-dev.txt`. It shows before the `build-*` tag whether the image
 builds and its tests pass. It can also be started by hand
 (`Actions -> Trial Image Build -> Run workflow`). It has no write access to the
 registry and does not start a deployment.

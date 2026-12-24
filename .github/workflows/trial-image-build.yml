@@ -11,9 +11,16 @@ name: Trial Image Build
 on:
   push:
     branches: [main]
-    # Holds nothing but the version.
+    # The version (the file holds nothing else) and what decides whether the
+    # image builds and its tests can run. A change to these that breaks the
+    # build is seen when it lands, not at the next release.
     paths:
       - vts/__init__.py
+      - docker/vts.Dockerfile
+      - .dockerignore
+      - build.sh
+      - requirements.txt
+      - requirements-dev.txt
   workflow_dispatch:
 
 permissions:

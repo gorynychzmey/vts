@@ -69,5 +69,16 @@ def test_the_trial_workflow_has_nothing_to_publish_with():
     assert "secrets." not in text and "github.token" not in text
     # YAML 1.1 reads the key `on` as true.
     assert set(workflow[True]) == {"push", "workflow_dispatch"}
+    # A renamed file would silently stop starting the trial.
+    paths = workflow[True]["push"]["paths"]
+    assert paths == [
+        "vts/__init__.py",
+        "docker/vts.Dockerfile",
+        ".dockerignore",
+        "build.sh",
+        "requirements.txt",
+        "requirements-dev.txt",
+    ]
+    assert [p for p in paths if not (ROOT / p).is_file()] == []
     steps = workflow["jobs"]["build"]["steps"]
     assert steps[-1]["env"]["PUSH_IMAGES"] == "false"
