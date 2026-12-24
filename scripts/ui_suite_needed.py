@@ -24,7 +24,10 @@ from collections.abc import Callable, Iterable
 # verified too. The MCP Apps views (vts/mcp/ui/) are assembled outside
 # vts/static/ but share the player core and are driven by the same suite.
 # The workflow decides how the suite runs, so changing it needs a run as well.
-UI_PATHS = re.compile(r"^(vts/static/|tests/ui/|vts/mcp/ui/|\.github/workflows/ui-suite\.yml$)")
+# One scenario runs scripts/live_check_ui.mjs itself.
+UI_PATHS = re.compile(
+    r"^(vts/static/|tests/ui/|vts/mcp/ui/|scripts/live_check_ui\.mjs$|\.github/workflows/ui-suite\.yml$)"
+)
 # In a called workflow GitHub names the job "<caller job> / Browser UI verifier".
 UI_JOB = "Browser UI verifier"
 RUNS_TO_SEARCH = 40
