@@ -2658,11 +2658,11 @@ async def test_a_failed_rerun_keeps_its_own_results_not_those_of_a_failed_edit(
 
     real, calls = reprocess.restore_version_files, []
 
-    def _fails_once(*args):
+    def _fails_once(*args, **kwargs):
         calls.append(args)
         if len(calls) == 1:
             raise OSError("disk full")
-        real(*args)
+        real(*args, **kwargs)
 
     monkeypatch.setattr(reprocess, "restore_version_files", _fails_once)
     await _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)).process_task(run.id)
