@@ -37,6 +37,7 @@ from vts.services.reprocess import (
     apply_pending_edit,
     on_rerun_completed,
     on_rerun_failed,
+    settle_edit_files,
     settle_state_after_failed_hook,
 )
 from vts.services.reprocess_stages import stage_of_step
@@ -268,6 +269,13 @@ class TaskProcessor:
             deliveries = 0
 
             try:
+                # The run's own files first, should an edit have left others.
+                # A run that cannot have them back fails here.
+                locked = await repo.lock_task(task.id)
+                if locked is None:
+                    raise _TaskGone()
+                await settle_edit_files(session, locked)
+                await session.commit()
                 for step_name in build_dag_steps(task_options):
                     # The reprocess dialog's turn, between steps (vts-6ybt):
                     # its pending edit, or a pause for its lock.
