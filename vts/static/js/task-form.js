@@ -340,6 +340,7 @@ function renderPromptSelect(prompts) {
   // The dialog previews again only what did change.
   const lost = chosen && getSelectedPrompts().length !== chosen.length;
   if (formInReprocessMode() ? lost : applied) recomputePresetDirty();
+  refreshTaskSettingsSummary();
 }
 
 async function loadPrompts() {
@@ -569,6 +570,7 @@ function composerSnapshot() {
     applied: named(appliedPresetOptions),
     dirty: presetDirty,
     selectValue: presetSelect ? presetSelect.value : "",
+    settingsOpen: !taskSettings.hidden,
     danglingRefs: danglingResaveRefs,
     danglingShown: Boolean(presetDanglingHint && !presetDanglingHint.hidden),
   };
@@ -584,6 +586,7 @@ function restoreComposer(snapshot) {
   if (presetSelect) presetSelect.value = snapshot.selectValue;
   showDanglingHint(snapshot.danglingShown);
   updatePresetSaveBtn();
+  setTaskSettingsOpen(snapshot.settingsOpen);
 }
 
 // The prompts, presets and destinations the composer's pickers need. The
@@ -794,6 +797,7 @@ function resetComposerForUserSwitch() {
   presetTagContribution = [];
   syncSummaryToggle();
   updatePresetSaveBtn();
+  setTaskSettingsOpen(false);
 }
 
 function updatePresetSaveBtn() {
@@ -821,6 +825,12 @@ function updatePresetSaveBtn() {
     presetSaveBtn.dataset.mode = "create";
   }
   renderPresetMenu();
+  refreshTaskSettingsSummary();
+}
+
+// task-form-summary.js is loaded after this file.
+function refreshTaskSettingsSummary() {
+  if (typeof renderTaskSettingsSummary === "function") renderTaskSettingsSummary();
 }
 
 // What applyPresetOptions() actually PUT in the form, which is not always the

@@ -8,7 +8,7 @@
 //    inside the preset menu, so the check is that it stays a menu row — its
 //    background is transparent by design — and specifically NOT the accent
 //    fill, which is what the original assertion was guarding against.
-import { startStubServer, launch } from "../harness.mjs";
+import { startStubServer, launch, openTaskSettings } from "../harness.mjs";
 
 export const name = "mobile-new-task-form";
 
@@ -23,6 +23,7 @@ export async function run() {
     // ---- Mobile: 375px ----
     const mobile = await browser.newPage({ viewport: { width: 375, height: 800 } });
     await mobile.goto(baseUrl, { waitUntil: "networkidle" });
+    await openTaskSettings(mobile);
     await mobile.waitForTimeout(300);
     await mobile.evaluate(() => document.getElementById("task-form").scrollIntoView());
     await mobile.waitForTimeout(100);
@@ -71,6 +72,7 @@ export async function run() {
     // ---- Desktop: 1100px (unchanged layout, neutral save btn) ----
     const desktop = await browser.newPage({ viewport: { width: 1100, height: 700 } });
     await desktop.goto(baseUrl, { waitUntil: "networkidle" });
+    await openTaskSettings(desktop);
     await desktop.waitForTimeout(300);
     const d = await desktop.evaluate(() => ({
       optionsDisplay: getComputedStyle(document.querySelector("#task-form .options-row")).display,

@@ -25,7 +25,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 
-import { launch, STATIC_DIR, openFromHeaderMenu } from "../harness.mjs";
+import { launch, STATIC_DIR, openFromHeaderMenu, openTaskSettings } from "../harness.mjs";
 
 export const name = "tags-field";
 
@@ -166,6 +166,7 @@ export async function run() {
       }
     });
     await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
+    await openTaskSettings(page);
 
     const F = "#task-tags-field";
     const input = `${F} .tag-field-input`;
@@ -287,6 +288,8 @@ export async function run() {
       { name: "a.mp3", mimeType: "audio/mpeg", buffer: Buffer.alloc(300, 1) },
       { name: "b.mp3", mimeType: "audio/mpeg", buffer: Buffer.alloc(300, 2) },
     ]);
+    // The sent task collapsed the settings.
+    await openTaskSettings(page);
     await page.type(input, "Пара");
     await page.keyboard.press("Enter");
     await page.click("#submit-btn", { force: true });
@@ -340,6 +343,7 @@ export async function run() {
     // ---- mobile: no sideways scroll with a long chip and suggestions open ----
     const mobile = await browser.newPage({ viewport: { width: 375, height: 800 } });
     await mobile.goto(baseUrl, { waitUntil: "domcontentloaded" });
+    await openTaskSettings(mobile);
     await mobile.waitForSelector(input, { timeout: 8000 });
     await mobile.click(input);
     await mobile.type(input, LONG);

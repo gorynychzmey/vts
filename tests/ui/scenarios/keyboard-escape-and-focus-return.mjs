@@ -12,7 +12,7 @@
 // rows (vts-6ybt) it is the recording page's ⋮, and the dialog opened from it
 // is "Process again…". The header burger and the prompt picker are checked
 // on the list, as before.
-import { startStubServer, launch, openPage, settled } from "../harness.mjs";
+import { startStubServer, launch, openPage, settled, openTaskSettings } from "../harness.mjs";
 import { startFinishedRecording, openFinished } from "../record-page-stub.mjs";
 
 export const name = "keyboard-escape-and-focus-return";
@@ -70,6 +70,7 @@ export async function run() {
     if (afterHeader !== "#header-menu-btn") failures.push(`after Escape on the header menu focus is on ${afterHeader}, expected #header-menu-btn`);
 
     // --- prompt picker: Escape returns focus to its toggle ---
+    await openTaskSettings(page);
     await page.focus("#prompt-select .prompt-select-toggle");
     await page.keyboard.press("Enter");
     await page.waitForSelector("#prompt-select .prompt-select-popover", { state: "visible" });

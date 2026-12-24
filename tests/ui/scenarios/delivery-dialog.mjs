@@ -6,7 +6,7 @@
 // password input rather than plain text.
 import {
   startStubServer, launch, openPage, isVisible, dialogOpen,
-  clickReal, screenshot, openFromHeaderMenu,
+  clickReal, screenshot, openFromHeaderMenu, openTaskSettings,
 } from "../harness.mjs";
 
 export const name = "delivery-dialog";
@@ -254,6 +254,7 @@ export async function run() {
     }
 
     // --- the selector in the new-task card ---------------------------------
+    await openTaskSettings(page);
     if (!(await isVisible(page, "#delivery-select-field"))) {
       failures.push("'Deliver to' selector should be visible when a destination exists");
     }
@@ -332,6 +333,7 @@ export async function run() {
   try {
     const { page, errors } = await openPage(browser2, empty.baseUrl);
     await page.waitForTimeout(300);
+    await openTaskSettings(page);
     if (await isVisible(page, "#delivery-select-field")) {
       failures.push("'Deliver to' selector must stay hidden when no destination exists");
     }

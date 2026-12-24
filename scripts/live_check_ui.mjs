@@ -137,6 +137,9 @@ async function walk(order, browser, step, shown) {
       throw broken("the start page", `${response.status()} at ${new URL(page.url()).pathname}`);
     }
     await page.getByRole("button", { name: "Create task" }).waitFor();
+    // The settings are behind a button; a server from before it shows them all.
+    const customize = page.getByRole("button", { name: "Customize" });
+    if (await customize.count()) await customize.click();
   });
 
   // The button is there at once; the prompts, the preset and the tags load

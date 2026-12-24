@@ -789,6 +789,7 @@ function renderDeliverySelectors() {
   // The dialog previews again only what did change.
   const lost = selectedDeliveryRefs(deliverySelect).length !== chosen.length;
   if (formInReprocessMode() ? lost : appliedPresetOptions) recomputePresetDirty();
+  refreshTaskSettingsSummary();
 }
 
 function renderPresetDeliverySelect(selected) {

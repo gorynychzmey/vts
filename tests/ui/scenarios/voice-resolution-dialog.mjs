@@ -11,7 +11,7 @@ import {
   isVisible,
   dialogOpen,
   clickReal,
-  screenshot,
+  screenshot, openTaskSettings,
 } from "../harness.mjs";
 import { STATUS_FLAGS } from "../status-flags.mjs";
 
@@ -520,6 +520,7 @@ export async function run() {
     // --- create-form checkbox: disabled until diarize is checked ---
     const initialDisabled = await page.$eval("#speaker_no_manual_stop", (el) => el.disabled);
     if (!initialDisabled) failures.push("speaker_no_manual_stop should start disabled (diarize unchecked)");
+    await openTaskSettings(page);
     await page.click("#diarize");
     await page.waitForTimeout(80);
     const enabledAfterDiarize = await page.$eval("#speaker_no_manual_stop", (el) => !el.disabled);

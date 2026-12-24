@@ -2,7 +2,7 @@
 // selected leaves the form, and that is no change to the picked preset
 // (vts-2seh). The last destination used to stay ticked in the hidden field and
 // went out with the next task, which the server then refused.
-import { launch } from "../harness.mjs";
+import { launch, openTaskSettings } from "../harness.mjs";
 import { errorWatcher, json, readJson } from "../journey-kit.mjs";
 import { startRecordServer, waitUntil } from "../record-stub.mjs";
 import { statusFlags } from "../record-media-fixture.mjs";
@@ -117,6 +117,7 @@ export async function run() {
     };
 
     await page.goto(stub.baseUrl, { waitUntil: "load" });
+    await openTaskSettings(page);
     let want = { prompts: ["b1", "b2"], delivery: ["t1"], changed: false };
     await expectForm(want, "at first");
 
@@ -165,6 +166,7 @@ export async function run() {
     targets = TARGETS;
     targetsFail = true;
     await page.goto(stub.baseUrl, { waitUntil: "load" });
+    await openTaskSettings(page);
     await expectForm({ prompts: ["b1", "b2"], delivery: [], changed: false }, "without the destinations");
     targetsFail = false;
     await page.evaluate(() => refreshDeliveryManager());

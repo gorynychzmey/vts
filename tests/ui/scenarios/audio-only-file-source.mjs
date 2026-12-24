@@ -16,7 +16,7 @@
 // preset stays CLEAN on File -- the data-loss regression; (3) URL unaffected;
 // (4) URL->File->URL round-trip; (5) the boundary strip, observed on the real
 // outgoing multipart request.
-import { startStubServer, launch, openPage, isVisible } from "../harness.mjs";
+import { startStubServer, launch, openPage, isVisible, openTaskSettings } from "../harness.mjs";
 
 export const name = "audio-only-file-source";
 
@@ -82,6 +82,7 @@ export async function run() {
   const failures = [];
   try {
     const { page, errors } = await openPage(browser, baseUrl);
+    await openTaskSettings(page);
 
     // --- 3. URL source: pill visible, preset still sets the flag. ---
     await page.selectOption("#preset-select", "user:p1");

@@ -42,6 +42,7 @@ EXPECTED = [
     "share-target",
     "bootstrap",
     "delivery",
+    "task-form-summary",
     "task-filters",
     "start",
     "record",

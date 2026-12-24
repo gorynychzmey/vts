@@ -386,7 +386,10 @@ function createTagField({
 
 // The new-task form's field. Built at load so bootstrap's preset apply finds it.
 const formTagField = document.getElementById("task-tags-field")
-  ? createTagField({ container: document.getElementById("task-tags-field") })
+  ? createTagField({
+      container: document.getElementById("task-tags-field"),
+      onChange: () => refreshTaskSettingsSummary(),
+    })
   : null;
 
 // The names the last applied preset put into the form (not those the user

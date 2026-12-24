@@ -653,6 +653,7 @@ function syncSourceType() {
     fileInput.required = false;
     if (audioOnlyPill) audioOnlyPill.classList.remove("hidden");
   }
+  refreshTaskSettingsSummary();
 }
 
 // --- Upload progress toast -------------------------------------------------

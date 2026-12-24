@@ -9,7 +9,7 @@
 //
 // Every case holds some API answers until the case releases them; "nothing was
 // sent yet" is judged once the page says it is waiting, never after a sleep.
-import { launch } from "../harness.mjs";
+import { launch, openTaskSettings } from "../harness.mjs";
 import { startRecordServer, openRecordPage, waitUntil } from "../record-stub.mjs";
 import { statusFlags } from "../record-media-fixture.mjs";
 import { json } from "../journey-kit.mjs";
@@ -83,6 +83,7 @@ const tagChips = (page) => page.locator("#task-tags-field .tag-chip-label").allI
 
 async function open(browser, stub, query = "", allow = () => false) {
   const { page, errors } = await openRecordPage(browser, stub.baseUrl + "/" + query, { allowStatus: allow });
+  await openTaskSettings(page);
   return { page, errors };
 }
 
@@ -411,6 +412,7 @@ const CASES = {
       .catch(() => fail("the form did not come back after the switch"));
     await page.waitForSelector(WAITING, { state: "detached", timeout: 4000 }).catch(() => fail("still waiting after the switch"));
     if (orders(state).length) fail("a press made as one user was sent after switching to another");
+    await openTaskSettings(page);
     if (await page.isChecked("#audio_only")) fail("the previous user's 'Audio only' survived the switch");
     const chips = await tagChips(page);
     if (JSON.stringify(chips) !== JSON.stringify(["Work"])) fail(`tags after the switch ${JSON.stringify(chips)}`);

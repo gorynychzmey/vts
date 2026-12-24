@@ -391,6 +391,7 @@ function applyTagChange(id, oldName, newName) {
     return tags.some(sameId) ? { ...item, tags: patch(tags) } : item;
   });
   if (formTagField) formTagField.replaceName(oldName, newName);
+  refreshTaskSettingsSummary();
   presetTagContribution = presetTagContribution
     .map((name) => (tagKey(name) === tagKey(oldName) ? newName : name))
     .filter((name) => name !== null);

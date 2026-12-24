@@ -3,7 +3,7 @@
 // ES module. It uses the classic scripts' globals: ensureFormData,
 // applyPresetOptions, matchPresetToForm, composerSnapshot, restoreComposer,
 // selectedPromptRefs, currentFormOptions, setPromptPopoverOpen,
-// closePresetMenu, statusPred, api, apiStatus, apiErrorDetail, apiErrorText,
+// setTaskSettingsOpen, closePresetMenu, statusPred, api, apiStatus, apiErrorDetail, apiErrorText,
 // reprocessRefusalText, showToast and t — all defined by the time a module runs.
 //
 // The settings panel IS the new-task form: #task-form itself moves into the
@@ -107,6 +107,8 @@ function borrowForm() {
   // The recording page hides the list's form; in the dialog it shows.
   form.hidden = false;
   form.classList.add("reprocess-mode");
+  // Here the settings are the point.
+  setTaskSettingsOpen(true);
   document.getElementById("delivery-select-field").after(resendRow);
   // Enter in a field submits through the default button; a disabled one
   // does not. The capturing listener below catches any other way.
