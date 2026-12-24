@@ -12,7 +12,8 @@ All notable changes to this project are documented in this file.
   settings also when the presets cannot be read again.
 - A recording no longer ends up with the files of another version when a change
   of settings, a retry or a deletion is interrupted, by a restart or a full
-  disk; its files are put right before anything else uses them. If a change
+  disk; its files are put right before anything else uses them, at the latest
+  when the worker starts. If a change
   could not be applied, the message says whether it is stored and will be
   applied. (vts-isid)
 - Archiving puts the files right first, and is refused with the reason where
@@ -20,10 +21,12 @@ All notable changes to this project are documented in this file.
   transcript. Media that an interrupted archiving left behind is removed at the
   next start of the worker. (vts-3lb4)
 - Names given to voices are no longer lost after an interrupted change of
-  settings.
+  settings or retry. Where a failed reprocessing must be retried first, the
+  dialog says so.
 - A failed or canceled reprocessing can be deleted although a newer run is
   unfinished or files of the previous version are damaged. With a full disk the
-  deletion is refused with the reason, and the run can still be resumed.
+  deletion is refused with the reason, and the run can still be resumed; so it
+  is while the data disk is not there, which used to cost the previous version.
 - Changing, retrying or deleting a run of a long recording no longer holds up
   the server for everybody else. A disk that does not answer no longer keeps the
   worker from starting its queue or from closing its connections.
