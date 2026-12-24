@@ -843,14 +843,13 @@ async def worker_loop() -> None:
             session_gc_task.cancel()
             with suppress(asyncio.CancelledError):
                 await session_gc_task
-        if versions_gc_task is not None:
-            versions_gc_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await versions_gc_task
-        if archives_task is not None:
-            archives_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await archives_task
+        # These two may be in the middle of deleting files, and end only when
+        # that has: the row locks they hold must outlive it. A disk that does
+        # not answer must not keep the rest from being closed, so they are
+        # waited for last.
+        file_tasks = [task for task in (versions_gc_task, archives_task) if task is not None]
+        for file_task in file_tasks:
+            file_task.cancel()
         if delivery_task is not None:
             delivery_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -860,6 +859,9 @@ async def worker_loop() -> None:
                 await pubsub.unsubscribe(notify_channel)
                 await pubsub.aclose()
         await redis.aclose()
+        for file_task in file_tasks:
+            with suppress(asyncio.CancelledError):
+                await file_task
 
 
 async def _run_worker() -> None:
