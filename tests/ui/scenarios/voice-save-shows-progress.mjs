@@ -205,7 +205,7 @@ export async function run() {
       files_unsettled: "The recording's files could not be put back in order after a change that was interrupted. "
         + "Try again later. If that keeps failing, cancel the task",
       not_current_run: "Reprocessing failed and the recording shows its previous version again, so the voices of "
-        + "this task cannot be named now. Resume the task first",
+        + "this task cannot be named now. Retry the task first",
     };
     for (const [code, sentence] of Object.entries(refusals)) {
       state.refusal = code;
