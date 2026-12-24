@@ -76,6 +76,7 @@ from vts.db.repo import Repo
 from vts.services import edit_lock
 from vts.services import task_status as _ts
 from vts.services.auth import AuthenticatedUser
+from vts.services.recording_state import was_started_from_a_version
 from vts.services.redis_bus import RedisBus, announce_status, task_status_data
 from vts.services.speaker_resolution import unresolved_voices_by_task
 from vts.services.storage import task_dir
@@ -907,14 +908,10 @@ async def release_edit_lock(
 async def _defers_delete(bus: RedisBus, run: Any) -> bool:
     """`defers_delete`, with the pause flag read only for a paused rerun."""
     pause_requested = (
-        run.status == TaskStatus.paused and _is_rerun_task(run)
+        run.status == TaskStatus.paused and was_started_from_a_version(run.options)
         and await bus.is_pause_requested(run.id)
     )
     return defers_delete(run, pause_requested=pause_requested)
-
-
-def _is_rerun_task(task: Any) -> bool:
-    return isinstance(task.options, dict) and bool(task.options.get("base_version"))
 
 
 @router.delete("/api/tasks", response_model=BatchResultOut)
@@ -1007,7 +1004,7 @@ async def delete_tasks(
             else:
                 doomed.append(task)
         await asyncio.gather(
-            *[bus.request_cancel(t.id) for t in doomed if not _is_rerun_task(t)],
+            *[bus.request_cancel(t.id) for t in doomed if not was_started_from_a_version(t.options)],
         )
         for task in doomed:
             # One run goes; its recording stays with its files and segments,
@@ -1031,7 +1028,7 @@ async def delete_tasks(
         ]
     # Read before the commit expires the deleted rows' attributes.
     deleted = [AnnouncedRun.of(t) for t in tasks_to_delete]
-    rerun_ids = [t.id for t in [*tasks_to_delete, *restoring, *deferred] if _is_rerun_task(t)]
+    rerun_ids = [t.id for t in [*tasks_to_delete, *restoring, *deferred] if was_started_from_a_version(t.options)]
     held_ids = {t.id for t in deferred}
     restoring_runs = [(t.id, AnnouncedRun.of(t), TaskStatus(t.status)) for t in restoring]
     kept_ids = [t.id for t in refused]
@@ -1131,7 +1128,8 @@ async def archive_tasks(
     # Archive is a recording action (vts-6ybt): a run with a recording
     # archives the whole recording, so its media goes once and for every run.
     # Only a legacy task without one goes by itself.
-    recordings = {task_id: await repo.recording_for_task(task_id) for task_id in owned}
+    found = await repo.recordings_for_tasks(list(owned))
+    recordings = {task_id: found.get(task_id) for task_id in owned}
     # Everything the batch decides on is locked before anything is decided,
     # and no file goes before the commit (vts-uz3u).
     await lock_for_archive(

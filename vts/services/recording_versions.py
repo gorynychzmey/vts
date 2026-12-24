@@ -105,7 +105,7 @@ _DECISION_REFS: dict[str, type] = {
     "voice_sample_id": VoiceSample,
 }
 
-_PATH_COLUMNS = ("transcript_path", "summary_path", "redacted_path")
+PATH_COLUMNS = ("transcript_path", "summary_path", "redacted_path")
 
 
 def _versions_root(recording: Any) -> Path:
@@ -139,7 +139,7 @@ def _owned_files(recording: Any) -> list[str]:
     if results.is_dir():
         for path in results.rglob("*"):
             keep(path)
-    stored = [getattr(recording, column, None) for column in _PATH_COLUMNS]
+    stored = [getattr(recording, column, None) for column in PATH_COLUMNS]
     stored += [
         entry.get("path")
         for entry in (recording.prompt_results or [])
@@ -517,7 +517,7 @@ async def restore_version(
     recording.prompt_results = json.loads(json.dumps(manifest.get("prompt_results") or []))
     recording.language = manifest.get("language")
     recording.duration_sec = manifest.get("duration_sec")
-    for column in _PATH_COLUMNS:
+    for column in PATH_COLUMNS:
         setattr(recording, column, manifest.get(column))
     await session.flush()
 

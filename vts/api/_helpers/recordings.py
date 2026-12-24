@@ -522,14 +522,7 @@ async def lock_for_archive(
     for run_id in sorted(run_ids, key=str):
         await repo.lock_task(run_id)
     for recording_id in sorted({recording.id for recording in recordings}, key=str):
-        await _lock_recording(session, recording_id)
-
-
-async def _lock_recording(session: AsyncSession, recording_id: uuid.UUID) -> Recording | None:
-    return await session.scalar(
-        select(Recording).where(Recording.id == recording_id).with_for_update()
-        .execution_options(populate_existing=True)
-    )
+        await repo.lock_recording(recording_id)
 
 
 async def archive_recording(
@@ -627,7 +620,7 @@ async def strip_archived(
 
     for recording_id in recording_ids:
         try:
-            recording = await _lock_recording(session, recording_id)
+            recording = await Repo(session).lock_recording(recording_id)
             if recording is not None and recording.archived_at is not None:
                 # A plain snapshot: the ORM object stays on this thread.
                 await _strip(recording.artifact_dir, SimpleNamespace(
@@ -716,7 +709,7 @@ async def finish_archives(session: AsyncSession) -> int:
             recording = await session.get(Recording, recording_id, populate_existing=True)
             if recording is not None:
                 await lock_for_archive(session, repo, [recording])
-                recording = await _lock_recording(session, recording_id)
+                recording = await repo.lock_recording(recording_id)
             if (
                 recording is not None
                 and recording.archived_at is not None

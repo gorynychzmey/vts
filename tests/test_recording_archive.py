@@ -803,16 +803,15 @@ async def test_a_delete_and_an_archive_of_one_recording_do_not_deadlock(
     second waits for the first instead of holding the recording the first
     needs."""
     from tests.test_rerun_lifecycle import _wait_until_blocked
-    from vts.api._helpers import recordings as helpers
 
     _app, factory = authed_app
     seeded = await _two_recordings(factory, tmp_path)
     recording_id, run_id, root = seeded["a"]
-    real_lock = helpers._lock_recording
+    real_lock = Repo.lock_recording
     at_hook = asyncio.Event()
     calls: list[int] = []
 
-    async def _lock(session, rec_id):
+    async def _lock(repo, rec_id):
         calls.append(1)
         if len(calls) == 1:
             # The first one, with its runs locked: let the other come and wait
@@ -822,9 +821,9 @@ async def test_a_delete_and_an_archive_of_one_recording_do_not_deadlock(
                 await _wait_until_blocked(factory, timeout=3.0)
             except AssertionError:
                 pass
-        return await real_lock(session, rec_id)
+        return await real_lock(repo, rec_id)
 
-    monkeypatch.setattr(helpers, "_lock_recording", _lock)
+    monkeypatch.setattr(Repo, "lock_recording", _lock)
 
     def _archive_now():
         return asyncio.ensure_future(_archive(client, recording_id))
@@ -860,7 +859,6 @@ async def test_deleting_a_first_run_does_not_deadlock_with_another_writer(
     rather than holding the recording the other needs."""
     from tests.test_rerun_lifecycle import _wait_until_blocked
     from tests.test_edit_lock import _CapturingRedis
-    from vts.api._helpers import recordings as helpers
     from vts.api.routers import tasks as tasks_router
 
     app, factory = authed_app
@@ -888,13 +886,13 @@ async def test_deleting_a_first_run_does_not_deadlock_with_another_writer(
             client.post("/api/tasks/resume", json={"task_ids": [str(run_id)]})
         )
     else:
-        real_lock = helpers._lock_recording
+        real_lock = Repo.lock_recording
 
-        async def _lock(session, rec_id):
+        async def _lock(repo, rec_id):
             await _let_the_delete_come()
-            return await real_lock(session, rec_id)
+            return await real_lock(repo, rec_id)
 
-        monkeypatch.setattr(helpers, "_lock_recording", _lock)
+        monkeypatch.setattr(Repo, "lock_recording", _lock)
         held = asyncio.ensure_future(_archive(client, recording_id))
     await asyncio.wait_for(at_hook.wait(), timeout=5)
 

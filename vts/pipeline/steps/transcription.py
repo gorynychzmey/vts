@@ -582,7 +582,7 @@ class TranscribeSegmentsStep(Step):
                 tf.write(text.strip() + " ")
             async with ctx.session_factory() as session:
                 repo = Repo(session)
-                seg = await repo.upsert_asr_segment_payload(
+                seg = await repo.add_asr_segment(
                     recording_id=_recording_id(st),
                     task_id=st.task_id,
                     segment_index=idx,

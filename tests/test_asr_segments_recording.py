@@ -70,7 +70,7 @@ async def _first_run(repo: Repo, tmp_path: Path, name: str = "a") -> Task:
 
 
 async def _write(repo: Repo, task: Task, index: int, text_: str, raw: dict, end: float = 1.0):
-    return await repo.upsert_asr_segment_payload(
+    return await repo.add_asr_segment(
         recording_id=task.recording_id, task_id=task.id, segment_index=index,
         start_sec=0.0, end_sec=end, text=text_, raw_json=raw,
     )

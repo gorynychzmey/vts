@@ -33,6 +33,12 @@ _STATUS_TO_STATE: dict[TaskStatus, RecordingState | None] = {
 EDIT_ID_KEY = "edit_id"
 
 
+def was_started_from_a_version(options: object) -> bool:
+    """Whether a run with these options is a reprocessing run, completed or
+    not; `is_rerun_options` is only about one that has not completed."""
+    return isinstance(options, dict) and bool(options.get("base_version"))
+
+
 def is_rerun_options(options: object) -> bool:
     """Whether a run with these options is a reprocessing run that has not
     completed (vts-6ybt): one started from a version of its recording's

@@ -357,7 +357,7 @@ def test_step_segment_audio_publishes_progress_events(
         async def clear_asr_for_recording(self, recording_id: uuid.UUID) -> None:
             return None
 
-        async def upsert_asr_segment_payload(
+        async def add_asr_segment(
             self,
             recording_id: uuid.UUID,
             task_id: uuid.UUID,

@@ -331,6 +331,49 @@ async def test_failed_rerun_restores_previous_version_and_state(
 
 
 @pytest.mark.asyncio
+async def test_a_failed_rerun_is_restored_and_told_while_redis_is_away(
+    authed_app, tmp_path, monkeypatch,
+):
+    """Redis goes as the step fails. The recording shows its previous version
+    all the same, not only after the worker's next start, and the user gets
+    the push message (vts-hirx)."""
+    pushed: list[dict] = []
+    real_processor = _processor
+
+    def _with_redis_away(factory, tmp_path, monkeypatch):
+        proc = real_processor(factory, tmp_path, monkeypatch)
+        publish = proc.bus.publish_event
+
+        async def _away(task_id) -> None:
+            raise ConnectionError("redis is away")
+
+        async def _publish(**kwargs) -> None:
+            if kwargs["data"].get("status") == "failed":
+                raise ConnectionError("redis is away")
+            await publish(**kwargs)
+
+        async def _push(session, user_id, payload) -> None:
+            pushed.append(payload)
+
+        monkeypatch.setattr(proc.bus, "clear_pause_request", _away)
+        monkeypatch.setattr(proc.bus, "publish_event", _publish)
+        monkeypatch.setattr(proc._ctx, "send_push_safe", _push)
+        return proc
+
+    monkeypatch.setitem(globals(), "_processor", _with_redis_away)
+    factory, _root, rec_id, run_id, before, _calls, _proc = await _fail_a_rerun_from_transcription(
+        authed_app, tmp_path, monkeypatch,
+    )
+
+    run = await _run(factory, run_id)
+    assert run.status == TaskStatus.failed
+    assert run.options["base_restored"] is True
+    assert await _recording_state(factory, rec_id) == before["recording"]
+    assert await _rows(factory, rec_id) == before["rows"]
+    assert [(p["task_id"], p["status"]) for p in pushed] == [(str(run_id), "failed")]
+
+
+@pytest.mark.asyncio
 async def test_seen_gate_after_failed_rerun(authed_app, client, tmp_path, monkeypatch):
     factory, _root, rec_id, _run_id, _before, _calls, _proc = await _fail_a_rerun_from_transcription(
         authed_app, tmp_path, monkeypatch,
@@ -1613,14 +1656,14 @@ async def test_a_start_that_crashed_after_moving_files_is_recovered(
     class _Crash(BaseException):
         pass
 
-    real_publish = reprocess._publish_version
+    real_publish = reprocess.publish_version
 
     def _publish(*args, **kwargs):
         if crash == "after_rename":
             real_publish(*args, **kwargs)
         raise _Crash()
 
-    monkeypatch.setattr(reprocess, "_publish_version", _publish)
+    monkeypatch.setattr(reprocess, "publish_version", _publish)
     # The process dies: nothing puts the files back.
     monkeypatch.setattr(reprocess, "_undo_start", lambda *args, **kwargs: None)
     with pytest.raises(_Crash):
@@ -2067,7 +2110,7 @@ async def test_the_sweep_goes_on_past_a_recording_it_cannot_handle(
         root = tmp_path / name
         rec_id = (await _seed(factory, root))[1]
         with monkeypatch.context() as patch:
-            patch.setattr(reprocess, "_publish_version", _publish)
+            patch.setattr(reprocess, "publish_version", _publish)
             patch.setattr(reprocess, "_undo_start", lambda *args, **kwargs: None)
             with pytest.raises(_Crash):
                 await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))

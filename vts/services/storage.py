@@ -10,6 +10,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from vts.services.recording_state import was_started_from_a_version
+
 
 def user_hash(username: str) -> str:
     digest = hashlib.sha256(username.encode("utf-8")).hexdigest()
@@ -28,7 +30,7 @@ def task_log_path(logs_dir: Path, task_id: uuid.UUID | str, options: dict | None
     by the `base_version` it was started from, writes `<task id>.log`, so each
     run in the recording's history keeps a log of its own.
     """
-    if isinstance(options, dict) and options.get("base_version"):
+    if was_started_from_a_version(options):
         return logs_dir / f"{task_id}.log"
     return logs_dir / "task.log"
 

@@ -193,7 +193,7 @@ def test_every_task_status_publish_builds_its_data_with_the_helper():
     """Structural: a new publisher cannot leave the recording out by building
     the payload by hand."""
     publishes = _task_status_publishes()
-    assert len(publishes) >= 10, publishes  # the scan does find them
+    assert len(publishes) >= 9, publishes  # the scan does find them
     assert [p for p in publishes if p[2] != "task_status_data"] == []
 
 

@@ -27,7 +27,6 @@ from typing import Any, Literal
 from sqlalchemy import delete, inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from vts.api._helpers.artifact_store import (
     clear_from_stage,
@@ -60,6 +59,7 @@ from vts.services.recording_state import EDIT_ID_KEY, is_parked_rerun_options, i
 from vts.services.redis_bus import AnnouncedRun, announce_status, task_status_data
 from vts.services import task_status
 from vts.services.recording_versions import (
+    PATH_COLUMNS,
     VERSION_LOST,
     VERSIONS_DIR,
     annotate_version,
@@ -91,8 +91,6 @@ logger = logging.getLogger(__name__)
 
 UNFINISHED_RUN_INDEX = "uq_tasks_one_unfinished_run"
 KEPT_STEP_MESSAGE = "kept from the previous version"
-
-_PATH_COLUMNS = ("transcript_path", "summary_path", "redacted_path")
 
 # Statuses in which a WorkerPool coroutine is actually holding the run, i.e. the
 # run is in `WorkerPool._active` and `reap` will eventually see it. Whatever
@@ -556,10 +554,6 @@ def _move_back(root: Path, version_dir: Path, relpaths: list[str]) -> bool:
     return all(not (version_dir / rel).exists() for rel in relpaths)
 
 
-def _publish_version(recording: Any, version_id: str) -> Path:
-    return publish_version(recording, version_id)
-
-
 def _undo_start(root: Path, version_dirs: list[Path], planned: list[str]) -> None:
     """A start failed before its commit: move the cleared files back from its
     version (built or published) and remove the version, only when every
@@ -666,7 +660,7 @@ async def clear_results_from_stage(
     """
     root = Path(recording.artifact_dir)
     cleared = set(planned)
-    for column in _PATH_COLUMNS:
+    for column in PATH_COLUMNS:
         if _relpath(root, getattr(recording, column)) in cleared:
             setattr(recording, column, None)
     recording.prompt_results = [
@@ -779,10 +773,7 @@ async def start_reprocess(
     # flight, rather than mistake its moved files for a crash's.
     # Read afresh with the lock: an archive that committed while this start
     # waited (behind it, on the insert's key lock) is seen below.
-    await session.execute(
-        select(Recording).where(Recording.id == recording.id).with_for_update()
-        .execution_options(populate_existing=True)
-    )
+    await repo.lock_recording(recording.id)
 
     root = Path(recording.artifact_dir)
     # The files the run clears are moved into its base version rather than
@@ -824,7 +815,7 @@ async def start_reprocess(
             session, recording, start_stage, planned=planned, to_clear=to_clear,
             removed=removed_prompts, hold=pending, keep=gone,
         )
-        _publish_version(recording, version_id)
+        publish_version(recording, version_id)
         committing = True
         await session.commit()
     except BaseException:
@@ -1000,6 +991,18 @@ async def on_rerun_completed(session: AsyncSession, run: Task) -> None:
     await session.flush()
 
 
+def _awaits_restore(locked: Task | None) -> bool:
+    """Whether a run, read under its lock, is a failed rerun whose base is not
+    restored yet, and not being deleted."""
+    return (
+        locked is not None
+        and TaskStatus(locked.status) is TaskStatus.failed
+        and is_rerun(locked)
+        and not is_parked(locked)
+        and not locked.options.get("delete_requested")
+    )
+
+
 async def on_rerun_failed(session: AsyncSession, run: Task, *, settings: Any = None) -> None:
     """A rerun failed: park its results in a version, show the base again.
 
@@ -1019,17 +1022,8 @@ async def on_rerun_failed(session: AsyncSession, run: Task, *, settings: Any = N
     """
     run_id = run.id
 
-    def _proceeds(locked: Task | None) -> bool:
-        return (
-            locked is not None
-            and TaskStatus(locked.status) is TaskStatus.failed
-            and is_rerun(locked)
-            and not is_parked(locked)
-            and not locked.options.get("delete_requested")
-        )
-
     locked = await _lock_run(session, run_id)
-    if not _proceeds(locked):
+    if not _awaits_restore(locked):
         await session.commit()
         return
     recording = await _fresh_recording(session, run_id)
@@ -1046,7 +1040,7 @@ async def on_rerun_failed(session: AsyncSession, run: Task, *, settings: Any = N
         locked.options = {**options, "partial_version": partial}
         await session.commit()
         locked = await _lock_run(session, run_id)
-        if not _proceeds(locked):
+        if not _awaits_restore(locked):
             await session.commit()
             return
         await session.refresh(recording)
@@ -1067,13 +1061,7 @@ async def settle_state_after_failed_hook(session: AsyncSession, run_id: uuid.UUI
     its lock: a Retry that won keeps the recording processing. The caller
     has rolled back; this commits."""
     locked = await _lock_run(session, run_id)
-    if not (
-        locked is not None
-        and TaskStatus(locked.status) is TaskStatus.failed
-        and is_rerun(locked)
-        and not is_parked(locked)
-        and not locked.options.get("delete_requested")
-    ):
+    if not _awaits_restore(locked):
         await session.commit()
         return
     recording = await _fresh_recording(session, run_id)
@@ -1369,7 +1357,7 @@ async def settle_edit_files(session: AsyncSession, run: Task, *, lost_ok: bool =
     )
     if not marked and not is_parked(run):
         return
-    recording = await _lock_recording(session, recording.id)
+    recording = await repo.lock_recording(recording.id)
     if recording is None or not await _is_newest_run(repo, recording, run):
         return
     await run_in_thread(
@@ -1902,13 +1890,6 @@ def _base_start(recording: Any, options: dict) -> Stage | None:
         return None
 
 
-async def _lock_recording(session: AsyncSession, recording_id: uuid.UUID) -> Any:
-    return await session.scalar(
-        select(Recording).where(Recording.id == recording_id).with_for_update()
-        .execution_options(populate_existing=True)
-    )
-
-
 def _plain_row(recording: Recording) -> SimpleNamespace:
     """The recording's columns as they are now, apart from its session."""
     return SimpleNamespace(**{
@@ -2088,7 +2069,7 @@ async def apply_edit(
 
     repo = Repo(session)
     locked = await _editable_run(session, task.id, lock_token)
-    recording = await _lock_recording(session, locked.recording_id)
+    recording = await repo.lock_recording(locked.recording_id)
     if recording is None:
         raise edit_lock.RunGone()
     # Before the snapshot below takes what lies there for the run's results,

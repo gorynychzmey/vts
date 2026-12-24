@@ -792,6 +792,14 @@ class Repo:
             .execution_options(populate_existing=True)
         )
 
+    async def lock_recording(self, recording_id: uuid.UUID) -> Recording | None:
+        """The recording's row, locked until this session's next commit, its
+        columns read afresh over whatever the session held."""
+        return await self.session.scalar(
+            select(Recording).where(Recording.id == recording_id).with_for_update()
+            .execution_options(populate_existing=True)
+        )
+
     async def merge_task_options(
         self, task_id: uuid.UUID, changes: dict[str, Any], *, drop: tuple[str, ...] = (),
     ) -> Task | None:
@@ -1201,27 +1209,6 @@ class Repo:
             AsrSegment.segment_index == segment_index,
         )
         return await self.session.scalar(stmt)
-
-    async def upsert_asr_segment_payload(
-        self,
-        *,
-        recording_id: uuid.UUID,
-        task_id: uuid.UUID | None,
-        segment_index: int,
-        start_sec: float,
-        end_sec: float,
-        text: str,
-        raw_json: dict[str, object],
-    ) -> AsrSegment:
-        return await self.add_asr_segment(
-            recording_id=recording_id,
-            task_id=task_id,
-            segment_index=segment_index,
-            start_sec=start_sec,
-            end_sec=end_sec,
-            text=text,
-            raw_json=raw_json,
-        )
 
     async def get_recording_segments(self, recording_id: uuid.UUID) -> list[AsrSegment]:
         """The recording's ASR segments in order, whichever run wrote them."""

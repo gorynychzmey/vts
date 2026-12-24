@@ -86,7 +86,7 @@ async def _seed(factory):
             user_id=_USER, source_url="https://example.com/v",
             options={}, artifact_dir="/tmp/x",
         )
-        await repo.upsert_asr_segment_payload(
+        await repo.add_asr_segment(
             recording_id=task.recording_id, task_id=task.id, segment_index=0, start_sec=0.0, end_sec=5.0,
             text="Привет мир", raw_json=_RAW,
         )

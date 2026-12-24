@@ -1,3 +1,3 @@
 """vts package metadata."""
 
-__version__ = "1.15.7"
+__version__ = "1.15.8"

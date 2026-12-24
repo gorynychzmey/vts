@@ -271,7 +271,7 @@ async def test_asr_segments_are_stored_on_the_source_timeline(tmp_path: Path, mo
         async def get_recording_segments(self, recording_id):
             return []
 
-        async def upsert_asr_segment_payload(self, **kwargs):
+        async def add_asr_segment(self, **kwargs):
             stored.append(kwargs)
 
         async def get_task_by_id(self, task_id):

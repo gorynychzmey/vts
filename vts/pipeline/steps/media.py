@@ -523,7 +523,7 @@ class SegmentAudioStep(Step):
             # the trimmed audio's, which is where the chunks were cut.
             offset = source_offset(st.dirs["outputs"])
             for spec in specs:
-                await repo.upsert_asr_segment_payload(
+                await repo.add_asr_segment(
                     recording_id=st.recording_id,
                     task_id=st.task_id,
                     segment_index=int(spec["segment_index"]),

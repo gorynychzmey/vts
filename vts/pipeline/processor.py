@@ -30,6 +30,7 @@ from vts.worker.lanes import LaneManager
 from vts.services.indexing import reindex_task
 from vts.services.task_progress import selected_prompt_refs
 from vts.services.redis_bus import AnnouncedRun, RedisBus, announce_status, task_status_data
+from vts.services.recording_state import was_started_from_a_version
 from vts.services.recording_versions import VERSIONS_DIR
 from vts.services.versions_retention import drop_versions_audio
 from vts.services.reprocess import (
@@ -339,7 +340,7 @@ class TaskProcessor:
                     session, repo, task, logger, requeue=False,
                 ) is None or not await self._let_go_paused(session, repo, task_id, logger):
                     logger.info("task %s deleted mid-flight; exiting quietly", task_id)
-                    await self.bus.clear_pause_request(task_id)
+                    await self._drop_pause_request(task_id)
             except TaskAwaitingInput as e:
                 logger.info("task awaiting input: %s (step=%s)", task.id, e.step)
                 # An edit pending as the label wait begins is applied first.
@@ -361,14 +362,10 @@ class TaskProcessor:
                     await session.commit()
                 # A pause asked for during the step is moot: the run waits for
                 # the user anyway. Left up, it would refuse the dialog's Start.
-                await self.bus.clear_pause_request(task_id)
-                await self.bus.publish_event(
-                    user_id=str(task.user_id),
-                    task_id=str(task.id),
-                    event="task_status",
-                    data=task_status_data(
-                        TaskStatus.awaiting_input.value, task.recording_id, awaiting_step=e.step,
-                    ),
+                await self._drop_pause_request(task_id)
+                await announce_status(
+                    self.bus, AnnouncedRun.of(task), TaskStatus.awaiting_input.value,
+                    action="waiting for input", awaiting_step=e.step,
                 )
             except _TaskGone:
                 # Row deleted/canceled mid-flight by the API. The user already
@@ -376,18 +373,18 @@ class TaskProcessor:
                 # (vts-d64). The session's aborted transaction is rolled back by
                 # the `async with self.session_factory()` context on exit.
                 logger.info("task %s deleted mid-flight; exiting quietly", task_id)
-                await self.bus.clear_pause_request(task_id)
+                await self._drop_pause_request(task_id)
             except DiarizationCancelled:
                 # Same as _TaskGone, but noticed from inside the step: only
                 # diarization runs long enough to be worth interrupting rather
                 # than waiting out. The user discarded it, so exit quietly.
                 logger.info("task %s cancelled during diarization; exiting quietly", task_id)
-                await self.bus.clear_pause_request(task_id)
+                await self._drop_pause_request(task_id)
             except DownloadCancelled:
                 # As above, from the other long step. The download child has
                 # already been killed by the progress callback that raised this.
                 logger.info("task %s cancelled during download; exiting quietly", task_id)
-                await self.bus.clear_pause_request(task_id)
+                await self._drop_pause_request(task_id)
             except asyncio.CancelledError:
                 # The worker pool interrupted us (WorkerPool.watch_cancels).
                 # A pause interrupts the same way a cancel does, so the flag
@@ -435,7 +432,7 @@ class TaskProcessor:
                 if locked is None:
                     await session.rollback()
                     logger.info("task %s deleted mid-flight; exiting quietly", task_id)
-                    await self.bus.clear_pause_request(task_id)
+                    await self._drop_pause_request(task_id)
                     return
                 task = locked
                 if task.status == TaskStatus.completed:
@@ -452,7 +449,7 @@ class TaskProcessor:
                 await session.commit()
                 # A pause asked for during the failed step is moot; left up,
                 # it would refuse the dialog's Start (vts-6ybt).
-                await self.bus.clear_pause_request(task_id)
+                await self._drop_pause_request(task_id)
                 # A failed rerun parks its results in a version and shows the
                 # recording's previous version again (vts-6ybt), before anyone
                 # is told: a page that reloads on the event must read the
@@ -473,14 +470,10 @@ class TaskProcessor:
                         logger.exception("settling the state of %s's recording", task_id)
                         await session.rollback()
                     await session.refresh(task)
-                await self.bus.publish_event(
-                    user_id=str(task.user_id),
-                    task_id=str(task.id),
-                    event="task_status",
-                    data=task_status_data(
-                        TaskStatus.failed.value, task.recording_id,
-                        error=raw_error, failure_code=failure_code,
-                    ),
+                # Best-effort: without Redis the push below still tells the user.
+                await announce_status(
+                    self.bus, AnnouncedRun.of(task), TaskStatus.failed.value,
+                    action="failing", error=raw_error, failure_code=failure_code,
                 )
                 await self._ctx.send_push_safe(
                     session,
@@ -580,7 +573,7 @@ class TaskProcessor:
             await repo.set_task_status(locked, TaskStatus.paused)
             await session.commit()
             if user_pause:
-                await self.bus.clear_pause_request(run_id)
+                await self._drop_pause_request(run_id)
             logger.info("paused between steps for the reprocess dialog")
             await announce_status(
                 self.bus, announced, TaskStatus.paused.value, action="pausing for an edit",
@@ -643,12 +636,9 @@ class TaskProcessor:
         here: the caller would write `failed` over a completed run whose
         deliveries are queued, and Retry would send them twice (vts-1dhr)."""
         task_id = task.id
-        try:
-            # A pause asked for during the last step is moot. Left up, it would
-            # interrupt what follows.
-            await self.bus.clear_pause_request(task_id)
-        except Exception:
-            logger.warning("could not withdraw the pause of %s", task_id, exc_info=True)
+        # A pause asked for during the last step is moot. Left up, it would
+        # interrupt what follows.
+        await self._drop_pause_request(task_id)
         try:
             await announce_status(
                 self.bus, AnnouncedRun.of(task), TaskStatus.completed.value, action="completing",
@@ -709,6 +699,18 @@ class TaskProcessor:
             await self.redis.publish(f"{self.settings.redis_prefix}delivery:notify", "1")
         except Exception:
             logger.exception("announcing the deliveries of task %s failed", task.id)
+
+    async def _drop_pause_request(self, task_id: uuid.UUID) -> None:
+        """Withdraw a pause that means nothing any more. For a run whose
+        outcome is committed: an unreachable Redis is logged, and what follows
+        (the restore after a failure, the announcement) goes on. The flag
+        expires by itself, and a resume withdraws it again."""
+        try:
+            await self.bus.clear_pause_request(task_id)
+        except Exception:  # noqa: BLE001 - logged
+            logging.getLogger(__name__).warning(
+                "could not withdraw the pause of %s", task_id, exc_info=True,
+            )
 
     async def _let_go_paused(
         self, session: AsyncSession, repo: Repo, task_id: uuid.UUID, logger: logging.Logger,
@@ -889,7 +891,7 @@ class TaskProcessor:
         # A later run of a recording continues it from a stage; another user's
         # result is not a version of it. A reprocess run is one even when the
         # recording's earlier runs were deleted.
-        reprocess = isinstance(task.options, dict) and bool(task.options.get("base_version"))
+        reprocess = was_started_from_a_version(task.options)
         # A run with an edit pending runs under other settings than the
         # donor's result was made with: its first boundary applies the edit.
         if self.settings.features_donor_clone and not reprocess and not task.pending_edit:
