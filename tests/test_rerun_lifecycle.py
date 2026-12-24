@@ -3566,3 +3566,78 @@ async def test_a_resume_whose_commit_failed_raises_the_pause_flag_again(
     # The flag said a worker still has the run, so it goes on running.
     assert status == (TaskStatus.running if broken == "committed" else TaskStatus.paused)
     assert flags(run_id) == left
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by", ["a second delete", "the worker's start"])
+async def test_a_delete_that_ended_after_the_files_were_back_is_finished(
+    authed_app, client, tmp_path, monkeypatch, by,
+):
+    """The base's files are back and the delete never commits (a full disk,
+    the process ended). The run must not go on over them as if they were its
+    own; the next delete, or the worker's start, takes it away (vts-isid)."""
+    from vts.api._helpers.recordings import finish_requested_deletes
+    from vts.services import reprocess
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    files, shown = _files(root), await _recording_state(factory, rec_id)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    async with factory() as session:
+        (await session.get(Task, run.id)).status = TaskStatus.paused
+        await session.commit()
+    _write(root, "outputs/transcript.txt", "of the rerun")
+    real = reprocess.restore_version
+
+    async def _restore_and_fail(*args, **kwargs):
+        await real(*args, **kwargs)
+        raise OSError("the process ended")
+
+    body = {"task_ids": [str(run.id)]}
+    with monkeypatch.context() as broken:
+        broken.setattr(reprocess, "restore_version", _restore_and_fail)
+        with pytest.raises(OSError):
+            await client.request("DELETE", "/api/tasks", json=body)
+
+    assert await _resume(client, run.id) == "cannot_resume:being_deleted"
+    if by == "a second delete":
+        again = await client.request("DELETE", "/api/tasks", json=body)
+        assert again.json()["results"] == {str(run.id): "deleted"}
+    else:
+        async with factory() as session:
+            assert len(await finish_requested_deletes(session)) == 1
+    assert await _run(factory, run.id) is None
+    assert _files(root) == files
+    assert await _recording_state(factory, rec_id) == shown
+
+
+@pytest.mark.asyncio
+async def test_a_failed_delete_does_not_keep_the_rest_of_the_batch(
+    authed_app, client, tmp_path, monkeypatch,
+):
+    from vts.services import reprocess
+
+    _app, factory = authed_app
+    runs, roots = {}, {}
+    for name in ("a", "b"):
+        roots[name] = tmp_path / name
+        _first, rec_id = await _seed(factory, roots[name])
+        runs[name] = await _start(
+            factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"),
+        )
+    real = reprocess.restore_version
+
+    async def _restore(session, recording, *args, **kwargs):
+        if recording.artifact_dir == str(roots["a"]):
+            raise OSError("disk full")
+        await real(session, recording, *args, **kwargs)
+
+    monkeypatch.setattr(reprocess, "restore_version", _restore)
+    with pytest.raises(OSError):
+        await client.request("DELETE", "/api/tasks", json={
+            "task_ids": [str(run.id) for run in runs.values()],
+        })
+
+    assert await _run(factory, runs["a"].id) is not None
+    assert await _run(factory, runs["b"].id) is None

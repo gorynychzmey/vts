@@ -1304,10 +1304,16 @@ def defers_delete(run: Any, *, pause_requested: bool = False) -> bool:
     return status is TaskStatus.paused and pause_requested
 
 
+def restores_on_delete(run: Any) -> bool:
+    """Whether deleting `run` may put files of the recording back
+    (`on_rerun_deleted`)."""
+    return is_rerun(run) and task_status.in_processing(TaskStatus(run.status))
+
+
 async def request_delete(session: AsyncSession, run: Task) -> None:
-    """Mark a worker-held rerun for deletion, on its freshly locked row; the
-    caller commits, then asks the worker to cancel it. Nothing is touched
-    until the worker lets go."""
+    """Mark a rerun for deletion, on its freshly locked row, before anything
+    of it is touched; the caller commits. One a worker holds is then asked to
+    be cancelled, and is deleted once the worker has let go."""
     await merge_run_options(session, run.id, delete_requested=True)
 
 
@@ -1993,7 +1999,8 @@ async def submit_edit(
     from vts.services import edit_lock
 
     repo = Repo(session)
-    locked = await _editable_run(session, run.id, lock_token)
+    run_id = run.id
+    locked = await _editable_run(session, run_id, lock_token)
     pause_requested = await bus.is_pause_requested(locked.id)
     if pause_requested and TaskStatus(locked.status) is TaskStatus.paused:
         # Ruling P: a pause is pending, the worker is finishing its step
@@ -2013,17 +2020,47 @@ async def submit_edit(
     waiting = PendingEdit.of(locked)
     if waiting is not None:
         start_stage = min(start_stage, waiting.start_stage)
+    stored = PendingEdit(options, start_stage, resend).to_json()
     if not holds_edit_for_worker(locked, pause_requested=False):
-        await apply_edit(
-            session, bus, locked, options=options, start_stage=start_stage, resend=resend,
-            lock_token=lock_token, settings=settings,
-        )
-        return True
-    locked.pending_edit = PendingEdit(options, start_stage, resend).to_json()
+        # Stored first: applying swaps files before its commit. If the process
+        # ends in between, the edit is applied again from the start, by the
+        # worker's start or at the first step boundary after a Resume, rather
+        # than the run going on over another version's files (vts-isid).
+        previous = locked.pending_edit
+        locked.pending_edit = stored
+        await session.commit()
+        locked = await _editable_run(session, run_id, lock_token)
+        if not holds_edit_for_worker(locked, pause_requested=False):
+            try:
+                await apply_edit(
+                    session, bus, locked, options=options, start_stage=start_stage,
+                    resend=resend, lock_token=lock_token, settings=settings,
+                )
+            except Exception:
+                await _withdraw_edit(session, run_id, stored, previous)
+                raise
+            return True
+        # Taken by a worker meanwhile (its lock had expired): it applies it.
+    locked.pending_edit = stored
     locked.edit_lock_token = None
     locked.edit_lock_until = None
     await session.commit()
     return False
+
+
+async def _withdraw_edit(
+    session: AsyncSession, run_id: uuid.UUID, stored: dict, previous: dict | None,
+) -> None:
+    """An edit that failed, and was answered so, must not be applied later:
+    what waited before it waits again."""
+    try:
+        await session.rollback()
+        locked = await Repo(session).lock_task(run_id)
+        if locked is not None and locked.pending_edit == stored:
+            locked.pending_edit = previous
+        await session.commit()
+    except Exception:  # noqa: BLE001 - the edit's own failure is raised
+        logger.exception("could not withdraw the failed edit of run %s", run_id)
 
 
 # The statuses a run a worker let go of keeps while its pending edit is

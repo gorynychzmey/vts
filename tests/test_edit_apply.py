@@ -2311,3 +2311,140 @@ async def test_the_mark_of_an_edit_stays_on_the_run(authed_app, client, redis, t
         answer = await client.get(url)
         assert answer.status_code == 200, url
         assert mark not in answer.text and "edit_id" not in answer.text
+
+
+# --- the API process ends while the files are being swapped (vts-isid) -------
+
+
+class _Died(BaseException):
+    """The process is gone: nothing after this point runs in it."""
+
+
+async def _rebase_that_dies(authed_app, client, redis, tmp_path, monkeypatch):
+    """A paused rerun from Prompts, edited to start from Transcription, whose
+    API process ends after the base's files are back and before the commit.
+    Returns (factory, root, rec_id, run_id, the original files)."""
+    from vts.services import reprocess
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    original = _files(root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    await _set(factory, run.id, status="paused")
+    _write(root, "outputs/transcript.txt", "of the rerun")
+    held = await _lock(client, run.id)
+    real = reprocess.restore_version
+
+    async def _restore_and_die(*args, **kwargs):
+        await real(*args, **kwargs)
+        raise _Died()
+
+    def _die(*args, **kwargs):
+        raise _Died()
+
+    with monkeypatch.context() as dying:
+        dying.setattr(reprocess, "restore_version", _restore_and_die)
+        dying.setattr(reprocess, "_undo_edit_files", _die)
+        async with factory() as session:
+            with pytest.raises(_Died):
+                await reprocess.submit_edit(
+                    session, _redis_bus(redis), await session.get(Task, run.id),
+                    lock_token=uuid.UUID(held["token"]),
+                    options={**BASE_OPTIONS, "language": "de"},
+                    start_stage=_stage("transcription"), resend=True,
+                )
+    assert _files(root)["outputs/transcript.txt"] == original["outputs/transcript.txt"]
+    return factory, root, rec_id, run.id, original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by", ["the worker's start", "a resume"])
+async def test_an_edit_whose_process_died_mid_swap_is_applied_again(
+    authed_app, client, redis, tmp_path, monkeypatch, by,
+):
+    """The rows say the rerun has a transcript, the files are the base's:
+    going on from there would pass the old results off as the new ones."""
+    from vts.services.reprocess import apply_pending_edit, settle_paused_pending_edits
+
+    factory, root, rec_id, run_id, original = await _rebase_that_dies(
+        authed_app, client, redis, tmp_path, monkeypatch,
+    )
+
+    if by == "a resume":
+        resp = await client.post("/api/tasks/resume", json={"task_ids": [str(run_id)]})
+        assert resp.json()["results"] == {str(run_id): "queued"}
+        # What the worker does before the run's first step.
+        async with factory() as session:
+            await apply_pending_edit(session, _redis_bus(redis), run_id, requeue=True)
+    else:
+        async with factory() as session:
+            await settle_paused_pending_edits(session, _redis_bus(redis))
+
+    run = await _run(factory, run_id)
+    assert (run.options["start_stage"], run.options["language"]) == ("transcription", "de")
+    assert run.pending_edit is None
+    assert (await _rows(factory, rec_id))[0] == []
+    assert "outputs/transcript.txt" not in _files(root)
+    base = root / "versions" / run.options["base_version"]
+    assert (base / "outputs/transcript.txt").read_bytes() == original["outputs/transcript.txt"]
+
+
+@pytest.mark.asyncio
+async def test_an_edit_that_failed_is_not_applied_later(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """The dialog was told it failed."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _paused_rerun_from_transcription(factory, root)
+    before = (await _run(factory, run_id)).options
+    held = await _lock(client, run_id)
+
+    async def _fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("vts.services.reprocess.clear_results_from_stage", _fail)
+    with pytest.raises(OSError):
+        await _edit(
+            client, rec_id, token=held["token"],
+            options={**BASE_OPTIONS, "language": "en"}, start_stage="transcription",
+        )
+
+    run = await _run(factory, run_id)
+    assert run.pending_edit is None
+    assert run.options == before
+
+
+@pytest.mark.asyncio
+async def test_a_run_taken_while_its_edit_was_stored_is_left_to_the_worker(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """The dialog's lock ran out as the edit was stored, and a worker took the
+    queued run: the edit waits for it, and no file is touched under it."""
+    from vts.services import reprocess
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _paused_rerun_from_transcription(factory, root)
+    files = _files(root)
+    held = await _lock(client, run_id)
+    real, calls = reprocess._editable_run, []
+
+    async def _taken_before_the_second_look(session, *args):
+        calls.append(1)
+        if len(calls) == 2 and not session.in_transaction():
+            await _set(factory, run_id, status="running")
+        return await real(session, *args)
+
+    monkeypatch.setattr(reprocess, "_editable_run", _taken_before_the_second_look)
+    resp = await _edit(
+        client, rec_id, token=held["token"],
+        options={**BASE_OPTIONS, "language": "en"}, start_stage="transcription",
+    )
+
+    assert (resp.status_code, resp.json()) == (202, {"applied": False, "pending": True})
+    run = await _run(factory, run_id)
+    assert (run.status, run.edit_lock_token) == (TaskStatus.running, None)
+    assert run.pending_edit["options"]["language"] == "en"
+    assert _files(root) == files

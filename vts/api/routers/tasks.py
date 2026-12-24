@@ -85,6 +85,7 @@ from vts.services.reprocess import (
     lock_run_for_delete,
     on_rerun_retry,
     request_delete,
+    restores_on_delete,
     undo_failed_retry,
     unfinished_run_guard,
 )
@@ -936,6 +937,11 @@ async def delete_tasks(
     artifacts_to_remove: list[Path] = []
     tasks_to_delete: list = []
     deferred: list = []
+    # Reruns no worker holds whose delete puts files back. That cannot be part
+    # of the commit, so their mark is committed first: if the process ends in
+    # between, the run is not resumed over the previous version's files, and
+    # the next delete, or the worker's start, finishes it (vts-isid).
+    restoring: list = []
     for task_id in request.task_ids:
         tid = str(task_id)
         task = task_map.get(task_id)
@@ -988,6 +994,9 @@ async def delete_tasks(
             if locked is not None and await _defers_delete(bus, locked):
                 await request_delete(session, task)
                 deferred.append(task)
+            elif locked is not None and restores_on_delete(locked):
+                await request_delete(session, task)
+                restoring.append(task)
             else:
                 doomed.append(task)
         await asyncio.gather(
@@ -1003,15 +1012,30 @@ async def delete_tasks(
                 artifacts_to_remove.append(artifact)
         for task in deferred:
             results[str(task.id)] = "deleting"
-        tasks_to_delete = [t for t in tasks_to_delete if t not in deferred]
+        tasks_to_delete = [
+            t for t in tasks_to_delete if t not in deferred and t not in restoring
+        ]
     # Read before the commit expires the deleted rows' attributes.
     deleted = [AnnouncedRun.of(t) for t in tasks_to_delete]
-    rerun_ids = [t.id for t in [*tasks_to_delete, *deferred] if _is_rerun_task(t)]
+    rerun_ids = [t.id for t in [*tasks_to_delete, *restoring, *deferred] if _is_rerun_task(t)]
+    restoring_ids = [t.id for t in restoring]
     paused_deferred = [t.id for t in deferred if t.status == TaskStatus.paused]
     await session.commit()
     # Committed: a rerun's mark (or its deletion) is visible before the
     # worker is asked to let go of it.
     await asyncio.gather(*[bus.request_cancel(run_id) for run_id in rerun_ids])
+    failure: Exception | None = None
+    for run_id in restoring_ids:
+        try:
+            done = await finish_requested_delete(session, run_id, settings=settings)
+        except Exception as exc:  # noqa: BLE001 - raised below, once the others are done
+            logger.exception("deleting rerun %s failed", run_id)
+            await session.rollback()
+            failure = failure or exc
+            continue
+        # None: another request finished it meanwhile, and announced it.
+        if done is not None:
+            deleted.append(done)
     # A paused run's worker may have honoured the pause and let go of it
     # before the mark was committed, and found no mark then. Its flag is gone
     # in that case: no worker holds the run, so the delete is finished here.
@@ -1028,6 +1052,8 @@ async def delete_tasks(
     await asyncio.gather(
         *[asyncio.to_thread(shutil.rmtree, artifact, True) for artifact in artifacts_to_remove]
     )
+    if failure is not None:
+        raise failure
     return BatchResultOut(results=results)
 
 
