@@ -1,4 +1,7 @@
+# Test tools with their own dependencies, exact like requirements.txt. Written
+# by hand; build.sh installs this file for the tests inside the image too.
 -r requirements.txt
+iniconfig==2.3.0
+pluggy==1.6.0
 pytest==8.4.2
-pytest-asyncio>=0.24,<1
-
+pytest-asyncio==0.26.0

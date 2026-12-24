@@ -25,8 +25,36 @@ git clone https://github.com/<owner>/vts.git
 cd vts
 python -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt -r requirements-dev.txt
+pip install -r requirements-dev.txt
 ```
+
+### Changing a dependency
+
+`requirements.txt` holds the exact version of every library, indirect ones
+included. The local environment, CI and the image all install it, so a new
+version arrives only as a commit. It is compiled from `requirements.in`, which
+lists what VTS uses directly and the versions it accepts. Do not edit
+`requirements.txt` by hand.
+
+Compile with Python 3.14 on Linux, the platform of CI and of the image, with
+[pip-tools](https://github.com/jazzband/pip-tools) in an environment of its own:
+
+```bash
+python3.14 -m venv /tmp/pip-tools && /tmp/pip-tools/bin/pip install pip-tools
+
+# After a change to requirements.in; everything else keeps its version:
+/tmp/pip-tools/bin/pip-compile --strip-extras requirements.in
+
+# A newer version of one library within its range:
+/tmp/pip-tools/bin/pip-compile --strip-extras --upgrade-package fastmcp requirements.in
+
+pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+Commit `requirements.in` and `requirements.txt` together. The test tools are
+pinned by hand in `requirements-dev.txt`. `tests/test_requirements_match_venv.py`
+fails when these files disagree with each other or with the environment.
 
 To run the full stack locally:
 

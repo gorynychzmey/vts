@@ -139,7 +139,7 @@ Windows build host note:
 If local host cannot run tests because of platform-specific dependency builds (for example Windows + `asyncpg`), run checks inside Linux container:
 
 ```bash
-docker compose run --rm -v "$(pwd)":/app webapi sh -lc "pip install pytest==8.4.2 && python -m pytest -q tests"
+docker compose run --rm -v "$(pwd)":/app webapi sh -lc "pip install -r requirements-dev.txt && python -m pytest -q tests"
 ```
 
 ## 5. DB migrations on webapi startup

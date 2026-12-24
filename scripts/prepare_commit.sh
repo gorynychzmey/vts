@@ -12,11 +12,11 @@ if [[ ! -x ".venv/bin/python3" ]]; then
 fi
 
 HASH_FILE=".venv/.requirements-hash"
-CURRENT_HASH="$(sha256sum requirements-dev.txt | cut -d' ' -f1)"
+CURRENT_HASH="$(cat requirements.txt requirements-dev.txt | sha256sum | cut -d' ' -f1)"
 STORED_HASH="$(cat "${HASH_FILE}" 2>/dev/null || true)"
 
 if [[ "${CURRENT_HASH}" != "${STORED_HASH}" ]]; then
-  echo "requirements-dev.txt changed, reinstalling..."
+  echo "The locked requirements changed, reinstalling..."
   .venv/bin/pip install -q -r requirements-dev.txt
   echo "${CURRENT_HASH}" > "${HASH_FILE}"
 fi

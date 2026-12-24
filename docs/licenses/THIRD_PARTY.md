@@ -38,8 +38,9 @@ How licenses were determined:
 
 ## 1. Runtime Python dependencies (`requirements.txt`, Built into the `vts` image)
 
-Versions with `==` are pinned; ranged ones are "resolved at build" and the
-observed version is given.
+The versions are those observed on the audit date. The ones shipped now, exact
+for every package, are in `requirements.txt`; "resolved" marks the direct
+dependencies that `requirements.in` gives as a range.
 
 ### 1.1 Direct dependencies
 
@@ -248,7 +249,7 @@ operator needs a legal basis; the product documentation should say so.
 | Component | Version | License | Note |
 |---|---|---|---|
 | pytest | 8.4.2 | MIT | `requirements-dev.txt` |
-| pytest-asyncio | resolved, observed 0.26.0 | Apache-2.0 | `requirements-dev.txt` |
+| pytest-asyncio | 0.26.0 | Apache-2.0 | `requirements-dev.txt` |
 | iniconfig, pluggy | observed | MIT | pytest dependencies |
 | Playwright (`tests/ui`) | `^1.40.0`, observed 1.61.1 | Apache-2.0 | Browser binaries it downloads (Chromium) are BSD-style plus third-party; never shipped |
 | Builder toolchain (gcc, cargo, rustc) | Debian 13 | GPL / MIT / Apache-2.0 | Builder stage only |

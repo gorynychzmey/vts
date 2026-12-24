@@ -16,7 +16,9 @@
 # weekly PRs for all of them would be noise that trains us to ignore the one
 # that matters. The version stays pinned either way — Dependabot proposes the
 # bump as a PR, and the Tests workflow (which runs on every pull_request to
-# main) says whether it is safe to take.
+# main) says whether it is safe to take. The PR changes the pin in
+# requirements.in and recompiles requirements.txt; Dependabot takes the Python
+# version and the pip-compile options from the header of requirements.txt.
 version: 2
 updates:
   - package-ecosystem: pip

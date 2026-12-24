@@ -1,0 +1,40 @@
+# What VTS depends on directly, and the versions it accepts. The exact versions
+# of all libraries, indirect ones included, are in requirements.txt, compiled
+# from this file; that is the file to install. How to change a version:
+# CONTRIBUTING.md, "Changing a dependency".
+fastapi==0.136.1
+uvicorn[standard]==0.35.0
+sqlalchemy[asyncio]==2.0.44
+pgvector==0.5.0
+asyncpg==0.31.0
+alembic==1.16.5
+redis[hiredis]==6.4.0
+httpx==0.28.1
+pydantic>=2.12.0,<3
+pydantic-settings>=2.12.0,<3
+python-multipart==0.0.32
+PyYAML==6.0.3
+pywebpush==2.3.0
+tokenizers>=0.21.0,<1
+# `default` brings yt-dlp-ejs (the YouTube challenge solver scripts), `deno`
+# brings the JavaScript runtime that runs them. Without both, YouTube's n/signature
+# challenges go unsolved and every web client gets SABR-only formats (vts-fv6c).
+# deno is a wheel carrying the binary, so it lands next to the interpreter,
+# where yt-dlp looks first.
+yt-dlp[default,deno]==2026.12.12
+deno==2.9.8
+# The CA bundle yt-dlp's downloads trust. Depended on directly only for the
+# floor: yt-dlp 2026.10.21 published a certifi advisory (old bundles leave the
+# download open to a man-in-the-middle) and its `default` extra now requires
+# certifi>=2026.10.19. The extra now sets that floor too; the explicit pin stays
+# so the floor survives if the extra is ever dropped again (prod once had
+# 2026.07.22). No upper bound: a newer bundle is always wanted.
+certifi>=2026.10.19
+fastmcp>=3.3,<4
+authlib>=1.6,<2
+itsdangerous>=2.2,<3
+cryptography==50.0.0
+# Validates a delivery target's merged config against the adapter's
+# config_schema (vts-929). Present transitively via fastmcp, but depended on
+# directly here so an unrelated mcp change cannot silently remove it.
+jsonschema>=4.26,<5
