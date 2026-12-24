@@ -10,6 +10,7 @@ import uuid
 from typing import Any
 
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -40,6 +41,7 @@ from vts.delivery.consumer import delivery_loop
 from vts.pipeline.processor import TaskProcessor
 from vts.services.redis_bus import AnnouncedRun, RedisBus, announce_status
 from vts.services.redis_client import make_redis
+from vts.services.redis_outage import ask, redis_outage, wake_on_message
 from vts.services.step_weights_recompute import recompute_all_users
 from vts.services.upload_session import delete_abandoned_sessions, find_abandoned_sessions
 from vts.services.versions_retention import sweep_versions
@@ -296,7 +298,7 @@ async def _publish_lane_snapshot(redis: Redis, prefix: str, snapshot: dict[str, 
     # Best-effort cache (10s TTL): a transient Redis failure here must never
     # propagate into LaneManager's slot bookkeeping, so swallow and log.
     try:
-        await redis.setex(f"{prefix}queue:lanes", 10, json.dumps(snapshot))
+        await ask(redis.setex(f"{prefix}queue:lanes", 10, json.dumps(snapshot)))
     except Exception:
         logging.getLogger("vts.worker").warning(
             "failed to publish lane snapshot", exc_info=True
@@ -325,6 +327,9 @@ class WorkerPool:
     does not go on reading `running` (``_settle_let_go``), nor does one it
     never had (``settle_unheld``), and a run it has does not read `queued`
     (``hold_active``).
+
+    While Redis is away the runs it has go on, and no other is taken: whether
+    one was asked to stop is not known then (vts-8p5y).
     """
 
     def __init__(
@@ -347,6 +352,9 @@ class WorkerPool:
         # task_id -> monotonic deadline after which a pending pause stops
         # being cooperative and is enforced with atask.cancel().
         self._pause_deadline: dict[uuid.UUID, float] = {}
+        # Redis did not answer for an active run: what was asked of the runs
+        # is asked again once it does (`_repeat_requests`).
+        self._requests_unknown = False
         self._next_unheld_sweep = 0.0
         self._log = logging.getLogger("vts.worker")
 
@@ -369,6 +377,13 @@ class WorkerPool:
                 output = task_id and (await session.execute(
                     select(Task.recording_id, Task.artifact_dir).where(Task.id == task_id)
                 )).one_or_none()
+                if task_id is not None:
+                    canceled = await ask(self._bus.is_cancel_requested(task_id))
+                    if canceled is None:
+                        # Not known whether it may start. Before the commit,
+                        # so it stays queued rather than read `running`.
+                        await session.rollback()
+                        break
                 await session.commit()
 
             if task_id is None:
@@ -378,11 +393,11 @@ class WorkerPool:
             # carries a cancel request, and must be deleted, not just
             # cancelled (vts-6ybt).
             if await self._delete_if_requested(task_id):
-                await self._bus.clear_cancel_request(task_id)
+                await ask(self._bus.clear_cancel_request(task_id))
                 continue
 
-            if await self._bus.is_cancel_requested(task_id):
-                await self._bus.clear_cancel_request(task_id)
+            if canceled:
+                await ask(self._bus.clear_cancel_request(task_id))
                 self._log.info("skipping canceled task %s before start", task_id)
                 async with self._session_factory() as session:
                     repo = Repo(session)
@@ -390,7 +405,11 @@ class WorkerPool:
                     await session.commit()
                 continue
 
-            if await self._bus.is_pause_requested(task_id):
+            paused = await ask(self._bus.is_pause_requested(task_id))
+            if paused is None:
+                # Redis went away since: the sweep settles the run.
+                break
+            if paused:
                 # Symmetric with the cancel check above, for the same reason
                 # watch_cancels now honours pause: admitting a task whose pause
                 # is still pending starts a step that the very next
@@ -405,7 +424,8 @@ class WorkerPool:
                 await self._settle_let_go(task_id)
                 continue
 
-            await self._bus.clear_cancel_request(task_id)
+            # A cancel asked for since the look above stays: `watch_cancels`
+            # sees to it.
             if output:
                 self._outputs[task_id] = (output.recording_id, output.artifact_dir)
             self._active[task_id] = asyncio.create_task(
@@ -459,17 +479,28 @@ class WorkerPool:
 
         A cancel keeps interrupting immediately: the task is being discarded,
         so there is no cooperative shutdown worth waiting for.
+
+        While Redis is away nothing is known, and nobody is interrupted. The
+        step could not see the pause either, so its grace starts anew.
         """
         now = time.monotonic()
         for task_id, atask in list(self._active.items()):
             if task_id in self._cancel_sent:
                 continue
-            if await self._bus.is_cancel_requested(task_id):
+            canceled = await ask(self._bus.is_cancel_requested(task_id))
+            if canceled:
                 self._log.info("cancel requested for running task %s", task_id)
                 atask.cancel()
                 self._cancel_sent.add(task_id)
                 continue
-            if not await self._bus.is_pause_requested(task_id):
+            paused = None if canceled is None else await ask(self._bus.is_pause_requested(task_id))
+            if paused is None:
+                self._requests_unknown = True
+                self._pause_deadline = dict.fromkeys(
+                    self._pause_deadline, time.monotonic() + _PAUSE_GRACE_S,
+                )
+                return
+            if not paused:
                 # The flag is gone — the pause was withdrawn mid-window. Drop
                 # the deadline so a later pause gets a full window of its own
                 # rather than inheriting an already-expired one and being
@@ -492,6 +523,29 @@ class WorkerPool:
             )
             atask.cancel()
             self._cancel_sent.add(task_id)
+        if self._requests_unknown:
+            await self._repeat_requests()
+
+    async def _repeat_requests(self) -> None:
+        """Redis is back: request again what the rows say was asked of the
+        active runs. A delete is committed although its cancel could not be
+        requested, and a Redis that was restarted may have lost its flags."""
+        async with self._session_factory() as session:
+            for task_id, atask in list(self._active.items()):
+                if atask.done() or task_id in self._cancel_sent:
+                    continue
+                # Under the run's lock, as a resume withdraws them.
+                run = await Repo(session).lock_task(task_id)
+                try:
+                    if run is None or is_being_deleted(run):
+                        await self._bus.request_cancel(task_id)
+                    elif run.status == TaskStatus.paused:
+                        await self._bus.request_pause(task_id)
+                except RedisError as exc:
+                    redis_outage.failed(exc)
+                    return
+                await session.commit()
+        self._requests_unknown = False
 
     async def reap(self) -> None:
         """Collect finished coroutines, log outcomes, clear bookkeeping."""
@@ -507,7 +561,9 @@ class WorkerPool:
                 crash = exc
                 self._log.exception("task %s crashed with unhandled exception", task_id)
             finally:
-                await self._bus.clear_cancel_request(task_id)
+                # Left up while Redis is away, it expires; a resume and an edit
+                # withdraw it too.
+                await ask(self._bus.clear_cancel_request(task_id))
                 self._active.pop(task_id, None)
                 self._cancel_sent.discard(task_id)
                 self._pause_deadline.pop(task_id, None)
@@ -547,9 +603,15 @@ class WorkerPool:
         on any other run has nobody left to honour it and is withdrawn. Under
         the run's lock, as a resume, a delete and an edit are.
 
+        While Redis is away a paused run cannot be told from one to go on
+        with: only a crash of the run's own is written then, and the rest is
+        left to the sweep. So is a coroutine that ended for want of Redis.
+
         A shutdown does not come here (`cancel_all`): its runs stay `running`
         for the start-up requeue.
         """
+        if isinstance(crash, RedisError):
+            crash = None
         try:
             async with self._session_factory() as session:
                 repo = Repo(session)
@@ -557,10 +619,13 @@ class WorkerPool:
                 if run is None or is_being_deleted(run):
                     await session.commit()
                     return False
-                flagged = await self._bus.is_pause_requested(task_id)
+                flagged = await ask(self._bus.is_pause_requested(task_id))
+                if flagged is None and crash is None:
+                    await session.commit()
+                    return False
                 if run.status not in WORKER_HELD_STATUSES:
                     if flagged:
-                        await self._bus.clear_pause_request(task_id)
+                        await ask(self._bus.clear_pause_request(task_id))
                     await session.commit()
                     return False
                 announced, extra = AnnouncedRun.of(run), {}
@@ -573,7 +638,7 @@ class WorkerPool:
                     status = TaskStatus.queued
                 await repo.set_task_status(run, status, error_message=extra.get("error"))
                 if flagged:
-                    await self._bus.clear_pause_request(task_id)
+                    await ask(self._bus.clear_pause_request(task_id))
                 await session.commit()
                 self._log.info("run %s had no worker any more; it is %s", task_id, status.value)
                 if status is TaskStatus.failed:
@@ -656,11 +721,14 @@ class WorkerPool:
             )).all()
         queued = False
         for task_id, status in rows:
-            # A short Redis outage must not take the worker loop down: log,
-            # skip, and the next sweep settles the run.
+            # One run must not take the worker loop down: log, skip, and the
+            # next sweep settles it.
             try:
-                # A paused run without the flag is simply paused.
-                if status == TaskStatus.paused and not await self._bus.is_pause_requested(task_id):
+                # A paused run without the flag is simply paused; one whose
+                # flag is not known, while Redis is away, waits.
+                if status == TaskStatus.paused and not await ask(
+                    self._bus.is_pause_requested(task_id)
+                ):
                     continue
                 if await self._delete_if_requested(task_id):
                     continue
@@ -781,7 +849,6 @@ async def worker_loop() -> None:
     versions_gc_task: asyncio.Task[None] | None = None
     archives_task: asyncio.Task[None] | None = None
     delivery_task: asyncio.Task[None] | None = None
-    pubsub = None
     pool = WorkerPool(
         session_factory=SessionLocal,
         bus=bus,
@@ -797,15 +864,14 @@ async def worker_loop() -> None:
         # re-attaching run that has already POSTed a fresh job under the same id.
         await reconcile_diarization_jobs(processor, log)
 
+        # Without Redis the worker does not start: the recovery above needs it
+        # too, and the restart repeats it. Once started, it outlives an outage.
         pubsub = redis.pubsub()
         await pubsub.subscribe(notify_channel)
         wakeup = asyncio.Event()
-
-        async def _pump() -> None:
-            async for _ in pubsub.listen():
-                wakeup.set()
-
-        pump_task = asyncio.create_task(_pump())
+        pump_task = asyncio.create_task(
+            wake_on_message(redis, notify_channel, wakeup, pubsub=pubsub)
+        )
 
         if settings.progress_weights_enabled:
             weights_task = asyncio.create_task(_step_weights_loop())
@@ -826,9 +892,10 @@ async def worker_loop() -> None:
         )
 
         while True:
+            # Before the turn: what wakes the loop during it is not lost.
+            wakeup.clear()
             admitted = await pool.tick()
             if not admitted and pool.active_count == 0:
-                wakeup.clear()
                 with suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(wakeup.wait(), timeout=5.0)
             else:
@@ -862,10 +929,6 @@ async def worker_loop() -> None:
             delivery_task.cancel()
             with suppress(asyncio.CancelledError):
                 await delivery_task
-        if pubsub is not None:
-            with suppress(Exception):
-                await pubsub.unsubscribe(notify_channel)
-                await pubsub.aclose()
         await redis.aclose()
         for file_task in file_tasks:
             with suppress(asyncio.CancelledError):

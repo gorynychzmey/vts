@@ -23,6 +23,7 @@ from vts.delivery.queue import backoff_seconds
 from vts.delivery.registry import UnknownAdapter, get_adapter
 from vts.delivery.resolve import resolve_variant
 from vts.services.redis_bus import AnnouncedRun, RedisBus
+from vts.services.redis_outage import wake_on_message
 
 logger = logging.getLogger("vts.delivery")
 
@@ -172,24 +173,17 @@ async def delivery_loop(session_factory, settings, redis) -> None:
     """
     notify_channel = f"{settings.redis_prefix}delivery:notify"
     bus = RedisBus(redis, settings)
-    pubsub = redis.pubsub()
-    await pubsub.subscribe(notify_channel)
     wakeup = asyncio.Event()
-
-    async def _pump() -> None:
-        async for _ in pubsub.listen():
-            wakeup.set()
-
-    pump = asyncio.create_task(_pump())
+    pump = asyncio.create_task(wake_on_message(redis, notify_channel, wakeup))
     try:
         while True:
+            wakeup.clear()
             try:
                 processed = await delivery_tick(session_factory, settings, utcnow(), bus)
             except Exception:
                 logger.exception("delivery tick failed; continuing")
                 processed = 0
             if not processed:
-                wakeup.clear()
                 with suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(wakeup.wait(), timeout=5.0)
             else:
@@ -198,6 +192,3 @@ async def delivery_loop(session_factory, settings, redis) -> None:
         pump.cancel()
         with suppress(BaseException):
             await pump
-        with suppress(Exception):
-            await pubsub.unsubscribe(notify_channel)
-            await pubsub.aclose()

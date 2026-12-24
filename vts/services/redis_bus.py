@@ -11,6 +11,7 @@ from typing import Any, NamedTuple
 from redis.asyncio import Redis
 
 from vts.core.config import Settings
+from vts.services.redis_outage import ask
 
 logger = logging.getLogger(__name__)
 
@@ -160,6 +161,8 @@ class RedisBus:
         data: dict[str, Any],
         throttle_key: str | None = None,
     ) -> None:
+        """Best-effort: an event is a courtesy to open pages, and a run must
+        not fail for want of one while Redis is away (vts-8p5y)."""
         if event == "task_status" and "recording_id" not in data:
             # Never raise here: a publish follows a commit, and an exception
             # would turn a finished run into a failed one. Clients treat null
@@ -183,4 +186,4 @@ class RedisBus:
             "event": event,
             "data": data,
         }
-        await self.redis.publish(self.events_channel, json.dumps(payload, ensure_ascii=True))
+        await ask(self.redis.publish(self.events_channel, json.dumps(payload, ensure_ascii=True)))
