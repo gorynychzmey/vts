@@ -40,7 +40,7 @@ async function serve({ presets = [preset()], prompts = PROMPTS, targets = [targe
   const server = {
     posts: [], patches: [], refusal: null, promptsFail: false, presetsGate: null,
     // Dictionaries: held until the promise resolves, or answered with 404.
-    dictGate: null, dictFail: "", postGate: null, promptsGate: null,
+    dictGate: null, dictFail: "", postGate: null, promptsGate: null, targetsGate: null,
   };
   server.stub = await startRecordServer({
     api: {
@@ -85,6 +85,7 @@ async function serve({ presets = [preset()], prompts = PROMPTS, targets = [targe
       }
       if (path === "/api/prompts" && server.promptsFail) return send({ detail: "down" }, 500);
       if (path === "/api/prompts" && server.promptsGate) await server.promptsGate;
+      if (path === "/api/delivery-targets" && server.targetsGate) await server.targetsGate;
       if (path === "/api/presets" && server.presetsGate) await server.presetsGate;
       return false;
     },
@@ -483,6 +484,17 @@ export async function run() {
       expect("summary while the prompts are read", await summaryIs(page, waiting), waiting);
       deliver();
       expect("summary with the prompts", await summaryIs(page, SUMMARY), SUMMARY);
+    });
+
+    // The failure shows at once, not only when something else redraws the line.
+    let connect;
+    const failedFirst = {
+      before: (s) => { s.promptsFail = true; s.targetsGate = new Promise((r) => { connect = r; }); },
+    };
+    await group("prompts failed, the rest on its way", failedFirst, WIDTHS[0], async ({ page, expect }) => {
+      const want = "Transcript · Standard summary";
+      expect("summary", await summaryIs(page, want), want);
+      connect();
     });
 
     // The line says what the form holds, whatever changed it.
