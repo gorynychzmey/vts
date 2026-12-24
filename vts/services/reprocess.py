@@ -1287,6 +1287,10 @@ def _undo_retry_swap(
             restore_version_files(recording, options["base_version"], lost_ok=lost_ok)
             restore_version_files(recording, version_id, lost_ok=lost_ok)
             annotate_version(recording, version_id, **{SWAPPED_FOR: None})
+            logger.warning(
+                "put back the files of run %s from %s: a Retry of it did not commit",
+                run_id, version_id,
+            )
             return
     if lost_ok and _unreadable_since(recording, options):
         # One of those may have been the Retry's copy, whose mark is lost with
@@ -1369,6 +1373,38 @@ async def settle_edit_files(session: AsyncSession, run: Task, *, lost_ok: bool =
     await run_in_thread(
         _put_back_files, _plain_row(recording), run.id, options, marked, lost_ok=lost_ok,
     )
+
+
+async def settle_parked_reruns(session: AsyncSession) -> None:
+    """`settle_edit_files` for every parked rerun, for the worker's start.
+
+    A process that died in the middle of a Retry, or of an edit, left the
+    recording showing the failed run's files, and nothing takes such a run up
+    by itself. Each run under its own lock and in its own transaction; one
+    that cannot be settled is logged and left for the next start, or for
+    whoever acts on it. One whose delete is pending is left to the delete."""
+    run_ids = (await session.scalars(
+        select(Task.id)
+        .where(
+            Task.status == TaskStatus.failed,
+            Task.options["base_version"].as_string().isnot(None),
+            Task.options["base_restored"].as_string().isnot(None),
+            Task.options["rerun_completed"].as_string().is_(None),
+            Task.options["delete_requested"].as_string().is_(None),
+        )
+        .order_by(Task.created_at)
+    )).all()
+    await session.commit()
+    for run_id in run_ids:
+        try:
+            run = await _lock_run(session, run_id)
+            # Read afresh: a Retry from the API may have taken it meanwhile.
+            if run is not None and is_parked(run) and TaskStatus(run.status) is TaskStatus.failed:
+                await settle_edit_files(session, run)
+            await session.commit()
+        except Exception:  # noqa: BLE001 - one run must not stop the others
+            await session.rollback()
+            logger.exception("the files of parked rerun %s could not be put back", run_id)
 
 
 async def settle_files_or_refuse(

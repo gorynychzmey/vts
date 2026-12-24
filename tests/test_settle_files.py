@@ -1218,3 +1218,55 @@ async def test_an_old_run_does_not_keep_the_recording_from_its_archive(
 
     assert await _archive(client, rec_id, old, "the recording") == "archived"
     assert _files(root)[T] == b"of the newer run"
+
+
+# --- a Retry that died, and nobody who touches the run --------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_workers_start_puts_back_what_a_retry_that_died_replaced(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """Pages, downloads and MCP showed the failed run's text until somebody
+    resumed or canceled it. One run that cannot be helped stops no other."""
+    _app, factory = authed_app
+    broken, root = tmp_path / "broken", tmp_path / "art"
+    _rec, broken_run = await _parked_rerun(factory, broken, "transcription")
+    _rec, run_id = await _parked_rerun(factory, root, "transcription")
+    parked = _files(root)
+    options = (await _run(factory, run_id)).options
+    await _retry_that_died(factory, broken_run)
+    await _retry_that_died(factory, run_id)
+    assert _files(root)[T] != parked[T]
+    (_version_made_for(broken, "retry-") / "manifest.json").write_text("{")
+    left = _files(broken)
+
+    await _start_the_worker(monkeypatch, factory)
+
+    assert _files(root) == parked
+    assert _swap_marks(root) == []
+    run = await _run(factory, run_id)
+    assert (run.status, run.options) == (TaskStatus.failed, options)
+    assert _files(broken) == left
+
+
+@pytest.mark.asyncio
+async def test_the_workers_start_looks_only_at_parked_runs(
+    authed_app, tmp_path, monkeypatch,
+):
+    _app, factory = authed_app
+    _rec, parked = await _parked_rerun(factory, tmp_path / "parked", "transcription")
+    await _paused_rerun_from_transcription(factory, tmp_path / "paused")
+    await _first_run(factory, tmp_path / "first", status="failed")
+    _rec, doomed = await _parked_rerun(factory, tmp_path / "doomed", "transcription")
+    await _set(factory, doomed, status="completed")
+    seen = []
+
+    async def _settle_seen(session, run, **kwargs):
+        seen.append(run.id)
+
+    monkeypatch.setattr(reprocess, "settle_edit_files", _settle_seen)
+    async with factory() as session:
+        await reprocess.settle_parked_reruns(session)
+
+    assert seen == [parked]

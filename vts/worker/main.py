@@ -32,6 +32,7 @@ from vts.services.reprocess import (
     is_being_deleted,
     on_rerun_failed,
     recover_failed_reruns,
+    settle_parked_reruns,
     recover_interrupted_starts,
     settle_paused_pending_edits,
     settle_pending_edit,
@@ -125,6 +126,15 @@ async def recover_pending_tasks(
             log.info("restored the previous version for failed reruns: %s", len(restored))
     except Exception:  # noqa: BLE001 - recovery must never break startup
         log.warning("restoring failed reruns failed", exc_info=True)
+    # Failed reruns whose Retry died after it had replaced the recording's
+    # files: the recording shows its previous version's again (vts-isid).
+    try:
+        async with SessionLocal() as session:
+            await asyncio.wait_for(
+                settle_parked_reruns(session), timeout=_START_UP_SWEEP_TIMEOUT_S,
+            )
+    except Exception:  # noqa: BLE001 - recovery must never break startup
+        log.warning("putting back the files of parked reruns failed", exc_info=True)
     # Edits a dialog's Start left pending on runs that ended paused while no
     # worker settled them (a worker that died after a forced pause): applied
     # under the pause (vts-6ybt).
