@@ -41,6 +41,7 @@ import { mediaAvailable } from "./media.js";
 import { openReprocessDialog } from "./reprocess-dialog.js";
 import { resultTabs } from "./tabs.js";
 import { followsContentRun } from "./task-state.js";
+import { reread } from "./load.js";
 
 function shareLabel(tab) {
   if (tab.kind === "prompt") return tab.label;
@@ -344,17 +345,6 @@ export function mountActions(ctx, slotEl) {
     field.focus();
   }
 
-  // Re-read after an action that succeeded: a failed read must not report
-  // the action as failed; the live re-reads try again by themselves.
-  async function reread() {
-    try {
-      await ctx.refresh();
-    } catch (err) {
-      console.warn("re-reading the recording after an action failed", err);
-      ctx.live?.resync();
-    }
-  }
-
   // ---- The actions ----
   const ACTIONS = {
     rename: startRename,
@@ -377,12 +367,12 @@ export function mountActions(ctx, slotEl) {
       const runId = String(ctx.runs[0].id);
       const outcome = await cancelRunConfirmed(runId);
       if (outcome === "deleting") markDeleting(runId);
-      if (outcome === "deleted" || outcome === "deleting") await reread();
+      if (outcome === "deleted" || outcome === "deleting") await reread(ctx, "an action");
     },
     async archive() {
       // Every run of the recording is archived with it: the re-read brings
       // the runs back archived (About processing) and the media gone.
-      if (await archiveRecordingConfirmed(ctx.recording.id)) await reread();
+      if (await archiveRecordingConfirmed(ctx.recording.id)) await reread(ctx, "an action");
     },
     async delete() {
       // Deletes the recording and every run of it at once (vts-6ybt): close
