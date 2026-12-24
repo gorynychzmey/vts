@@ -100,8 +100,10 @@ async def _lock_run_with_newest(
     run's to put in order (`settle_edit_files`).
 
     In id order, as an archive or a delete locks several runs of a recording.
-    One a worker holds is left alone: its files were settled before its first
-    step, and the lock would hold up the worker."""
+    Whoever holds the newest one (a Retry, a failure) may write rows that name
+    the other, so that must stay possible while this waits. A run a worker
+    holds is left alone: its files were settled before its first step, and the
+    lock would hold up the worker."""
     task = await repo.get_task_for_user(user_id, task_id)
     if task is None:
         return None, None
@@ -114,7 +116,10 @@ async def _lock_run_with_newest(
     ):
         newest = None
     ids = {task_id} if newest is None else {task_id, newest.id}
-    locked = {run_id: await repo.lock_task(run_id) for run_id in sorted(ids, key=str)}
+    locked = {
+        run_id: await repo.lock_task(run_id, may_be_named=True)
+        for run_id in sorted(ids, key=str)
+    }
     return locked[task_id], locked[newest.id] if newest is not None else None
 
 

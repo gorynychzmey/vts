@@ -773,16 +773,22 @@ class Repo:
         (or a task that is gone)."""
         return await self.session.scalar(select(Task.recording_id).where(Task.id == task_id))
 
-    async def lock_task(self, task_id: uuid.UUID) -> Task | None:
+    async def lock_task(
+        self, task_id: uuid.UUID, *, may_be_named: bool = False,
+    ) -> Task | None:
         """The task's row, locked until this session's next commit
         (`SELECT … FOR UPDATE`), its columns read afresh over whatever the
         session held. The steps come along: reading afresh resets the loaded
-        relation, and a lazy load is not allowed in async code."""
+        relation, and a lazy load is not allowed in async code.
+
+        With `may_be_named` (`FOR NO KEY UPDATE`) others may still write rows
+        that refer to the task, for a caller that waits for more locks while
+        it holds this one. It excludes every other `lock_task` all the same."""
         return await self.session.scalar(
             select(Task)
             .options(selectinload(Task.steps))
             .where(Task.id == task_id)
-            .with_for_update(of=Task)
+            .with_for_update(of=Task, key_share=may_be_named)
             .execution_options(populate_existing=True)
         )
 

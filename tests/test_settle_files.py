@@ -1323,9 +1323,9 @@ async def test_naming_voices_locks_the_runs_in_the_order_an_archive_does(
     _app, factory = authed_app
     real, locked = Repo.lock_task, []
 
-    async def _lock_task(self, task_id):
+    async def _lock_task(self, task_id, **kwargs):
         locked.append(task_id)
-        return await real(self, task_id)
+        return await real(self, task_id, **kwargs)
 
     # Random ids: enough of them that the newer run's sorts first in one.
     for n in range(8):
@@ -1337,3 +1337,43 @@ async def test_naming_voices_locks_the_runs_in_the_order_an_archive_does(
             locked.clear()
             await _name_a_voice(client, shown)
         assert locked[:2] == sorted([shown, run_id], key=str)
+
+
+@pytest.mark.asyncio
+async def test_a_save_that_waits_for_the_newest_run_lets_others_refer_to_the_one_shown(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """A Retry or a failure holds the newest run and writes rows that name the
+    run shown: a save holding that one while it waits would lock both up."""
+    from sqlalchemy import text
+
+    from vts.db.repo import Repo
+
+    _app, factory = authed_app
+    # The save locks the run shown first when that one's random id is lower.
+    for n in range(20):
+        rec_id, run_id = await _parked_rerun(factory, tmp_path / f"art{n}", "prompts")
+        async with factory() as session:
+            shown = (await session.get(Recording, rec_id)).source_task_id
+        if str(shown) < str(run_id):
+            break
+    real, waits = Repo.lock_task, asyncio.Event()
+
+    async def _lock_task(self, task_id, **kwargs):
+        if task_id == run_id:
+            waits.set()
+        return await real(self, task_id, **kwargs)
+
+    async with factory() as session:
+        await reprocess._lock_run(session, run_id)
+        monkeypatch.setattr(Repo, "lock_task", _lock_task)
+        saving = asyncio.create_task(_name_a_voice(client, shown))
+        await waits.wait()
+        await session.execute(text("SET LOCAL lock_timeout = '2s'"))
+        # What a foreign key to the run shown makes the database do.
+        await session.execute(
+            text("SELECT 1 FROM tasks WHERE id = :id FOR KEY SHARE"), {"id": shown},
+        )
+        assert not saving.done()
+        await session.commit()
+    await saving
