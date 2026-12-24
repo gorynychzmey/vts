@@ -982,6 +982,17 @@ class Repo:
         await self.session.flush()
         return segment
 
+    @staticmethod
+    def is_current_run(recording: Recording, task: Task, newest: Task | None) -> bool:
+        """Whether the recording's results are this run's to write: see the
+        reasons in `upsert_recording_for_task`. `newest` is its newest run."""
+        return not is_parked_rerun_options(task.options) and (
+            recording.source_task_id is None
+            or recording.source_task_id == task.id
+            or newest is None
+            or newest.id == task.id
+        )
+
     async def upsert_recording_for_task(self, task: Task) -> "Recording":
         """The recording this task produces, created on first call and updated
         after (vts-8w1r).
@@ -1045,12 +1056,7 @@ class Repo:
         # is not current, even as the newest run or with the pointer cleared:
         # its re-index must not write over the restored results. A Retry
         # makes it current again.
-        current = not is_parked_rerun_options(task.options) and (
-            recording.source_task_id is None
-            or recording.source_task_id == task.id
-            or newest is None
-            or newest.id == task.id
-        )
+        current = self.is_current_run(recording, task, newest)
         # A legacy task is linked to the recording it now has.
         task.recording_id = recording.id
         if current:

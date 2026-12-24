@@ -14,7 +14,9 @@ their own error shape (an HTTP status, an MCP tool error).
 from __future__ import annotations
 
 import json
+import logging
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -29,11 +31,17 @@ from vts.core.config import Settings
 from vts.db.models import Recording, Task, TaskStatus
 from vts.db.repo import Repo
 from vts.pipeline.rerender import load_speaker_matches, rerender_transcript, resolve_noise_labels
+from vts.pipeline.steps.base import run_in_thread
 from vts.pipeline.steps.transcription import effective_language
 from vts.services import task_status
 from vts.services.diarization.merge import speaker_label_word, speaker_shares
 from vts.services.indexing import reindex_task
 from vts.services.redis_bus import RedisBus
+from vts.services.voice_names_undo import (
+    forget_transcript,
+    keep_transcript,
+    settle_transcript,
+)
 from vts.services.voice_labels import voice_display_labels
 from vts.services.reprocess import (
     WORKER_HELD_STATUSES,
@@ -42,6 +50,9 @@ from vts.services.reprocess import (
     settle_files_or_refuse,
     unfinished_run_guard,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 # A fragment this close to one the person already has is that same fragment.
@@ -123,6 +134,156 @@ async def _lock_run_with_newest(
     return locked[task_id], locked[newest.id] if newest is not None else None
 
 
+async def _lock_run_for_names(
+    session: AsyncSession, repo: Repo, user_id: uuid.UUID, task_id: uuid.UUID,
+    *, continue_task: bool,
+) -> tuple[Task, Recording | None]:
+    """The run whose voices are to be named and its recording (None for a
+    legacy task without one), locked and read afresh, the files in order.
+    Every refusal that depends on them. The runs first, then the recording,
+    as every writer takes them."""
+    task, newest = await _lock_run_with_newest(repo, user_id, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if not is_parked_rerun_options(task.options) and not is_being_parked(task):
+        # Before anything is read from the recording's files: an edit that died
+        # may have left another version's, and what is written over those is
+        # lost when they are put back (vts-isid).
+        try:
+            await settle_files_or_refuse(session, task)
+            if newest is not None:
+                await settle_files_or_refuse(session, newest)
+        except FilesUnsettled as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.reason) from exc
+    # From here to the commit nobody else replaces the files or the bindings:
+    # a restore, a start and an edit write the recording's row first.
+    recording_id = await repo.recording_id_for_task(task_id)
+    recording = await repo.lock_recording(recording_id) if recording_id is not None else None
+    if not can_resolve_speakers_task(task):
+        raise HTTPException(status_code=409, detail="cannot_resolve_speakers")
+    if continue_task and (task.options or {}).get("delete_requested"):
+        # The run's delete was requested: it is not queued again (vts-6ybt).
+        raise HTTPException(status_code=409, detail="being_deleted")
+    if is_parked_rerun_options(task.options) or is_being_parked(task):
+        # A failed rerun whose recording is back at its previous version, or on
+        # its way there: the voices on disk are the previous version's, not this
+        # run's, and it continues only through Retry, which first brings its own
+        # results back (vts-6ybt). Queued from here it would run over the old ones.
+        raise HTTPException(status_code=409, detail="not_current_run")
+    if recording is not None and not repo.is_current_run(
+        recording, task, await repo.latest_task_for_recording(user_id, recording.id),
+    ):
+        # The files are another run's, or will be: a restore still to come
+        # would take the names with it.
+        raise HTTPException(status_code=409, detail=VOICES_CHANGED)
+    return task, recording
+
+
+# The results are others than those the user named the voices of.
+VOICES_CHANGED = "voices_changed"
+
+
+@dataclass(frozen=True)
+class _Clip:
+    path: Path
+    audio: bytes | None  # None: the file is missing
+    duration_sec: float
+
+
+@dataclass(frozen=True)
+class _Voices:
+    """What the embeddings of a save are computed from. Two that are equal
+    were read from the same results. `clips` are those of the voices asked
+    for; one without any is missing."""
+
+    diarization: bytes
+    previews: bytes
+    embedding_model: str
+    clips: dict[str, _Clip]
+
+
+def _read_voices(artifact_dir: str, labels: Iterable[str]) -> _Voices:
+    """Blocking."""
+    outputs = Path(artifact_dir) / "outputs"
+
+    def _read(name: str) -> bytes:
+        path = outputs / name
+        return path.read_bytes() if path.exists() else b""
+
+    diarization, previews = _read("diarization.json"), _read("speaker_previews.json")
+    model = (json.loads(diarization) if diarization else {}).get("embedding_model", "") or ""
+    listed = json.loads(previews) if previews else {}
+    clips = {}
+    for label in labels:
+        if listed.get(label):
+            clip = listed[label][0]
+            path = Path(clip["path"])
+            clips[label] = _Clip(
+                path, path.read_bytes() if path.exists() else None,
+                float(clip["end"]) - float(clip["start"]),
+            )
+    return _Voices(diarization, previews, model, clips)
+
+
+def _clip_to_add(voices: _Voices, label: str) -> _Clip:
+    """The clip a voice's new fragment is made from, or a 422."""
+    if not voices.embedding_model:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "cannot add voice fragment: task has no embedding model "
+                "(diarization.json missing or incomplete)"
+            ),
+        )
+    clip = voices.clips.get(label)
+    if clip is None:
+        raise HTTPException(
+            status_code=422,
+            detail=f"No preview fragment available for speaker_label {label!r}",
+        )
+    if clip.audio is None:
+        raise HTTPException(
+            status_code=422, detail=f"Preview fragment file missing: {clip.path}",
+        )
+    return clip
+
+
+async def _embed(diarization: Any, voices: _Voices) -> dict[str, list[float]]:
+    """One remote call per voice, so no lock may be held."""
+    embeddings = {}
+    for label, clip in voices.clips.items():
+        try:
+            embeddings[label] = await diarization.embed(clip.path)
+        except FileNotFoundError as exc:
+            # It was there under the lock: other results have taken its place.
+            raise HTTPException(status_code=409, detail=VOICES_CHANGED) from exc
+    return embeddings
+
+
+async def _settle_failed_save(
+    session: AsyncSession, recording_id: uuid.UUID | None, artifact_dir: str,
+) -> bool:
+    """A save raised after it began to write the transcript: put back what the
+    rows describe. Returns whether it was committed all the same (the
+    connection broke after the server had committed); the lock waits for a
+    commit the server is still working on. When any of this fails, the copy
+    stays for whoever uses the files next. Commits."""
+    try:
+        await session.rollback()
+        committed = False
+        if recording_id is None or await Repo(session).lock_recording(recording_id) is not None:
+            committed = await settle_transcript(session, artifact_dir)
+        await session.commit()
+        return committed
+    except Exception:  # noqa: BLE001 - logged, the save's own failure is raised
+        logger.exception("the transcript in %s could not be settled", artifact_dir)
+        try:
+            await session.rollback()
+        except Exception:  # noqa: BLE001 - logged above
+            pass
+        return False
+
+
 async def resolve_task_speakers(
     session: AsyncSession,
     *,
@@ -157,6 +318,27 @@ async def resolve_and_continue(
     """`resolve_task_speakers`, and whether the run was really queued: false
     when continuing was not asked for, or the run was not waiting."""
     repo = Repo(session)
+    resolutions = list(resolutions)
+    # The voices whose clip becomes a fragment of a person.
+    to_embed = [
+        res.speaker_label for res in resolutions
+        if res.add_fragment and res.action != "leave_anonymous"
+    ]
+    # Embedded first, with nothing locked: a remote call per voice, for as long
+    # as which a Retry, an edit, an archive or a delete of the recording would
+    # wait (vts-63dt). What it was computed from is compared below.
+    embedded = None
+    embeddings: dict[str, list[float]] = {}
+    if to_embed:
+        task, _recording = await _lock_run_for_names(
+            session, repo, user_id, task_id, continue_task=continue_task,
+        )
+        embedded = await run_in_thread(_read_voices, task.artifact_dir, to_embed)
+        for label in to_embed:
+            _clip_to_add(embedded, label)
+        await session.commit()
+        embeddings = await _embed(diarization, embedded)
+
     # Locked, so two saves of the SAME task run one after the other. Everything
     # below is read-then-write: find the prior decision's fragment and delete
     # it, then add a new one; upsert the recording row. Interleaved, both saves
@@ -166,52 +348,24 @@ async def resolve_and_continue(
     # the same overlap fails outright on uq_recordings_source_task. The lock is
     # released by the first commit below, by which point the fragments are
     # written, so the waiting save sees them and replaces rather than adds.
-    task, newest = await _lock_run_with_newest(repo, user_id, task_id)
-    if task is None:
-        raise HTTPException(status_code=404, detail="Task not found")
-    if not is_parked_rerun_options(task.options) and not is_being_parked(task):
-        # Before anything is read from the recording's files: an edit that died
-        # may have left another version's, and what is written over those is
-        # lost when they are put back (vts-isid).
-        try:
-            await settle_files_or_refuse(session, task)
-            if newest is not None:
-                await settle_files_or_refuse(session, newest)
-        except FilesUnsettled as exc:
-            raise HTTPException(status_code=exc.status_code, detail=exc.reason) from exc
-    if not can_resolve_speakers_task(task):
-        raise HTTPException(status_code=409, detail="cannot_resolve_speakers")
-    if continue_task and (task.options or {}).get("delete_requested"):
-        # The run's delete was requested: it is not queued again (vts-6ybt).
-        raise HTTPException(status_code=409, detail="being_deleted")
-    if is_parked_rerun_options(task.options) or is_being_parked(task):
-        # A failed rerun whose recording is back at its previous version, or on
-        # its way there: the voices on disk are the previous version's, not this
-        # run's, and it continues only through Retry, which first brings its own
-        # results back (vts-6ybt). Queued from here it would run over the old ones.
-        raise HTTPException(status_code=409, detail="not_current_run")
-
-    artifact_dir = Path(task.artifact_dir)
-    diar_path = artifact_dir / "outputs" / "diarization.json"
-    embedding_model = ""
-    if diar_path.exists():
-        diar = json.loads(diar_path.read_text(encoding="utf-8"))
-        embedding_model = diar.get("embedding_model", "") or ""
-
-    previews_path = artifact_dir / "outputs" / "speaker_previews.json"
-    previews: dict[str, list[dict]] = {}
-    if previews_path.exists():
-        previews = json.loads(previews_path.read_text(encoding="utf-8"))
-
+    task, recording = await _lock_run_for_names(
+        session, repo, user_id, task_id, continue_task=continue_task,
+    )
+    artifact_dir = task.artifact_dir
+    voices = await run_in_thread(_read_voices, artifact_dir, to_embed)
+    if embedded is not None and voices != embedded:
+        raise HTTPException(status_code=409, detail=VOICES_CHANGED)
+    embedding_model = voices.embedding_model
     # The bindings belong to the recording the task produced, so they outlive
     # the task (vts-0ze3). A legacy task without a recording passes None.
-    recording_id = await repo.recording_id_for_task(task_id)
+    recording_id = recording.id if recording is not None else None
 
     # Everything below runs on the ONE request-scoped `session` and is
     # committed exactly once at the end (or not at all, on error) — a
     # partial write here would leave the registry with a speaker missing
     # its fragment, or a fragment attributed to the wrong voice.
     results: dict[str, str] = {}
+    decision_id: uuid.UUID | None = None
     for res in resolutions:
         speaker_id: uuid.UUID | None = None
 
@@ -285,27 +439,8 @@ async def resolve_and_continue(
                     await repo.delete_voice_sample(user_id, prior_voice_sample_id)
 
         if res.add_fragment and speaker_id is not None:
-            if not embedding_model:
-                raise HTTPException(
-                    status_code=422,
-                    detail=(
-                        "cannot add voice fragment: task has no embedding model "
-                        "(diarization.json missing or incomplete)"
-                    ),
-                )
-            clips = previews.get(res.speaker_label) or []
-            if not clips:
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"No preview fragment available for speaker_label {res.speaker_label!r}",
-                )
-            clip_path = Path(clips[0]["path"])
-            if not clip_path.exists():
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"Preview fragment file missing: {clip_path}",
-                )
-            embedding = await diarization.embed(clip_path)
+            clip = _clip_to_add(voices, res.speaker_label)
+            embedding = embeddings[res.speaker_label]
             # The same clip again — the same file run as a new task, typically
             # after the old one was deleted — is the fragment this person
             # already has: point the decision at it instead of storing a copy
@@ -314,20 +449,19 @@ async def resolve_and_continue(
             if existing is not None and existing[1] <= SAME_FRAGMENT_MAX_DISTANCE:
                 voice_sample_id = existing[0].id
             else:
-                duration_sec = float(clips[0]["end"]) - float(clips[0]["start"])
                 sample = await repo.add_voice_sample(
                     speaker_id=speaker_id,
                     embedding=embedding,
                     embedding_model=embedding_model,
-                    audio=clip_path.read_bytes(),
+                    audio=clip.audio,
                     audio_format="wav",
-                    duration_sec=duration_sec,
+                    duration_sec=clip.duration_sec,
                     source_task_id=task_id,
                     source_recording_id=recording_id,
                 )
                 voice_sample_id = sample.id
 
-        await repo.record_decision(
+        decision = await repo.record_decision(
             user_id=user_id,
             source_task_id=task_id,
             recording_id=recording_id,
@@ -339,20 +473,34 @@ async def resolve_and_continue(
             outcome=res.outcome,
             is_noise=res.is_noise,
         )
+        decision_id = decision.id
         results[res.speaker_label] = "resolved"
 
-    language = effective_language(
-        task.options if isinstance(task.options, dict) else {},
-        {"outputs": Path(task.artifact_dir) / "outputs"},
-    )
-    await rerender_transcript(task, session, language=language)
+    try:
+        # Without a decision there is nothing to undo: the transcript is
+        # rendered from rows that are committed already.
+        if decision_id is not None:
+            await keep_transcript(artifact_dir, decision_id)
+        language = effective_language(
+            task.options if isinstance(task.options, dict) else {},
+            {"outputs": Path(artifact_dir) / "outputs"},
+        )
+        await rerender_transcript(task, session, language=language)
 
-    # The transcript just changed, so the corpus index describes text that is no
-    # longer there (vts-twe7). Re-indexing here rather than on the event keeps
-    # it in the same transaction as the rename — the alternative is a window
-    # where a search cites a speaker name the user has already corrected.
-    await reindex_task(session, task, settings)
-    await session.commit()
+        # The transcript just changed, so the corpus index describes text that is no
+        # longer there (vts-twe7). Re-indexing here rather than on the event keeps
+        # it in the same transaction as the rename — the alternative is a window
+        # where a search cites a speaker name the user has already corrected.
+        await reindex_task(session, task, settings)
+        await session.commit()
+    except BaseException as exc:
+        committed = await _settle_failed_save(session, recording_id, artifact_dir)
+        if not committed or not isinstance(exc, Exception):
+            raise
+        logger.warning("the commit of a save of task %s raised after it went through", task_id,
+                       exc_info=True)
+    if decision_id is not None:
+        await forget_transcript(artifact_dir, decision_id)
 
     bus = RedisBus(redis, settings)
     # Universal "transcript is whole again" signal (vts-at8): resolve/save

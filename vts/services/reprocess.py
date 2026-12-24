@@ -86,6 +86,7 @@ from vts.services.reprocess_stages import (
     stage_of_step,
 )
 from vts.services.task_progress import selected_prompt_refs
+from vts.services.voice_names_undo import settle_transcript, undo_copies
 
 logger = logging.getLogger(__name__)
 
@@ -792,6 +793,11 @@ async def start_reprocess(
     try:
         # Checked again on the locked row, inside the try so the run goes.
         check_recording_state(recording)
+        try:
+            # The version must hold the recording's own transcript.
+            await settle_transcript(session, recording.artifact_dir)
+        except (OSError, ValueError) as exc:
+            raise FilesUnsettled() from exc
         version_id = await snapshot_version(
             session, recording, reason="reprocess",
             include_asr=start_stage <= Stage.transcription,
@@ -1325,6 +1331,21 @@ async def _is_newest_run(repo: Repo, recording: Any, run: Task) -> bool:
     return newest is not None and newest.id == run.id
 
 
+async def settle_names(session: AsyncSession, run: Task) -> None:
+    """Put back the transcript that naming voices replaced without committing
+    (`voice_names_undo`). Whatever run it is, finished ones included: the
+    names are the recording's. The caller has locked the run."""
+    recording = await Repo(session).recording_for_task(run.id)
+    # A legacy task without a recording holds the transcript itself.
+    owner = recording or run
+    if not owner.artifact_dir or (recording is not None and recording.archived_at is not None):
+        return
+    if not await run_in_thread(undo_copies, owner.artifact_dir):
+        return
+    if recording is None or await Repo(session).lock_recording(recording.id) is not None:
+        await settle_transcript(session, owner.artifact_dir)
+
+
 async def settle_edit_files(session: AsyncSession, run: Task, *, lost_ok: bool = False) -> None:
     """Put back what an edit or a Retry of the run replaced without
     committing, when the process ended in between or putting it back failed
@@ -1339,7 +1360,11 @@ async def settle_edit_files(session: AsyncSession, run: Task, *, lost_ok: bool =
     last call. The caller has locked the run and read it afresh, and commits.
 
     With `lost_ok` (a delete: the run goes, and must be able to) a damaged
-    version gives back what it still has; an error that may pass still raises."""
+    version gives back what it still has; an error that may pass still raises.
+
+    What naming voices left is settled first (`settle_names`): an edit or a
+    Retry settles before it begins, so nothing of theirs lies below it."""
+    await settle_names(session, run)
     status = TaskStatus(run.status)
     if not (task_status.in_processing(status) or status is TaskStatus.canceled):
         return
@@ -1605,6 +1630,9 @@ async def recover_interrupted_starts(session: AsyncSession) -> int:
     left alone; the files are moved back; the version goes once every one of
     them is back. A version whose run exists is only settled. For the worker's
     and the API's start. Returns how many starts it undid.
+
+    On the way each recording gets back the transcript that a save of voices'
+    names replaced without committing (`_settle_interrupted_naming`).
     """
     rows = (await session.execute(
         select(Recording.id, Recording.artifact_dir).where(Recording.artifact_dir.isnot(None))
@@ -1614,6 +1642,7 @@ async def recover_interrupted_starts(session: AsyncSession) -> int:
     for recording_id, artifact_dir in rows:
         if not artifact_dir:
             continue
+        await _settle_interrupted_naming(session, recording_id, artifact_dir)
         root = Path(artifact_dir)
         versions = root / VERSIONS_DIR
         try:
@@ -1639,6 +1668,24 @@ async def recover_interrupted_starts(session: AsyncSession) -> int:
                 except Exception:  # noqa: BLE001 - logged, the sweep goes on
                     logger.exception("rolling back after %s failed", directory.name)
     return undone
+
+
+async def _settle_interrupted_naming(
+    session: AsyncSession, recording_id: uuid.UUID, artifact_dir: str,
+) -> None:
+    """Nobody may touch the recording again, and its pages show names that are
+    not stored. One under way holds the recording's lock, so it is waited for.
+    Commits; a failure is logged, and whoever uses the files next tries again."""
+    try:
+        if not await run_in_thread(undo_copies, artifact_dir):
+            return
+        recording = await Repo(session).lock_recording(recording_id)
+        if recording is not None and recording.archived_at is None:
+            await settle_transcript(session, recording.artifact_dir)
+        await session.commit()
+    except Exception:  # noqa: BLE001 - logged, the sweep goes on
+        logger.exception("could not settle the transcript of recording %s", recording_id)
+        await session.rollback()
 
 
 # A temporary version this much older than now is no snapshot in flight.

@@ -83,6 +83,22 @@ def write_json_atomic(path: Path, payload: Any) -> None:
         raise
 
 
+def write_bytes_atomic(path: Path, data: bytes, *, sync: bool = False) -> None:
+    """Replace a file whole: a reader, or whoever comes after a crash, finds
+    the old content or the new. With `sync` it is on the disk before it takes
+    its name. Its mode is that of any new file, unlike `write_json_atomic`'s."""
+    pending = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with pending.open("wb") as handle:
+            handle.write(data)
+            if sync:
+                handle.flush()
+                os.fsync(handle.fileno())
+        pending.replace(path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
 @contextmanager
 def pending_output(final: Path) -> Iterator[Path]:
     """A name beside `final` to write a file under. It becomes `final` when

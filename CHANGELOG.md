@@ -7,6 +7,13 @@ All notable changes to this project are documented in this file.
 - A run that fails during a short interruption of Redis is still put right at
   once: a failed reprocessing shows the previous version again without waiting
   for the worker's next start. (vts-hirx)
+- Names given to voices always match the transcript: a save that fails, or is
+  interrupted, leaves the transcript as it was, and one made while the
+  recording's previous version comes back is no longer lost without a word. If
+  the results have changed since the voices were opened, the names are not
+  saved and the message says so. (vts-63dt)
+- Saving voices no longer holds up a retry, a change of settings, archiving or
+  deletion of the recording while the voice samples are computed. (vts-63dt)
 
 ## 1.15.7 — A compact form for new tasks, and interrupted work put right
 

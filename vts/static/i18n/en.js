@@ -89,6 +89,7 @@ window.__VTS_I18N.en = {
 "reprocess.error.files_unsettled": "The recording's files could not be put back in order after a change that was interrupted. Try again later. If that keeps failing, cancel the task.",
 "reprocess.error.delete_unsettled": "The recording's own files could not be put back: the server's disk may be full. The task was not deleted. Try again later.",
 "reprocess.error.not_current_run": "Reprocessing failed and the recording shows its previous version again, so the voices of this task cannot be named now. Retry the task first.",
+"reprocess.error.voices_changed": "The recording was processed again, or its previous version came back, after this window was opened, so the names were not saved. Reload the page and open the voices again.",
 "reprocess.error.run_gone": "The task was deleted. Close this dialog.",
 "reprocess.error.lock_required": "The task is being processed. Reopen this dialog to change its settings.",
 "reprocess.error.pausing": "The task is pausing. Try again in a moment.",
