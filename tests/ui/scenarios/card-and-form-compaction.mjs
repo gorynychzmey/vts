@@ -145,7 +145,9 @@ export async function run() {
       presetCaption: !!document.querySelector(".preset-field .preset-label"),
       presetHintMarker: !!document.querySelector(".preset-field .preset-hint"),
       promptsCaption: !!document.querySelector("#task-form .prompt-select-field .prompt-select-label"),
-      divider: !!document.querySelector("#task-form .options-divider"),
+      // The preset fills in all the settings at once, so it is not one of them.
+      presetApart: !document.querySelector("#preset-pill").closest(".options-row, #task-settings")
+        && !!document.querySelector("#task-settings .options-row"),
       // The explanation must survive the caption's removal — it is the vts-lbgg
       // fix, and these are its only two carriers now.
       pillTip: document.querySelector("#preset-pill")?.getAttribute("data-tooltip") || "",
@@ -155,7 +157,7 @@ export async function run() {
     if (form.presetCaption) failures.push('the "Preset" caption is back beside the pill');
     if (form.presetHintMarker) failures.push('the "?" marker is back beside the preset pill');
     if (form.promptsCaption) failures.push('the "Prompts" caption is back beside the prompt pill');
-    if (!form.divider) failures.push("no divider between the preset pill and the option pills");
+    if (!form.presetApart) failures.push("the preset pill is not set apart from the option pills");
     if (!form.pillTip) failures.push("the preset pill lost the vts-lbgg explanation tooltip");
     if (!form.selectTip) failures.push("#preset-select lost the vts-lbgg explanation (what a screen reader reads)");
     // The pill names the prompt rather than counting it.

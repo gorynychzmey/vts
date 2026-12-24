@@ -11,7 +11,7 @@
 //      which now matches nothing, so a new task started with NO prompt selected.
 //      That one is the expensive half: it changes what a task produces, and it
 //      does it silently.
-import { startStubServer, launch, openPage, clickReal, settled, openFromHeaderMenu } from "../harness.mjs";
+import { startStubServer, launch, openPage, clickReal, settled, openFromHeaderMenu, openTaskSettings } from "../harness.mjs";
 
 export const name = "prompt-select-system-badge";
 
@@ -59,6 +59,7 @@ export async function run() {
   const failures = [];
   try {
     const { page, errors } = await openPage(browser, baseUrl);
+    await openTaskSettings(page);
 
     await clickReal(page, "#prompt-select .prompt-select-toggle");
     await settled(page);

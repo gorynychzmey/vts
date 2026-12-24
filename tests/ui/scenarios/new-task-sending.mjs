@@ -368,6 +368,63 @@ const CASES = {
   }],
 };
 
+// The send button while files go up: held, with its ring showing the share of
+// the bytes the server has; at rest again afterwards.
+const ringButton = (page) => page.evaluate(() => {
+  const button = document.getElementById("submit-btn");
+  const ring = button.querySelector(".submit-progress");
+  return {
+    disabled: button.disabled,
+    icon: !button.querySelector(".submit-icon").classList.contains("hidden"),
+    ring: !ring.classList.contains("hidden"),
+    offset: Number(parseFloat(ring.querySelector(".submit-progress-fill").style.strokeDashoffset).toFixed(2)),
+  };
+});
+
+// Sends `files` in parts of 4 bytes, holding part `stopAt`, and reads the
+// button then; `offset` is what the ring must show at that point.
+const ringAt = (files, stopAt, offset) => async (browser, stub, state, fail) => {
+  const { page, errors } = await open(browser, stub);
+  await chooseFiles(page, ...files);
+  let release = state.hold("PATCH /api/uploads/u-1");
+  await pressCreate(page);
+  for (let part = 1; part <= stopAt; part += 1) {
+    if (!(await waitUntil(() => count(state, "PATCH", "/api/uploads/u-1") === part, 5000))) return fail(`part ${part} never went out`);
+    if (part === stopAt) break;
+    const last = release;
+    release = state.hold("PATCH /api/uploads/u-1");
+    last();
+  }
+  const during = await ringButton(page);
+  if (JSON.stringify(during) !== JSON.stringify({ disabled: true, icon: false, ring: true, offset })) {
+    fail(`during the send: ${JSON.stringify(during)}`);
+  }
+  release();
+  await page.waitForFunction(BUSY_DONE, null, { timeout: 5000 });
+  if (!(await formIsFree(page))) fail("the form is not free afterwards");
+  const after = await ringButton(page);
+  if (!after.icon || after.ring || after.offset !== 56.55) fail(`after the send: ${JSON.stringify(after)}`);
+  return errors;
+};
+
+CASES["the ring shows how much of a large file is up"] = [{ config: CHUNKS }, ringAt([CLIP], 2, 33.93)];
+CASES["the ring counts the bytes of all the files"] = [{}, ringAt([CLIP, PART], 4, 28.27)];
+
+CASES["a file sent in one piece holds the button until the answer"] = [{}, async (browser, stub, state, fail) => {
+  const { page, errors } = await open(browser, stub);
+  await chooseFiles(page, CLIP);
+  const release = state.hold("POST /api/tasks/upload");
+  await pressCreate(page);
+  if (!(await waitUntil(() => count(state, "POST", "/api/tasks/upload") > 0, 5000))) return fail("never sent");
+  const during = await ringButton(page);
+  if (!during.disabled || during.icon || !during.ring) fail(`during the send: ${JSON.stringify(during)}`);
+  release();
+  await page.waitForFunction(BUSY_DONE, null, { timeout: 5000 });
+  const after = await ringButton(page);
+  if (!after.icon || after.ring || after.offset !== 56.55) fail(`after the send: ${JSON.stringify(after)}`);
+  return errors;
+}];
+
 export async function run() {
   const browser = await launch();
   const failures = [];

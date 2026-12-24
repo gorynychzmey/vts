@@ -68,6 +68,8 @@ async function formReadyToSend(gate) {
   if (waited && !form.reportValidity()) return false;
   if (!gate.missing.length || gate.told) return true;
   gate.told = true;
+  // The reason names settings: they are not to be hidden behind it.
+  setTaskSettingsOpen(true);
   const what = gate.missing.map((key) => t(`new_task.missing.${key}`)).join(", ");
   showTaskFormError(t("new_task.load_failed", { what, button: t("action.create") }));
   return false;
@@ -121,6 +123,14 @@ function dropWhatWasSent({ url, files }) {
   if (listed.length !== files.length || !files.every((file) => listed.includes(file))) return;
   clearStagedFiles();
   if (fileInput) fileInput.value = "";
+}
+
+// The server's refusals name the option at fault in words ("diarize requires
+// transcript", "unknown prompt: …", "Unknown delivery target: …").
+function refusalNamesASetting(err) {
+  // The single-request upload carries the status beside the message.
+  return (err.status || apiStatus(err)) === 422
+    && /prompt|diariz|speaker|transcript|deliver|language|audio_only|\btags?\b/i.test(apiErrorDetail(err));
 }
 
 // Sends what the form holds. `gate` tells whose form that is.
@@ -234,6 +244,7 @@ async function sendTask(gate) {
       showTaskFormError(t("upload.file_unreadable"));
     } else {
       showTaskFormError(t("upload.failed", { message: apiErrorText(err) }));
+      if (gate === composerGate && refusalNamesASetting(err)) setTaskSettingsOpen(true);
     }
     return;
   }
@@ -242,6 +253,8 @@ async function sendTask(gate) {
     dropWhatWasSent(sent);
     return;
   }
+  // Asked before the pickers are built anew, which drops their focus.
+  const focusWasInSettings = taskSettings.contains(document.activeElement);
   form.reset();
   const presetPicked = composerTouched.has("preset");
   composerTouched.clear();
@@ -259,6 +272,8 @@ async function sendTask(gate) {
   void loadTags();
   syncSummaryToggle();
   syncSourceType();
+  setTaskSettingsOpen(false);
+  if (focusWasInSettings) taskSettingsToggle.focus({ preventScroll: true });
   if (created && created.id) {
     // Claim it before rendering, so a task_status event still in flight for
     // this task cannot flag it as new (vts-3iw).

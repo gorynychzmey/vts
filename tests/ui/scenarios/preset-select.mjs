@@ -1,7 +1,7 @@
 // Verifies the create-form preset dropdown: it renders options from
 // /api/presets, the default preset (/api/me/default_preset) is applied to the
 // form on load, and selecting a different preset re-applies its options.
-import { startStubServer, launch, openPage } from "../harness.mjs";
+import { startStubServer, launch, openPage, openTaskSettings } from "../harness.mjs";
 
 export const name = "preset-select";
 
@@ -36,6 +36,7 @@ export async function run() {
   const failures = [];
   try {
     const { page, errors } = await openPage(browser, baseUrl);
+    await openTaskSettings(page);
 
     // Dropdown renders with both options.
     const optCount = await page.$$eval("#preset-select option", (els) => els.length);

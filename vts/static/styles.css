@@ -692,27 +692,96 @@ input[type="file"] {
   align-items: center;
 }
 
-/* Separates the preset pill from the option pills it fills in. `align-self`
-   rather than a fixed height so the rule matches the pill height, and it
-   disappears when the row wraps and it would land at the start of a line —
-   a divider hanging under nothing reads as a stray mark. */
-.options-divider {
-  flex: 0 0 auto;
-  align-self: stretch;
-  width: 1px;
-  min-height: 1.6rem;
-  margin: 0 0.15rem;
-  background: var(--line);
+.preset-row {
+  /* A long preset name sends the button to the next line, not the name into
+     an ellipsis. */
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
 }
 
-/* Below 40rem .options-row is a 2-column GRID, where this rule takes a whole
-   CELL — it pushed the first two pills onto separate rows and added 5px of
-   width to the form. The preset pill gets its own full-width line there
-   anyway, so the separation it marks is already visible without it. */
+.preset-row .preset-field {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.preset-row .preset-pill {
+  min-width: 0;
+}
+
+.task-settings-toggle {
+  flex: 0 0 auto;
+  gap: 0.3rem;
+  margin-left: auto;
+}
+
+.task-settings-toggle svg {
+  width: 0.88rem;
+  height: 0.88rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.task-settings-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.task-settings-summary {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--ink-soft);
+  /* A prompt or destination name may be one long word. */
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.task-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.7rem;
+}
+
+.task-settings-changed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+  color: var(--ink-soft);
+}
+
+.task-settings-changed .btn-text {
+  padding: 0.35rem 0;
+  background: none;
+  color: var(--accent-ink);
+  white-space: normal;
+  text-align: left;
+}
+
+/* Room for the German preset name and the button on one line of a phone. */
 @media (max-width: 40rem) {
-  .options-divider {
-    display: none;
+  .preset-row {
+    gap: 0.4rem;
   }
+
+  .preset-row .preset-pill {
+    padding-inline: 0.7rem;
+    gap: 0.35rem;
+  }
+
+  .task-settings-toggle {
+    padding-inline: 0.5rem;
+  }
+}
+
+.task-settings[hidden],
+.task-settings-changed[hidden] {
+  display: none;
 }
 
 .option-pill {
@@ -3281,6 +3350,9 @@ dialog:not([open]) {
 #task-form.reprocess-mode .tags-row,
 #task-form.reprocess-mode #submit-btn,
 #task-form.reprocess-mode .preset-dangling-hint,
+#task-form.reprocess-mode #task-settings-toggle,
+#task-form.reprocess-mode #task-settings-summary,
+#task-form.reprocess-mode #task-settings-changed,
 #task-form.reprocess-mode #preset-save-btn,
 #task-form.reprocess-mode #preset-menu .popover-sep {
   display: none;

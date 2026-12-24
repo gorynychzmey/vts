@@ -11,7 +11,7 @@
 // The preset below deliberately references a prompt that /api/prompts does not
 // return — exactly the state a preset reaches when a prompt it named is
 // deleted, which is how this reached a real user.
-import { startStubServer, launch, openPage } from "../harness.mjs";
+import { startStubServer, launch, openPage, openTaskSettings } from "../harness.mjs";
 
 export const name = "preset-dirty-clears";
 
@@ -41,6 +41,7 @@ export async function run() {
   const failures = [];
   try {
     const { page, errors } = await openPage(browser, baseUrl);
+    await openTaskSettings(page);
 
     const badgeHidden = () =>
       page.$eval("#preset-dirty-badge", (el) => el.classList.contains("hidden"));

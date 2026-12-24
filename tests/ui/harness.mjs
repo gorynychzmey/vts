@@ -170,6 +170,14 @@ export async function openFromHeaderMenu(page, itemSelector) {
   await settled(page);
 }
 
+// The new-task form starts with its settings behind "Customize"; open them as a
+// person does. Already open stays open.
+export async function openTaskSettings(page) {
+  const toggle = page.locator("#task-settings-toggle");
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  await page.locator("#task-settings").waitFor();
+}
+
 const SHOT_DIR = "/tmp/vts-ui-verify";
 export async function screenshot(page, name) {
   fs.mkdirSync(SHOT_DIR, { recursive: true });

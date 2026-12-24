@@ -15,8 +15,11 @@
 //     place with its previous values and preset state, and after the in-app
 //     "← Library" navigation the list's form has its URL and tags rows.
 //  d. There is exactly one #task-form in the DOM throughout.
+//  f. Whether the list's form had its settings collapsed or open, the dialog
+//     shows all of them without the button and the summary, and gives the
+//     form back as it was (vts-esuy).
 //  e. ru/de copy; at 375 px in light and dark nothing scrolls sideways.
-import { launch } from "../harness.mjs";
+import { launch, openTaskSettings } from "../harness.mjs";
 import { startRecordServer, openRecordPage } from "../record-stub.mjs";
 import { recording, recordApi, answerLookup } from "../record-media-fixture.mjs";
 
@@ -140,6 +143,10 @@ function formState(page) {
       urlRow: shown(f?.querySelector(".url-row")),
       fileInput: shown(document.getElementById("file-input")),
       tagsRow: shown(f?.querySelector(".tags-row")),
+      settings: shown(document.getElementById("task-settings")),
+      settingsExpanded: document.getElementById("task-settings-toggle")?.getAttribute("aria-expanded"),
+      settingsExtras: ["task-settings-toggle", "task-settings-summary", "task-settings-changed"]
+        .filter((id) => shown(document.getElementById(id))),
       submit: shown(document.getElementById("submit-btn")),
       promptsShown: shown(document.getElementById("prompt-select")),
       deliveryShown: shown(document.getElementById("delivery-select-field")),
@@ -242,6 +249,9 @@ export async function run() {
       if (a.fileInput) fail("a: the file input shows in the dialog");
       if (a.tagsRow) fail("a: the tags row shows in the dialog");
       if (a.submit) fail("a: the new-task submit button shows in the dialog");
+      if (before.settingsExpanded !== "false") fail(`f: before the dialog the settings are not collapsed (${before.settingsExpanded})`);
+      if (!a.settings) fail("f: opened from a collapsed form, the settings are not shown in the dialog");
+      if (a.settingsExtras.length) fail(`f: in the dialog these show: ${a.settingsExtras.join(", ")}`);
       if (JSON.stringify(a.tags) !== JSON.stringify(["handmade"])) fail(`a: the form's tags became ${JSON.stringify(a.tags)}`);
 
       // b
@@ -310,6 +320,7 @@ export async function run() {
       if (!after.nextIsSibling || after.parentId !== "view-tasks") fail(`c: the form is not back in its place (parent ${after.parentId}, after header ${after.nextIsSibling})`);
       if (after.mode) fail("c: .reprocess-mode stayed on the form");
       if (!after.hidden) fail("c: the form shows on the recording page after closing");
+      if (after.settingsExpanded !== "false") fail("f: the collapsed form came back open");
       for (const k of ["language", "audio_only", "transcript", "diarize", "speaker_no_manual_stop", "pill"]) {
         if (after[k] !== before[k]) fail(`c: ${k} is ${JSON.stringify(after[k])} after closing, expected ${JSON.stringify(before[k])}`);
       }
@@ -323,9 +334,13 @@ export async function run() {
       }
 
       // b: Default matches through the historical ref; the close button.
+      await page.evaluate(() => setTaskSettingsOpen(true));
       if (!(await openFor(page, recB))) fail("b: the dialog did not open for the second recording");
       const b2 = await formState(page);
       if (b2.pill !== "Default") fail(`b: a recording made from Default shows the pill ${JSON.stringify(b2.pill)}`);
+      if (!b2.settings || b2.settingsExtras.length) {
+        fail(`f: opened from an open form: ${JSON.stringify({ settings: b2.settings, extras: b2.settingsExtras })}`);
+      }
       if (JSON.stringify(b2.prompts) !== JSON.stringify([`user:${VENDOR}`])) fail(`b: prompts ${JSON.stringify(b2.prompts)}`);
       // A second open while one is open changes nothing.
       await page.evaluate(OPEN, [{ recording: recA, task: null, runs: [] }, { run: null }]);
@@ -334,6 +349,7 @@ export async function run() {
       await page.click("#reprocess-close-btn");
       if (!(await formBack(page))) fail("c: the close button did not close the dialog and give the form back");
       const after2 = await formState(page);
+      if (after2.settingsExpanded !== "true") fail("f: the open form came back collapsed");
       if (after2.inDialog || after2.mode || after2.pill !== "Default" || after2.diarize !== false) {
         fail(`c: after the close button ${JSON.stringify({ inDialog: after2.inDialog, mode: after2.mode, pill: after2.pill, diarize: after2.diarize })}`);
       }
@@ -359,6 +375,7 @@ export async function run() {
       await page.click("#main-tab-tasks").catch(() => fail("c: no Processing tab on the list"));
       await page.waitForFunction(() => document.getElementById("view-tasks")?.hidden === false, null, { timeout: 3000 })
         .catch(() => fail("c: the Processing view did not open"));
+      await openTaskSettings(page).catch(() => fail("c: the list's settings cannot be opened"));
       const list = await formState(page);
       if (list.forms !== 1) fail(`d: ${list.forms} #task-form on the list`);
       if (list.hidden || list.mode || list.inDialog) fail(`c: the list's form ${JSON.stringify({ hidden: list.hidden, mode: list.mode, inDialog: list.inDialog })}`);

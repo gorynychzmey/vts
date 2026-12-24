@@ -5,6 +5,8 @@ let promptsCache = [];
 // Whether promptsCache is this user's list. A failed first read leaves the
 // picker empty, which must not be taken for "no prompts chosen" (vts-kmkv).
 let promptsLoadedOk = false;
+// Whether reading it has failed; says nothing once it has been read.
+let promptsReadFailed = false;
 
 // The name the backend gives the user's copy of the vendor prompt when it
 // creates it (SystemPromptDef "summary" in vts/services/prompt_registry.py).
@@ -88,6 +90,7 @@ function placePromptPopover(toggle, popover) {
   }
   const up = needed > below && above > below;
   const room = Math.max(up ? above : below, 0);
+  // No style hangs on it: tests read the direction from it.
   popover.classList.toggle("drop-up", up);
   if (needed > room) popover.style.maxHeight = `${room}px`;
   const offset = up ? window.innerHeight - pill.top : pill.bottom;
@@ -339,6 +342,7 @@ function renderPromptSelect(prompts) {
   // The dialog previews again only what did change.
   const lost = chosen && getSelectedPrompts().length !== chosen.length;
   if (formInReprocessMode() ? lost : applied) recomputePresetDirty();
+  refreshTaskSettingsSummary();
 }
 
 async function loadPrompts() {
@@ -354,6 +358,10 @@ async function loadPrompts() {
     return true;
   } catch (err) {
     console.error("Failed to load prompts", err);
+    if (gate === composerGate) {
+      promptsReadFailed = true;
+      refreshTaskSettingsSummary();
+    }
     return false;
   }
 }
@@ -568,6 +576,7 @@ function composerSnapshot() {
     applied: named(appliedPresetOptions),
     dirty: presetDirty,
     selectValue: presetSelect ? presetSelect.value : "",
+    settingsOpen: !taskSettings.hidden,
     danglingRefs: danglingResaveRefs,
     danglingShown: Boolean(presetDanglingHint && !presetDanglingHint.hidden),
   };
@@ -583,6 +592,7 @@ function restoreComposer(snapshot) {
   if (presetSelect) presetSelect.value = snapshot.selectValue;
   showDanglingHint(snapshot.danglingShown);
   updatePresetSaveBtn();
+  setTaskSettingsOpen(snapshot.settingsOpen);
 }
 
 // The prompts, presets and destinations the composer's pickers need. The
@@ -772,6 +782,7 @@ function resetComposerForUserSwitch() {
   composerTouched.clear();
   promptsCache = [];
   promptsLoadedOk = false;
+  promptsReadFailed = false;
   deliveryState.wanted = null;
   presetsCache = [];
   selectedPresetRef = null;
@@ -793,6 +804,7 @@ function resetComposerForUserSwitch() {
   presetTagContribution = [];
   syncSummaryToggle();
   updatePresetSaveBtn();
+  setTaskSettingsOpen(false);
 }
 
 function updatePresetSaveBtn() {
@@ -820,6 +832,12 @@ function updatePresetSaveBtn() {
     presetSaveBtn.dataset.mode = "create";
   }
   renderPresetMenu();
+  refreshTaskSettingsSummary();
+}
+
+// task-form-summary.js is loaded after this file.
+function refreshTaskSettingsSummary() {
+  if (typeof renderTaskSettingsSummary === "function") renderTaskSettingsSummary();
 }
 
 // What applyPresetOptions() actually PUT in the form, which is not always the
@@ -1017,9 +1035,8 @@ async function savePresetClicked() {
       showTaskFormError(apiErrorDetail(err) || t("preset.save_failed"));
       return;
     }
-    const keep = { source: preset.source, id: preset.id };
-    await loadPresets();
-    pickPreset(keep);
+    // Unread, the list still holds the old settings: leave the form as saved.
+    if ((await loadPresets()) !== false) pickPreset({ source: preset.source, id: preset.id });
     return;
   }
   // create mode

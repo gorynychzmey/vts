@@ -381,7 +381,9 @@
           <p id="task-form-error" class="form-error hidden" role="alert"></p>
           <p id="task-form-status" class="form-status hidden" role="status"></p>
 
-          <div class="row options-row">
+          <!-- The preset fills in every setting at once; the single settings are
+               behind the button and summed up under it (task-form-summary.js). -->
+          <div class="row preset-row">
             <!-- Preset as a pill with its own menu (redesign v2). The separate
                  "Save as preset" button is gone: choosing a preset and saving
                  one are the same subject, and a button that changed its own
@@ -430,78 +432,91 @@
                 </button>
               </div>
             </div>
-            <!-- The preset is a different KIND of control from the pills after
-                 it: it fills in all of them at once, rather than being one of
-                 them. The rule says so without a caption. -->
-            <span class="options-divider" aria-hidden="true"></span>
-            <label
-              class="option-pill"
-              id="audio-only-pill"
-              title="Download only the audio track instead of the full video. Saves bandwidth; does not affect the transcript or the summary."
-              data-i18n-title="new_task.audio_only_tooltip"
-            >
-              <input id="audio_only" name="audio_only" type="checkbox" />
-              <span data-i18n="new_task.audio_only">Audio only</span>
-            </label>
-            <label
-              class="option-pill"
-              title="Transcribe the media. Required for everything downstream — without it no prompts run and no summary is produced."
-              data-i18n-title="new_task.transcript_tooltip"
-            >
-              <input id="transcript" name="transcript" type="checkbox" checked />
-              <span data-i18n="new_task.transcript">Transcript</span>
-            </label>
-            <label
-              class="option-pill"
-              id="diarize-pill"
-              title="Label who is speaking (Voice 1, Voice 2, ...). Useful for meetings and interviews; adds a pass over the audio, so it takes noticeably longer."
-              data-i18n-title="new_task.diarize_tooltip"
-            >
-              <input id="diarize" name="diarize" type="checkbox" />
-              <span data-i18n="new_task.diarize">Speakers</span>
-            </label>
-            <label
-              class="option-pill"
-              id="speaker-no-manual-stop-pill"
-              title="Don't pause for manual voice review. Unrecognized voices stay anonymous (Voice 1, Voice 2, ...) instead of asking you to resolve them."
-              data-i18n-title="new_task.speaker_no_manual_stop_tooltip"
-            >
-              <input id="speaker_no_manual_stop" name="speaker_no_manual_stop" type="checkbox" disabled />
-              <span data-i18n="new_task.speaker_no_manual_stop">Don't stop for review</span>
-            </label>
-            <!-- No "Prompts" caption (Victor, 2026-08-18): the pill names the
-                 first selected prompt (+N for the rest), which identifies the
-                 control better than the word did. The explanatory tooltip moves
-                 onto the pill wrapper so it is not lost with the label. -->
-            <div class="prompt-select-field" data-i18n-title="new_task.prompts_tooltip">
-              <div class="prompt-select" id="prompt-select"></div>
-            </div>
-            <div class="prompt-select-field delivery-select-field" id="delivery-select-field" hidden>
-              <div class="prompt-select pop-wrap" id="delivery-select"></div>
-            </div>
-            <label
-              class="language-control"
-              id="language-control"
-              title="Spoken language of the media. Leave on auto to detect it. Only used for transcription and the summary, so it has no effect without a transcript."
-              data-i18n-title="new_task.language_tooltip"
-            >
-              <span data-i18n="new_task.language">Language</span>
-              <select id="language" name="language">
-                <option value="" data-i18n="new_task.language_auto">auto</option>
-                <option value="en" data-i18n="new_task.language_en">English</option>
-                <option value="ru" data-i18n="new_task.language_ru">Russian</option>
-                <option value="de" data-i18n="new_task.language_de">German</option>
-                <option value="fr" data-i18n="new_task.language_fr">French</option>
-                <option value="es" data-i18n="new_task.language_es">Spanish</option>
-              </select>
-            </label>
+            <button type="button" id="task-settings-toggle" class="btn-text ghost task-settings-toggle"
+                    aria-expanded="false" aria-controls="task-settings">
+              <span id="task-settings-toggle-label" data-i18n="new_task.customize">Customize</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
           </div>
-          <!-- Its own row, not a cell of .options-row: below 40rem that row is a
-               2-column grid, and a field whose chips wrap needs the full width
-               (vts-qwcj). app.js builds the field inside the host. -->
-          <div class="row tags-row">
-            <span class="tags-row-label" data-i18n="tags.label">Tags</span>
-            <div class="tag-field-host" id="task-tags-field"></div>
+          <p id="task-settings-summary" class="task-settings-summary"></p>
+          <div id="task-settings" class="task-settings" hidden>
+            <div class="row options-row">
+              <label
+                class="option-pill"
+                id="audio-only-pill"
+                title="Download only the audio track instead of the full video. Saves bandwidth; does not affect the transcript or the summary."
+                data-i18n-title="new_task.audio_only_tooltip"
+              >
+                <input id="audio_only" name="audio_only" type="checkbox" />
+                <span data-i18n="new_task.audio_only">Audio only</span>
+              </label>
+              <label
+                class="option-pill"
+                title="Transcribe the media. Required for everything downstream — without it no prompts run and no summary is produced."
+                data-i18n-title="new_task.transcript_tooltip"
+              >
+                <input id="transcript" name="transcript" type="checkbox" checked />
+                <span data-i18n="new_task.transcript">Transcript</span>
+              </label>
+              <label
+                class="option-pill"
+                id="diarize-pill"
+                title="Label who is speaking (Voice 1, Voice 2, ...). Useful for meetings and interviews; adds a pass over the audio, so it takes noticeably longer."
+                data-i18n-title="new_task.diarize_tooltip"
+              >
+                <input id="diarize" name="diarize" type="checkbox" />
+                <span data-i18n="new_task.diarize">Speakers</span>
+              </label>
+              <label
+                class="option-pill"
+                id="speaker-no-manual-stop-pill"
+                title="Don't pause for manual voice review. Unrecognized voices stay anonymous (Voice 1, Voice 2, ...) instead of asking you to resolve them."
+                data-i18n-title="new_task.speaker_no_manual_stop_tooltip"
+              >
+                <input id="speaker_no_manual_stop" name="speaker_no_manual_stop" type="checkbox" disabled />
+                <span data-i18n="new_task.speaker_no_manual_stop">Don't stop for review</span>
+              </label>
+              <!-- No "Prompts" caption (Victor, 2026-08-18): the pill names the
+                   first selected prompt (+N for the rest), which identifies the
+                   control better than the word did. The explanatory tooltip moves
+                   onto the pill wrapper so it is not lost with the label. -->
+              <div class="prompt-select-field" data-i18n-title="new_task.prompts_tooltip">
+                <div class="prompt-select" id="prompt-select"></div>
+              </div>
+              <div class="prompt-select-field delivery-select-field" id="delivery-select-field" hidden>
+                <div class="prompt-select pop-wrap" id="delivery-select"></div>
+              </div>
+              <label
+                class="language-control"
+                id="language-control"
+                title="Spoken language of the media. Leave on auto to detect it. Only used for transcription and the summary, so it has no effect without a transcript."
+                data-i18n-title="new_task.language_tooltip"
+              >
+                <span data-i18n="new_task.language">Language</span>
+                <select id="language" name="language">
+                  <option value="" data-i18n="new_task.language_auto">auto</option>
+                  <option value="en" data-i18n="new_task.language_en">English</option>
+                  <option value="ru" data-i18n="new_task.language_ru">Russian</option>
+                  <option value="de" data-i18n="new_task.language_de">German</option>
+                  <option value="fr" data-i18n="new_task.language_fr">French</option>
+                  <option value="es" data-i18n="new_task.language_es">Spanish</option>
+                </select>
+              </label>
+            </div>
+            <!-- Its own row, not a cell of .options-row: below 40rem that row is a
+                 2-column grid, and a field whose chips wrap needs the full width
+                 (vts-qwcj). app.js builds the field inside the host. -->
+            <div class="row tags-row">
+              <span class="tags-row-label" data-i18n="tags.label">Tags</span>
+              <div class="tag-field-host" id="task-tags-field"></div>
+            </div>
+            <div id="task-settings-changed" class="task-settings-changed" hidden>
+              <span data-i18n="new_task.this_task_only">For this task only</span>
+              <span aria-hidden="true">·</span>
+              <button type="button" id="task-settings-save" class="btn-text"></button>
+            </div>
           </div>
           <div class="row preset-dangling-hint" id="preset-dangling-hint" hidden>
             <span data-i18n="preset.dangling_prompts">This preset has deleted prompts</span>
@@ -1739,6 +1754,7 @@
     <script src="/static/js/share-target.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/bootstrap.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/delivery.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/task-form-summary.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/task-filters.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/start.js?v=__VTS_VERSION__"></script>
     <!-- The recording page's modules. Static files are cached as immutable,

@@ -3,6 +3,18 @@
 // apiErrorDetail), which are all defined by the time any module runs.
 import { followedRunId } from "./task-state.js";
 
+// Read the page again after something this tab did (`ctx.refresh`, record.js).
+// A failed read must not report the action as failed: the live re-reads try
+// again.
+export async function reread(ctx, action) {
+  try {
+    await ctx.refresh();
+  } catch (err) {
+    console.warn(`re-reading the recording after ${action} failed`, err);
+    ctx.live?.resync();
+  }
+}
+
 // Neither lookup found a recording: the id is unknown, deleted, or another
 // account's. Any other failure (a 500, no network) is thrown as it came.
 export class RecordNotFound extends Error {

@@ -3,7 +3,7 @@
 // and that applied the default preset over the one the person had picked;
 // opening the manager reads the prompts, and that ticked the default prompt
 // again. The task then ran with settings nobody had chosen.
-import { launch } from "../harness.mjs";
+import { launch, openTaskSettings } from "../harness.mjs";
 import { errorWatcher, json, readJson } from "../journey-kit.mjs";
 import { startRecordServer, waitUntil } from "../record-stub.mjs";
 import { statusFlags } from "../record-media-fixture.mjs";
@@ -27,6 +27,7 @@ export async function run() {
   ];
   const posts = [];
   let promptsFail = false;
+  let presetsFail = false;
   const stub = await startRecordServer({
     api: {
       "/api/prompts": [VENDOR, OWN], "/api/speakers": [], "/api/tasks": [], "/api/tasks/count": { total: 0 },
@@ -35,6 +36,7 @@ export async function run() {
     },
     async onRequest(req, res, { path }) {
       if (path === "/api/prompts" && promptsFail) { res.writeHead(500); res.end(); return true; }
+      if (path === "/api/presets" && presetsFail && req.method === "GET") { res.writeHead(500); res.end(); return true; }
       if (path === "/api/presets" && req.method === "GET") return json(res, presets);
       if (path === "/api/me/default_preset") {
         if (req.method === "PUT") defaultRef = await readJson(req);
@@ -60,6 +62,7 @@ export async function run() {
     const open = async () => {
       await page.goto(stub.baseUrl, { waitUntil: "load" });
       await expectForm("Everyday", { prompts: ["b1"] }, "at first");
+      await openTaskSettings(page);
     };
     const read = () => page.evaluate(() => ({
       pill: document.getElementById("preset-pill-label").textContent.trim(),
@@ -156,6 +159,21 @@ export async function run() {
     await page.locator("#url").blur();
     await manage("Lecture", () => page.locator("#preset-default-pill").click());
     await expectForm("Lecture", { ...LECTURE, diarize: false }, "untouched, after the default changed");
+
+    // "Save changes" whose re-read of the presets fails leaves the form as it
+    // was saved: the list the page holds still has the old settings.
+    defaultRef = { source: "user", id: "p-default" };
+    await open();
+    await pick("Lecture");
+    await page.evaluate(() => form.audio_only.click());
+    presetsFail = true;
+    const reread = page.waitForResponse((r) => r.url().split("?")[0].endsWith("/api/presets") && r.status() === 500);
+    await page.locator("#preset-pill").click();
+    await page.locator("#preset-save-btn").click();
+    await reread;
+    await page.waitForTimeout(200);
+    if (!(await page.evaluate(() => form.audio_only.checked))) failures.push("saved with the presets unreadable: the form went back to the old settings");
+    presetsFail = false;
 
     const real = errors.filter((e) => !/500|Failed to load/.test(e));
     if (real.length) failures.push("JS errors: " + JSON.stringify(real));

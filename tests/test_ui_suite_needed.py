@@ -96,3 +96,8 @@ def test_the_job_the_script_looks_for_exists_and_both_workflows_use_it():
     assert f"name: {mod.UI_JOB}\n" in (workflows / "ui-suite.yml").read_text(encoding="utf-8")
     for caller in ("tests.yml", "build-images.yml"):
         assert "uses: ./.github/workflows/ui-suite.yml" in (workflows / caller).read_text(encoding="utf-8")
+
+
+def test_the_script_a_scenario_runs_counts_as_frontend():
+    assert mod.touches_ui(["scripts/live_check_ui.mjs"]) is True
+    assert mod.touches_ui(["scripts/ui_suite_needed.py"]) is False

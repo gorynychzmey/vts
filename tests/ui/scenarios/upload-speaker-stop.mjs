@@ -1,6 +1,6 @@
 // vts-j7f6: "Don't stop for review" goes to the server with a file upload, as it
 // does with a link, on all three upload paths.
-import { startStubServer, launch, openPage } from "../harness.mjs";
+import { startStubServer, launch, openPage, openTaskSettings } from "../harness.mjs";
 
 export const name = "upload-speaker-stop";
 
@@ -27,6 +27,7 @@ async function submit(browser, { url, files, threshold }, keepDiarize) {
   });
   try {
     const { page } = await openPage(browser, baseUrl, { width: 1100, height: 900 });
+    await openTaskSettings(page);
     let flag;
     const sent = new Promise((resolve) => { flag = resolve; });
     await page.route(url, async (route) => {

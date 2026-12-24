@@ -11,7 +11,7 @@
 //      (320px) it ran past the viewport, cutting names and badges off.
 //   3. (The About dialog's title geometry moved with the dialog to the
 //      recording page's "About processing", vts-6ybt.)
-import { startStubServer, launch, openPage, clickReal, settled } from "../harness.mjs";
+import { startStubServer, launch, openPage, clickReal, settled, openTaskSettings } from "../harness.mjs";
 import { STATUS_FLAGS } from "../status-flags.mjs";
 
 export const name = "review-batch2-geometry";
@@ -98,6 +98,7 @@ export async function run() {
     // --- 2. prompt picker stays on screen ---
     for (const [locale, width] of [["de", 1280], ["ru", 320], ["de", 360]]) {
       const { page } = await withLocale(browser, baseUrl, locale, { width, height: 900 });
+      await openTaskSettings(page);
       await clickReal(page, "#prompt-select .prompt-select-toggle");
       await page.waitForSelector("#prompt-select .prompt-select-popover", { state: "visible" });
       await settled(page);

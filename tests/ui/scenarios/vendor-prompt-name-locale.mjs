@@ -14,7 +14,7 @@
 //   3. saving the vendor prompt from the editor without touching the name does
 //      NOT store the translation — the row keeps "Summary", otherwise it would
 //      stay "Сводка" after switching to English.
-import { startStubServer, launch, dialogOpen, clickReal, settled, openFromHeaderMenu } from "../harness.mjs";
+import { startStubServer, launch, dialogOpen, clickReal, settled, openFromHeaderMenu, openTaskSettings } from "../harness.mjs";
 
 export const name = "vendor-prompt-name-locale";
 
@@ -35,6 +35,7 @@ async function openRu(browser, baseUrl) {
   await page.reload({ waitUntil: "networkidle" });
   await page.waitForFunction(() => document.documentElement.lang === "ru", null, { timeout: 5000 });
   await settled(page);
+  await openTaskSettings(page);
   return { page, errors };
 }
 

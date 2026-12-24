@@ -10,17 +10,51 @@ function stopIfSwitched(gate) {
   if (gate !== composerGate) throw new UserSwitched();
 }
 
-// Puts the send button and the toast back to rest: when an upload ends, and at
-// a user switch, after which the old upload has no say over them.
-function releaseUploadUi() {
+// The length of the send button's progress ring.
+const UPLOAD_RING_LENGTH = 56.55;
+
+// The send button and its ring, as they are in the document now.
+function uploadButton() {
   const btn = document.getElementById("submit-btn");
   const icon = btn && btn.querySelector(".submit-icon");
   const ring = btn && btn.querySelector(".submit-progress");
   const fill = ring && ring.querySelector(".submit-progress-fill");
+  return { btn, icon, ring, fill };
+}
+
+// Holds the send button under an empty ring and opens the toast.
+function holdUploadUi(fileCount) {
+  const { btn, icon, ring, fill } = uploadButton();
+  if (btn) btn.disabled = true;
+  if (icon) icon.classList.add("hidden");
+  if (ring) ring.classList.remove("hidden");
+  if (fill) fill.style.strokeDashoffset = UPLOAD_RING_LENGTH;
+  uploadToast.start(fileCount);
+}
+
+// Fills the ring to `ratio`, while the send is still this form's.
+function setUploadRing(gate, ratio) {
+  if (gate !== composerGate) return;
+  const { fill } = uploadButton();
+  if (fill) fill.style.strokeDashoffset = UPLOAD_RING_LENGTH * (1 - ratio);
+}
+
+// One file: the toast's files bar is hidden by `.single`, so the byte progress
+// goes on the per-file bar under the filename.
+function setSingleFileProgress(gate, ratio) {
+  if (gate !== composerGate) return;
+  setUploadRing(gate, ratio);
+  uploadToast.setChunks(ratio);
+}
+
+// Puts the send button and the toast back to rest: when an upload ends, and at
+// a user switch, after which the old upload has no say over them.
+function releaseUploadUi() {
+  const { btn, icon, ring, fill } = uploadButton();
   if (btn) btn.disabled = false;
   if (icon) icon.classList.remove("hidden");
   if (ring) ring.classList.add("hidden");
-  if (fill) fill.style.strokeDashoffset = 56.55;
+  if (fill) fill.style.strokeDashoffset = UPLOAD_RING_LENGTH;
   // Also on failure: an aborted upload must not leave the toast pinned to the
   // corner forever.
   uploadToast.stop();
@@ -82,27 +116,54 @@ async function sendFileChunks(gate, file, uploadId, index, chunkSize, onOffset) 
   }
 }
 
+// Opens an upload session: `own` says which files, `fields` is the order made
+// for them.
+async function initUploadSession(gate, own, fields) {
+  const init = await api("/api/uploads/init", {
+    method: "POST",
+    body: JSON.stringify({
+      ...own,
+      language: fields.language || null,
+      audio_only: fields.audio_only,
+      transcript: fields.transcript,
+      diarize: fields.diarize,
+      speaker_no_manual_stop: fields.speaker_no_manual_stop,
+      prompts: fields.prompts,
+      delivery: fields.delivery,
+      display_name: fields.display_name || null,
+      tags: fields.tags || [],
+    }),
+    headers: {
+      "Content-Type": "application/json",
+      "X-Forwarded-User": state.authUser,
+    },
+  });
+  stopIfSwitched(gate);
+  // The finalize endpoint creates the task with task_id = upload_id, so we
+  // know our own task's id before it exists. Claim it now: uploading the
+  // chunks can take minutes, and the server publishes task_status before
+  // returning the finalize response, so the SSE event would otherwise
+  // announce this tab's own upload as somebody else's new task (vts-3iw).
+  state.taskPaging.ownIds.add(init.upload_id);
+  return init;
+}
+
+// Returns the created task: the caller prepends it straight onto the list.
+// Discarding it left `created` null, so the chunked path fell through to
+// loadFirstPage() and the SSE task_status event — which arrives first —
+// flagged the user's own upload as "new tasks (1)" instead of showing the
+// card (vts-3iw). The single-shot path already returned its task.
+function finalizeUploadSession(uploadId) {
+  return api(`/api/uploads/${uploadId}/finalize`, {
+    method: "POST",
+    headers: { "X-Forwarded-User": state.authUser },
+  });
+}
+
 function uploadFileWithProgress(gate, fd, fileName) {
-  const btn = document.getElementById("submit-btn");
-  const icon = btn && btn.querySelector(".submit-icon");
-  const ring = btn && btn.querySelector(".submit-progress");
-  const fill = ring && ring.querySelector(".submit-progress-fill");
-  const circumference = 56.55;
-
-  if (btn) btn.disabled = true;
-  if (icon) icon.classList.add("hidden");
-  if (ring) ring.classList.remove("hidden");
-  if (fill) fill.style.strokeDashoffset = circumference;
-  uploadToast.start(1);
+  holdUploadUi(1);
   uploadToast.setCurrentFile(fileName || "");
-
-  function setProgress(ratio) {
-    if (gate !== composerGate) return;
-    if (fill) fill.style.strokeDashoffset = circumference * (1 - ratio);
-    // Single file: the files bar is hidden by `.single`, so the byte progress
-    // goes on the per-file bar under the filename.
-    uploadToast.setChunks(ratio);
-  }
+  const setProgress = (ratio) => setSingleFileProgress(gate, ratio);
 
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -120,7 +181,7 @@ function uploadFileWithProgress(gate, fd, fileName) {
       } else {
         let msg = `HTTP ${xhr.status}`;
         try { msg = JSON.parse(xhr.responseText)?.detail || msg; } catch (_) {}
-        reject(new Error(msg));
+        reject(Object.assign(new Error(msg), { status: xhr.status }));
       }
     };
     xhr.onerror = () => reject(new Error(t("error.network")));
@@ -131,68 +192,20 @@ function uploadFileWithProgress(gate, fd, fileName) {
 }
 
 async function uploadFileChunked(gate, file, fields) {
-  const btn = document.getElementById("submit-btn");
-  const icon = btn && btn.querySelector(".submit-icon");
-  const ring = btn && btn.querySelector(".submit-progress");
-  const fill = ring && ring.querySelector(".submit-progress-fill");
-  const circumference = 56.55;
-  const setProgress = (r) => {
-    if (gate !== composerGate) return;
-    if (fill) fill.style.strokeDashoffset = circumference * (1 - r);
-    // One file: the files bar is hidden by `.single`; the byte progress goes
-    // on the per-file bar under the filename.
-    uploadToast.setChunks(r);
-  };
+  const setProgress = (ratio) => setSingleFileProgress(gate, ratio);
   // Declared out here so the catch below can release the ownIds claim.
   let uploadId = null;
 
-  if (btn) btn.disabled = true;
-  if (icon) icon.classList.add("hidden");
-  if (ring) ring.classList.remove("hidden");
-  uploadToast.start(1);
+  holdUploadUi(1);
   uploadToast.setCurrentFile(file.name);
   setProgress(0); // determinate from the start
 
   try {
-    const init = await api("/api/uploads/init", {
-      method: "POST",
-      body: JSON.stringify({
-        filename: file.name,
-        total_size: file.size,
-        language: fields.language || null,
-        audio_only: fields.audio_only,
-        transcript: fields.transcript,
-        diarize: fields.diarize,
-        speaker_no_manual_stop: fields.speaker_no_manual_stop,
-        prompts: fields.prompts,
-        delivery: fields.delivery,
-        display_name: fields.display_name || null,
-        tags: fields.tags || [],
-      }),
-      headers: {
-        "Content-Type": "application/json",
-        "X-Forwarded-User": state.authUser,
-      },
-    });
-    stopIfSwitched(gate);
+    const init = await initUploadSession(gate, { filename: file.name, total_size: file.size }, fields);
     uploadId = init.upload_id;
-    // The finalize endpoint creates the task with task_id = upload_id, so we
-    // know our own task's id before it exists. Claim it now: uploading the
-    // chunks can take minutes, and the server publishes task_status before
-    // returning the finalize response, so the SSE event would otherwise
-    // announce this tab's own upload as somebody else's new task (vts-3iw).
-    state.taskPaging.ownIds.add(uploadId);
     const chunkSize = init.chunk_size || 8388608;
     await sendFileChunks(gate, file, uploadId, null, chunkSize, (offset) => setProgress(offset / file.size));
-    // Return the created task: the caller prepends it straight onto the list.
-    // Discarding it left `created` null, so the chunked path fell through to
-    // loadFirstPage() and the SSE task_status event — which arrives first —
-    // flagged the user's own upload as "new tasks (1)" instead of showing the
-    // card (vts-3iw). The single-shot path already returned its task.
-    const task = await api(`/api/uploads/${uploadId}/finalize`, {
-      method: "POST",
-      headers: { "X-Forwarded-User": state.authUser },
-    });
+    const task = await finalizeUploadSession(uploadId);
     setProgress(1);
     return task;
   } catch (err) {
@@ -206,17 +219,12 @@ async function uploadFileChunked(gate, file, fields) {
 }
 
 async function uploadFilesChunked(gate, files, fields) {
-  const btn = document.getElementById("submit-btn");
-  const icon = btn && btn.querySelector(".submit-icon");
-  const ring = btn && btn.querySelector(".submit-progress");
-  const fill = ring && ring.querySelector(".submit-progress-fill");
-  const circumference = 56.55;
   // Aggregate progress: sum of bytes sent across the whole set over the sum
   // of all file sizes, so the ring advances monotonically across files
   // instead of restarting at 0 each time a file finishes (vts-vm0).
   const grandTotal = files.reduce((sum, f) => sum + f.size, 0);
   let sentBefore = 0; // bytes confirmed sent for files completed so far
-  const setProgress = (r) => { if (fill && gate === composerGate) fill.style.strokeDashoffset = circumference * (1 - r); };
+  const setProgress = (ratio) => setUploadRing(gate, ratio);
   // The toast's two bars. `done` is how many files are fully sent; the top bar
   // still advances by BYTES, so it keeps moving through a single large file
   // instead of freezing between whole-file steps.
@@ -227,42 +235,19 @@ async function uploadFilesChunked(gate, files, fields) {
   // Declared out here so the catch below can release the ownIds claim.
   let uploadId = null;
 
-  if (btn) btn.disabled = true;
-  if (icon) icon.classList.add("hidden");
-  if (ring) ring.classList.remove("hidden");
-  uploadToast.start(files.length);
+  holdUploadUi(files.length);
   setProgress(0); // determinate from the start
 
   try {
-    const init = await api("/api/uploads/init", {
-      method: "POST",
-      body: JSON.stringify({
-        files: files.map((f) => ({
-          filename: f.name,
-          total_size: f.size,
-          last_modified: f.lastModified || null,
-        })),
-        order: fields.order,
-        language: fields.language || null,
-        audio_only: fields.audio_only,
-        transcript: fields.transcript,
-        diarize: fields.diarize,
-        speaker_no_manual_stop: fields.speaker_no_manual_stop,
-        prompts: fields.prompts,
-        delivery: fields.delivery,
-        display_name: fields.display_name || null,
-        tags: fields.tags || [],
-      }),
-      headers: {
-        "Content-Type": "application/json",
-        "X-Forwarded-User": state.authUser,
-      },
-    });
-    stopIfSwitched(gate);
+    const init = await initUploadSession(gate, {
+      files: files.map((f) => ({
+        filename: f.name,
+        total_size: f.size,
+        last_modified: f.lastModified || null,
+      })),
+      order: fields.order,
+    }, fields);
     uploadId = init.upload_id;
-    // Same "claim before the SSE event can arrive" reasoning as the
-    // single-file chunked path above (vts-3iw / vts-vm0).
-    state.taskPaging.ownIds.add(uploadId);
     const chunkSize = init.chunk_size || 8388608;
 
     for (let index = 0; index < files.length; index += 1) {
@@ -278,12 +263,7 @@ async function uploadFilesChunked(gate, files, fields) {
       uploadToast.setFiles(index + 1, grandTotal ? sentBefore / grandTotal : 1);
     }
 
-    // Return the created task: the caller prepends it straight onto the list,
-    // same as the single-file chunked path (vts-3iw).
-    const task = await api(`/api/uploads/${uploadId}/finalize`, {
-      method: "POST",
-      headers: { "X-Forwarded-User": state.authUser },
-    });
+    const task = await finalizeUploadSession(uploadId);
     setProgress(1);
     return task;
   } catch (err) {

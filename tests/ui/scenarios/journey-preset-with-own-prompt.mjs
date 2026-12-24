@@ -14,7 +14,7 @@
 //   the recording: a tab "Action items", before "About processing", holds that
 //   prompt's text, and Copy and Save on it hand out exactly that text (the
 //   saved file is "<recording title> - <tab>.md").
-import { launch } from "../harness.mjs";
+import { launch, openTaskSettings } from "../harness.mjs";
 import { startRecordServer, waitUntil } from "../record-stub.mjs";
 import { recording, recordApi, silentWav, statusFlags } from "../record-media-fixture.mjs";
 import { errorWatcher, json, readJson, spies, taskOf, processing } from "../journey-kit.mjs";
@@ -93,6 +93,7 @@ async function walk(browser, width) {
     await page.goto(stub.baseUrl, { waitUntil: "load" });
     await page.waitForSelector("#url", { timeout: 8000 });
     await waitUntil(() => stub.eventConnections() > 0, 5000);
+    await openTaskSettings(page);
 
     // Before the choice the form carries the default preset's prompt.
     await page.waitForFunction(() => document.getElementById("prompt-select")?.innerText.includes("Summary"), null, { timeout: 4000 })

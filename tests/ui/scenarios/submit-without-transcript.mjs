@@ -3,7 +3,7 @@
 // when transcript is off but keeps their values (vts-86k: clearing them would
 // mark a preset dirty), so the submit boundary has to drop them: the API
 // answers 422 "prompts require transcript" / "diarize requires transcript".
-import { startStubServer, launch, openPage } from "../harness.mjs";
+import { startStubServer, launch, openPage, openTaskSettings } from "../harness.mjs";
 
 export const name = "submit-without-transcript";
 
@@ -26,6 +26,7 @@ export async function run() {
       };
     });
     const { page, errors } = await openPage(ctx, baseUrl);
+    await openTaskSettings(page);
     const posts = [];
     page.on("request", (req) => {
       if (req.method() !== "POST") return;

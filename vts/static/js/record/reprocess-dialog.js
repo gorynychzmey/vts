@@ -3,7 +3,7 @@
 // ES module. It uses the classic scripts' globals: ensureFormData,
 // applyPresetOptions, matchPresetToForm, composerSnapshot, restoreComposer,
 // selectedPromptRefs, currentFormOptions, setPromptPopoverOpen,
-// closePresetMenu, statusPred, api, apiStatus, apiErrorDetail, apiErrorText,
+// setTaskSettingsOpen, closePresetMenu, statusPred, api, apiStatus, apiErrorDetail, apiErrorText,
 // reprocessRefusalText, showToast and t — all defined by the time a module runs.
 //
 // The settings panel IS the new-task form: #task-form itself moves into the
@@ -26,6 +26,8 @@
 // meanwhile, and the Start's answer is then told by a toast. The page names
 // the lock's token itself, so a lock whose answer never came can be given back
 // too. A finished recording takes no lock.
+
+import { reread } from "./load.js";
 
 const dialog = document.getElementById("reprocess-dialog");
 const slot = document.getElementById("reprocess-form-slot");
@@ -105,6 +107,8 @@ function borrowForm() {
   // The recording page hides the list's form; in the dialog it shows.
   form.hidden = false;
   form.classList.add("reprocess-mode");
+  // Here the settings are the point.
+  setTaskSettingsOpen(true);
   document.getElementById("delivery-select-field").after(resendRow);
   // Enter in a field submits through the default button; a disabled one
   // does not. The capturing listener below catches any other way.
@@ -255,16 +259,6 @@ function closeDialog() {
   });
 }
 
-async function reread(ctx) {
-  if (typeof ctx.refresh !== "function") return;
-  try {
-    await ctx.refresh();
-  } catch (err) {
-    console.warn("re-reading the recording after a start failed", err);
-    ctx.live?.resync();
-  }
-}
-
 async function start() {
   const s = session;
   if (!s || startBtn.disabled) return;
@@ -324,7 +318,7 @@ async function start() {
   // The key lets a refusal of this change take the line's place (record/live.js).
   if (pending) showToast(t("reprocess.pending_toast"), { key: `edit:${s.run.id}` });
   // The page follows the run: the new one, or the edited one.
-  await reread(s.ctx);
+  if (typeof s.ctx.refresh === "function") await reread(s.ctx, "a start");
 }
 
 // ---- the edit lock ----

@@ -16,7 +16,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 
-import { launch, STATIC_DIR } from "../harness.mjs";
+import { launch, STATIC_DIR, openTaskSettings } from "../harness.mjs";
 
 export const name = "tags-preset-switch";
 
@@ -114,6 +114,7 @@ async function pickPreset(page, label) {
 
 async function saveChanges(page, requests) {
   const from = requests.length;
+  await openTaskSettings(page);
   await page.selectOption("#language", "de");
   await page.click("#preset-pill");
   await page.waitForFunction(() => document.getElementById("preset-save-btn")?.dataset.mode === "patch", null, { timeout: 3000 }).catch(() => {});

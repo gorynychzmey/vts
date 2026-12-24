@@ -1,7 +1,7 @@
 // Verifies the create-form prompt selector: the popover is hidden by default,
 // opens when the toggle is clicked, and closes on an outside click. (The popover
 // once shipped always-visible because a class rule overrode [hidden].)
-import { startStubServer, launch, openPage, isVisible, clickReal } from "../harness.mjs";
+import { startStubServer, launch, openPage, isVisible, clickReal, openTaskSettings } from "../harness.mjs";
 
 export const name = "prompt-select";
 
@@ -17,6 +17,7 @@ export async function run() {
       failures.push("no prompt-select toggle in create form");
       return failures;
     }
+    await openTaskSettings(page);
     // CLOSED STATE: popover hidden before any interaction.
     if (await isVisible(page, "#prompt-select .prompt-select-popover")) {
       failures.push("prompt-select popover VISIBLE before opening (should be hidden)");

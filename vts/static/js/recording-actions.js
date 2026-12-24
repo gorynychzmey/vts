@@ -63,11 +63,7 @@ async function deleteRecordingConfirmed(recordingId) {
 // declined or the run was not found.
 async function cancelRunConfirmed(taskId) {
   if (!window.confirm(t("confirm.cancel_processing"))) return "";
-  const outcome = await api("/api/tasks", {
-    method: "DELETE",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ task_ids: [taskId] }),
-  });
+  const outcome = await apiBatchPost("/api/tasks", { task_ids: [taskId] }, "DELETE");
   const result = String(outcome?.results?.[String(taskId)] || "");
   return result === "deleted" || result === "deleting" ? result : "";
 }

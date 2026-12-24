@@ -5,7 +5,7 @@
 // Asserts: both pills expose a non-empty title; i18n actually substitutes it
 // (the RU title differs from the EN default and says "сводк*", per vts-5ti);
 // and the audio_only pill keeps its title while hidden on the File source.
-import { startStubServer, launch, openPage } from "../harness.mjs";
+import { startStubServer, launch, openPage, openTaskSettings } from "../harness.mjs";
 
 export const name = "checkbox-tooltips";
 
@@ -54,6 +54,7 @@ export async function run() {
 
   try {
     const { page, errors } = await openPage(browser, baseUrl);
+    await openTaskSettings(page);
     await page.waitForSelector(AUDIO_PILL, { timeout: 5000 });
 
     // --- both pills carry a non-empty, explanatory title ---
@@ -123,6 +124,7 @@ export async function run() {
     });
     const ruPage = await ruContext.newPage();
     await ruPage.goto(baseUrl, { waitUntil: "networkidle" });
+    await openTaskSettings(ruPage);
     await ruPage.waitForSelector(AUDIO_PILL, { timeout: 5000 });
     const ruAudio = (await titleOf(ruPage, AUDIO_PILL)) || "";
     const ruTranscript = (await titleOf(ruPage, TRANSCRIPT_PILL)) || "";
