@@ -88,6 +88,7 @@ function placePromptPopover(toggle, popover) {
   }
   const up = needed > below && above > below;
   const room = Math.max(up ? above : below, 0);
+  // No style hangs on it: tests read the direction from it.
   popover.classList.toggle("drop-up", up);
   if (needed > room) popover.style.maxHeight = `${room}px`;
   const offset = up ? window.innerHeight - pill.top : pill.bottom;
@@ -1017,9 +1018,8 @@ async function savePresetClicked() {
       showTaskFormError(apiErrorDetail(err) || t("preset.save_failed"));
       return;
     }
-    const keep = { source: preset.source, id: preset.id };
-    await loadPresets();
-    pickPreset(keep);
+    // Unread, the list still holds the old settings: leave the form as saved.
+    if ((await loadPresets()) !== false) pickPreset({ source: preset.source, id: preset.id });
     return;
   }
   // create mode
@@ -1061,9 +1061,7 @@ async function resavePresetClicked() {
     console.error("Failed to re-save preset", err);
     return;
   }
-  const keep = { source: preset.source, id: preset.id };
-  await loadPresets();
-  pickPreset(keep);
+  if ((await loadPresets()) !== false) pickPreset({ source: preset.source, id: preset.id });
   showDanglingHint(false);
 }
 

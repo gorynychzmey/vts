@@ -27,6 +27,7 @@ export async function run() {
   ];
   const posts = [];
   let promptsFail = false;
+  let presetsFail = false;
   const stub = await startRecordServer({
     api: {
       "/api/prompts": [VENDOR, OWN], "/api/speakers": [], "/api/tasks": [], "/api/tasks/count": { total: 0 },
@@ -35,6 +36,7 @@ export async function run() {
     },
     async onRequest(req, res, { path }) {
       if (path === "/api/prompts" && promptsFail) { res.writeHead(500); res.end(); return true; }
+      if (path === "/api/presets" && presetsFail && req.method === "GET") { res.writeHead(500); res.end(); return true; }
       if (path === "/api/presets" && req.method === "GET") return json(res, presets);
       if (path === "/api/me/default_preset") {
         if (req.method === "PUT") defaultRef = await readJson(req);
@@ -156,6 +158,30 @@ export async function run() {
     await page.locator("#url").blur();
     await manage("Lecture", () => page.locator("#preset-default-pill").click());
     await expectForm("Lecture", { ...LECTURE, diarize: false }, "untouched, after the default changed");
+
+    // A save whose re-read of the presets fails leaves the form as it was
+    // saved: the list the page holds still has the old settings.
+    const saveFails = async (button, when) => {
+      await open();
+      await pick("Lecture");
+      await page.evaluate(() => form.audio_only.click());
+      presetsFail = true;
+      const reread = page.waitForResponse((r) => r.url().split("?")[0].endsWith("/api/presets") && r.status() === 500);
+      await button();
+      await reread;
+      await page.waitForTimeout(200);
+      if (!(await page.evaluate(() => form.audio_only.checked))) failures.push(`${when}: the form went back to the old settings`);
+      presetsFail = false;
+    };
+    defaultRef = { source: "user", id: "p-default" };
+    await saveFails(async () => {
+      await page.locator("#preset-pill").click();
+      await page.locator("#preset-save-btn").click();
+    }, "Save changes with the presets unreadable");
+
+    // The same for "Save without them" on a preset that names a deleted prompt.
+    presets[1].options = { ...presets[1].options, audio_only: false, prompts: [{ source: "user", id: "gone" }] };
+    await saveFails(() => page.locator("#preset-resave-btn").click(), "re-save with the presets unreadable");
 
     const real = errors.filter((e) => !/500|Failed to load/.test(e));
     if (real.length) failures.push("JS errors: " + JSON.stringify(real));
