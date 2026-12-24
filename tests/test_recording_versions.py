@@ -7,8 +7,10 @@ cancelled run leaves the previous results whole, search included.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import threading
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -551,3 +553,54 @@ async def test_a_failed_database_restore_leaves_the_files_alone(factory, tmp_pat
         await session.rollback()
 
     assert (root / "outputs/summary.md").read_text(encoding="utf-8") == "# the current run's summary"
+
+
+# --- copying off the event loop (vts-isid) -----------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_snapshot_and_a_restore_copy_off_the_event_loop(
+    factory, tmp_path, copies_leave_the_loop_free,
+):
+    root = tmp_path / "art"
+    async with factory() as session:
+        _task, recording, _kept, _gone = await _seed(session, root)
+        version_id = await snapshot_version(session, recording, reason="r", include_asr=True)
+        assert len(copies_leave_the_loop_free) == len(_OWNED)
+        await restore_version(session, recording, version_id, settings=_SETTINGS)
+        assert len(copies_leave_the_loop_free) == 2 * len(_OWNED)
+
+
+@pytest.mark.asyncio
+async def test_a_snapshot_cancelled_while_copying_leaves_nothing(factory, tmp_path, monkeypatch):
+    """The copying thread cannot be stopped: the caller returns once it has
+    ended, and only then is the unfinished version removed. Otherwise the
+    thread would go on writing into a directory that is gone."""
+    from vts.services import recording_versions
+
+    root = tmp_path / "art"
+    real, started, go_on = recording_versions.shutil.copy2, threading.Event(), threading.Event()
+    copied = []
+
+    def _copy(src, dst, *args, **kwargs):
+        started.set()
+        go_on.wait(10)
+        copied.append(real(src, dst, *args, **kwargs))
+
+    async with factory() as session:
+        _task, recording, _kept, _gone = await _seed(session, root)
+        monkeypatch.setattr(recording_versions.shutil, "copy2", _copy)
+        caller = asyncio.ensure_future(
+            snapshot_version(session, recording, reason="r", include_asr=False)
+        )
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        caller.cancel()
+        await asyncio.sleep(0.05)
+        assert not caller.done(), "the caller left while the thread was still copying"
+        go_on.set()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+
+    assert len(copied) == len(_OWNED)
+    assert list((root / "versions").iterdir()) == []

@@ -2866,6 +2866,7 @@ async def test_a_failing_restore_with_an_unreadable_base_leaves_the_recording_in
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("copies_leave_the_loop_free")
 async def test_deleting_a_parked_rerun_after_a_retry_whose_commit_failed_restores_the_files(
     authed_app, client, tmp_path, monkeypatch,
 ):
@@ -3281,6 +3282,7 @@ async def test_a_retry_that_failed_before_its_swap_touches_no_file(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("copies_leave_the_loop_free")
 async def test_a_retry_after_one_that_died_mid_way_starts_from_the_original_files(
     authed_app, client, tmp_path, monkeypatch,
 ):
@@ -3303,6 +3305,7 @@ async def test_a_retry_after_one_that_died_mid_way_starts_from_the_original_file
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("copies_leave_the_loop_free")
 async def test_a_failed_edit_of_a_parked_run_puts_every_file_back(
     authed_app, tmp_path, monkeypatch,
 ):

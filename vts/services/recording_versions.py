@@ -28,6 +28,9 @@ The working audio in a version goes as soon as no run may need it: its
 manifest then has `audio_dropped` and no longer lists those files. Restoring
 such a version works, and the next run makes the audio again from the source.
 
+Copying the files of a long recording takes a while: it runs in a thread,
+which a cancelled caller waits for (`run_in_thread`).
+
 A version goes once it is old enough, unless a run may still need it. So a
 finished run's `base_version` may name one that is gone: whatever reads it for
 such a run must do without.
@@ -67,6 +70,7 @@ from vts.db.models import (
     VoiceSample,
 )
 from vts.db.repo import Repo
+from vts.pipeline.steps.base import run_in_thread
 from vts.services.reprocess_stages import Stage
 
 logger = logging.getLogger(__name__)
@@ -320,6 +324,19 @@ def settle_version_dir(directory: Path) -> None:
         _write_manifest(directory, {**manifest, "pending_move": False})
 
 
+def _copy_files(source: Path, target: Path, relpaths: list[str]) -> None:
+    """Copy files between two directories, at the same relpaths. Blocking."""
+    for rel in relpaths:
+        dest = target / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source / rel, dest)
+
+
+def _write_asr(path: Path, payload: dict) -> None:
+    """Blocking."""
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+
 async def _fill_version(
     session: AsyncSession, recording: Any, target: Path, *, reason: str, include_asr: bool,
     stage_spec: dict | None, moved_in: frozenset[str] = frozenset(), run_id: Any = None,
@@ -327,12 +344,7 @@ async def _fill_version(
     root = Path(recording.artifact_dir)
 
     files = sorted(set(_owned_files(recording)) | set(_stage_files(recording, stage_spec)))
-    for rel in files:
-        if rel in moved_in:
-            continue
-        dest = target / rel
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(root / rel, dest)
+    await run_in_thread(_copy_files, root, target, [rel for rel in files if rel not in moved_in])
 
     decisions = (await session.scalars(
         select(MatchDecision).where(MatchDecision.recording_id == recording.id)
@@ -355,7 +367,7 @@ async def _fill_version(
                 for segment in segments
             ],
         }
-        (target / _ASR).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        await run_in_thread(_write_asr, target / _ASR, payload)
 
     state = recording.state
     manifest = {
@@ -487,26 +499,25 @@ async def restore_version(
 
     if before_swap is not None:
         before_swap()
-    _swap_files(root, source, current_files, manifest)
+    await run_in_thread(_swap_files, root, source, current_files, manifest)
 
     await _reindex_restored(session, recording, settings)
 
 
 def _swap_files(root: Path, source: Path, current_files: list[str], manifest: dict) -> None:
-    """The current owned set goes, the version's comes back."""
+    """The current owned set goes, the version's comes back. Blocking."""
     for rel in current_files:
         (root / rel).unlink(missing_ok=True)
-    for rel in manifest.get("files", []):
-        dest = root / rel
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source / rel, dest)
+    _copy_files(source, root, manifest.get("files", []))
 
 
 def restore_version_files(recording: Any, version_id: str) -> None:
     """Put a version's files back, and nothing else: for a recording whose
     rows already are that version's (a rollback brought them back) while its
     files may not be. Removes what the recording owns by its current rows and
-    what the version's stage set covers, then copies the version's files."""
+    what the version's stage set covers, then copies the version's files.
+    Blocking: called in a thread, with a recording detached from its session
+    (`reprocess._plain_row`)."""
     source = _versions_root(recording) / version_id
     manifest = version_manifest(recording, version_id)
     current_files = sorted(

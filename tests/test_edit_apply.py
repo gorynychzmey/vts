@@ -764,6 +764,7 @@ async def test_a_delivery_only_edit_of_a_finished_looking_run_makes_no_version(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("copies_leave_the_loop_free")
 async def test_a_failed_edit_puts_the_files_back_and_leaves_no_version(
     authed_app, client, redis, tmp_path, monkeypatch,
 ):

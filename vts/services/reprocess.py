@@ -49,6 +49,7 @@ from vts.db.models import (
 )
 from vts.db.repo import Repo
 from vts.pipeline.types import build_dag_steps
+from vts.pipeline.steps.base import run_in_thread
 from vts.pipeline.steps.transcription import normalize_language
 from vts.services.prompt_registry import ref_key, unknown_prompt_error
 from vts.services.delivery_submit import DeliveryValidationError, validate_delivery_refs
@@ -1143,7 +1144,7 @@ def _undo_retry_swap(recording: Any, run_id: uuid.UUID, options: dict) -> bool:
     included, then the Retry's own copy over them, which holds what the user
     changed while the run was parked. Nothing is touched when no Retry got
     that far (`SWAPPED_FOR`). `options` are the parked run's. Returns whether
-    there was anything to undo."""
+    there was anything to undo. Blocking, see `restore_version_files`."""
     partial = options.get("partial_version")
     if not partial:
         return False
@@ -1188,7 +1189,7 @@ async def on_rerun_retry(session: AsyncSession, run: Task, *, settings: Any = No
         if parked:
             # A Retry that died after its swap: its copy, not the files it
             # left, is what the recording's rows describe.
-            _undo_retry_swap(recording, run.id, options)
+            await run_in_thread(_undo_retry_swap, _plain_row(recording), run.id, options)
         kept = await snapshot_version(
             session, recording, reason=f"retry-{run.id}", include_asr=False,
         )
@@ -1279,7 +1280,7 @@ async def _restore_parked_files(session: AsyncSession, run: Task) -> None:
     newest = await repo.latest_task_for_recording(recording.user_id, recording.id)
     if newest is None or newest.id != run.id:
         return
-    _undo_retry_swap(recording, run.id, run.options)
+    await run_in_thread(_undo_retry_swap, _plain_row(recording), run.id, run.options)
 
 
 def defers_delete(run: Any, *, pause_requested: bool = False) -> bool:
@@ -1629,7 +1630,7 @@ def _undo_edit_files(
     files those rows describe, undoing in reverse: what the edit cleared (its
     own version), then for a run that was parked (`parked`: its options) what
     the Retry's restore had replaced. Returns whether the files are back
-    (trivially, when nothing was moved)."""
+    (trivially, when nothing was moved). Blocking, see `restore_version_files`."""
     try:
         if edit_version is not None:
             restore_version_files(recording, edit_version)
@@ -1881,8 +1882,9 @@ async def apply_edit(
                 await session.rollback()
             except Exception:  # noqa: BLE001 - the files are put back regardless
                 logger.exception("rolling back an edit of run %s", run_id)
-            files_back = _undo_edit_files(
-                before, run_id, parked=parked, edit_version=made[0] if made else None,
+            files_back = await run_in_thread(
+                _undo_edit_files, before, run_id,
+                parked=parked, edit_version=made[0] if made else None,
             )
             if files_back and committed is False:
                 _remove_versions(before, made)
