@@ -1136,3 +1136,65 @@ async def test_a_recording_whose_files_are_gone_can_be_deleted_with_its_runs(
     assert await _run(factory, run_id) is None
     async with factory() as session:
         assert await session.get(Recording, rec_id) is None
+
+
+# --- versions that are damaged, and no swap to undo ----------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("base_is", ["gone", "without its manifest", "without its files"])
+async def test_a_base_that_is_lost_takes_no_file_of_the_recording_with_it(
+    authed_app, client, redis, tmp_path, base_is,
+):
+    """Another version cannot be read, so the base was put back to be safe:
+    with nothing in it, that removed every file of the recording."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _rec, run_id = await _parked_rerun(factory, root, "transcription")
+    _write(root, "summary/results/user__new.md", "made while parked")
+    before = _files(root)
+    base = root / "versions" / (await _run(factory, run_id)).options["base_version"]
+    if base_is == "gone":
+        shutil.rmtree(base)
+    else:
+        for path in list(base.iterdir()):
+            if path.is_dir():
+                shutil.rmtree(path)
+        if base_is == "without its manifest":
+            (base / "manifest.json").unlink()
+    _write(root / "versions/009-20260101T000000", "manifest.json", "{")
+
+    resp = await _delete_run(client, run_id)
+
+    assert (resp.status_code, resp.json()) == (200, {"results": {str(run_id): "deleted"}})
+    assert _files(root) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("then", ["archive", "delete", "retry"])
+async def test_a_damaged_partial_version_holds_no_mark(
+    authed_app, client, redis, tmp_path, then,
+):
+    """Nobody writes one there, yet it refused every archive, and a delete put
+    the base over what the user had changed since."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _parked_rerun(factory, root, "transcription")
+    before = _files(root)
+    options = (await _run(factory, run_id)).options
+    (root / "versions" / options["partial_version"] / "manifest.json").write_text("{")
+
+    if then == "archive":
+        assert await _archive(client, rec_id, run_id, "the recording") == "archived"
+        after = _files(root)
+        assert after["summary/final.md"] == b"changed while parked"
+        assert after[T] == before[T]
+    elif then == "delete":
+        assert (await _delete_run(client, run_id)).json() == {"results": {str(run_id): "deleted"}}
+        assert _files(root) == before
+    else:
+        # Its results are lost, so it cannot go on; nothing else changes.
+        resp = await client.post("/api/tasks/resume", json={"task_ids": [str(run_id)]})
+        assert resp.json()["results"] == {str(run_id): "error"}
+        assert _files(root) == before
+        assert (await _run(factory, run_id)).options == options

@@ -606,11 +606,14 @@ def _swap_files(
     Doing it again, after it stopped anywhere, gives the same files.
 
     With `lost_ok`, a file the version should hold and lost is logged, and
-    what lies in its place stays: there is nothing better to put there."""
+    what lies in its place stays: there is nothing better to put there. A
+    version that lost them all changes nothing."""
     files = manifest.get("files", [])
     lost = {rel for rel in files if is_gone(source / rel)} if lost_ok else set()
     if lost:
         logger.error("version %s lost %s", source.name, ", ".join(sorted(lost)))
+        if lost.issuperset(files):
+            return
     for path in _unfinished_copies(root):
         path.unlink(missing_ok=True)
     for rel in set(current_files) - set(files):
@@ -658,7 +661,7 @@ def restore_version_files(recording: Any, version_id: str, *, lost_ok: bool = Fa
 
     With `lost_ok`, a damaged version (`VERSION_LOST`) gives back what it
     still has, as in `restore_version`; without its manifest, that is every
-    file found in it."""
+    file found in it, and nothing at all when there is none."""
     source = _versions_root(recording) / version_id
     try:
         manifest = version_manifest(recording, version_id)
@@ -667,6 +670,9 @@ def restore_version_files(recording: Any, version_id: str, *, lost_ok: bool = Fa
             raise
         logger.exception("version %s lost its manifest", version_id)
         manifest = {"files": _held_files(source)}
+        if not manifest["files"]:
+            # Not a version without files: one that says nothing about them.
+            return
     current_files = sorted(
         set(_owned_files(recording)) | set(_stage_files(recording, manifest.get("stage")))
     )
