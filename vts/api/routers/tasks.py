@@ -41,6 +41,7 @@ from fastapi import (
 )
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from redis.asyncio import Redis
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
@@ -84,6 +85,7 @@ from vts.services.reprocess import (
     FilesUnsettled,
     ReprocessRefused,
     defers_delete,
+    is_being_deleted,
     lock_run_for_delete,
     merge_run_options,
     on_rerun_retry,
@@ -1033,11 +1035,14 @@ async def delete_tasks(
         ]
     # Read before the commit expires the deleted rows' attributes.
     deleted = [AnnouncedRun.of(t) for t in tasks_to_delete]
-    rerun_ids = [t.id for t in [*tasks_to_delete, *restoring, *deferred] if was_started_from_a_version(t.options)]
+    # Not for those deleted below: no worker holds them, and none takes a
+    # marked run. Should their delete be refused, they may go on by the time
+    # the cancel is up.
+    rerun_ids = [t.id for t in [*tasks_to_delete, *deferred] if was_started_from_a_version(t.options)]
     held_ids = {t.id for t in deferred}
     restoring_runs = [(t.id, AnnouncedRun.of(t), TaskStatus(t.status)) for t in restoring]
     kept_ids = [t.id for t in refused]
-    paused_deferred = [t.id for t in deferred if t.status == TaskStatus.paused]
+    paused_deferred = [(t.id, AnnouncedRun.of(t)) for t in deferred if t.status == TaskStatus.paused]
     await session.commit()
     # Committed: a rerun's mark (or its deletion) is visible before the
     # worker is asked to let go of it.
@@ -1048,25 +1053,43 @@ async def delete_tasks(
         if not isinstance(answer, BaseException):
             continue
         logger.error("could not ask for the cancel of rerun %s", run_id, exc_info=answer)
-        # Only a run a worker holds needs it. The others are deleted already or
-        # below, and must not be left half deleted for want of it.
+        # Only a run a worker holds needs it. The others are deleted already.
         if run_id in held_ids and isinstance(answer, Exception):
             failure = failure or answer
+    # A paused run's worker may have honoured the pause and let go of it
+    # before the mark was committed, and found no mark then. Its flag is gone
+    # in that case: no worker holds the run, so the delete is finished here.
+    # Finishing twice is harmless: the second finds no marked run.
+    for run_id, announced in paused_deferred:
+        try:
+            held = await bus.is_pause_requested(run_id)
+        except Exception as exc:  # noqa: BLE001 - raised below, once the others are done
+            failure = failure or exc
+            continue
+        if not held:
+            restoring_runs.append((run_id, announced, TaskStatus.paused))
     for run_id, announced, status in restoring_runs:
+        marked = True
         try:
             done = await finish_requested_delete(session, run_id, settings=settings)
+            # None: another request finished it meanwhile, and announced it; or
+            # that one was refused, took the mark off, and the run is there.
+            marked = done is not None
+            if not marked and await _still_there(session, run_id):
+                raise FilesUnsettled()
         except FilesUnsettled as exc:
             # The marks on its versions still say what to put back, so it may
             # go on as before: it is no run whose delete is under way.
             await session.rollback()
-            before = waited.get(run_id)
-            if await _withdraw_delete(session, bus, run_id, before):
-                step = {"awaiting_step": before.step} if before.step else {}
-                await announce_status(
-                    bus, announced, before.status.value, action="a refused delete", **step,
-                )
-            else:
-                await announce_status(bus, announced, status.value, action="a refused delete")
+            now = await _withdraw_delete(
+                session, bus, run_id, waited.get(run_id), marked=marked,
+            )
+            step = {"awaiting_step": now.step} if now is not None and now.step else {}
+            await announce_status(
+                bus, announced, (now.status if now is not None else status).value,
+                action="a refused delete", **step,
+            )
+            if now is None:
                 kept_ids.append(run_id)
             failure = failure or exc
             continue
@@ -1078,20 +1101,9 @@ async def delete_tasks(
             )
             failure = failure or exc
             continue
-        # None: another request finished it meanwhile, and announced it.
+        results[str(run_id)] = "deleted"
         if done is not None:
             deleted.append(done)
-    # A paused run's worker may have honoured the pause and let go of it
-    # before the mark was committed, and found no mark then. Its flag is gone
-    # in that case: no worker holds the run, so the delete is finished here.
-    # Finishing twice is harmless: the second finds no marked run.
-    for run_id in paused_deferred:
-        if await bus.is_pause_requested(run_id):
-            continue
-        done = await finish_requested_delete(session, run_id, settings=settings)
-        if done is not None:
-            deleted.append(done)
-            results[str(run_id)] = "deleted"
     # The list in another tab (or the page that sent this) drops each row.
     await announce_deleted(bus, deleted)
     await asyncio.gather(
@@ -1118,45 +1130,63 @@ class _Waited(NamedTuple):
     error_message: str | None
 
 
+async def _still_there(session: AsyncSession, run_id: uuid.UUID) -> bool:
+    """Commits."""
+    found = await session.scalar(select(Task.id).where(Task.id == run_id))
+    await session.commit()
+    return found is not None
+
+
 async def _withdraw_delete(
     session: AsyncSession, bus: RedisBus, run_id: uuid.UUID, before: _Waited | None,
-) -> bool:
+    *, marked: bool,
+) -> _Waited | None:
     """A delete was refused: take its mark off the run, which can then be
-    resumed again, and let it stand as `before` it. Returns whether it does.
-    Commits. Should that fail, the mark stays, and the next delete or the
-    worker's start finishes it.
+    resumed again, and let it stand as `before` it. Returns how it stands now.
+    Commits. Should that fail (None), the mark stays, and the next delete or
+    the worker's start finishes it.
+
+    Without `marked`, another delete that was refused took the mark off
+    already. It could not know how the run stood when this one had made it
+    failed. A mark found then is a later delete's, which goes on with it.
 
     The recording's state needs nothing: neither a rerun's failure nor its
     pause changes it. The cancel flag goes first, under the run's lock: from
     the commit on a worker may take a queued run, and would cancel it. While
     it cannot be withdrawn the run stays failed; its Resume tries again."""
+    queued = False
     try:
-        run = await merge_run_options(session, run_id, drop=("delete_requested",))
-        stands = False
-        if run is not None and before is not None and run.status == TaskStatus.failed:
+        run = await Repo(session).lock_task(run_id)
+        if run is None:
+            await session.commit()
+            return None
+        if marked or not is_being_deleted(run):
+            await merge_run_options(session, run_id, drop=("delete_requested",))
             try:
                 await bus.clear_cancel_request(run_id)
-                stands = True
             except Exception:  # noqa: BLE001 - logged, see above
                 logger.warning("could not withdraw the cancel of %s", run_id, exc_info=True)
-        if stands:
-            # No newer run can have started: a failed one holds the
-            # recording's place for its one unfinished run, too.
-            await Repo(session).set_task_status(
-                run, before.status, error_message=before.error_message,
-            )
-            run.awaiting_step = before.step
+            else:
+                if before is not None and run.status == TaskStatus.failed:
+                    # No newer run can have started: a failed one holds the
+                    # recording's place for its one unfinished run, too.
+                    await Repo(session).set_task_status(
+                        run, before.status, error_message=before.error_message,
+                    )
+                    run.awaiting_step = before.step
+                    queued = before.status is TaskStatus.queued
+        now = _Waited(TaskStatus(run.status), run.awaiting_step, run.error_message)
         await session.commit()
     except Exception:  # noqa: BLE001 - logged, the delete is refused in any case
         logger.exception("could not withdraw the delete of rerun %s", run_id)
         await session.rollback()
-        return False
-    if stands and before.status is TaskStatus.queued:
+        return None
+    if queued:
         try:
             await bus.notify_queued()
         except Exception:  # noqa: BLE001 - the worker polls
             logger.warning("a refused delete could not wake the worker", exc_info=True)
-    return stands
+    return now
 
 
 @router.post("/api/tasks/archive", response_model=BatchResultOut)

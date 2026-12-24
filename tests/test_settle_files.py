@@ -15,6 +15,7 @@ import os
 import shutil
 import threading
 import uuid
+from contextvars import ContextVar
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -611,6 +612,118 @@ async def test_a_refused_delete_leaves_the_run_as_it_was(
     assert not await bus.is_cancel_requested(run_id)
     away.rename(root)
     assert (await _delete_run(client, run_id)).json()["results"] == {str(run_id): "deleted"}
+
+
+_which_delete: ContextVar[str] = ContextVar("which_delete", default="")
+
+
+class _Deletes:
+    """Deletes of one run that overlap: each is held once its mark is
+    committed, until it is let go."""
+
+    def __init__(self, monkeypatch, redis, client, run_id) -> None:
+        from vts.api.routers import tasks
+
+        self._client, self._run_id = client, run_id
+        self._held: dict[str, tuple[asyncio.Event, asyncio.Event]] = {}
+        # Whether the run would be cancelled, as each begins its work.
+        self.flagged: list[bool] = []
+        bus = _redis_bus(redis)
+        request, finish = type(bus).request_cancel, tasks.finish_requested_delete
+
+        async def _hold() -> None:
+            reached, go = self._held[_which_delete.get()]
+            reached.set()
+            await go.wait()
+
+        async def _request_cancel(bus, task_id):
+            await _hold()
+            await request(bus, task_id)
+
+        async def _finish(session, task_id, **kwargs):
+            await _hold()
+            self.flagged.append(await bus.is_cancel_requested(task_id))
+            return await finish(session, task_id, **kwargs)
+
+        monkeypatch.setattr(type(bus), "request_cancel", _request_cancel)
+        monkeypatch.setattr(tasks, "finish_requested_delete", _finish)
+
+    async def send(self, name: str) -> asyncio.Task:
+        async def _send():
+            _which_delete.set(name)
+            return await _delete_run(self._client, self._run_id)
+
+        reached = asyncio.Event()
+        self._held[name] = (reached, asyncio.Event())
+        sent = asyncio.create_task(_send())
+        await asyncio.wait_for(reached.wait(), timeout=10)
+        return sent
+
+    async def let_go(self, name: str, sent: asyncio.Task):
+        self._held[name][1].set()
+        return await asyncio.wait_for(sent, timeout=10)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", [("first", "second"), ("second", "first")])
+@pytest.mark.parametrize("status", ["awaiting_input", "queued"])
+async def test_two_refused_deletes_at_once_leave_the_run_as_it_was(
+    authed_app, client, redis, tmp_path, monkeypatch, status, order,
+):
+    """The first took the mark off, and the second read its absence as "it is
+    deleted": it said so of a run that was there, whose cancel it had asked
+    for. Only the first knows how the run stood."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _rec, run_id = await _paused_rerun_from_transcription(factory, root)
+    step = "match_speakers" if status == "awaiting_input" else None
+    await _set(factory, run_id, status=status, awaiting_step=step)
+    before = (await _run(factory, run_id)).options
+    root.rename(tmp_path / "away")
+    deletes = _Deletes(monkeypatch, redis, client, run_id)
+    sent = {name: await deletes.send(name) for name in ("first", "second")}
+
+    answers = [await deletes.let_go(name, sent[name]) for name in order]
+
+    assert [(resp.status_code, resp.json()) for resp in answers] == (
+        [(409, {"detail": "delete_unsettled"})] * 2
+    )
+    run = await _run(factory, run_id)
+    assert (run.status.value, run.awaiting_step, run.options) == (status, step, before)
+    assert not await _redis_bus(redis).is_cancel_requested(run_id)
+    # A worker may have taken the run by the time the second goes on.
+    assert deletes.flagged == [False, False]
+    assert redis.status_events()[-1][1]["status"] == status
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other", ["another delete was refused", "nobody else"])
+async def test_a_refused_delete_of_a_run_its_worker_has_just_let_go_of_leaves_it_paused(
+    authed_app, client, redis, tmp_path, monkeypatch, other,
+):
+    """It had left the delete to the worker, which honoured the pause before it
+    could see the mark."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _rec, run_id = await _paused_rerun_from_transcription(factory, root)
+    before = (await _run(factory, run_id)).options
+    bus = _redis_bus(redis)
+    await bus.request_pause(run_id)
+    root.rename(tmp_path / "away")
+    deletes = _Deletes(monkeypatch, redis, client, run_id)
+    deferred = await deletes.send("deferred")
+    await bus.clear_pause_request(run_id)
+    if other == "another delete was refused":
+        resp = await deletes.let_go("other", await deletes.send("other"))
+        assert resp.status_code == 409
+
+    resp = await deletes.let_go("deferred", deferred)
+
+    assert (resp.status_code, resp.json()) == (409, {"detail": "delete_unsettled"})
+    run = await _run(factory, run_id)
+    assert (run.status, run.options) == (TaskStatus.paused, before)
+    assert not await bus.is_cancel_requested(run_id)
+    assert redis.status_events()[-1][1]["status"] == "paused"
 
 
 @pytest.mark.asyncio

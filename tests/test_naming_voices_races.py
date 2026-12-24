@@ -297,6 +297,26 @@ async def test_an_older_run_does_not_name_the_voices_of_a_newer_one(
     assert (await _names(factory, rec_id), await _people(factory)) == ({}, [])
 
 
+@pytest.mark.asyncio
+async def test_a_run_that_goes_on_after_its_voices_are_named_is_not_cancelled(
+    authed_app, client, redis, tmp_path,
+):
+    """A Resume withdraws a cancel left over; this way on did not, and the
+    worker cancelled the run without starting it."""
+    _app, factory = authed_app
+    _rec, _first, run_id = await _rerun(factory, tmp_path / "art")
+    bus = _redis_bus(redis)
+    await bus.request_cancel(run_id)
+
+    resp = await client.post(
+        f"/api/tasks/{run_id}/speakers", json={"resolutions": [], "continue_task": True},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert (await _run(factory, run_id)).status.value == "queued"
+    assert not await bus.is_cancel_requested(run_id)
+
+
 # --- a save that stops half way -----------------------------------------------
 
 

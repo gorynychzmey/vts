@@ -95,9 +95,11 @@ async def _continue_waiting_run(
     # unfinished. The names are already committed.
     async with unfinished_run_guard(session):
         await repo.set_task_status(run, TaskStatus.queued)
-        # Symmetric with /api/tasks/resume (vts-80i): a leftover pause flag
-        # must not survive a resume through this path either. Last before the
+        # As /api/tasks/resume does (vts-80i): neither a leftover pause nor a
+        # leftover cancel may meet the run when it goes on. A cancel found here
+        # is stale: a run being deleted is refused above. Last before the
         # commit: from the commit on a worker may take the run.
+        await bus.clear_cancel_request(task_id)
         await bus.clear_pause_request(task_id)
         await session.commit()
     return True
