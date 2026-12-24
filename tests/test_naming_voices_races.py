@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select
 
+from tests.mcp.test_speakers_view import mcp_for  # noqa: F401 - a fixture
 from tests.test_edit_apply import (  # noqa: F401 - the fixtures, two of them autouse
     _Died,
     _no_embeddings,
@@ -34,6 +35,8 @@ from tests.test_reprocess_start import (  # noqa: F401 - _wire_redis is an autou
 )
 from tests.test_rerun_lifecycle import _files, _wait_until_blocked
 from tests.test_speaker_api import _FakeDiarizationBackend, _override_diarization_backend
+# Read here: conftest replaces it for the app under test.
+from vts.api.main import _recover_interrupted_starts_in_background as _the_apis_start
 from vts.db.models import MatchDecision, Recording, Speaker, Task
 from vts.services import recording_versions, reprocess, speaker_resolution
 
@@ -432,3 +435,80 @@ async def test_a_transcript_is_replaced_whole(authed_app, client, tmp_path, monk
     with reader:
         assert reader.read() == b"Speaker 1: base one\n\nSpeaker 2: base two"
     assert (root / T).stat().st_ino != inode
+
+
+# --- the voices as the MCP view lists them ------------------------------------
+
+
+async def _retry_that_died(factory, root: Path) -> tuple:
+    """A parked rerun, with a voice of its own, whose Retry died over the
+    files. Returns (rec_id, run_id)."""
+    rec_id, _first, run_id = await _rerun(factory, root)
+    _write(root, "outputs/speaker_matches.json", '{"SPEAKER_07": {"outcome": "miss"}}')
+    await _park(factory, run_id)
+    async with factory() as session:
+        await reprocess.on_rerun_retry(session, await session.get(Task, run_id))
+        await session.rollback()
+    assert b"SPEAKER_07" in _files(root)["outputs/speaker_matches.json"]
+    return rec_id, run_id
+
+
+@pytest.mark.asyncio
+async def test_the_mcp_view_lists_the_voices_of_the_version_shown(
+    mcp_for, redis, tmp_path, monkeypatch,
+):
+    """It listed the failed run's, and offered to name those. When they cannot
+    be told, it says so."""
+    mcp, factory = mcp_for
+    rec_id, _run_id = await _retry_that_died(factory, tmp_path / "art")
+    args = {"recording_id": str(rec_id)}
+
+    def _full(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    async with mcp:
+        with monkeypatch.context() as full:
+            full.setattr(reprocess, "restore_version_files", _full)
+            refused = [
+                await mcp.call_tool("show_speakers", args, raise_on_error=False),
+                await mcp.call_tool("app_resolve_speakers", {
+                    **args, "voices": {"SPEAKER_00": {"kind": "anonymous"}},
+                }, raise_on_error=False),
+            ]
+        assert [("put back in order" in one.content[0].text) for one in refused] == [True, True]
+        # A save does not need the view to have put them in order.
+        saved = await mcp.call_tool("app_resolve_speakers", {
+            **args, "voices": {"SPEAKER_01": {"kind": "anonymous"}},
+        })
+        assert saved.structured_content["results"] == {"SPEAKER_01": "resolved"}
+        shown = (await mcp.call_tool("show_speakers", args)).structured_content["voices"]
+    assert [voice["label"] for voice in shown] == ["SPEAKER_00", "SPEAKER_01"]
+
+
+@pytest.mark.asyncio
+async def test_the_mcp_view_settles_the_files_before_it_lists_the_voices(
+    mcp_for, redis, tmp_path,
+):
+    mcp, factory = mcp_for
+    rec_id, _run_id = await _retry_that_died(factory, tmp_path / "art")
+
+    async with mcp:
+        shown = (await mcp.call_tool("show_speakers", {"recording_id": str(rec_id)}))
+    labels = [voice["label"] for voice in shown.structured_content["voices"]]
+    assert labels == ["SPEAKER_00", "SPEAKER_01"]
+
+
+@pytest.mark.asyncio
+async def test_the_apis_start_puts_back_what_a_retry_that_died_replaced(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """The API makes a Retry, and only the worker's start looked for one that
+    had died: when the API alone went down, pages showed the failed run."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    await _retry_that_died(factory, root)
+    monkeypatch.setattr("vts.db.session.SessionLocal", factory)
+
+    await _the_apis_start()
+
+    assert b"base one" in _files(root)[T]

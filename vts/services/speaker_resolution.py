@@ -134,6 +134,34 @@ async def _lock_run_with_newest(
     return locked[task_id], locked[newest.id] if newest is not None else None
 
 
+async def _lock_settled(
+    session: AsyncSession, repo: Repo, user_id: uuid.UUID, task_id: uuid.UUID,
+) -> Task | None:
+    """The run, locked, with the recording's files in order: 409
+    `files_unsettled` when they cannot be. Not for a run whose recording shows
+    its previous version, or is about to: the files are not its own then."""
+    task, newest = await _lock_run_with_newest(repo, user_id, task_id)
+    if task is None or is_parked_rerun_options(task.options) or is_being_parked(task):
+        return task
+    # Before anything is read from the recording's files: an edit that died
+    # may have left another version's, and what is written over those is
+    # lost when they are put back (vts-isid).
+    try:
+        await settle_files_or_refuse(session, task)
+        if newest is not None:
+            await settle_files_or_refuse(session, newest)
+    except FilesUnsettled as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.reason) from exc
+    return task
+
+
+async def settle_voices(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> None:
+    """Before the voices of a run are shown or chosen from: what a Retry or an
+    edit that died left there are another version's (vts-63dt). Commits."""
+    await _lock_settled(session, Repo(session), user_id, task_id)
+    await session.commit()
+
+
 async def _lock_run_for_names(
     session: AsyncSession, repo: Repo, user_id: uuid.UUID, task_id: uuid.UUID,
     *, continue_task: bool,
@@ -142,19 +170,9 @@ async def _lock_run_for_names(
     legacy task without one), locked and read afresh, the files in order.
     Every refusal that depends on them. The runs first, then the recording,
     as every writer takes them."""
-    task, newest = await _lock_run_with_newest(repo, user_id, task_id)
+    task = await _lock_settled(session, repo, user_id, task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
-    if not is_parked_rerun_options(task.options) and not is_being_parked(task):
-        # Before anything is read from the recording's files: an edit that died
-        # may have left another version's, and what is written over those is
-        # lost when they are put back (vts-isid).
-        try:
-            await settle_files_or_refuse(session, task)
-            if newest is not None:
-                await settle_files_or_refuse(session, newest)
-        except FilesUnsettled as exc:
-            raise HTTPException(status_code=exc.status_code, detail=exc.reason) from exc
     # From here to the commit nobody else replaces the files or the bindings:
     # a restore, a start and an edit write the recording's row first.
     recording_id = await repo.recording_id_for_task(task_id)
