@@ -161,8 +161,9 @@ class _Refuse(BaseAdapter):
 
 
 def public_session(*, total_s: float) -> requests.Session:
-    """Usable for `total_s` seconds from now, only the lookup of a name is not
-    cut short. Close it."""
+    """Usable for `total_s` seconds from now. Not cut short: the lookup of a
+    name, and connecting to a proxy, which its operator chose and which may
+    have several addresses. Close it."""
     session = requests.Session()
     session.mount("https://", _PublicAdapter(_TimeLimit(total_s)))
     session.mount("http://", _Refuse())
