@@ -10,15 +10,22 @@ import asyncio
 import contextlib
 import logging
 import time
+from types import SimpleNamespace
 
 import pytest
+from redis.exceptions import BusyLoadingError, DataError, NoPermissionError, ResponseError
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
+import vts.delivery.consumer as consumer_mod
 import vts.pipeline.processor as processor_mod
 import vts.services.redis_outage as outage_mod
 import vts.worker.main as main_mod
 from tests.test_edit_apply import (  # noqa: F401 - fixtures
+    BASE_OPTIONS,
+    _edit,
     _flags,
+    _lock,
     _no_embeddings,
     _pool,
     _processor,
@@ -42,15 +49,12 @@ class _PubSub:
         self.channels: set[str] = set()
 
     async def subscribe(self, channel: str) -> None:
-        if self._redis.subscribe_hangs:
-            self._redis.hanging += 1
-            await asyncio.Event().wait()
-        self._redis.check()
+        await self._redis.answer()
         self.channels.add(channel)
         self._redis.subscriptions.append(self)
 
     async def unsubscribe(self, *_channels) -> None:
-        self._redis.check()
+        await self._redis.answer()
 
     async def aclose(self) -> None:
         if self in self._redis.subscriptions:
@@ -66,23 +70,27 @@ class _PubSub:
 
 class _Redis(_CapturingRedis):
     """An in-memory Redis with a switch: away, every call is refused and the
-    subscriptions break."""
+    subscriptions break; silent, every call waits for an answer and the
+    subscriptions stay, dead."""
 
     def __init__(self) -> None:
         super().__init__()
         self.away = False
+        self.silent = False
         self.refused = 0
-        self.subscribe_hangs = False
-        self.hanging = 0
         self.subscriptions: list[_PubSub] = []
 
-    def check(self) -> None:
+    async def answer(self) -> None:
         if self.away:
             self.refused += 1
+            if self.silent:
+                await asyncio.Event().wait()
             raise RedisConnectionError("connection refused")
 
-    def go_away(self) -> None:
-        self.away = True
+    def go_away(self, *, silent: bool = False) -> None:
+        self.away, self.silent = True, silent
+        if silent:
+            return
         for sub in self.subscriptions:
             sub._messages.put_nowait(None)
 
@@ -93,26 +101,26 @@ class _Redis(_CapturingRedis):
         return None
 
     async def publish(self, channel, message) -> int:
-        self.check()
+        await self.answer()
         for sub in self.subscriptions:
             if channel in sub.channels:
                 sub._messages.put_nowait({"type": "message"})
         return await super().publish(channel, message)
 
     async def set(self, key, value, ex=None) -> None:
-        self.check()
+        await self.answer()
         await super().set(key, value, ex=ex)
 
     async def setex(self, key, ttl, value) -> None:
-        self.check()
+        await self.answer()
         await super().setex(key, ttl, value)
 
     async def delete(self, *keys) -> None:
-        self.check()
+        await self.answer()
         await super().delete(*keys)
 
     async def exists(self, *keys) -> int:
-        self.check()
+        await self.answer()
         return await super().exists(*keys)
 
 
@@ -129,6 +137,8 @@ def _quick(monkeypatch):
     monkeypatch.setattr(outage_mod, "redis_outage", outage_mod.RedisOutage())
     monkeypatch.setattr(main_mod, "redis_outage", outage_mod.redis_outage, raising=False)
     monkeypatch.setattr(outage_mod, "_RESUBSCRIBE_PAUSE_S", 0.01)
+    monkeypatch.setattr(outage_mod, "_ANSWER_LIMIT_S", 0.05, raising=False)
+    monkeypatch.setattr(outage_mod, "_QUIET_S", 0.05, raising=False)
     monkeypatch.setattr(main_mod, "_UNHELD_SWEEP_S", 0.0)
 
 
@@ -182,8 +192,9 @@ def _blocking(inside: asyncio.Event, go_on: asyncio.Event):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("silent", [False, True])
 async def test_a_running_run_outlives_the_outage_and_completes(
-    authed_app, client, redis, tmp_path, monkeypatch,
+    authed_app, client, redis, tmp_path, monkeypatch, silent,
 ):
     """Its step ends, and the next ones start and end, while Redis is away."""
     _app, factory = authed_app
@@ -195,7 +206,7 @@ async def test_a_running_run_outlives_the_outage_and_completes(
     proc = _processor(factory, tmp_path, monkeypatch, _redis_bus(redis))
     async with _worker(monkeypatch, factory, redis, proc) as worker:
         await asyncio.wait_for(inside.wait(), timeout=10)
-        redis.go_away()
+        redis.go_away(silent=silent)
         await _refused(redis)
         go_on.set()
         await _until(_status_is(factory, run_id, "completed", "failed"), tries=500)
@@ -289,9 +300,9 @@ async def test_a_renewed_subscription_wakes_the_loop(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("hangs", [False, True])
+@pytest.mark.parametrize("silent", [False, True])
 async def test_a_shutdown_during_the_outage_is_prompt(
-    authed_app, client, redis, tmp_path, monkeypatch, hangs,
+    authed_app, client, redis, tmp_path, monkeypatch, silent,
 ):
     _app, factory = authed_app
     _rec_id, run_id = await _rerun(factory, tmp_path / "art")
@@ -303,14 +314,8 @@ async def test_a_shutdown_during_the_outage_is_prompt(
     proc = _processor(factory, tmp_path, monkeypatch, _redis_bus(redis))
     async with _worker(monkeypatch, factory, redis, proc) as worker:
         await asyncio.wait_for(inside.wait(), timeout=10)
-        redis.subscribe_hangs = hangs
-        redis.go_away()
+        redis.go_away(silent=silent)
         await _refused(redis)
-        if hangs:
-            async def _hanging() -> bool:
-                return redis.hanging > 0
-
-            await _until(_hanging)
         assert not worker.done()
         started = time.monotonic()
         worker.cancel()
@@ -349,6 +354,257 @@ async def test_the_outage_is_logged_once_and_its_end_once(
     said = [r for r in caplog.records if r.name == outage_mod.__name__]
     assert [r.levelname for r in said] == ["WARNING", "INFO"]
     assert [r for r in caplog.records if r.levelno >= logging.WARNING] == said[:1]
+
+
+# --- the reprocess dialog at a step boundary ----------------------------------
+
+
+async def _at_the_end_of(step, authed_app, redis, tmp_path, monkeypatch):
+    """A worker inside `step`; the events that say so and let it end."""
+    # A silent Redis breaks no subscription, whose renewal would wake the loop.
+    monkeypatch.setattr(main_mod, "_IDLE_WAIT_S", 0.05)
+    _app, factory = authed_app
+    rec_id, run_id = await _rerun(factory, tmp_path / "art")
+    inside, go_on = asyncio.Event(), asyncio.Event()
+    finished = _steps_that_tell_their_settings(
+        monkeypatch, tmp_path / "art", {step: _blocking(inside, go_on)},
+    )
+    proc = _processor(factory, tmp_path, monkeypatch, _redis_bus(redis))
+    return factory, rec_id, run_id, inside, go_on, finished, proc
+
+
+_BOUNDARIES = pytest.mark.parametrize(("step", "silent"), [
+    ("transcribe_segments", False), ("transcribe_segments", True), (STEPS[-1], False), (STEPS[-1], True),
+])
+
+
+@pytest.mark.asyncio
+@_BOUNDARIES
+async def test_a_stored_edit_is_applied_during_the_outage(
+    authed_app, client, redis, tmp_path, monkeypatch, step, silent,
+):
+    """At the boundary, not after it and not over it: the run waits in the
+    queue with the new settings, and runs with them when Redis is back."""
+    factory, rec_id, run_id, inside, go_on, finished, proc = await _at_the_end_of(
+        step, authed_app, redis, tmp_path, monkeypatch)
+    async with _worker(monkeypatch, factory, redis, proc) as worker:
+        await asyncio.wait_for(inside.wait(), timeout=10)
+        held = await _lock(client, run_id)
+        resp = await _edit(
+            client, rec_id, token=held["token"], options={**BASE_OPTIONS, "language": "de"},
+            start_stage="transcription",
+        )
+        assert resp.status_code == 202, resp.text
+        redis.go_away(silent=silent)
+        await _refused(redis)
+        go_on.set()
+        await _until(_status_is(factory, run_id, "queued", "completed", "failed"))
+        run = await _run(factory, run_id)
+        assert (run.status, run.error_message) == (TaskStatus.queued, None)
+        assert run.pending_edit is None and run.options["language"] == "de"
+        done = len(finished)
+        redis.away = False
+        await _until(_status_is(factory, run_id, "completed", "failed"), tries=500)
+        assert (await _run(factory, run_id)).status == TaskStatus.completed
+        assert finished[done:] == STEPS
+        assert not worker.done()
+
+
+@pytest.mark.asyncio
+@_BOUNDARIES
+async def test_an_open_dialog_pauses_the_run_during_the_outage(
+    authed_app, client, redis, tmp_path, monkeypatch, step, silent,
+):
+    """For the dialog, so that closing it unchanged lets the run go on."""
+    factory, _rec_id, run_id, inside, go_on, finished, proc = await _at_the_end_of(
+        step, authed_app, redis, tmp_path, monkeypatch)
+    async with _worker(monkeypatch, factory, redis, proc):
+        await asyncio.wait_for(inside.wait(), timeout=10)
+        held = await _lock(client, run_id)
+        redis.go_away(silent=silent)
+        await _refused(redis)
+        go_on.set()
+        await _until(_status_is(factory, run_id, "paused", "completed", "failed"))
+        run = await _run(factory, run_id)
+        assert (run.status, run.paused_for_edit) == (TaskStatus.paused, True)
+        redis.away = False
+        resp = await client.request(
+            "DELETE", f"/api/tasks/{run_id}/edit-lock",
+            json={"token": held["token"], "changed": False},
+        )
+        assert resp.status_code == 204, resp.text
+        await _until(_status_is(factory, run_id, "completed", "failed"), tries=500)
+        assert (await _run(factory, run_id)).status == TaskStatus.completed
+        assert finished == STEPS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("silent", [False, True])
+@pytest.mark.parametrize("edited", [False, True])
+async def test_a_users_pause_beside_the_dialog_holds_during_the_outage(
+    authed_app, client, redis, tmp_path, monkeypatch, edited, silent,
+):
+    """The row says that the user paused the run, whatever Redis does: it
+    neither goes on under the open dialog, nor is it queued by the edit."""
+    factory, rec_id, run_id, inside, go_on, finished, proc = await _at_the_end_of(
+        "transcribe_segments", authed_app, redis, tmp_path, monkeypatch)
+    let_go = asyncio.Event()
+    real = proc.process_task
+
+    async def _process(task_id) -> None:
+        await real(task_id)
+        let_go.set()
+
+    monkeypatch.setattr(proc, "process_task", _process)
+    async with _worker(monkeypatch, factory, redis, proc):
+        await asyncio.wait_for(inside.wait(), timeout=10)
+        held = await _lock(client, run_id)
+        if edited:
+            resp = await _edit(
+                client, rec_id, token=held["token"], options={**BASE_OPTIONS, "language": "de"},
+                start_stage="transcription",
+            )
+            assert resp.status_code == 202, resp.text
+        # Between two looks of the pool, which would interrupt the step.
+        redis.go_away(silent=silent)
+        await _set(factory, run_id, status="paused")
+        await _refused(redis)
+        go_on.set()
+        await asyncio.wait_for(let_go.wait(), timeout=5)
+        redis.away = False
+        await redis.set(_redis_bus(redis)._pause_key(run_id), "1")
+
+        async def _settled() -> bool:
+            return _flags(redis, run_id) == set()
+
+        await _until(_settled)
+        run = await _run(factory, run_id)
+        assert (run.status, run.paused_for_edit) == (TaskStatus.paused, False)
+        assert run.options.get("language") == ("de" if edited else BASE_OPTIONS.get("language"))
+        assert finished[-1] == "transcribe_segments"
+
+
+# --- a Redis that takes the connection and does not answer ---------------------
+
+
+@pytest.mark.asyncio
+async def test_a_silent_redis_does_not_keep_the_runs_row_locked(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """The worker asks about a run under its row lock: without a limit the
+    API could not pause that run for as long as Redis stays silent."""
+    _app, factory = authed_app
+    _rec_id, run_id = await _rerun(factory, tmp_path / "art")
+    pool = _pool(factory, _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)), redis)
+    redis.go_away(silent=True)
+    turn = asyncio.create_task(pool.tick())
+    try:
+        await _refused(redis, times=1)
+        resp = await asyncio.wait_for(
+            client.post("/api/tasks/pause", json={"task_ids": [str(run_id)]}), timeout=2,
+        )
+        assert resp.json()["results"] == {str(run_id): "paused"}
+        assert await asyncio.wait_for(turn, timeout=2) is False
+    finally:
+        turn.cancel()
+        await asyncio.gather(turn, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_only_one_of_many_events_waits_for_a_silent_redis(redis, monkeypatch):
+    monkeypatch.setattr(outage_mod, "_QUIET_S", 60.0, raising=False)
+    bus = _redis_bus(redis)
+
+    async def _publish() -> None:
+        await bus.publish_event(user_id="u", task_id="t", event="phase", data={})
+
+    redis.go_away(silent=True)
+    for _ in range(50):
+        await asyncio.wait_for(_publish(), timeout=2)
+    assert redis.refused == 1
+
+    # Its time over, one asks for all; its answer lets all ask again.
+    outage_mod.redis_outage._quiet_until = 0.0
+    await asyncio.gather(*[_publish() for _ in range(5)])
+    assert redis.refused == 2
+    outage_mod.redis_outage._quiet_until = 0.0
+    redis.away = False
+    for _ in range(3):
+        await _publish()
+    assert len(redis.published) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_request_repeated_to_a_silent_redis_is_repeated_again(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """It fell silent between its answer and the repeated request, which must
+    not pass for made."""
+    factory, run_id, pool = await _pool_on_a_step(authed_app, redis, tmp_path, monkeypatch)
+    await _set(factory, run_id, status="paused")
+    pool._requests_unknown = True
+    redis.go_away(silent=True)
+    await asyncio.wait_for(pool._repeat_requests(), timeout=2)
+    assert pool._requests_unknown
+    redis.away = False
+    await pool._repeat_requests()
+    assert not pool._requests_unknown and _flags(redis, run_id) == {"pause"}
+    await pool.cancel_all()
+
+
+# --- what is no outage --------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [
+    DataError("invalid input of type: 'UUID'"), ResponseError("WRONGTYPE"), NoPermissionError("NOPERM"),
+])
+async def test_a_refused_command_is_not_taken_for_an_outage(redis, monkeypatch, error):
+    async def _refuse(*args, **kwargs):
+        raise error
+
+    with pytest.raises(type(error)):
+        await outage_mod.ask(_refuse())
+    monkeypatch.setattr(redis, "publish", _refuse)
+    with pytest.raises(type(error)):
+        await _redis_bus(redis).publish_event(user_id="u", task_id="t", event="phase", data={})
+    monkeypatch.setattr(_PubSub, "subscribe", _refuse)
+    with pytest.raises(type(error)):
+        await asyncio.wait_for(
+            outage_mod.wake_on_message(redis, "c", asyncio.Event()), timeout=1,
+        )
+    assert outage_mod.redis_outage._away_since is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [
+    RedisConnectionError("refused"), RedisTimeoutError("timeout"), BusyLoadingError("LOADING"),
+])
+async def test_what_an_outage_looks_like(error):
+    async def _fail():
+        raise error
+
+    assert await outage_mod.ask(_fail()) is None
+
+
+def test_each_outage_is_timed_from_its_own_beginning(monkeypatch, caplog):
+    """Also one that begins too soon after the last warning for its own."""
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(outage_mod, "time", SimpleNamespace(monotonic=lambda: clock["now"]))
+    caplog.set_level(logging.INFO, logger=outage_mod.__name__)
+    outage = outage_mod.RedisOutage()
+    refused = RedisConnectionError("refused")
+    outage.failed(refused)
+    clock["now"] += 5
+    outage.answered()
+    clock["now"] += 5
+    outage.failed(refused)
+    clock["now"] += 70
+    outage.failed(refused)
+    outage.answered()
+    said = [r.getMessage() for r in caplog.records]
+    assert [r.levelname for r in caplog.records] == ["WARNING", "INFO", "WARNING", "INFO"]
+    assert said[1].endswith("after 5 s") and said[3].endswith("after 70 s")
 
 
 # --- what was asked around the outage -----------------------------------------
@@ -470,6 +726,7 @@ async def test_no_run_is_taken_while_redis_is_away(
 @pytest.mark.parametrize(("error", "status"), [
     # Its own crash: written at once, with what follows from it.
     (OSError("no space left on device"), "failed"),
+    (DataError("invalid input of type: 'UUID'"), "failed"),
     # Not the run's fault: it goes on when Redis is back.
     (RedisConnectionError("connection refused"), "running"),
 ])
@@ -524,6 +781,33 @@ async def test_an_error_that_is_not_redis_is_not_taken_for_an_outage(
     await pool.cancel_all()
 
 
+@pytest.mark.asyncio
+async def test_a_cancel_right_after_the_look_is_honoured(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """Admission used to withdraw it unseen as it started the run."""
+    _app, factory = authed_app
+    _rec_id, run_id = await _rerun(factory, tmp_path / "art")
+    _steps_that_tell_their_settings(
+        monkeypatch, tmp_path / "art",
+        {"transcribe_segments": _blocking(asyncio.Event(), asyncio.Event())},
+    )
+    pool = _pool(factory, _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)), redis)
+    look = pool._bus.is_cancel_requested
+
+    async def _look_then_cancel(task_id) -> bool:
+        seen = await look(task_id)
+        await pool._bus.request_cancel(task_id)
+        return seen
+
+    monkeypatch.setattr(pool._bus, "is_cancel_requested", _look_then_cancel)
+    assert await pool.admit() is True
+    monkeypatch.setattr(pool._bus, "is_cancel_requested", look)
+    await pool.watch_cancels()
+    assert pool._cancel_sent == {run_id}
+    await pool.cancel_all()
+
+
 # --- beside the pool ----------------------------------------------------------
 
 
@@ -549,7 +833,11 @@ async def test_a_lane_slot_is_not_lost_to_an_outage(
     first = ctx.lanes.slot("gpu", run_id, "asr")
     await first.__aenter__()
     waiting = asyncio.create_task(_use())
-    await asyncio.sleep(0.05)
+
+    async def _in_line() -> bool:
+        return (await _run(factory, run_id)).status == TaskStatus.waiting
+
+    await _until(_in_line)
     await first.__aexit__(None, None, None)
     await asyncio.gather(waiting, return_exceptions=True)
     await asyncio.wait_for(_use(), timeout=2)
@@ -588,3 +876,45 @@ async def test_deliveries_go_on_when_redis_is_away_from_the_start(monkeypatch):
         loop.cancel()
         with contextlib.suppress(asyncio.CancelledError, RedisConnectionError):
             await loop
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loop", ["worker", "delivery"])
+async def test_a_message_during_a_turn_is_not_lost(redis, monkeypatch, loop):
+    """The loop looks again at once: what the message announced may have come
+    too late for the turn it arrived in. The idle wait is endless here."""
+    turns = 0
+    twice = asyncio.Event()
+    module = {"worker": main_mod, "delivery": consumer_mod}[loop]
+    monkeypatch.setattr(module, "_IDLE_WAIT_S", None, raising=False)
+    wakeups: list[asyncio.Event] = []
+
+    async def _no_pump(_redis, _channel, wakeup, **kwargs) -> None:
+        wakeups.append(wakeup)
+
+    monkeypatch.setattr(module, "wake_on_message", _no_pump)
+
+    async def _turn(*args):
+        nonlocal turns
+        turns += 1
+        if turns == 1:
+            while not wakeups:
+                await asyncio.sleep(0)
+            wakeups[0].set()
+        else:
+            twice.set()
+        return 0
+
+    if loop == "worker":
+        monkeypatch.setattr(main_mod.WorkerPool, "tick", _turn)
+        async with _worker(monkeypatch, None, redis, None):
+            await asyncio.wait_for(twice.wait(), timeout=1)
+        return
+    monkeypatch.setattr(consumer_mod, "delivery_tick", _turn)
+    running = asyncio.create_task(delivery_loop(None, main_mod.get_settings(), redis))
+    try:
+        await asyncio.wait_for(twice.wait(), timeout=1)
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running

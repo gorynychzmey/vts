@@ -10,7 +10,6 @@ import uuid
 from typing import Any
 
 from redis.asyncio import Redis
-from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -41,12 +40,15 @@ from vts.delivery.consumer import delivery_loop
 from vts.pipeline.processor import TaskProcessor
 from vts.services.redis_bus import AnnouncedRun, RedisBus, announce_status
 from vts.services.redis_client import make_redis
-from vts.services.redis_outage import ask, redis_outage, wake_on_message
+from vts.services.redis_outage import OUTAGE_ERRORS, ask, limited, redis_outage, wake_on_message
 from vts.services.step_weights_recompute import recompute_all_users
 from vts.services.upload_session import delete_abandoned_sessions, find_abandoned_sessions
 from vts.services.versions_retention import sweep_versions
 from vts.worker.lanes import LaneManager
 
+
+# How long an idle worker waits for a message before it looks by itself.
+_IDLE_WAIT_S = 5.0
 
 # How long a pause request waits for the step to stop itself before the pool
 # interrupts it with atask.cancel().
@@ -362,6 +364,15 @@ class WorkerPool:
     def active_count(self) -> int:
         return len(self._active)
 
+    async def _asked_of(self, task_id: uuid.UUID) -> tuple[bool, bool] | None:
+        """Whether a cancel and a pause of the run are requested. None while
+        Redis is away: not known. A cancel makes a pause moot."""
+        canceled = await ask(self._bus.is_cancel_requested(task_id))
+        if canceled:
+            return True, False
+        paused = None if canceled is None else await ask(self._bus.is_pause_requested(task_id))
+        return None if paused is None else (False, paused)
+
     async def admit(self) -> bool:
         """Dequeue up to remaining capacity and spawn coroutines.
 
@@ -378,12 +389,13 @@ class WorkerPool:
                     select(Task.recording_id, Task.artifact_dir).where(Task.id == task_id)
                 )).one_or_none()
                 if task_id is not None:
-                    canceled = await ask(self._bus.is_cancel_requested(task_id))
-                    if canceled is None:
+                    asked = await self._asked_of(task_id)
+                    if asked is None:
                         # Not known whether it may start. Before the commit,
                         # so it stays queued rather than read `running`.
                         await session.rollback()
                         break
+                    canceled, paused = asked
                 await session.commit()
 
             if task_id is None:
@@ -405,10 +417,6 @@ class WorkerPool:
                     await session.commit()
                 continue
 
-            paused = await ask(self._bus.is_pause_requested(task_id))
-            if paused is None:
-                # Redis went away since: the sweep settles the run.
-                break
             if paused:
                 # Symmetric with the cancel check above, for the same reason
                 # watch_cancels now honours pause: admitting a task whose pause
@@ -487,19 +495,19 @@ class WorkerPool:
         for task_id, atask in list(self._active.items()):
             if task_id in self._cancel_sent:
                 continue
-            canceled = await ask(self._bus.is_cancel_requested(task_id))
-            if canceled:
-                self._log.info("cancel requested for running task %s", task_id)
-                atask.cancel()
-                self._cancel_sent.add(task_id)
-                continue
-            paused = None if canceled is None else await ask(self._bus.is_pause_requested(task_id))
-            if paused is None:
+            asked = await self._asked_of(task_id)
+            if asked is None:
                 self._requests_unknown = True
                 self._pause_deadline = dict.fromkeys(
                     self._pause_deadline, time.monotonic() + _PAUSE_GRACE_S,
                 )
                 return
+            canceled, paused = asked
+            if canceled:
+                self._log.info("cancel requested for running task %s", task_id)
+                atask.cancel()
+                self._cancel_sent.add(task_id)
+                continue
             if not paused:
                 # The flag is gone — the pause was withdrawn mid-window. Drop
                 # the deadline so a later pause gets a full window of its own
@@ -534,14 +542,15 @@ class WorkerPool:
             for task_id, atask in list(self._active.items()):
                 if atask.done() or task_id in self._cancel_sent:
                     continue
-                # Under the run's lock, as a resume withdraws them.
+                # Under the run's lock, as a resume withdraws them: one in
+                # between would leave a pause on a run that goes on.
                 run = await Repo(session).lock_task(task_id)
                 try:
                     if run is None or is_being_deleted(run):
                         await self._bus.request_cancel(task_id)
                     elif run.status == TaskStatus.paused:
                         await self._bus.request_pause(task_id)
-                except RedisError as exc:
+                except OUTAGE_ERRORS as exc:
                     redis_outage.failed(exc)
                     return
                 await session.commit()
@@ -610,7 +619,7 @@ class WorkerPool:
         A shutdown does not come here (`cancel_all`): its runs stay `running`
         for the start-up requeue.
         """
-        if isinstance(crash, RedisError):
+        if isinstance(crash, OUTAGE_ERRORS):
             crash = None
         try:
             async with self._session_factory() as session:
@@ -867,7 +876,7 @@ async def worker_loop() -> None:
         # Without Redis the worker does not start: the recovery above needs it
         # too, and the restart repeats it. Once started, it outlives an outage.
         pubsub = redis.pubsub()
-        await pubsub.subscribe(notify_channel)
+        await limited(pubsub.subscribe(notify_channel))
         wakeup = asyncio.Event()
         pump_task = asyncio.create_task(
             wake_on_message(redis, notify_channel, wakeup, pubsub=pubsub)
@@ -897,7 +906,7 @@ async def worker_loop() -> None:
             admitted = await pool.tick()
             if not admitted and pool.active_count == 0:
                 with suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(wakeup.wait(), timeout=5.0)
+                    await asyncio.wait_for(wakeup.wait(), timeout=_IDLE_WAIT_S)
             else:
                 await asyncio.sleep(0.2)
     finally:

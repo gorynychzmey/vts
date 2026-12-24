@@ -27,6 +27,9 @@ from vts.services.redis_outage import wake_on_message
 
 logger = logging.getLogger("vts.delivery")
 
+# How long the idle loop waits for a message before it looks by itself.
+_IDLE_WAIT_S = 5.0
+
 
 async def process_one_delivery(session_factory, settings, attempt_id, bus=None) -> None:
     async with session_factory() as session:
@@ -185,7 +188,7 @@ async def delivery_loop(session_factory, settings, redis) -> None:
                 processed = 0
             if not processed:
                 with suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(wakeup.wait(), timeout=5.0)
+                    await asyncio.wait_for(wakeup.wait(), timeout=_IDLE_WAIT_S)
             else:
                 await asyncio.sleep(0.2)
     finally:

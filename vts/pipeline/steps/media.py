@@ -22,7 +22,6 @@ from vts.services.media import (
     probe_duration,
     trim_initial_silence,
 )
-from vts.services.redis_outage import ask
 from vts.services.source_timeline import source_offset
 from vts.services.storage import task_log_path, write_json
 from vts.pipeline.steps.base import Step, StepState, run_in_thread, run_stoppable
@@ -131,9 +130,9 @@ class DownloadStep(Step):
 
         async def _poll_cancel() -> None:
             nonlocal paused
-            if await ask(ctx.bus.is_cancel_requested(st.task_id)):
+            if await ctx.bus.is_cancel_requested(st.task_id):
                 stop.set()
-            elif await ask(ctx.bus.is_pause_requested(st.task_id)):
+            elif await ctx.bus.is_pause_requested(st.task_id):
                 paused = True
                 stop.set()
 

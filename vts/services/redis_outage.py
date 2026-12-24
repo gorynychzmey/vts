@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Coroutine
 from contextlib import suppress
 from typing import Any
 
-from redis.exceptions import RedisError
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +20,19 @@ _WARN_EVERY_S = 60.0
 
 _RESUBSCRIBE_PAUSE_S = 1.0
 
+# How long a call may wait for its answer. Redis answers these in milliseconds;
+# the limit leaves room for a lost packet, which TCP sends again within a
+# second, and stays below the time a pause gives a step to stop itself (3 s).
+_ANSWER_LIMIT_S = 2.0
+
+# After a call that waited in vain: how long `ask` does not even try. A step
+# may publish many events meanwhile, and must not wait the limit for each.
+_QUIET_S = 5.0
+
+# What an outage looks like (a Redis still loading its data included). Any
+# other error is an answer: a refused command, a mistake in the call.
+OUTAGE_ERRORS = (RedisConnectionError, RedisTimeoutError)
+
 
 class RedisOutage:
     """Turns the failures of many callers into one warning when Redis goes
@@ -27,19 +41,35 @@ class RedisOutage:
     def __init__(self) -> None:
         self._warned_at: float | None = None
         self._away_since: float | None = None
+        self._quiet_until: float | None = None
 
-    def failed(self, exc: RedisError) -> None:
+    def failed(self, exc: Exception) -> None:
         now = time.monotonic()
+        if self._away_since is None:
+            self._away_since = now
+        if isinstance(exc, RedisTimeoutError):
+            self._quiet_until = now + _QUIET_S
         if self._warned_at is not None and now - self._warned_at < _WARN_EVERY_S:
             return
         self._warned_at = now
-        if self._away_since is None:
-            self._away_since = now
         logger.warning(
-            "Redis does not answer; cancels, pauses and live updates wait for it: %s", exc,
+            "Redis does not answer; cancels and pauses wait for it, live updates are dropped: %s",
+            exc,
         )
 
+    def may_ask(self) -> bool:
+        """False for a while after a call that waited in vain. Then one caller
+        asks for all: the others still do not until it has its answer."""
+        if self._quiet_until is None:
+            return True
+        now = time.monotonic()
+        if now < self._quiet_until:
+            return False
+        self._quiet_until = now + _QUIET_S
+        return True
+
     def answered(self) -> None:
+        self._quiet_until = None
         if self._away_since is None:
             return
         logger.info("Redis answers again after %.0f s", time.monotonic() - self._away_since)
@@ -50,12 +80,29 @@ class RedisOutage:
 redis_outage = RedisOutage()
 
 
-async def ask(call: Awaitable[Any]) -> Any:
+async def limited(call: Awaitable[Any]) -> Any:
+    """The answer to a Redis call, or redis' TimeoutError after
+    `_ANSWER_LIMIT_S`: a Redis that takes the connection and stays silent
+    would hold the caller, and the row lock it may have, for as long. Not a
+    `socket_timeout` of the client, which would end a subscription's wait for
+    the next message too. redis-py closes the connection of a call that is
+    cancelled, so a late answer is not read as another call's."""
+    try:
+        async with asyncio.timeout(_ANSWER_LIMIT_S):
+            return await call
+    except TimeoutError as exc:
+        raise RedisTimeoutError(f"no answer within {_ANSWER_LIMIT_S:g} s") from exc
+
+
+async def ask(call: Coroutine[Any, Any, Any]) -> Any:
     """The answer to a Redis call, or None while Redis does not answer: not
     known, which is neither yes nor no. Any other error is raised."""
+    if not redis_outage.may_ask():
+        call.close()
+        return None
     try:
-        answer = await call
-    except RedisError as exc:
+        answer = await limited(call)
+    except OUTAGE_ERRORS as exc:
         redis_outage.failed(exc)
         return None
     redis_outage.answered()
@@ -74,12 +121,12 @@ async def wake_on_message(
         try:
             if pubsub is None:
                 pubsub = redis.pubsub()
-                await pubsub.subscribe(channel)
+                await limited(pubsub.subscribe(channel))
                 redis_outage.answered()
                 wakeup.set()
             async for _ in pubsub.listen():
                 wakeup.set()
-        except RedisError as exc:
+        except OUTAGE_ERRORS as exc:
             redis_outage.failed(exc)
         finally:
             # A new one each time: closing it also gives its connection back.

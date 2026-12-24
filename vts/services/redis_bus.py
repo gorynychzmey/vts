@@ -11,7 +11,7 @@ from typing import Any, NamedTuple
 from redis.asyncio import Redis
 
 from vts.core.config import Settings
-from vts.services.redis_outage import ask
+from vts.services.redis_outage import ask, limited
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +74,9 @@ async def announce_status(
 
 
 class RedisBus:
+    """Each call waits a limited time for its answer (`redis_outage.limited`):
+    several are made under a run's row lock, by the API as by the worker."""
+
     def __init__(self, redis: Redis, settings: Settings) -> None:
         self.redis = redis
         self.settings = settings
@@ -90,26 +93,26 @@ class RedisBus:
 
     async def notify_queued(self) -> None:
         """Wake the worker up via pub/sub after a task is committed to queued status."""
-        await self.redis.publish(f"{self.settings.redis_prefix}queue:notify", "1")
+        await limited(self.redis.publish(f"{self.settings.redis_prefix}queue:notify", "1"))
 
     async def request_cancel(self, task_id: uuid.UUID) -> None:
-        await self.redis.set(self._cancel_key(task_id), "1", ex=self.settings.task_cancel_ttl_seconds)
-        await self.redis.publish(self.cancel_channel, str(task_id))
+        await limited(self.redis.set(self._cancel_key(task_id), "1", ex=self.settings.task_cancel_ttl_seconds))
+        await limited(self.redis.publish(self.cancel_channel, str(task_id)))
 
     async def clear_cancel_request(self, task_id: uuid.UUID) -> None:
-        await self.redis.delete(self._cancel_key(task_id))
+        await limited(self.redis.delete(self._cancel_key(task_id)))
 
     async def is_cancel_requested(self, task_id: uuid.UUID) -> bool:
-        return bool(await self.redis.exists(self._cancel_key(task_id)))
+        return bool(await limited(self.redis.exists(self._cancel_key(task_id))))
 
     async def request_pause(self, task_id: uuid.UUID) -> None:
-        await self.redis.set(self._pause_key(task_id), "1", ex=self.settings.task_cancel_ttl_seconds)
+        await limited(self.redis.set(self._pause_key(task_id), "1", ex=self.settings.task_cancel_ttl_seconds))
 
     async def clear_pause_request(self, task_id: uuid.UUID) -> None:
-        await self.redis.delete(self._pause_key(task_id))
+        await limited(self.redis.delete(self._pause_key(task_id)))
 
     async def is_pause_requested(self, task_id: uuid.UUID) -> bool:
-        return bool(await self.redis.exists(self._pause_key(task_id)))
+        return bool(await limited(self.redis.exists(self._pause_key(task_id))))
 
     def _evict_stale_throttle_keys(self, now: float, interval: float) -> None:
         """Drop throttle entries that can no longer suppress anything (vts-swg1).

@@ -8,9 +8,11 @@ All notable changes to this project are documented in this file.
   once: a failed reprocessing shows the previous version again without waiting
   for the worker's next start. (vts-hirx)
 - An interruption of Redis, however long, no longer restarts the worker and
-  interrupts the runs in progress. They go on. As soon as Redis is back,
-  queued runs start, and a pause or a delete that the worker had not seen takes
-  effect. (vts-8p5y)
+  interrupts the runs in progress. They go on, also when Redis takes the
+  connection and never answers, and an edit from the reprocessing dialog that
+  was waiting for the end of a step is still applied. Within seconds of Redis
+  being back, queued runs start, and a pause or a delete that the worker had not
+  seen takes effect. (vts-8p5y, vts-4kuv)
 
 ## 1.15.7 — A compact form for new tasks, and interrupted work put right
 
