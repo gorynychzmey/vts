@@ -94,10 +94,12 @@ async def limited(call: Awaitable[Any]) -> Any:
         raise RedisTimeoutError(f"no answer within {_ANSWER_LIMIT_S:g} s") from exc
 
 
-async def ask(call: Coroutine[Any, Any, Any]) -> Any:
+async def ask(call: Coroutine[Any, Any, Any], *, always: bool = False) -> Any:
     """The answer to a Redis call, or None while Redis does not answer: not
-    known, which is neither yes nor no. Any other error is raised."""
-    if not redis_outage.may_ask():
+    known, which is neither yes nor no. Any other error is raised.
+    `always`: try also shortly after another call has waited in vain, for what
+    is rare and nobody repeats."""
+    if not redis_outage.may_ask() and not always:
         call.close()
         return None
     try:

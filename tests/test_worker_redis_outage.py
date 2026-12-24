@@ -918,3 +918,71 @@ async def test_a_message_during_a_turn_is_not_lost(redis, monkeypatch, loop):
         running.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await running
+
+
+@pytest.mark.asyncio
+async def test_what_a_page_shows_for_good_is_sent_after_one_slow_answer(redis, monkeypatch):
+    """One slow answer of a healthy Redis silences the progress for a while,
+    not the end of a run, which nobody tells again."""
+    monkeypatch.setattr(outage_mod, "_QUIET_S", 60.0)
+    bus = _redis_bus(redis)
+    redis.go_away(silent=True)
+    await bus.publish_event(user_id="u", task_id="t", event="phase", data={})
+    redis.away = False
+    await bus.publish_event(user_id="u", task_id="t", event="phase", data={})
+    assert redis.published == []
+    await bus.publish_event(
+        user_id="u", task_id="t", event="task_status",
+        data={"status": "completed", "recording_id": None},
+    )
+    assert len(redis.published) == 1
+    # It was answered: the progress is told again too.
+    await bus.publish_event(user_id="u", task_id="t", event="phase", data={})
+    assert len(redis.published) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("silent", [False, True])
+async def test_a_stored_task_is_not_reported_as_refused(redis, silent):
+    redis.go_away(silent=silent)
+    await asyncio.wait_for(_redis_bus(redis).notify_queued(), timeout=2)
+
+
+@pytest.mark.asyncio
+async def test_a_redis_that_refuses_to_write_does_not_end_the_loop(
+    authed_app, redis, tmp_path, monkeypatch, caplog,
+):
+    _factory, run_id, pool = await _pool_on_a_step(authed_app, redis, tmp_path, monkeypatch)
+
+    async def _misconf(*keys):
+        raise ResponseError("MISCONF")
+
+    monkeypatch.setattr(redis, "delete", _misconf)
+    pool._active[run_id].cancel()
+    await asyncio.wait([pool._active[run_id]], timeout=2)
+    await pool.reap()
+    assert pool.active_count == 0
+    assert "could not withdraw the cancel" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_an_edit_does_not_undo_a_pause_whose_flag_redis_lost(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """Redis came back without its data: the row still says paused."""
+    factory, rec_id, run_id, inside, go_on, _finished, proc = await _at_the_end_of(
+        "transcribe_segments", authed_app, redis, tmp_path, monkeypatch)
+    turn = asyncio.create_task(proc.process_task(run_id))
+    await asyncio.wait_for(inside.wait(), timeout=10)
+    held = await _lock(client, run_id)
+    resp = await _edit(
+        client, rec_id, token=held["token"], options={**BASE_OPTIONS, "language": "de"},
+        start_stage="transcription",
+    )
+    assert resp.status_code == 202, resp.text
+    await _set(factory, run_id, status="paused")
+    go_on.set()
+    await asyncio.wait_for(turn, timeout=10)
+    run = await _run(factory, run_id)
+    assert run.status == TaskStatus.paused
+    assert run.pending_edit is None and run.options["language"] == "de"

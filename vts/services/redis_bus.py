@@ -55,6 +55,10 @@ class AnnouncedRun(NamedTuple):
         return cls(str(run.user_id), str(run.id), run.recording_id)
 
 
+# What an open page shows until it is reloaded. Progress is told again soon.
+_LASTING_EVENTS = frozenset({"task_status", "delivery", "transcript_updated", "recording_deleted"})
+
+
 async def announce_status(
     bus: Any, run: AnnouncedRun, status: str, *, action: str, **extra: Any,
 ) -> None:
@@ -92,8 +96,12 @@ class RedisBus:
         return f"{self.settings.redis_prefix}task:{task_id}:pause"
 
     async def notify_queued(self) -> None:
-        """Wake the worker up via pub/sub after a task is committed to queued status."""
-        await limited(self.redis.publish(f"{self.settings.redis_prefix}queue:notify", "1"))
+        """Wake the worker up via pub/sub after a task is committed to queued
+        status. Best-effort: the worker looks by itself every few seconds, and
+        an error here would report a stored task as refused."""
+        await ask(
+            self.redis.publish(f"{self.settings.redis_prefix}queue:notify", "1"), always=True,
+        )
 
     async def request_cancel(self, task_id: uuid.UUID) -> None:
         await limited(self.redis.set(self._cancel_key(task_id), "1", ex=self.settings.task_cancel_ttl_seconds))
@@ -189,4 +197,7 @@ class RedisBus:
             "event": event,
             "data": data,
         }
-        await ask(self.redis.publish(self.events_channel, json.dumps(payload, ensure_ascii=True)))
+        await ask(
+            self.redis.publish(self.events_channel, json.dumps(payload, ensure_ascii=True)),
+            always=event in _LASTING_EVENTS,
+        )

@@ -405,11 +405,11 @@ class WorkerPool:
             # carries a cancel request, and must be deleted, not just
             # cancelled (vts-6ybt).
             if await self._delete_if_requested(task_id):
-                await ask(self._bus.clear_cancel_request(task_id))
+                await self._drop_cancel_request(task_id)
                 continue
 
             if canceled:
-                await ask(self._bus.clear_cancel_request(task_id))
+                await self._drop_cancel_request(task_id)
                 self._log.info("skipping canceled task %s before start", task_id)
                 async with self._session_factory() as session:
                     repo = Repo(session)
@@ -556,6 +556,14 @@ class WorkerPool:
                 await session.commit()
         self._requests_unknown = False
 
+    async def _drop_cancel_request(self, task_id: uuid.UUID) -> None:
+        """Withdraw a cancel that is done with. Left up, it expires; so a Redis
+        that refuses to write must not end the loop and its other runs."""
+        try:
+            await ask(self._bus.clear_cancel_request(task_id))
+        except Exception:  # noqa: BLE001 - logged
+            self._log.warning("could not withdraw the cancel of %s", task_id, exc_info=True)
+
     async def reap(self) -> None:
         """Collect finished coroutines, log outcomes, clear bookkeeping."""
         for task_id, atask in list(self._active.items()):
@@ -572,7 +580,7 @@ class WorkerPool:
             finally:
                 # Left up while Redis is away, it expires; a resume and an edit
                 # withdraw it too.
-                await ask(self._bus.clear_cancel_request(task_id))
+                await self._drop_cancel_request(task_id)
                 self._active.pop(task_id, None)
                 self._cancel_sent.discard(task_id)
                 self._pause_deadline.pop(task_id, None)

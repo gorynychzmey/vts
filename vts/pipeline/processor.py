@@ -556,9 +556,10 @@ class TaskProcessor:
         if locked.pending_edit and status in (
             TaskStatus.queued, TaskStatus.running, TaskStatus.waiting, TaskStatus.paused,
         ):
-            user_pause = await ask(self.bus.is_pause_requested(task.id))
-            if user_pause is None:
-                user_pause = status is TaskStatus.paused
+            # The row is enough: Redis may be away, or have lost the flag.
+            user_pause = status is TaskStatus.paused or bool(
+                await ask(self.bus.is_pause_requested(task.id))
+            )
             if not await self._apply_pending_edit(
                 session, task, logger, requeue=not user_pause,
             ):
