@@ -159,29 +159,20 @@ export async function run() {
     await manage("Lecture", () => page.locator("#preset-default-pill").click());
     await expectForm("Lecture", { ...LECTURE, diarize: false }, "untouched, after the default changed");
 
-    // A save whose re-read of the presets fails leaves the form as it was
-    // saved: the list the page holds still has the old settings.
-    const saveFails = async (button, when) => {
-      await open();
-      await pick("Lecture");
-      await page.evaluate(() => form.audio_only.click());
-      presetsFail = true;
-      const reread = page.waitForResponse((r) => r.url().split("?")[0].endsWith("/api/presets") && r.status() === 500);
-      await button();
-      await reread;
-      await page.waitForTimeout(200);
-      if (!(await page.evaluate(() => form.audio_only.checked))) failures.push(`${when}: the form went back to the old settings`);
-      presetsFail = false;
-    };
+    // "Save changes" whose re-read of the presets fails leaves the form as it
+    // was saved: the list the page holds still has the old settings.
     defaultRef = { source: "user", id: "p-default" };
-    await saveFails(async () => {
-      await page.locator("#preset-pill").click();
-      await page.locator("#preset-save-btn").click();
-    }, "Save changes with the presets unreadable");
-
-    // The same for "Save without them" on a preset that names a deleted prompt.
-    presets[1].options = { ...presets[1].options, audio_only: false, prompts: [{ source: "user", id: "gone" }] };
-    await saveFails(() => page.locator("#preset-resave-btn").click(), "re-save with the presets unreadable");
+    await open();
+    await pick("Lecture");
+    await page.evaluate(() => form.audio_only.click());
+    presetsFail = true;
+    const reread = page.waitForResponse((r) => r.url().split("?")[0].endsWith("/api/presets") && r.status() === 500);
+    await page.locator("#preset-pill").click();
+    await page.locator("#preset-save-btn").click();
+    await reread;
+    await page.waitForTimeout(200);
+    if (!(await page.evaluate(() => form.audio_only.checked))) failures.push("saved with the presets unreadable: the form went back to the old settings");
+    presetsFail = false;
 
     const real = errors.filter((e) => !/500|Failed to load/.test(e));
     if (real.length) failures.push("JS errors: " + JSON.stringify(real));

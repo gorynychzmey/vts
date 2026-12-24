@@ -316,7 +316,7 @@ async function start() {
   // The key lets a refusal of this change take the line's place (record/live.js).
   if (pending) showToast(t("reprocess.pending_toast"), { key: `edit:${s.run.id}` });
   // The page follows the run: the new one, or the edited one.
-  await reread(s.ctx, "a start");
+  if (typeof s.ctx.refresh === "function") await reread(s.ctx, "a start");
 }
 
 // ---- the edit lock ----

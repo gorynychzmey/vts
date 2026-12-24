@@ -1061,7 +1061,9 @@ async function resavePresetClicked() {
     console.error("Failed to re-save preset", err);
     return;
   }
-  if ((await loadPresets()) !== false) pickPreset({ source: preset.source, id: preset.id });
+  const keep = { source: preset.source, id: preset.id };
+  await loadPresets();
+  pickPreset(keep);
   showDanglingHint(false);
 }
 
