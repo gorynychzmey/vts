@@ -201,17 +201,23 @@ export async function run() {
     }
 
     // --- C. A REFUSAL'S CODE SHOWS AS ITS SENTENCE ------------------------
-    state.refusal = "files_unsettled";
-    await clickReal(page, "#voice-save");
-    const want = "Could not save the voice labels: The recording's files could not be put back in order after a "
-      + "change that was interrupted. Try again later. If that keeps failing, cancel the task. Please try again.";
-    const worded = await page.waitForFunction(
-      (text) => document.getElementById("voice-dialog-error")?.textContent.trim() === text,
-      want, { timeout: SAVE_DELAY_MS + 4000 },
-    ).then(() => true).catch(() => false);
-    if (!worded) {
-      const shown = await page.textContent("#voice-dialog-error");
-      failures.push(`a refused save should say why in words; got ${JSON.stringify(shown)}`);
+    const refusals = {
+      files_unsettled: "The recording's files could not be put back in order after a change that was interrupted. "
+        + "Try again later. If that keeps failing, cancel the task",
+      not_current_run: "Reprocessing failed and the recording shows its previous version again, so the voices of "
+        + "this task cannot be named now. Resume the task first",
+    };
+    for (const [code, sentence] of Object.entries(refusals)) {
+      state.refusal = code;
+      await clickReal(page, "#voice-save");
+      const worded = await page.waitForFunction(
+        (text) => document.getElementById("voice-dialog-error")?.textContent.trim() === text,
+        `Could not save the voice labels: ${sentence}. Please try again.`, { timeout: SAVE_DELAY_MS + 4000 },
+      ).then(() => true).catch(() => false);
+      if (!worded) {
+        const shown = await page.textContent("#voice-dialog-error");
+        failures.push(`${code}: a refused save should say why in words; got ${JSON.stringify(shown)}`);
+      }
     }
   } finally {
     await browser.close();
