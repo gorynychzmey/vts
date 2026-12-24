@@ -1324,6 +1324,13 @@ def _put_back_files(
         _undo_retry_swap(recording, run_id, options, lost_ok=lost_ok)
 
 
+async def _is_newest_run(repo: Repo, recording: Any, run: Task) -> bool:
+    """The recording's files are its newest run's; an older one's marks mean
+    nothing."""
+    newest = await repo.latest_task_for_recording(recording.user_id, recording.id)
+    return newest is not None and newest.id == run.id
+
+
 async def settle_edit_files(session: AsyncSession, run: Task, *, lost_ok: bool = False) -> None:
     """Put back what an edit or a Retry of the run replaced without
     committing, when the process ended in between or putting it back failed
@@ -1346,6 +1353,10 @@ async def settle_edit_files(session: AsyncSession, run: Task, *, lost_ok: bool =
     recording = await repo.recording_for_task(run.id)
     if recording is None or not recording.artifact_dir or recording.archived_at is not None:
         return
+    # Before any version is read: one that is damaged concerns the newest run
+    # only. Again below, under the recording's lock.
+    if not await _is_newest_run(repo, recording, run):
+        return
     options = dict(run.options or {})
     marked = await run_in_thread(
         _marked_edits, _dir_only(recording), run.id, options, lost_ok=lost_ok,
@@ -1353,11 +1364,7 @@ async def settle_edit_files(session: AsyncSession, run: Task, *, lost_ok: bool =
     if not marked and not is_parked(run):
         return
     recording = await _lock_recording(session, recording.id)
-    if recording is None:
-        return
-    newest = await repo.latest_task_for_recording(recording.user_id, recording.id)
-    if newest is None or newest.id != run.id:
-        # The files are a newer run's.
+    if recording is None or not await _is_newest_run(repo, recording, run):
         return
     await run_in_thread(
         _put_back_files, _plain_row(recording), run.id, options, marked, lost_ok=lost_ok,

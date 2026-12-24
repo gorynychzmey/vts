@@ -1198,3 +1198,23 @@ async def test_a_damaged_partial_version_holds_no_mark(
         assert resp.json()["results"] == {str(run_id): "error"}
         assert _files(root) == before
         assert (await _run(factory, run_id)).options == options
+
+
+@pytest.mark.asyncio
+async def test_an_old_run_does_not_keep_the_recording_from_its_archive(
+    authed_app, client, redis, tmp_path,
+):
+    """The files are the newest run's. A version damaged since the old run was
+    looked at all the same, and the archive refused for good."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, old = await _paused_rerun_from_prompts(factory, root, status="canceled")
+    newer = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    _write(root, T, "of the newer run")
+    await _set(factory, newer.id, status="completed", options={
+        **(await _run(factory, newer.id)).options, "rerun_completed": True,
+    })
+    _write(root / "versions/009-20260101T000000", "manifest.json", "{")
+
+    assert await _archive(client, rec_id, old, "the recording") == "archived"
+    assert _files(root)[T] == b"of the newer run"
