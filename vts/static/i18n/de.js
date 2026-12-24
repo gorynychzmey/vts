@@ -88,6 +88,7 @@ window.__VTS_I18N.de = {
 "reprocess.error.edit_waiting": "Die gespeicherten Änderungen der Aufgabe sind noch nicht angewendet. Setzen Sie die Aufgabe zuerst fort oder brechen Sie sie ab.",
 "reprocess.error.files_unsettled": "Die Dateien der Aufnahme konnten nach einer unterbrochenen Änderung nicht wiederhergestellt werden. Versuchen Sie es später erneut. Gelingt es weiterhin nicht, brechen Sie die Aufgabe ab.",
 "reprocess.error.delete_unsettled": "Die eigenen Dateien der Aufnahme konnten nicht wiederhergestellt werden: Möglicherweise ist die Festplatte des Servers voll. Die Aufgabe wurde nicht gelöscht. Versuchen Sie es später erneut.",
+"reprocess.error.not_current_run": "Die erneute Verarbeitung ist fehlgeschlagen, und die Aufnahme zeigt wieder ihre vorherige Version. Die Stimmen dieser Aufgabe lassen sich deshalb jetzt nicht zuordnen. Klicken Sie zuerst bei der Aufgabe auf „Erneut versuchen“.",
 "reprocess.error.run_gone": "Die Aufgabe wurde gelöscht. Schließen Sie diesen Dialog.",
 "reprocess.error.lock_required": "Die Aufgabe wird verarbeitet. Öffnen Sie den Dialog erneut, um ihre Einstellungen zu ändern.",
 "reprocess.error.pausing": "Die Aufgabe wird angehalten. Versuchen Sie es gleich noch einmal.",

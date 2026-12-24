@@ -1057,3 +1057,323 @@ async def test_undoing_an_edit_waits_for_whoever_has_the_run(
 
     assert await _run(factory, run_id) is None
     assert _files(root)[T] == (base / T).read_bytes()
+
+
+# --- a disk that is not there --------------------------------------------------
+
+
+async def _start_the_worker(monkeypatch, factory) -> None:
+    import logging
+
+    from vts.worker import main as worker_main
+
+    monkeypatch.setattr(worker_main, "SessionLocal", factory)
+    await worker_main.recover_pending_tasks(logging.getLogger("test"))
+
+
+async def _retry_that_died(factory, run_id) -> None:
+    async with factory() as session:
+        await reprocess.on_rerun_retry(session, await session.get(Task, run_id))
+        # The process ends here: nothing commits.
+        await session.rollback()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("left", ["nothing", "a directory without versions"])
+@pytest.mark.parametrize("run_of", ["a paused rerun", "a parked rerun"])
+async def test_a_rerun_is_not_deleted_while_its_recordings_files_are_away(
+    authed_app, client, redis, tmp_path, monkeypatch, run_of, left,
+):
+    """The data disk was not mounted. That read as a version lost for good:
+    the run went, and nothing was left that knew of the right files."""
+    _app, factory = authed_app
+    root, away = tmp_path / "art", tmp_path / "away"
+    rec_id, run_id = await _RUNS[run_of](factory, root)
+    parked = _files(root)
+    if run_of == "a parked rerun":
+        await _retry_that_died(factory, run_id)
+    own = _files(root)
+    base = root / "versions" / (await _run(factory, run_id)).options["base_version"]
+    root.rename(away)
+    if left != "nothing":
+        root.mkdir()
+
+    resp = await _delete_run(client, run_id)
+    assert (resp.status_code, resp.json()) == (409, {"detail": "delete_unsettled"})
+    if run_of == "a parked rerun":
+        assert await _archive(client, rec_id, run_id, "the recording") == "files_unsettled"
+
+    # A delete that was asked for earlier is tried at every start.
+    await _set(factory, run_id, status="failed", options={
+        **(await _run(factory, run_id)).options, "delete_requested": True,
+    })
+    await _start_the_worker(monkeypatch, factory)
+    assert (await _run(factory, run_id)).options["delete_requested"] is True
+    assert not root.exists() or list(root.iterdir()) == []
+
+    if left != "nothing":
+        root.rmdir()
+    away.rename(root)
+    assert _files(root) == own
+    await _start_the_worker(monkeypatch, factory)
+    assert await _run(factory, run_id) is None
+    expected = parked[T] if run_of == "a parked rerun" else (base / T).read_bytes()
+    assert _files(root)[T] == expected != own[T]
+
+
+@pytest.mark.asyncio
+async def test_a_recording_whose_files_are_gone_can_be_deleted_with_its_runs(
+    authed_app, client, tmp_path,
+):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _paused_rerun_from_transcription(factory, root)
+    shutil.rmtree(root)
+
+    resp = await client.delete(f"/api/recordings/{rec_id}")
+
+    assert resp.is_success, resp.text
+    assert await _run(factory, run_id) is None
+    async with factory() as session:
+        assert await session.get(Recording, rec_id) is None
+
+
+# --- versions that are damaged, and no swap to undo ----------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("base_is", [
+    "gone", "without its manifest", "without its files", "half removed",
+])
+async def test_a_base_that_is_lost_takes_no_file_of_the_recording_with_it(
+    authed_app, client, redis, tmp_path, base_is,
+):
+    """Another version cannot be read, so the base was put back to be safe:
+    with nothing in it, that removed every file of the recording, and without
+    a manifest every file it no longer had."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _rec, run_id = await _parked_rerun(factory, root, "transcription")
+    _write(root, "summary/results/user__new.md", "made while parked")
+    before = _files(root)
+    base = root / "versions" / (await _run(factory, run_id)).options["base_version"]
+    if base_is == "gone":
+        shutil.rmtree(base)
+    else:
+        for path in list(base.iterdir()):
+            # Of the half removed one, the transcript is left, as it is now.
+            if path.is_dir() and not (base_is == "half removed" and path.name == "outputs"):
+                shutil.rmtree(path)
+        if base_is != "without its files":
+            (base / "manifest.json").unlink()
+    _write(root / "versions/009-20260101T000000", "manifest.json", "{")
+
+    resp = await _delete_run(client, run_id)
+
+    assert (resp.status_code, resp.json()) == (200, {"results": {str(run_id): "deleted"}})
+    assert _files(root) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("then", ["archive", "delete", "retry"])
+async def test_a_damaged_partial_version_holds_no_mark(
+    authed_app, client, redis, tmp_path, then,
+):
+    """Nobody writes one there, yet it refused every archive, and a delete put
+    the base over what the user had changed since."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _parked_rerun(factory, root, "transcription")
+    before = _files(root)
+    options = (await _run(factory, run_id)).options
+    (root / "versions" / options["partial_version"] / "manifest.json").write_text("{")
+
+    if then == "archive":
+        assert await _archive(client, rec_id, run_id, "the recording") == "archived"
+        after = _files(root)
+        assert after["summary/final.md"] == b"changed while parked"
+        assert after[T] == before[T]
+    elif then == "delete":
+        assert (await _delete_run(client, run_id)).json() == {"results": {str(run_id): "deleted"}}
+        assert _files(root) == before
+    else:
+        # Its results are lost, so it cannot go on; nothing else changes.
+        resp = await client.post("/api/tasks/resume", json={"task_ids": [str(run_id)]})
+        assert resp.json()["results"] == {str(run_id): "error"}
+        assert _files(root) == before
+        assert (await _run(factory, run_id)).options == options
+
+
+@pytest.mark.asyncio
+async def test_an_old_run_does_not_keep_the_recording_from_its_archive(
+    authed_app, client, redis, tmp_path,
+):
+    """The files are the newest run's. A version damaged since the old run was
+    looked at all the same, and the archive refused for good."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, old = await _paused_rerun_from_prompts(factory, root, status="canceled")
+    newer = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    _write(root, T, "of the newer run")
+    await _set(factory, newer.id, status="completed", options={
+        **(await _run(factory, newer.id)).options, "rerun_completed": True,
+    })
+    _write(root / "versions/009-20260101T000000", "manifest.json", "{")
+
+    assert await _archive(client, rec_id, old, "the recording") == "archived"
+    assert _files(root)[T] == b"of the newer run"
+
+
+# --- a Retry that died, and nobody who touches the run --------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_workers_start_puts_back_what_a_retry_that_died_replaced(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """Pages, downloads and MCP showed the failed run's text until somebody
+    resumed or canceled it. One run that cannot be helped stops no other."""
+    _app, factory = authed_app
+    broken, root = tmp_path / "broken", tmp_path / "art"
+    _rec, broken_run = await _parked_rerun(factory, broken, "transcription")
+    _rec, run_id = await _parked_rerun(factory, root, "transcription")
+    parked = _files(root)
+    options = (await _run(factory, run_id)).options
+    await _retry_that_died(factory, broken_run)
+    await _retry_that_died(factory, run_id)
+    assert _files(root)[T] != parked[T]
+    (_version_made_for(broken, "retry-") / "manifest.json").write_text("{")
+    left = _files(broken)
+
+    await _start_the_worker(monkeypatch, factory)
+
+    assert _files(root) == parked
+    assert _swap_marks(root) == []
+    run = await _run(factory, run_id)
+    assert (run.status, run.options) == (TaskStatus.failed, options)
+    assert _files(broken) == left
+
+
+@pytest.mark.asyncio
+async def test_the_workers_start_looks_only_at_parked_runs(
+    authed_app, tmp_path, monkeypatch,
+):
+    _app, factory = authed_app
+    _rec, parked = await _parked_rerun(factory, tmp_path / "parked", "transcription")
+    await _paused_rerun_from_transcription(factory, tmp_path / "paused")
+    await _first_run(factory, tmp_path / "first", status="failed")
+    _rec, doomed = await _parked_rerun(factory, tmp_path / "doomed", "transcription")
+    await _set(factory, doomed, status="completed")
+    seen = []
+
+    async def _settle_seen(session, run, **kwargs):
+        seen.append(run.id)
+
+    monkeypatch.setattr(reprocess, "settle_edit_files", _settle_seen)
+    async with factory() as session:
+        await reprocess.settle_parked_reruns(session)
+
+    assert seen == [parked]
+
+
+@pytest.mark.asyncio
+async def test_names_given_through_the_run_shown_outlive_a_retry_that_died(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """While a rerun is parked the recording points at the run before it, and
+    the MCP view names the voices of that one. The names went into the failed
+    run's files, and with them once the right ones were put back."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _parked_rerun(factory, root, "transcription")
+    _write(root, "outputs/transcript.json", json.dumps({"entries": [
+        {"start": 0.0, "end": 1.0, "speaker": "SPEAKER_00", "text": "of the base"},
+        {"start": 1.0, "end": 2.0, "speaker": "SPEAKER_01", "text": "bb"},
+    ]}))
+    _write(root, "outputs/speaker_matches.json", '{"SPEAKER_00": {}}')
+    async with factory() as session:
+        shown = (await session.get(Recording, rec_id)).source_task_id
+    assert shown != run_id
+    await _retry_that_died(factory, run_id)
+    left = _files(root)
+
+    with monkeypatch.context() as full:
+        _disk_full_for(full, "restore_version_files")
+        resp = await _name_a_voice(client, shown)
+    assert (resp.status_code, resp.json()) == (409, {"detail": "files_unsettled"})
+    assert _files(root) == left
+
+    resp = await _name_a_voice(client, shown)
+    assert resp.status_code == 200, resp.text
+    named = _files(root)
+    assert b"Zoe" in named[T] and b"of the base" in named[T]
+    assert _swap_marks(root) == []
+    await _settle(factory, run_id)
+    assert _files(root) == named
+
+
+@pytest.mark.asyncio
+async def test_naming_voices_locks_the_runs_in_the_order_an_archive_does(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """Both take two runs of one recording: in another order each would wait
+    for the other's."""
+    from vts.db.repo import Repo
+
+    _app, factory = authed_app
+    real, locked = Repo.lock_task, []
+
+    async def _lock_task(self, task_id, **kwargs):
+        locked.append(task_id)
+        return await real(self, task_id, **kwargs)
+
+    # Random ids: enough of them that the newer run's sorts first in one.
+    for n in range(8):
+        rec_id, run_id = await _parked_rerun(factory, tmp_path / f"art{n}", "prompts")
+        async with factory() as session:
+            shown = (await session.get(Recording, rec_id)).source_task_id
+        with monkeypatch.context() as watching:
+            watching.setattr(Repo, "lock_task", _lock_task)
+            locked.clear()
+            await _name_a_voice(client, shown)
+        assert locked[:2] == sorted([shown, run_id], key=str)
+
+
+@pytest.mark.asyncio
+async def test_a_save_that_waits_for_the_newest_run_lets_others_refer_to_the_one_shown(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """A Retry or a failure holds the newest run and writes rows that name the
+    run shown: a save holding that one while it waits would lock both up."""
+    from sqlalchemy import text
+
+    from vts.db.repo import Repo
+
+    _app, factory = authed_app
+    # The save locks the run shown first when that one's random id is lower.
+    for n in range(20):
+        rec_id, run_id = await _parked_rerun(factory, tmp_path / f"art{n}", "prompts")
+        async with factory() as session:
+            shown = (await session.get(Recording, rec_id)).source_task_id
+        if str(shown) < str(run_id):
+            break
+    real, waits = Repo.lock_task, asyncio.Event()
+
+    async def _lock_task(self, task_id, **kwargs):
+        if task_id == run_id:
+            waits.set()
+        return await real(self, task_id, **kwargs)
+
+    async with factory() as session:
+        await reprocess._lock_run(session, run_id)
+        monkeypatch.setattr(Repo, "lock_task", _lock_task)
+        saving = asyncio.create_task(_name_a_voice(client, shown))
+        await waits.wait()
+        await session.execute(text("SET LOCAL lock_timeout = '2s'"))
+        # What a foreign key to the run shown makes the database do.
+        await session.execute(
+            text("SELECT 1 FROM tasks WHERE id = :id FOR KEY SHARE"), {"id": shown},
+        )
+        assert not saving.done()
+        await session.commit()
+    await saving

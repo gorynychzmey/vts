@@ -606,11 +606,14 @@ def _swap_files(
     Doing it again, after it stopped anywhere, gives the same files.
 
     With `lost_ok`, a file the version should hold and lost is logged, and
-    what lies in its place stays: there is nothing better to put there."""
+    what lies in its place stays: there is nothing better to put there. A
+    version that lost them all changes nothing."""
     files = manifest.get("files", [])
-    lost = {rel for rel in files if _is_gone(source / rel)} if lost_ok else set()
+    lost = {rel for rel in files if is_gone(source / rel)} if lost_ok else set()
     if lost:
         logger.error("version %s lost %s", source.name, ", ".join(sorted(lost)))
+        if lost.issuperset(files):
+            return
     for path in _unfinished_copies(root):
         path.unlink(missing_ok=True)
     for rel in set(current_files) - set(files):
@@ -628,7 +631,7 @@ def _swap_files(
             copy.unlink(missing_ok=True)
 
 
-def _is_gone(path: Path) -> bool:
+def is_gone(path: Path) -> bool:
     """Whether the file is certainly not there. `Path.is_file` says no as well
     when the disk only did not answer; here that is raised."""
     try:
@@ -657,8 +660,9 @@ def restore_version_files(recording: Any, version_id: str, *, lost_ok: bool = Fa
     (`reprocess._plain_row`).
 
     With `lost_ok`, a damaged version (`VERSION_LOST`) gives back what it
-    still has, as in `restore_version`; without its manifest, that is every
-    file found in it."""
+    still has, as in `restore_version`. Without its manifest, that is every
+    file found in it, and nothing is removed: nobody can tell a file the
+    version did not hold from one it lost."""
     source = _versions_root(recording) / version_id
     try:
         manifest = version_manifest(recording, version_id)
@@ -666,7 +670,11 @@ def restore_version_files(recording: Any, version_id: str, *, lost_ok: bool = Fa
         if not lost_ok:
             raise
         logger.exception("version %s lost its manifest", version_id)
-        manifest = {"files": _held_files(source)}
+        _swap_files(
+            Path(recording.artifact_dir), source, [], {"files": _held_files(source)},
+            lost_ok=True,
+        )
+        return
     current_files = sorted(
         set(_owned_files(recording)) | set(_stage_files(recording, manifest.get("stage")))
     )

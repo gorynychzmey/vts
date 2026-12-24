@@ -63,6 +63,7 @@ from vts.services.recording_versions import (
     VERSION_LOST,
     VERSIONS_DIR,
     annotate_version,
+    is_gone,
     is_unpublished_version_dir,
     is_version_dir,
     publish_version_dir,
@@ -1197,6 +1198,15 @@ def _dir_only(owner: Any) -> SimpleNamespace:
     return SimpleNamespace(artifact_dir=owner.artifact_dir)
 
 
+def _versions_away(recording: Any) -> bool:
+    """Whether the directory of the recording's versions is not there at all.
+    While a rerun of it has not completed, its base version lies there, and
+    nothing removes the directory: then the disk is away (not mounted, or an
+    empty mount), and nothing can be said about any version. Only one missing
+    next to the others is lost. Blocking."""
+    return is_gone(Path(recording.artifact_dir) / VERSIONS_DIR)
+
+
 def _versions_made_for(
     recording: Any, options: dict, reason: str, *, lost_ok: bool = False,
 ) -> Iterator[tuple[str, dict]]:
@@ -1205,8 +1215,14 @@ def _versions_made_for(
 
     A version older than the run's base is not looked at: a mark on one is an
     edit's that committed and made the new base, so it means nothing, and an
-    old damaged version stops nobody. Raises VersionUnreadable for a damaged
-    one among the others, unless `lost_ok`: it may hold a mark."""
+    old damaged version stops nobody. Nor is the run's partial version, which
+    is made for a failure: only an edit's or a Retry's own copy is marked.
+
+    Raises VersionUnreadable for a damaged one among the others, unless
+    `lost_ok`: it may hold a mark. And, whatever `lost_ok`, when a rerun's
+    versions are away (`_versions_away`)."""
+    if is_rerun_options(options) and _versions_away(recording):
+        raise VersionUnreadable(f"the versions of {recording.artifact_dir} are not there")
     root = Path(recording.artifact_dir) / VERSIONS_DIR
     if not root.is_dir():
         return
@@ -1214,6 +1230,8 @@ def _versions_made_for(
     oldest = version_number(base) if base else 0
     for directory in sorted(root.iterdir()):
         if not is_version_dir(directory) or version_number(directory.name) <= oldest:
+            continue
+        if directory.name == options.get("partial_version"):
             continue
         try:
             manifest = version_manifest(recording, directory.name)
@@ -1271,6 +1289,10 @@ def _undo_retry_swap(
             restore_version_files(recording, options["base_version"], lost_ok=lost_ok)
             restore_version_files(recording, version_id, lost_ok=lost_ok)
             annotate_version(recording, version_id, **{SWAPPED_FOR: None})
+            logger.warning(
+                "put back the files of run %s from %s: a Retry of it did not commit",
+                run_id, version_id,
+            )
             return
     if lost_ok and _unreadable_since(recording, options):
         # One of those may have been the Retry's copy, whose mark is lost with
@@ -1308,6 +1330,13 @@ def _put_back_files(
         _undo_retry_swap(recording, run_id, options, lost_ok=lost_ok)
 
 
+async def _is_newest_run(repo: Repo, recording: Any, run: Task) -> bool:
+    """The recording's files are its newest run's; an older one's marks mean
+    nothing."""
+    newest = await repo.latest_task_for_recording(recording.user_id, recording.id)
+    return newest is not None and newest.id == run.id
+
+
 async def settle_edit_files(session: AsyncSession, run: Task, *, lost_ok: bool = False) -> None:
     """Put back what an edit or a Retry of the run replaced without
     committing, when the process ended in between or putting it back failed
@@ -1330,6 +1359,10 @@ async def settle_edit_files(session: AsyncSession, run: Task, *, lost_ok: bool =
     recording = await repo.recording_for_task(run.id)
     if recording is None or not recording.artifact_dir or recording.archived_at is not None:
         return
+    # Before any version is read: one that is damaged concerns the newest run
+    # only. Again below, under the recording's lock.
+    if not await _is_newest_run(repo, recording, run):
+        return
     options = dict(run.options or {})
     marked = await run_in_thread(
         _marked_edits, _dir_only(recording), run.id, options, lost_ok=lost_ok,
@@ -1337,15 +1370,43 @@ async def settle_edit_files(session: AsyncSession, run: Task, *, lost_ok: bool =
     if not marked and not is_parked(run):
         return
     recording = await _lock_recording(session, recording.id)
-    if recording is None:
-        return
-    newest = await repo.latest_task_for_recording(recording.user_id, recording.id)
-    if newest is None or newest.id != run.id:
-        # The files are a newer run's.
+    if recording is None or not await _is_newest_run(repo, recording, run):
         return
     await run_in_thread(
         _put_back_files, _plain_row(recording), run.id, options, marked, lost_ok=lost_ok,
     )
+
+
+async def settle_parked_reruns(session: AsyncSession) -> None:
+    """`settle_edit_files` for every parked rerun, for the worker's start.
+
+    A process that died in the middle of a Retry, or of an edit, left the
+    recording showing the failed run's files, and nothing takes such a run up
+    by itself. Each run under its own lock and in its own transaction; one
+    that cannot be settled is logged and left for the next start, or for
+    whoever acts on it. One whose delete is pending is left to the delete."""
+    run_ids = (await session.scalars(
+        select(Task.id)
+        .where(
+            Task.status == TaskStatus.failed,
+            Task.options["base_version"].as_string().isnot(None),
+            Task.options["base_restored"].as_string().isnot(None),
+            Task.options["rerun_completed"].as_string().is_(None),
+            Task.options["delete_requested"].as_string().is_(None),
+        )
+        .order_by(Task.created_at)
+    )).all()
+    await session.commit()
+    for run_id in run_ids:
+        try:
+            run = await _lock_run(session, run_id)
+            # Read afresh: a Retry from the API may have taken it meanwhile.
+            if run is not None and is_parked(run) and TaskStatus(run.status) is TaskStatus.failed:
+                await settle_edit_files(session, run)
+            await session.commit()
+        except Exception:  # noqa: BLE001 - one run must not stop the others
+            await session.rollback()
+            logger.exception("the files of parked rerun %s could not be put back", run_id)
 
 
 async def settle_files_or_refuse(
@@ -1437,7 +1498,8 @@ async def on_rerun_deleted(session: AsyncSession, run: Task, *, settings: Any = 
 
     A version that is damaged gives back what it still has, and the run goes:
     trying again would not help. An error that may pass (a full disk) is
-    raised, for those last two as FilesUnsettled, and nothing is lost.
+    raised, for those last two as FilesUnsettled, and nothing is lost. So is
+    a disk that is away, for every rerun (`_versions_away`).
 
     Returns whether the recording's state was settled here; the caller then
     skips the generic state rule for deleted runs. Whatever the run's state,
@@ -1481,10 +1543,15 @@ async def on_rerun_deleted(session: AsyncSession, run: Task, *, settings: Any = 
 
 async def _has_manifest(recording: Any, version_id: str) -> bool:
     """Whether a version's manifest is there and whole. An error that may pass
-    is raised."""
+    is raised, and FilesUnsettled when the disk is away (`_versions_away`)."""
+    owner = _dir_only(recording)
     try:
-        await run_in_thread(version_manifest, _dir_only(recording), version_id)
-    except VERSION_LOST:
+        await run_in_thread(version_manifest, owner, version_id)
+    except VERSION_LOST as exc:
+        # Looked at after the failure: the disk may have gone just now.
+        if await run_in_thread(_versions_away, owner):
+            logger.error("the versions of recording %s are not there", recording.id)
+            raise FilesUnsettled() from exc
         logger.exception("version %s of recording %s is lost", version_id, recording.id)
         return False
     return True
