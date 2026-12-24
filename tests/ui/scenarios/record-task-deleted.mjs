@@ -394,9 +394,11 @@ export async function run() {
       if (JSON.stringify(state) !== JSON.stringify({ cues: 5, log: false, notFound: false })) {
         fail(`after the reconnect: ${JSON.stringify(state)}, expected 5 cues, no About processing tab, not "not found"`);
       }
-      // Another recording's delete is not this page's.
+      // Another recording's delete is not this page's. Its own comes only once
+      // that has been seen to: reads asked for together are merged into one.
       const otherReads = survReads();
       stub.push("recording_deleted", { task_id: "", data: { recording_id: DEL_ID } });
+      if (await waitUntil(() => survReads() > otherReads, 1000)) fail("another recording's delete made the page read its own again");
       survGone = true;
       stub.push("recording_deleted", { task_id: "", data: { recording_id: SURV_ID } });
       const told = await page.waitForFunction(() => !document.getElementById("record-deleted").hidden, null, { timeout: 5000 })
