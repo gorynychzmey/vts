@@ -17,7 +17,7 @@ import json
 import logging
 import shutil
 import uuid
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -1202,10 +1202,11 @@ def _versions_away(recording: Any) -> bool:
 
 
 def _versions_made_for(
-    recording: Any, options: dict, reason: str, *, lost_ok: bool = False,
-) -> Iterator[tuple[str, dict]]:
-    """The run's versions made for `reason`: (version id, manifest), in the
-    order they were made. `options` are the run's. Blocking.
+    recording: Any, run_id: uuid.UUID, options: dict, kind: str, *, lost_ok: bool = False,
+) -> list[tuple[str, dict]]:
+    """The run's versions made for a `kind` of step ("edit", "retry"):
+    (version id, manifest), in the order they were made. `options` are the
+    run's. Blocking.
 
     A version older than the run's base is not looked at: a mark on one is an
     edit's that committed and made the new base, so it means nothing, and an
@@ -1213,19 +1214,26 @@ def _versions_made_for(
     is made for a failure: only an edit's or a Retry's own copy is marked.
 
     Raises VersionUnreadable for a damaged one among the others, unless
-    `lost_ok`: it may hold a mark. And, whatever `lost_ok`, when a rerun's
-    versions are away (`_versions_away`)."""
+    `lost_ok`: it may hold a mark. Not for one older than a partial version or
+    a Retry's copy of the run: either is made only after a settle that could
+    read every older version and left no mark (vts-63dt). An edit's own copy
+    says nothing: it follows a Retry's without a settle in between. And,
+    whatever `lost_ok`, when a rerun's versions are away (`_versions_away`)."""
     if is_rerun_options(options) and _versions_away(recording):
         raise VersionUnreadable(f"the versions of {recording.artifact_dir} are not there")
     root = Path(recording.artifact_dir) / VERSIONS_DIR
     if not root.is_dir():
-        return
-    base = options.get("base_version")
+        return []
+    base, partial = options.get("base_version"), options.get("partial_version")
     oldest = version_number(base) if base else 0
+    settled_before = version_number(partial) if partial else 0
+    settled = {f"partial-{run_id}", f"retry-{run_id}"}
+    found: list[tuple[str, dict]] = []
+    damaged: list[tuple[str, ValueError]] = []
     for directory in sorted(root.iterdir()):
         if not is_version_dir(directory) or version_number(directory.name) <= oldest:
             continue
-        if directory.name == options.get("partial_version"):
+        if directory.name == partial:
             continue
         try:
             manifest = version_manifest(recording, directory.name)
@@ -1233,18 +1241,24 @@ def _versions_made_for(
             # What is left of a version whose removal stopped half way.
             continue
         except ValueError as exc:
-            if not lost_ok:
-                raise VersionUnreadable(f"version {directory.name} cannot be read") from exc
-            logger.exception("version %s of %s cannot be read", directory.name, root)
+            if version_number(directory.name) > settled_before:
+                damaged.append((directory.name, exc))
             continue
-        if manifest.get("reason") == reason:
-            yield directory.name, manifest
+        if manifest.get("reason") in settled:
+            damaged.clear()
+        if manifest.get("reason") == f"{kind}-{run_id}":
+            found.append((directory.name, manifest))
+    for name, exc in damaged:
+        if not lost_ok:
+            raise VersionUnreadable(f"version {name} cannot be read") from exc
+        logger.error("version %s of %s cannot be read", name, root, exc_info=exc)
+    return found
 
 
 def _retry_versions(
     recording: Any, run_id: uuid.UUID, options: dict, *, lost_ok: bool = False,
-) -> Iterator[tuple[str, dict]]:
-    return _versions_made_for(recording, options, f"retry-{run_id}", lost_ok=lost_ok)
+) -> list[tuple[str, dict]]:
+    return _versions_made_for(recording, run_id, options, "retry", lost_ok=lost_ok)
 
 
 def _marked_edits(
@@ -1254,7 +1268,7 @@ def _marked_edits(
     return [
         (version_id, str(manifest[EDIT_SWAP]))
         for version_id, manifest in _versions_made_for(
-            recording, options, f"edit-{run_id}", lost_ok=lost_ok,
+            recording, run_id, options, "edit", lost_ok=lost_ok,
         )
         if manifest.get(EDIT_SWAP)
     ]
@@ -1288,17 +1302,16 @@ def _undo_retry_swap(
                 run_id, version_id,
             )
             return
-    if lost_ok and _unreadable_since(recording, options):
+    if lost_ok and _unreadable_since(recording, run_id, options):
         # One of those may have been the Retry's copy, whose mark is lost with
         # it. The base is what the recording showed, but for changes since.
         restore_version_files(recording, options["base_version"], lost_ok=True)
 
 
-def _unreadable_since(recording: Any, options: dict) -> bool:
+def _unreadable_since(recording: Any, run_id: uuid.UUID, options: dict) -> bool:
     """Whether a version that may be the run's cannot be read."""
     try:
-        for _ in _versions_made_for(recording, options, ""):
-            pass
+        _versions_made_for(recording, run_id, options, "")
     except VersionUnreadable:
         return True
     return False

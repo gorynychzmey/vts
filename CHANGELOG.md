@@ -14,6 +14,16 @@ All notable changes to this project are documented in this file.
   saved and the message says so. (vts-63dt)
 - Saving voices no longer holds up a retry, a change of settings, archiving or
   deletion of the recording while the voice samples are computed. (vts-63dt)
+- When the deletion of a paused or waiting reprocessing is refused, for want of
+  its files or of disk space, the run stays paused or waiting. It read "failed"
+  and no longer asked for the names of the voices. (vts-63dt)
+- A recording can be archived although a version made by an earlier failure is
+  damaged, once a later retry has put its files in order without it. While the
+  damaged version may still be needed, archiving is refused as before.
+  (vts-63dt)
+- After a retry was interrupted, the MCP voices view lists the voices of the
+  version the recording shows, and the pages show that version as soon as the
+  API starts again, not only after a restart of the worker. (vts-63dt)
 
 ## 1.15.7 — A compact form for new tasks, and interrupted work put right
 

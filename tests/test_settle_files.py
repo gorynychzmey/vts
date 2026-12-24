@@ -48,6 +48,7 @@ from tests.test_reprocess_start import (  # noqa: F401 - _wire_redis is an autou
 )
 from tests.test_rerun_lifecycle import _files
 from vts.db.models import Recording, StepStatus, Task, TaskStatus
+from vts.db.repo import Repo
 from vts.pipeline.types import build_dag_steps
 from vts.services import recording_versions, reprocess
 
@@ -560,6 +561,72 @@ async def test_a_delete_that_meets_a_full_disk_is_refused_and_the_run_goes_on(
     else:
         assert (await _delete_run(client, run_id)).json()["results"] == {str(run_id): "deleted"}
         assert _files(root) == own
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["paused", "awaiting_input", "queued"])
+async def test_a_refused_delete_leaves_the_run_as_it_was(
+    authed_app, client, redis, tmp_path, monkeypatch, status,
+):
+    """It read failed from then on: a run that waited for names no longer
+    said so, and a paused one looked broken."""
+    _app, factory = authed_app
+    root, away = tmp_path / "art", tmp_path / "away"
+    rec_id, run_id = await _paused_rerun_from_transcription(factory, root)
+    await _set(
+        factory, run_id, status=status,
+        awaiting_step="match_speakers" if status == "awaiting_input" else None,
+    )
+
+    async def _state():
+        run = await _run(factory, run_id)
+        async with factory() as session:
+            recording = await session.get(Recording, rec_id)
+        return run.status, run.awaiting_step, run.options, recording.state
+
+    before = await _state()
+    root.rename(away)
+    bus, statuses = _redis_bus(redis), []
+    clear = type(bus).clear_cancel_request
+
+    async def _clear(self, task_id):
+        # A worker would take a queued run, find the flag and cancel it.
+        statuses.append((await _run(factory, task_id)).status)
+        await clear(self, task_id)
+
+    monkeypatch.setattr(type(bus), "clear_cancel_request", _clear)
+    resp = await _delete_run(client, run_id)
+
+    assert (resp.status_code, resp.json()) == (409, {"detail": "delete_unsettled"})
+    assert await _state() == before
+    assert statuses == [TaskStatus.failed]
+    assert not await bus.is_cancel_requested(run_id)
+    away.rename(root)
+    assert (await _delete_run(client, run_id)).json()["results"] == {str(run_id): "deleted"}
+
+
+@pytest.mark.asyncio
+async def test_a_refused_delete_whose_cancel_stays_up_leaves_the_run_failed(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """Otherwise the flag would cancel it as soon as a worker took it. A
+    Resume withdraws it."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _rec, run_id = await _paused_rerun_from_transcription(factory, root)
+    await _set(factory, run_id, status="queued")
+    root.rename(tmp_path / "away")
+
+    async def _down(self, task_id):
+        raise ConnectionError("Redis is away")
+
+    monkeypatch.setattr(type(_redis_bus(redis)), "clear_cancel_request", _down)
+    resp = await _delete_run(client, run_id)
+
+    assert (resp.status_code, resp.json()) == (409, {"detail": "delete_unsettled"})
+    run = await _run(factory, run_id)
+    assert run.status is TaskStatus.failed
+    assert "delete_requested" not in run.options
 
 
 @pytest.mark.asyncio
@@ -1224,6 +1291,66 @@ async def test_an_old_run_does_not_keep_the_recording_from_its_archive(
     assert _files(root)[T] == b"of the newer run"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("later", ["it failed again", "it failed again and was canceled"])
+async def test_a_partial_version_a_retry_has_used_does_not_keep_an_archive_back(
+    authed_app, client, redis, tmp_path, later,
+):
+    """Nothing names it any more, so it read as one that might hold a mark,
+    and the archive was refused until the run was deleted."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _parked_rerun(factory, root, "transcription")
+    used = (await _run(factory, run_id)).options["partial_version"]
+    await _retry(factory, run_id)
+    assert "partial_version" not in (await _run(factory, run_id)).options
+    async with factory() as session:
+        assert await reprocess.recover_failed_reruns(session) == [run_id]
+    if later != "it failed again":
+        await _set(factory, run_id, status="canceled")
+    (root / "versions" / used / "manifest.json").write_text("{")
+    shown = _files(root)
+
+    assert await _archive(client, rec_id, run_id, "the recording") == "archived"
+    assert _files(root)[T] == shown[T]
+
+
+@pytest.mark.asyncio
+async def test_a_damaged_version_settled_by_a_later_retry_stops_nobody(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """The Retry's copy is readable and was made after a settle that had read
+    the older one. Nothing else says so once the run goes on."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _rec, run_id = await _parked_rerun(factory, root, "transcription")
+    used = (await _run(factory, run_id)).options["partial_version"]
+    await _retry(factory, run_id)
+    await _set(factory, run_id, status="paused")
+    (root / "versions" / used / "manifest.json").write_text("{")
+
+    await _settle(factory, run_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damaged", ["retry-", "edit-"])
+async def test_an_archive_is_refused_while_a_damaged_version_may_hold_the_right_files(
+    authed_app, client, redis, tmp_path, monkeypatch, damaged,
+):
+    """An edit of a parked run makes both copies without a settle in between:
+    the second one says nothing about the first."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id, _parked = await _parked_edit_that_died(
+        client, factory, redis, monkeypatch, root,
+    )
+    (_version_made_for(root, damaged) / "manifest.json").write_text("{")
+    left = _files(root)
+
+    assert await _archive(client, rec_id, run_id, "the recording") == "files_unsettled"
+    assert _files(root) == left
+
+
 # --- a Retry that died, and nobody who touches the run --------------------------
 
 
@@ -1318,8 +1445,6 @@ async def test_naming_voices_locks_the_runs_in_the_order_an_archive_does(
 ):
     """Both take two runs of one recording: in another order each would wait
     for the other's."""
-    from vts.db.repo import Repo
-
     _app, factory = authed_app
     real, locked = Repo.lock_task, []
 
@@ -1346,8 +1471,6 @@ async def test_a_save_that_waits_for_the_newest_run_lets_others_refer_to_the_one
     """A Retry or a failure holds the newest run and writes rows that name the
     run shown: a save holding that one while it waits would lock both up."""
     from sqlalchemy import text
-
-    from vts.db.repo import Repo
 
     _app, factory = authed_app
     # The save locks the run shown first when that one's random id is lower.
