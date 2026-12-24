@@ -22,6 +22,7 @@ from vts.services.media import (
     probe_duration,
     trim_initial_silence,
 )
+from vts.services.redis_outage import ask
 from vts.services.source_timeline import source_offset
 from vts.services.storage import task_log_path, write_json
 from vts.pipeline.steps.base import Step, StepState, run_in_thread, run_stoppable
