@@ -2,6 +2,42 @@
 
 All notable changes to this project are documented in this file.
 
+## 1.15.7 — A compact form for new tasks, and interrupted work put right
+
+- The form for a new task is compact: the source, the preset and one line that
+  says what will be done. "Customize" opens all the settings in place; "+" still
+  starts the task at once. The form opens by itself when the server refuses a
+  setting. (vts-esuy)
+- After a preset was saved with "Save changes", the form keeps the saved
+  settings also when the presets cannot be read again.
+- A recording no longer ends up with the files of another version when a change
+  of settings, a retry or a deletion is interrupted, by a restart or a full
+  disk; its files are put right before anything else uses them. If a change
+  could not be applied, the message says whether it is stored and will be
+  applied. (vts-isid)
+- Archiving puts the files right first, and is refused with the reason where
+  that is impossible or a change still waits. It could keep the wrong
+  transcript. Media that an interrupted archiving left behind is removed at the
+  next start of the worker. (vts-3lb4)
+- Names given to voices are no longer lost after an interrupted change of
+  settings.
+- A failed or canceled reprocessing can be deleted although a newer run is
+  unfinished or files of the previous version are damaged. With a full disk the
+  deletion is refused with the reason, and the run can still be resumed.
+- Changing, retrying or deleting a run of a long recording no longer holds up
+  the server for everybody else. A disk that does not answer no longer keeps the
+  worker from starting its queue or from closing its connections.
+- Voice samples that an interrupted run did not cut are cut when it goes on, and
+  a sample that cannot be cut does not fail the run. (vts-xc5l)
+- Deleting a recording without tasks shows at once in other open tabs.
+  (vts-dzin)
+- MCP clients find the authorization server: the address that a refused request
+  names answered 404. (vts-9daj)
+- For those who build the image: `requirements.txt` now holds the exact version
+  of every library, compiled from `requirements.in`. `PUSH_IMAGES=false` makes
+  `build.sh` build and test without publishing; `PYTEST_VERSION` and
+  `PYTEST_ASYNCIO_VERSION` are no longer read. (vts-12zk)
+
 ## 1.15.6 — Small defects
 
 - Files with old tags are processed again. A title in an encoding other than
