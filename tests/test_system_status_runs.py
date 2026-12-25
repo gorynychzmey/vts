@@ -84,7 +84,7 @@ async def _step(session, task, name, status, **fields) -> Step:
     return row
 
 
-async def _segment(session, user, task, index) -> None:
+async def _segment(session, task, index) -> None:
     session.add(AsrSegment(
         task_id=task.id, segment_index=index, start_sec=index, end_sec=index + 1,
         text=MARKER,
@@ -160,9 +160,9 @@ async def test_progress_changes_when_the_run_gets_on(session, user):
     seen = [await progress()]
     assert await progress() == seen[0]
 
-    await _segment(session, user, task, 0)
+    await _segment(session, task, 0)
     seen.append(await progress())
-    await _segment(session, user, other, 1)
+    await _segment(session, other, 1)
     assert await progress() == seen[-1]
 
     task.summary_progress = {"current": 1, "total": 3}
@@ -187,34 +187,31 @@ async def test_progress_changes_when_the_run_gets_on(session, user):
 
 async def test_failed_since_success(session, user):
     a, b, c, d = [await _recording(session, user) for _ in range(4)]
-    await _failed(session, user, ago(hours=10), recording=a)
+    before = await _failed(session, user, ago(hours=10), recording=a)
 
     done = await _task(session, user, TaskStatus.completed)
     await _step(session, done, "download", StepStatus.completed, finished_at=ago(hours=8))
-    await _step(session, done, "merge_transcript", StepStatus.completed, finished_at=ago(hours=5))
+    await _step(session, done, "merge_transcript", StepStatus.completed, finished_at=ago(hours=6))
     archived = await _task(session, user, TaskStatus.archived)
-    await _step(session, archived, "download", StepStatus.completed, finished_at=ago(hours=6))
+    await _step(session, archived, "download", StepStatus.completed, finished_at=ago(hours=5))
 
     # One run for a recording can read failed; it counts once however many of
     # its steps failed.
     twice = await _failed(session, user, ago(hours=4), recording=b)
     await _step(session, twice, "merge_transcript", StepStatus.failed, finished_at=ago(hours=3))
-    await _failed(session, user, ago(hours=2), recording=c)
+    once = await _failed(session, user, ago(hours=2), recording=c)
     wrong_link = await _failed(session, user, ago(hours=1), step="download", recording=d)
 
     answer = await read_runs(session, now=NOW)
 
     assert answer["runs"]["last_success_at"] == "2026-12-25T07:00:00+00:00"
     assert answer["runs"]["failed_since_success"] == 2
-    assert answer["failures"][0] == {
-        "task": str(wrong_link.id), "step": "download",
-        "at": "2026-12-25T11:00:00+00:00",
-    }
-    assert answer["failures"][2] == {
-        "task": str(twice.id), "step": "merge_transcript",
-        "at": "2026-12-25T09:00:00+00:00",
-    }
-    assert len(answer["failures"]) == 4
+    assert [(f["task"], f["step"], f["at"]) for f in answer["failures"]] == [
+        (str(wrong_link.id), "download", "2026-12-25T11:00:00+00:00"),
+        (str(once.id), "transcribe_segments", "2026-12-25T10:00:00+00:00"),
+        (str(twice.id), "merge_transcript", "2026-12-25T09:00:00+00:00"),
+        (str(before.id), "transcribe_segments", "2026-12-25T02:00:00+00:00"),
+    ]
 
 
 async def test_without_a_success_every_failure_counts_however_old(session, user):
@@ -256,7 +253,7 @@ async def test_nothing_of_the_content_is_in_the_answer(session, user):
         summary_progress={"current": 1, "total": 2, "note": MARKER},
     )
     await _step(session, running, "transcribe_segments", StepStatus.running)
-    await _segment(session, user, running, 0)
+    await _segment(session, running, 0)
     failed = await _failed(session, user, ago(hours=1))
     await session.execute(update(Task).values(options={"prompt": MARKER}))
 
