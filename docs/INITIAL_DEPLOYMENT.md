@@ -264,8 +264,9 @@ It prints one JSON object on one line; formatted, with example values:
 | `unknown` | Cannot be told, for example the worker while Redis is down. |
 
 - `diarization` reads `down` on an installation without the diarization sidecar.
-- `queue`, `runs` and `failures` are `null` when the database does not answer or
-  takes too long to read them.
+- `queue`, `runs` and `failures` are `null` when the database does not answer.
+  With `database` at `ok` it means that reading them took more than 5 s or
+  failed, for example because the tables are missing.
 - `failed_since_success` counts recordings that failed after the last success.
   Failed downloads do not count: usually the link was wrong.
 - `progress` changes whenever the run gets on: a step begins or ends, a segment
