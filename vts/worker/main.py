@@ -877,6 +877,7 @@ async def worker_loop() -> None:
     )
 
     try:
+        await heartbeat.take_over()
         # The recovery may take many minutes. Afterwards the loop beats itself,
         # so that a stuck one goes silent.
         starting_task = asyncio.create_task(heartbeat.starting())
@@ -918,12 +919,15 @@ async def worker_loop() -> None:
         # Not `await starting_task` with its CancelledError suppressed: that
         # would swallow a shutdown that arrives here.
         await asyncio.wait({starting_task})
+        # The last one for the first turn, unless the task has just written it.
+        await heartbeat.beat("starting", 0)
 
         while True:
             # Before the turn: what wakes the loop during it is not lost.
             wakeup.clear()
-            await heartbeat.beat("running", pool.active_count)
             admitted = await pool.tick()
+            # After the turn: a worker that dies in its first one never ran.
+            await heartbeat.beat("running", pool.active_count)
             if not admitted and pool.active_count == 0:
                 with suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(wakeup.wait(), timeout=_IDLE_WAIT_S)

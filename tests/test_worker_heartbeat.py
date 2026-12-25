@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -21,7 +21,6 @@ from tests.test_worker_redis_outage import (  # noqa: F401 - fixtures
     _Redis,
     _refused,
     _worker,
-    redis,
 )
 from vts import __version__
 from vts.services.worker_heartbeat import WorkerHeartbeat, heartbeat_key
@@ -32,6 +31,13 @@ class _Recorder:
         self.sets: list[tuple[str, str]] = []
         self.options: list[dict] = []
         self.error: Exception | None = None
+        self.old: str | bytes | None = None
+
+    async def get(self, key):
+        assert key == heartbeat_key("vts:")
+        if self.error is not None:
+            raise self.error
+        return self.old
 
     async def set(self, key, value, **options) -> None:
         self.sets.append((key, value))
@@ -98,6 +104,74 @@ async def test_an_error_of_redis_is_not_raised(caplog):
     assert len(recorder.sets) == len(errors)
     said = [r for r in caplog.records if r.name == heartbeat_mod.__name__]
     assert [r.levelno for r in said] == [logging.WARNING], "once, and not for the outage"
+    assert said[0].getMessage().endswith("ResponseError")
+    assert "OOM" not in said[0].getMessage()
+
+
+def _old(*, at_s=5.0, started_s=600.0, **changes) -> str:
+    """What the worker before this one left behind, so many seconds ago."""
+    now = datetime.now(timezone.utc)
+    return json.dumps({
+        "at": (now - timedelta(seconds=at_s)).isoformat(),
+        "started_at": (now - timedelta(seconds=started_s)).isoformat(),
+        "phase": "starting", "version": "1.2.3", "active": 0, **changes,
+    })
+
+
+async def _started_at_after(old, *, error=None) -> str:
+    heartbeat, recorder, _clock = _heartbeat()
+    recorder.old, recorder.error = old, error
+    await heartbeat.take_over()
+    recorder.error = None
+    await heartbeat.beat("starting", 0)
+    return json.loads(recorder.sets[-1][1])["started_at"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at_s", [0.0, 55.0])
+async def test_a_start_after_one_that_died_goes_on_with_its_time(at_s):
+    old = _old(at_s=at_s)
+    for raw in (old, old.encode()):
+        assert await _started_at_after(raw) == json.loads(old)["started_at"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("old", [
+    None, "x", b"\xff", "[]", "{}", "[" * 100_000,
+    {"phase": "running"},
+    {"started_at": None},
+    {"started_at": 5},
+    {"at": "yesterday"},
+    {"at_s": 65.0},
+    {"at_s": -300.0},
+    {"started_s": -300.0},
+], ids=range(13))
+async def test_any_other_start_has_a_time_of_its_own(old):
+    if isinstance(old, dict):
+        old = _old(**old)
+    before = datetime.now(timezone.utc)
+    started = datetime.fromisoformat(await _started_at_after(old))
+    assert timedelta(seconds=-1) < started - before < timedelta(seconds=5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [RedisConnectionError("refused"), ResponseError("NOPERM")])
+async def test_an_error_while_the_old_heartbeat_is_read_is_not_raised(error, caplog):
+    old = _old()
+    assert await _started_at_after(old, error=error) != json.loads(old)["started_at"]
+    assert [r for r in caplog.records if r.name == heartbeat_mod.__name__] == []
+
+
+@pytest.mark.asyncio
+async def test_a_silent_redis_does_not_hold_the_start():
+    """`_quick` makes the limit of `ask` short."""
+    heartbeat, recorder, _clock = _heartbeat()
+
+    async def _silent(key):
+        await asyncio.Event().wait()
+
+    recorder.get = _silent
+    await asyncio.wait_for(heartbeat.take_over(), timeout=2)
 
 
 # --- the loop -----------------------------------------------------------------
@@ -191,6 +265,62 @@ async def test_a_start_that_does_not_succeed_leaves_no_heartbeat_behind(
     assert ended
     assert task.cancelled() == (end == "cancelled")
     assert len(fake.beats) == written
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["recovery", "first turn"])
+async def test_starts_in_a_row_that_die_count_from_the_first(beating, monkeypatch, where):
+    fake, worker = beating
+
+    async def _die(*args, **kwargs):
+        raise RuntimeError("broken")
+
+    async def _recover(*args, **kwargs) -> None:
+        await _beats(fake, "starting", times=1)
+        await _die()
+
+    if where == "first turn":
+        monkeypatch.setattr(main_mod.WorkerPool, "tick", _die)
+    written, died = [], []
+    for _ in range(2):
+        with contextlib.suppress(RuntimeError):
+            async with worker() as task:
+                if where == "recovery":
+                    _recovery(monkeypatch, _recover)
+                await asyncio.wait({task}, timeout=5)
+                died.append(task.done())
+        written.append(len(fake.beats))
+    assert died == [True, True]
+    assert 0 < written[0] < written[1], "each start left a heartbeat"
+    assert set(fake.phases()) == {"starting"}
+    assert len({beat["started_at"] for beat in fake.beats}) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_start_after_a_worker_that_ran_has_a_time_of_its_own(beating):
+    fake, worker = beating
+    for _ in range(2):
+        async with worker():
+            await _beats(fake, "running", times=1)
+    assert len({beat["started_at"] for beat in fake.beats}) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_loop_stuck_in_its_first_turn_goes_silent(beating, monkeypatch):
+    fake, worker = beating
+    stuck = asyncio.Event()
+
+    async def _tick(self) -> bool:
+        stuck.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(main_mod.WorkerPool, "tick", _tick)
+    async with worker():
+        await asyncio.wait_for(stuck.wait(), timeout=5)
+        written = fake.phases()
+        assert set(written) == {"starting"}
+        await asyncio.sleep(0.5)
+        assert fake.phases() == written
 
 
 @pytest.mark.asyncio

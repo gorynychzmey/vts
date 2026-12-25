@@ -11,6 +11,7 @@ import httpx
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 
+from vts import __version__
 from vts.core.config import Settings
 from vts.services import system_status
 from vts.services.system_status import (
@@ -18,6 +19,7 @@ from vts.services.system_status import (
     check_http,
     check_redis_and_worker,
 )
+from vts.services.worker_heartbeat import WorkerHeartbeat
 
 NOW = datetime(2026, 1, 15, 12, 0, tzinfo=timezone.utc)
 
@@ -245,6 +247,28 @@ async def test_worker_ok():
         "phase": "running",
         "version": "1.2.3",
         "active": 1,
+    }
+
+
+async def test_worker_reads_what_the_worker_writes():
+    written = {}
+
+    class Redis:
+        async def set(self, key, value):
+            written[key] = value.encode()
+
+        async def get(self, key):
+            return written.get(key)
+
+    await WorkerHeartbeat(Redis(), "p:").beat("running", 2)
+    now = datetime.now(timezone.utc)
+    _, worker = await check_redis_and_worker(Redis(), "p:", now=now)
+    seen, started = (
+        datetime.fromisoformat(worker.pop(name)) for name in ("last_seen", "started_at")
+    )
+    assert now - timedelta(seconds=30) < started <= seen <= now
+    assert worker == {
+        "state": "ok", "phase": "running", "version": __version__, "active": 2,
     }
 
 

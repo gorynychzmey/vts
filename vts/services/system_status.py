@@ -20,11 +20,9 @@ from sqlalchemy.orm import aliased
 from vts.db.models import Step, StepStatus, Task, TaskStatus
 from vts.db.repo import Repo
 from vts.services import task_status
-from vts.services.worker_heartbeat import heartbeat_key
+from vts.services.worker_heartbeat import WORKER_SILENT_S, heartbeat_key, utc_time
 
 CHECK_TIMEOUT_S = 5.0
-# A heartbeat older than this: the worker is gone or stuck.
-WORKER_SILENT_S = 60
 # For how long after its start a worker may still be recovering.
 WORKER_STARTING_S = 1800
 # The failures that are listed: not older than this, and no more than this.
@@ -79,17 +77,6 @@ def backend_probes(settings) -> dict[str, tuple[str, dict[str, str]]]:
     }
 
 
-def _time(value: Any) -> datetime | None:
-    """An ISO 8601 time in UTC (without a zone it is taken as UTC), or None."""
-    try:
-        parsed = datetime.fromisoformat(value)
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed.astimezone(timezone.utc)
-    except (TypeError, ValueError, OverflowError):
-        return None
-
-
 def _worker(value: bytes | str | None, *, now: datetime) -> dict:
     """The worker's state as its heartbeat tells it."""
     if value is None:
@@ -103,7 +90,7 @@ def _worker(value: bytes | str | None, *, now: datetime) -> dict:
             return {"state": "unknown"}
         if not isinstance(beat, dict):
             return {"state": "unknown"}
-        seen, started = _time(beat.get("at")), _time(beat.get("started_at"))
+        seen, started = utc_time(beat.get("at")), utc_time(beat.get("started_at"))
         if seen is None:
             return {"state": "unknown"}
         if (now - seen).total_seconds() > WORKER_SILENT_S:
@@ -161,7 +148,8 @@ async def _queue(session: AsyncSession, *, now: datetime) -> dict:
         if status == TaskStatus.queued:
             # Not created_at: a run that is queued again keeps it. Every change
             # to `queued` sets updated_at, and so does any later write to the
-            # row, so the wait is never overstated.
+            # row. After an abandoned dialog the wait includes the time under
+            # its lock.
             queued, oldest = count, first
         else:
             running += count
@@ -169,6 +157,8 @@ async def _queue(session: AsyncSession, *, now: datetime) -> dict:
 
 
 async def _last_success(session: AsyncSession) -> datetime | None:
+    """When the newest successful run finished its last step. A run that failed
+    outside any step and was then archived may read as a success."""
     # Failed runs and runs awaiting input can be archived too. An archived run
     # reached its end if the last step every run has is finished and no step was
     # left open or failed.
