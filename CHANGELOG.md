@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## 1.15.9 — A command that says what does not work
+
+- `python -m vts.status`, run in a container of the installation, prints one
+  JSON object: whether the database, Redis, the worker and the speech, speaker
+  and language model services answer, what is queued and running, and which
+  runs failed. It holds no titles, file names, addresses or error texts, so
+  scripts and monitoring can read it. (vts-sf93.11)
+- The worker leaves a sign of life in Redis every 10 seconds, so a worker that
+  is gone or stuck can be told from a long queue. (vts-sf93.11)
+
 ## 1.15.8 — Names of voices, and interruptions of Redis
 
 - A run that fails during a short interruption of Redis is still put right at

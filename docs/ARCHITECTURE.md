@@ -72,6 +72,8 @@ flowchart LR
 
 The artifact tree (under `artifacts_root/<task_id>/`) is the durable boundary between stages: each step writes named files there, and the next step reads them. Postgres holds task/step status; Redis carries the queue and the SSE event stream.
 
+The worker also leaves a heartbeat in Redis, `{redis_prefix}worker:heartbeat`, at most every 10 s: JSON with `at`, `started_at`, `phase` (`starting` while it recovers interrupted runs, then `running`), `version` and `active` (the number of runs it holds). The main loop writes it, so a stuck loop goes silent, and the key does not expire, so a reader can tell since when. `python -m vts.status` reads it, together with the state of the other services; see [Verify deployment](INITIAL_DEPLOYMENT.md#7-verify-deployment).
+
 ## External model services
 
 Install/deploy these separately:

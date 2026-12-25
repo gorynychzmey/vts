@@ -222,6 +222,61 @@ sudo systemctl status vts-diarization.service --no-pager
 curl -fsS http://127.0.0.1:9100/health
 ```
 
+`/healthz` only says that the web API runs. To see which part of the
+installation does not work, run the status command in either container:
+
+```bash
+sudo podman exec vts-webapi python -m vts.status
+```
+
+It prints one JSON object on one line; formatted, with example values:
+
+```json
+{"schema": 1, "version": "1.15.9", "at": "2026-01-15T12:00:00+00:00",
+ "checks": {
+   "database": {"state": "ok", "ms": 21},
+   "redis": {"state": "ok", "ms": 2},
+   "worker": {"state": "ok", "last_seen": "2026-01-15T11:59:55+00:00",
+              "started_at": "2026-01-15T08:00:00+00:00", "phase": "running",
+              "version": "1.15.9", "active": 1},
+   "asr": {"state": "slow", "ms": 5000},
+   "diarization": {"state": "down", "error": "ConnectError", "ms": 3},
+   "llm": {"state": "ok", "ms": 9}},
+ "queue": {"queued": 3, "running": 1,
+           "oldest_queued_at": "2026-01-15T11:40:00+00:00"},
+ "runs": {"last_success_at": "2026-01-15T11:30:00+00:00",
+          "failed_since_success": 0,
+          "active": [{"task": "00000000-0000-0000-0000-000000000001",
+                      "step": "transcribe_segments",
+                      "step_started_at": "2026-01-15T11:50:00+00:00",
+                      "progress": "9f2c51d0a4be"}]},
+ "failures": [{"task": "00000000-0000-0000-0000-000000000002",
+               "step": "transcribe_segments",
+               "at": "2026-01-14T09:00:00+00:00"}]}
+```
+
+| State | Meaning |
+|---|---|
+| `ok` | It answers. For the worker: its last sign of life is at most 60 s old. |
+| `starting` | Worker only: it puts interrupted runs right before it takes new ones. After 30 minutes this reads `down`. |
+| `slow` | `asr`, `diarization` and `llm` only: no answer within 5 s. Usually the service is busy. |
+| `down` | No connection, or an answer that is an error; `error` names its kind. A database or Redis without an answer within 5 s is `down` too. For the worker: no sign of life, or an old one. |
+| `unknown` | Cannot be told, for example the worker while Redis is down. |
+
+- `diarization` reads `down` on an installation without the diarization sidecar.
+- `queue`, `runs` and `failures` are `null` when the database does not answer or
+  takes too long to read them.
+- `failed_since_success` counts recordings that failed after the last success.
+  Failed downloads do not count: usually the link was wrong.
+- `progress` changes whenever the run gets on. If it stays the same for a long
+  time, the run may be stuck.
+- `failures` lists the failed runs of the last 7 days, at most 50.
+- The exit code is 0 whatever the states are, so read the object. It is 1, with
+  nothing on stdout, when the command itself could not run, for example because
+  the settings are invalid.
+- The command takes at most 15 s. It transcribes and generates nothing, and it
+  prints no titles, file names, addresses or error texts.
+
 Open UI via reverse proxy that injects `X-Forwarded-User`.
 
 ## 8. Upgrade notes (manual steps)
