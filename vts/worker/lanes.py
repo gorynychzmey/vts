@@ -241,28 +241,37 @@ class _SlotContext:
 
     async def __aenter__(self) -> "_SlotContext":
         mgr = self._mgr
-        if mgr._try_immediate(self._lane):
-            await mgr._notify()
-            return self
-        waiter = _Waiter(self._task_id)
-        mgr._queues[(self._lane, self._cls)].append(waiter)
-        await mgr._notify()
-        if self._on_wait is not None:
-            await self._on_wait()
+        waiter: _Waiter | None = None
+        if not mgr._try_immediate(self._lane):
+            waiter = _Waiter(self._task_id)
+            mgr._queues[(self._lane, self._cls)].append(waiter)
         try:
-            await waiter.future
-        except asyncio.CancelledError:
-            try:
-                mgr._queues[(self._lane, self._cls)].remove(waiter)
-            except ValueError:
-                # already granted between cancel and cleanup: release the slot
-                mgr._release(self._lane)
+            await mgr._notify()
+            if waiter is not None:
+                if self._on_wait is not None:
+                    await self._on_wait()
+                await waiter.future
+                await mgr._notify()
+                if self._on_grant is not None:
+                    await self._on_grant()
+        except BaseException:
+            # The body will not run, so `__aexit__` will not either: whatever
+            # ended the wait (a cancel, a database error of a callback), leave
+            # the queue or give back the slot. A waiter left in the queue would
+            # be granted a slot that nobody releases.
+            self._withdraw(waiter)
             await mgr._notify()
             raise
-        await mgr._notify()
-        if self._on_grant is not None:
-            await self._on_grant()
         return self
+
+    def _withdraw(self, waiter: _Waiter | None) -> None:
+        if waiter is not None:
+            try:
+                self._mgr._queues[(self._lane, self._cls)].remove(waiter)
+                return
+            except ValueError:
+                pass  # granted already
+        self._mgr._release(self._lane)
 
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self._mgr._release(self._lane)

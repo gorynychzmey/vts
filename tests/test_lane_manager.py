@@ -299,3 +299,85 @@ def test_available_cores_honours_container_quota(monkeypatch, tmp_path):
     quota.write_text("max 100000")  # unlimited: fall through to affinity/host
     monkeypatch.setattr(lanes.os, "sched_getaffinity", lambda _pid: set(range(16)))
     assert lanes._available_cores() == 16
+
+
+# --- an entry that ends before the body runs (vts-bvzf) -----------------------
+
+
+async def _enter_and_break(where: str, how: str, *, contended: bool, lane: str, cls: str):
+    """Enter a lane, contended or free, and end the entry at `where`: with an
+    error of the callback, or with a cancel while it runs. Returns the manager."""
+    reached = asyncio.Event()
+    armed = False
+
+    async def _break() -> None:
+        reached.set()
+        if how == "error":
+            raise RuntimeError("the database went away")
+        await asyncio.Event().wait()
+
+    async def _callback(name: str) -> None:
+        if armed and name == where:
+            await _break()
+
+    seen = 0
+
+    async def _on_change(_snapshot) -> None:
+        nonlocal seen
+        if armed:
+            seen += 1
+            if where == f"publish {seen}":
+                await _break()
+
+    mgr = LaneManager(_settings(), on_change=_on_change)
+    holder = mgr.slot(lane, uuid.uuid4(), cls)
+    if contended:
+        await holder.__aenter__()
+
+    async def _use() -> None:
+        async with mgr.slot(
+            lane, uuid.uuid4(), cls,
+            on_wait=lambda: _callback("on_wait"), on_grant=lambda: _callback("on_grant"),
+        ):
+            raise AssertionError("the body must not run")
+
+    armed = True
+    user = asyncio.create_task(_use())
+    if contended and where in ("on_grant", "publish 2"):
+        await asyncio.sleep(0.01)
+        assert (any(mgr.snapshot().values()), seen) == (True, 1)
+        # The holder lets go, without a publish of its own.
+        mgr._release(lane)
+        contended = False
+    await asyncio.wait_for(reached.wait(), timeout=2)
+    armed = False
+    if how == "cancel":
+        user.cancel()
+    with pytest.raises(RuntimeError if how == "error" else asyncio.CancelledError):
+        await asyncio.wait_for(user, timeout=2)
+    if contended:
+        await holder.__aexit__(None, None, None)
+    return mgr
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("lane", "cls"), [("gpu", "asr"), ("gpu", "llm"), ("network", "main")])
+@pytest.mark.parametrize(("where", "how", "contended"), [
+    ("publish 1", "cancel", False),  # granted at once, the body not begun
+    ("publish 1", "cancel", True),   # just queued
+    ("on_wait", "error", True),
+    ("on_wait", "cancel", True),
+    ("publish 2", "cancel", True),   # just granted
+    ("on_grant", "error", True),
+    ("on_grant", "cancel", True),
+])
+async def test_an_entry_that_is_broken_off_leaves_no_slot_taken(where, how, contended, lane, cls):
+    mgr = await _enter_and_break(where, how, contended=contended, lane=lane, cls=cls)
+    assert mgr._active[lane] == 0
+    assert not any(mgr.snapshot().values())
+
+    async def _next() -> str:
+        async with mgr.slot(lane, uuid.uuid4(), cls):
+            return "ran"
+
+    assert await asyncio.wait_for(_next(), timeout=2) == "ran"

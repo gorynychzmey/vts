@@ -17,6 +17,9 @@ All notable changes to this project are documented in this file.
   stops within seconds of its deletion. (vts-rsj7)
 - Assigning the words of a long recording to its speakers no longer holds up
   the other runs. (vts-rsj7)
+- A run that is cancelled, or meets a database error, while it waits for the
+  graphics card no longer keeps its place taken: before, all later runs could
+  wait until the worker was restarted. (vts-bvzf)
 
 ## 1.15.8 — Names of voices, and interruptions of Redis
 
