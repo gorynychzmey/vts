@@ -90,23 +90,23 @@ _RECOVERY_SWEEP_TIMEOUT_S = 600.0
 
 
 async def _recover_interrupted_starts_in_background() -> None:
-    """The API's start-up sweep for interrupted reprocess starts (vts-6ybt).
+    """The API's start-up sweeps for what it may have left half done itself:
+    reprocess starts (vts-6ybt), saves of voices' names, and Retries of failed
+    reruns, whose files the pages would show until the worker's next start
+    (vts-63dt).
 
     Best-effort and bounded: a failure or a timeout is logged, and the
-    worker's own start-up runs the same sweep."""
+    worker's own start-up runs the same sweeps."""
     log = logging.getLogger("vts.api")
-    try:
-        from vts.db.session import SessionLocal
-        from vts.services.reprocess import recover_interrupted_starts
+    from vts.db.session import SessionLocal
+    from vts.services.reprocess import recover_interrupted_starts, settle_parked_reruns
 
-        async with SessionLocal() as session:
-            await asyncio.wait_for(
-                recover_interrupted_starts(session), timeout=_RECOVERY_SWEEP_TIMEOUT_S,
-            )
-    except asyncio.CancelledError:
-        raise
-    except Exception:  # noqa: BLE001 - recovery must never break the API
-        log.warning("undoing interrupted reprocess starts failed", exc_info=True)
+    for sweep in (recover_interrupted_starts, settle_parked_reruns):
+        try:
+            async with SessionLocal() as session:
+                await asyncio.wait_for(sweep(session), timeout=_RECOVERY_SWEEP_TIMEOUT_S)
+        except Exception:  # noqa: BLE001 - recovery must never break the API
+            log.warning("%s failed", sweep.__name__, exc_info=True)
 
 
 

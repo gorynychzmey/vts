@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file.
 
-## 1.15.8 — Left-overs of the clean-up
+## 1.15.8 — Names of voices, and interruptions of Redis
 
 - A run that fails during a short interruption of Redis is still put right at
   once: a failed reprocessing shows the previous version again without waiting
@@ -13,6 +13,29 @@ All notable changes to this project are documented in this file.
   was waiting for the end of a step is still applied. Within seconds of Redis
   being back, queued runs start, and a pause or a delete that the worker had not
   seen takes effect. (vts-8p5y, vts-4kuv)
+- Names given to voices always match the transcript: a save that fails, or is
+  interrupted, leaves the transcript as it was, and one made while the
+  recording's previous version comes back is no longer lost without a word. If
+  the results have changed since the voices were opened, the names are not
+  saved and the message says so. (vts-63dt)
+- Saving voices no longer holds up a retry, a change of settings, archiving or
+  deletion of the recording while the voice samples and the search index are
+  computed. The names are stored, and the run that waited for them goes on,
+  before the index is; should computing it fail, the search finds the text
+  from before until the recording is next indexed. (vts-63dt)
+- A run that goes on after its voices were named is no longer canceled by a
+  request left over from an earlier deletion that was refused. (vts-63dt)
+- When the deletion of a paused or waiting reprocessing is refused because its
+  files cannot be reached, the run stays paused or waiting. It read "failed"
+  and no longer asked for the names of the voices. A second request to delete
+  it at the same time is refused as well, not answered "deleted". (vts-63dt)
+- A recording can be archived although a version made by an earlier failure is
+  damaged, once a later retry has put its files in order without it. While the
+  damaged version may still be needed, archiving is refused as before.
+  (vts-63dt)
+- After a retry was interrupted, the MCP voices view lists the voices of the
+  version the recording shows, and the pages show that version as soon as the
+  API starts again, not only after a restart of the worker. (vts-63dt)
 
 ## 1.15.7 — A compact form for new tasks, and interrupted work put right
 

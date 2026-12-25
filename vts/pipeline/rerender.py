@@ -11,7 +11,7 @@ from vts.services.diarization.merge import (
     render_cleaned_transcript,
     speaker_label_word,
 )
-from vts.services.storage import write_json_atomic
+from vts.services.storage import write_bytes_atomic, write_json_atomic
 
 _log = logging.getLogger(__name__)
 
@@ -113,4 +113,4 @@ async def rerender_transcript(
     new_payload["all_entries"] = entries
     new_payload["text"] = text
     write_json_atomic(transcript_json, new_payload)
-    (outputs / "transcript.txt").write_text(text, encoding="utf-8")
+    write_bytes_atomic(outputs / "transcript.txt", text.encode("utf-8"))

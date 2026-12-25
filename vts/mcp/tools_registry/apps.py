@@ -46,7 +46,7 @@ from vts.api._helpers.artifact_store import (
     shown_player_blocks,
 )
 from vts.core.config import get_settings
-from vts.db.models import TaskStatus
+from vts.db.models import Recording, TaskStatus
 from vts.db.repo import Repo
 from vts.db.session import get_db_session_factory
 from vts.services.task_status import can_resume
@@ -239,6 +239,24 @@ def resolution_for_choice(
 
 # How often the summary view asks how a regeneration is going.
 REGENERATE_POLL_SEC = 5
+
+
+# Why the voices cannot be shown or saved, for the code that says it.
+_VOICES_REFUSED = {
+    "files_unsettled": (
+        "The recording's files could not be put back in order after a change that was "
+        "interrupted. Try again later."
+    ),
+    "voices_changed": (
+        "The recording's results have changed since its voices were listed, so nothing was "
+        "saved. Show the voices again."
+    ),
+}
+
+
+def _voices_refused(exc: HTTPException) -> Exception:
+    text = _VOICES_REFUSED.get(str(exc.detail))
+    return ToolError(text) if text is not None else exc
 
 
 def regenerate_state(
@@ -533,14 +551,24 @@ def register(mcp: FastMCP) -> None:
 
     async def _speakers_context(session: Any, user_id: uuid.UUID, recording_id: uuid.UUID):
         """The recording, its task (or None), the enriched matches (or None)
-        and the user's people."""
-        from vts.services.speaker_resolution import speaker_matches_view
+        and the user's people. The files are settled first: the voices listed
+        must be those of the version the recording shows."""
+        from vts.services.speaker_resolution import settle_voices, speaker_matches_view
 
         repo = Repo(session)
         recording = await repo.get_recording_for_user(user_id, recording_id)
         if recording is None:
             raise HTTPException(status_code=404, detail="Recording not found")
         task = None
+        if recording.source_task_id is not None:
+            try:
+                await settle_voices(session, user_id, recording.source_task_id)
+            except HTTPException as exc:
+                raise _voices_refused(exc) from exc
+            # Another run may have become the current one meanwhile.
+            recording = await session.get(Recording, recording_id, populate_existing=True)
+            if recording is None:
+                raise HTTPException(status_code=404, detail="Recording not found")
         if recording.source_task_id is not None:
             task = await repo.get_task_for_user(user_id, recording.source_task_id)
         matches = await speaker_matches_view(repo, user_id, task) if task is not None else None
@@ -701,6 +729,8 @@ def register(mcp: FastMCP) -> None:
                     "The voices were saved, but the task cannot continue: a newer "
                     "run of this recording is still in progress."
                 ) from None
+            except HTTPException as exc:
+                raise _voices_refused(exc) from exc
             finally:
                 await redis.aclose()
         return ToolResult(

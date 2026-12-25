@@ -17,7 +17,7 @@ import json
 import logging
 import shutil
 import uuid
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -86,6 +86,7 @@ from vts.services.reprocess_stages import (
     stage_of_step,
 )
 from vts.services.task_progress import selected_prompt_refs
+from vts.services.voice_names_undo import settle_transcript, undo_copies
 
 logger = logging.getLogger(__name__)
 
@@ -792,6 +793,11 @@ async def start_reprocess(
     try:
         # Checked again on the locked row, inside the try so the run goes.
         check_recording_state(recording)
+        try:
+            # The version must hold the recording's own transcript.
+            await settle_transcript(session, recording.artifact_dir)
+        except (OSError, ValueError) as exc:
+            raise FilesUnsettled() from exc
         version_id = await snapshot_version(
             session, recording, reason="reprocess",
             include_asr=start_stage <= Stage.transcription,
@@ -1196,10 +1202,11 @@ def _versions_away(recording: Any) -> bool:
 
 
 def _versions_made_for(
-    recording: Any, options: dict, reason: str, *, lost_ok: bool = False,
-) -> Iterator[tuple[str, dict]]:
-    """The run's versions made for `reason`: (version id, manifest), in the
-    order they were made. `options` are the run's. Blocking.
+    recording: Any, run_id: uuid.UUID, options: dict, kind: str, *, lost_ok: bool = False,
+) -> list[tuple[str, dict]]:
+    """The run's versions made for a `kind` of step ("edit", "retry"):
+    (version id, manifest), in the order they were made. `options` are the
+    run's. Blocking.
 
     A version older than the run's base is not looked at: a mark on one is an
     edit's that committed and made the new base, so it means nothing, and an
@@ -1207,19 +1214,26 @@ def _versions_made_for(
     is made for a failure: only an edit's or a Retry's own copy is marked.
 
     Raises VersionUnreadable for a damaged one among the others, unless
-    `lost_ok`: it may hold a mark. And, whatever `lost_ok`, when a rerun's
-    versions are away (`_versions_away`)."""
+    `lost_ok`: it may hold a mark. Not for one older than a partial version or
+    a Retry's copy of the run: either is made only after a settle that could
+    read every older version and left no mark (vts-63dt). An edit's own copy
+    says nothing: it follows a Retry's without a settle in between. And,
+    whatever `lost_ok`, when a rerun's versions are away (`_versions_away`)."""
     if is_rerun_options(options) and _versions_away(recording):
         raise VersionUnreadable(f"the versions of {recording.artifact_dir} are not there")
     root = Path(recording.artifact_dir) / VERSIONS_DIR
     if not root.is_dir():
-        return
-    base = options.get("base_version")
+        return []
+    base, partial = options.get("base_version"), options.get("partial_version")
     oldest = version_number(base) if base else 0
+    settled_before = version_number(partial) if partial else 0
+    settled = {f"partial-{run_id}", f"retry-{run_id}"}
+    found: list[tuple[str, dict]] = []
+    damaged: list[tuple[str, ValueError]] = []
     for directory in sorted(root.iterdir()):
         if not is_version_dir(directory) or version_number(directory.name) <= oldest:
             continue
-        if directory.name == options.get("partial_version"):
+        if directory.name == partial:
             continue
         try:
             manifest = version_manifest(recording, directory.name)
@@ -1227,18 +1241,24 @@ def _versions_made_for(
             # What is left of a version whose removal stopped half way.
             continue
         except ValueError as exc:
-            if not lost_ok:
-                raise VersionUnreadable(f"version {directory.name} cannot be read") from exc
-            logger.exception("version %s of %s cannot be read", directory.name, root)
+            if version_number(directory.name) > settled_before:
+                damaged.append((directory.name, exc))
             continue
-        if manifest.get("reason") == reason:
-            yield directory.name, manifest
+        if manifest.get("reason") in settled:
+            damaged.clear()
+        if manifest.get("reason") == f"{kind}-{run_id}":
+            found.append((directory.name, manifest))
+    for name, exc in damaged:
+        if not lost_ok:
+            raise VersionUnreadable(f"version {name} cannot be read") from exc
+        logger.error("version %s of %s cannot be read", name, root, exc_info=exc)
+    return found
 
 
 def _retry_versions(
     recording: Any, run_id: uuid.UUID, options: dict, *, lost_ok: bool = False,
-) -> Iterator[tuple[str, dict]]:
-    return _versions_made_for(recording, options, f"retry-{run_id}", lost_ok=lost_ok)
+) -> list[tuple[str, dict]]:
+    return _versions_made_for(recording, run_id, options, "retry", lost_ok=lost_ok)
 
 
 def _marked_edits(
@@ -1248,7 +1268,7 @@ def _marked_edits(
     return [
         (version_id, str(manifest[EDIT_SWAP]))
         for version_id, manifest in _versions_made_for(
-            recording, options, f"edit-{run_id}", lost_ok=lost_ok,
+            recording, run_id, options, "edit", lost_ok=lost_ok,
         )
         if manifest.get(EDIT_SWAP)
     ]
@@ -1282,17 +1302,16 @@ def _undo_retry_swap(
                 run_id, version_id,
             )
             return
-    if lost_ok and _unreadable_since(recording, options):
+    if lost_ok and _unreadable_since(recording, run_id, options):
         # One of those may have been the Retry's copy, whose mark is lost with
         # it. The base is what the recording showed, but for changes since.
         restore_version_files(recording, options["base_version"], lost_ok=True)
 
 
-def _unreadable_since(recording: Any, options: dict) -> bool:
+def _unreadable_since(recording: Any, run_id: uuid.UUID, options: dict) -> bool:
     """Whether a version that may be the run's cannot be read."""
     try:
-        for _ in _versions_made_for(recording, options, ""):
-            pass
+        _versions_made_for(recording, run_id, options, "")
     except VersionUnreadable:
         return True
     return False
@@ -1325,6 +1344,21 @@ async def _is_newest_run(repo: Repo, recording: Any, run: Task) -> bool:
     return newest is not None and newest.id == run.id
 
 
+async def settle_names(session: AsyncSession, run: Task, *, lost_ok: bool = False) -> None:
+    """Put back the transcript that naming voices replaced without committing
+    (`voice_names_undo`, also for `lost_ok`). Whatever run it is, finished ones
+    included: the names are the recording's. The caller has locked the run."""
+    recording = await Repo(session).recording_for_task(run.id)
+    # A legacy task without a recording holds the transcript itself.
+    owner = recording or run
+    if not owner.artifact_dir or (recording is not None and recording.archived_at is not None):
+        return
+    if not await run_in_thread(undo_copies, owner.artifact_dir):
+        return
+    if recording is None or await Repo(session).lock_recording(recording.id) is not None:
+        await settle_transcript(session, owner.artifact_dir, lost_ok=lost_ok)
+
+
 async def settle_edit_files(session: AsyncSession, run: Task, *, lost_ok: bool = False) -> None:
     """Put back what an edit or a Retry of the run replaced without
     committing, when the process ended in between or putting it back failed
@@ -1339,7 +1373,11 @@ async def settle_edit_files(session: AsyncSession, run: Task, *, lost_ok: bool =
     last call. The caller has locked the run and read it afresh, and commits.
 
     With `lost_ok` (a delete: the run goes, and must be able to) a damaged
-    version gives back what it still has; an error that may pass still raises."""
+    version gives back what it still has; an error that may pass still raises.
+
+    What naming voices left is settled first (`settle_names`): an edit or a
+    Retry settles before it begins, so nothing of theirs lies below it."""
+    await settle_names(session, run, lost_ok=lost_ok)
     status = TaskStatus(run.status)
     if not (task_status.in_processing(status) or status is TaskStatus.canceled):
         return
@@ -1547,8 +1585,10 @@ async def _has_manifest(recording: Any, version_id: str) -> bool:
 
 async def _try_settle_edit_files(session: AsyncSession, run: Task) -> bool:
     """`settle_edit_files` for a caller that goes on without it. The database's
-    errors are raised: nothing goes on after those."""
+    errors are raised: nothing goes on after those. A damaged copy of the
+    transcript does not count: the files are the run's own all the same."""
     try:
+        await settle_names(session, run, lost_ok=True)
         await settle_edit_files(session, run)
     except (OSError, ValueError, KeyError):
         logger.exception("the files of run %s could not be put back", run.id)
@@ -1605,6 +1645,9 @@ async def recover_interrupted_starts(session: AsyncSession) -> int:
     left alone; the files are moved back; the version goes once every one of
     them is back. A version whose run exists is only settled. For the worker's
     and the API's start. Returns how many starts it undid.
+
+    On the way each recording gets back the transcript that a save of voices'
+    names replaced without committing (`_settle_interrupted_naming`).
     """
     rows = (await session.execute(
         select(Recording.id, Recording.artifact_dir).where(Recording.artifact_dir.isnot(None))
@@ -1614,6 +1657,7 @@ async def recover_interrupted_starts(session: AsyncSession) -> int:
     for recording_id, artifact_dir in rows:
         if not artifact_dir:
             continue
+        await _settle_interrupted_naming(session, recording_id, artifact_dir)
         root = Path(artifact_dir)
         versions = root / VERSIONS_DIR
         try:
@@ -1639,6 +1683,24 @@ async def recover_interrupted_starts(session: AsyncSession) -> int:
                 except Exception:  # noqa: BLE001 - logged, the sweep goes on
                     logger.exception("rolling back after %s failed", directory.name)
     return undone
+
+
+async def _settle_interrupted_naming(
+    session: AsyncSession, recording_id: uuid.UUID, artifact_dir: str,
+) -> None:
+    """Nobody may touch the recording again, and its pages show names that are
+    not stored. One under way holds the recording's lock, so it is waited for.
+    Commits; a failure is logged, and whoever uses the files next tries again."""
+    try:
+        if not await run_in_thread(undo_copies, artifact_dir):
+            return
+        recording = await Repo(session).lock_recording(recording_id)
+        if recording is not None and recording.archived_at is None:
+            await settle_transcript(session, recording.artifact_dir)
+        await session.commit()
+    except Exception:  # noqa: BLE001 - logged, the sweep goes on
+        logger.exception("could not settle the transcript of recording %s", recording_id)
+        await session.rollback()
 
 
 # A temporary version this much older than now is no snapshot in flight.
