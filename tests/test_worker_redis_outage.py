@@ -373,6 +373,13 @@ async def _at_the_end_of(step, authed_app, redis, tmp_path, monkeypatch):
     return factory, rec_id, run_id, inside, go_on, finished, proc
 
 
+def _edit_is_settled(factory, run_id):
+    async def _check() -> bool:
+        run = await _run(factory, run_id)
+        return run.pending_edit is None or run.status.value in ("completed", "failed")
+    return _check
+
+
 _BOUNDARIES = pytest.mark.parametrize(("step", "silent"), [
     ("transcribe_segments", False), ("transcribe_segments", True), (STEPS[-1], False), (STEPS[-1], True),
 ])
@@ -398,14 +405,68 @@ async def test_a_stored_edit_is_applied_during_the_outage(
         redis.go_away(silent=silent)
         await _refused(redis)
         go_on.set()
-        await _until(_status_is(factory, run_id, "queued", "completed", "failed"))
+        await _until(_edit_is_settled(factory, run_id))
         run = await _run(factory, run_id)
-        assert (run.status, run.error_message) == (TaskStatus.queued, None)
-        assert run.pending_edit is None and run.options["language"] == "de"
+        # `running` if the pool looked before the run's coroutine had ended
+        # (`hold_active`; the test below makes sure of it).
+        assert run.status in (TaskStatus.queued, TaskStatus.running)
+        assert (run.error_message, run.options["language"]) == (None, "de")
         done = len(finished)
         redis.away = False
         await _until(_status_is(factory, run_id, "completed", "failed"), tries=500)
         assert (await _run(factory, run_id)).status == TaskStatus.completed
+        assert finished[done:] == STEPS
+        assert not worker.done()
+
+
+@pytest.mark.asyncio
+@_BOUNDARIES
+async def test_an_applied_edit_the_pool_still_holds_is_queued_after_the_outage(
+    authed_app, client, redis, tmp_path, monkeypatch, step, silent,
+):
+    """The pool looks between the edit's commit and the end of the run's
+    coroutine and puts the run back to `running`. Nobody works on it then:
+    it is queued when Redis is back, and runs with the new settings."""
+    factory, rec_id, run_id, inside, go_on, finished, proc = await _at_the_end_of(
+        step, authed_app, redis, tmp_path, monkeypatch)
+    real, put_back = proc.bus.notify_queued, asyncio.Event()
+    settle, reaped = main_mod.WorkerPool._settle_let_go, asyncio.Event()
+
+    async def _settle(pool, task_id, **kwargs) -> bool:
+        queued = await settle(pool, task_id, **kwargs)
+        reaped.set()
+        return queued
+
+    monkeypatch.setattr(main_mod.WorkerPool, "_settle_let_go", _settle)
+
+    async def _notify_once_the_pool_has_looked() -> None:
+        if not put_back.is_set():
+            assert (await _run(factory, run_id)).status == TaskStatus.queued
+            await _until(_status_is(factory, run_id, "running"))
+            put_back.set()
+        await real()
+
+    async with _worker(monkeypatch, factory, redis, proc) as worker:
+        await asyncio.wait_for(inside.wait(), timeout=10)
+        held = await _lock(client, run_id)
+        resp = await _edit(
+            client, rec_id, token=held["token"], options={**BASE_OPTIONS, "language": "de"},
+            start_stage="transcription",
+        )
+        assert resp.status_code == 202, resp.text
+        redis.go_away(silent=silent)
+        await _refused(redis)
+        monkeypatch.setattr(proc.bus, "notify_queued", _notify_once_the_pool_has_looked)
+        go_on.set()
+        await asyncio.wait_for(put_back.wait(), timeout=10)
+        # Reaped while Redis is still away, which leaves the run to the sweep.
+        await asyncio.wait_for(reaped.wait(), timeout=10)
+        assert (await _run(factory, run_id)).status == TaskStatus.running
+        done = len(finished)
+        redis.away = False
+        await _until(_status_is(factory, run_id, "completed", "failed"), tries=500)
+        run = await _run(factory, run_id)
+        assert (run.status, run.options["language"]) == (TaskStatus.completed, "de")
         assert finished[done:] == STEPS
         assert not worker.done()
 
