@@ -5,8 +5,8 @@ One implementation for every caller: the web UI's speaker dialog
 (vts-vtma.6). The sequence carries hard-won fixes — the task row lock against
 double clicks (prod 2026-10-11), the rollback of a fragment an earlier save of
 the same label added (vts-3ij7), one commit for the registry writes so a
-failure leaves nothing half-written, the transcript re-render and re-index in
-the same transaction — so it must not exist twice.
+failure leaves nothing half-written, the transcript re-rendered with them and
+re-indexed after — so it must not exist twice.
 
 Errors are raised as HTTPException: both callers already turn those into
 their own error shape (an HTTP status, an MCP tool error).
@@ -35,7 +35,7 @@ from vts.pipeline.steps.base import run_in_thread
 from vts.pipeline.steps.transcription import effective_language
 from vts.services import task_status
 from vts.services.diarization.merge import speaker_label_word, speaker_shares
-from vts.services.indexing import reindex_task
+from vts.services.indexing import chunks_to_index, index_committed
 from vts.services.redis_bus import RedisBus
 from vts.services.voice_names_undo import (
     forget_transcript,
@@ -518,12 +518,9 @@ async def resolve_and_continue(
             {"outputs": Path(artifact_dir) / "outputs"},
         )
         await rerender_transcript(task, session, language=language)
-
-        # The transcript just changed, so the corpus index describes text that is no
-        # longer there (vts-twe7). Re-indexing here rather than on the event keeps
-        # it in the same transaction as the rename — the alternative is a window
-        # where a search cites a speaker name the user has already corrected.
-        await reindex_task(session, task, settings)
+        # The corpus index describes the text before (vts-twe7). What replaces
+        # it is read here, where the text is this save's.
+        to_index = await chunks_to_index(session, task, settings)
         await session.commit()
     except BaseException as exc:
         committed = await _settle_failed_save(
@@ -536,7 +533,31 @@ async def resolve_and_continue(
     if decision_id is not None:
         await forget_transcript(artifact_dir, decision_id)
 
-    bus = RedisBus(redis, settings)
+    # The names are committed. What is left to do for them must not depend on
+    # each other's success.
+    queued, failure = False, None
+    try:
+        queued = await _announce_and_continue(
+            session, repo, RedisBus(redis, settings), user_id, task_id,
+            continue_task=continue_task,
+        )
+    except Exception as exc:  # noqa: BLE001 - raised below, once the text is indexed
+        await session.rollback()
+        failure = exc
+    # Last, a remote call per 32 passages: with nothing locked, no transaction
+    # open and the run on its way (vts-63dt). Until it is done a search may
+    # still find a voice marked as noise.
+    if to_index is not None:
+        await index_committed(session, to_index, settings)
+    if failure is not None:
+        raise failure
+    return results, queued
+
+
+async def _announce_and_continue(
+    session: AsyncSession, repo: Repo, bus: RedisBus, user_id: uuid.UUID, task_id: uuid.UUID,
+    *, continue_task: bool,
+) -> bool:
     # Universal "transcript is whole again" signal (vts-at8): resolve/save
     # re-rendered the transcript with new speaker names / noise flags, so
     # the recording page and any other SPA tab re-fetch it live. Mirrors the
@@ -550,8 +571,7 @@ async def resolve_and_continue(
     queued = bool(continue_task) and await _continue_waiting_run(session, repo, bus, task_id)
     if queued:
         await bus.notify_queued()
-
-    return results, queued
+    return queued
 
 
 async def speaker_matches_view(

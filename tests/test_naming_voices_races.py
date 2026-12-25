@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import delete, select, text
 
 from tests.mcp.test_speakers_view import mcp_for  # noqa: F401 - a fixture
 from tests.test_edit_apply import (  # noqa: F401 - the fixtures, two of them autouse
@@ -38,7 +38,7 @@ from tests.test_rerun_lifecycle import _files, _wait_until_blocked
 from tests.test_speaker_api import _FakeDiarizationBackend, _override_diarization_backend
 # Read here: conftest replaces it for the app under test.
 from vts.api.main import _recover_interrupted_starts_in_background as _the_apis_start
-from vts.db.models import MatchDecision, Recording, Speaker, Task
+from vts.db.models import MatchDecision, Recording, Speaker, Task, TranscriptChunk
 from vts.db.repo import Repo
 from vts.services import recording_versions, reprocess, speaker_resolution
 from vts.services.voice_names_undo import undo_copies
@@ -331,7 +331,7 @@ async def _finished(factory, root: Path) -> tuple:
     return rec_id, run_id
 
 
-async def _name_with_a_commit_that(factory, fake, run_id, outcome: str):
+async def _name_with_a_commit_that(factory, fake, run_id, outcome: str, *, noise: bool = False):
     """Name a voice; the commit that stores it raises. "lost": nothing was
     committed. "unanswered": it was. "died": the process ends there, and
     "died after": right after the commit."""
@@ -367,7 +367,7 @@ async def _name_with_a_commit_that(factory, fake, run_id, outcome: str):
             resolutions=[SimpleNamespace(
                 speaker_label="SPEAKER_00", action="bind_new", new_name="Zoe",
                 speaker_id=None, voice_sample_id=None, add_fragment=False,
-                outcome="manual_match", distance=None, is_noise=False,
+                outcome="manual_match", distance=None, is_noise=noise,
             )],
             redis=fake, settings=get_settings(), diarization=None,
         )
@@ -406,7 +406,9 @@ async def test_a_save_whose_commit_went_through_unanswered_stands(
     assert not list((root / "outputs").glob(".*"))
 
 
-async def _failed_save(factory, redis, monkeypatch, run_id, outcome: str) -> tuple:
+async def _failed_save(
+    factory, redis, monkeypatch, run_id, outcome: str, *, noise: bool = False,
+) -> tuple:
     """A save whose commit raised (`_name_with_a_commit_that`), held once its
     locks are gone and before it looks whether it was committed. Returns
     (the save, what lets it go on)."""
@@ -420,7 +422,9 @@ async def _failed_save(factory, redis, monkeypatch, run_id, outcome: str) -> tup
         return await real(session, *args, **kwargs)
 
     monkeypatch.setattr(speaker_resolution, "_settle_failed_save", _settle)
-    saving = asyncio.create_task(_name_with_a_commit_that(factory, redis, run_id, outcome))
+    saving = asyncio.create_task(
+        _name_with_a_commit_that(factory, redis, run_id, outcome, noise=noise),
+    )
     await asyncio.wait_for(released.wait(), timeout=10)
     return saving, go
 
@@ -726,6 +730,311 @@ async def test_a_transcript_is_replaced_whole(authed_app, client, tmp_path, monk
     with reader:
         assert reader.read() == b"Speaker 1: base one\n\nSpeaker 2: base two"
     assert (root / T).stat().st_ino != inode
+
+
+# --- the search index, computed remotely after the save -----------------------
+
+
+class _Gateway:
+    """The embedding service: each request is held until it is let go, or
+    refused."""
+
+    def __init__(self, monkeypatch) -> None:
+        self.requests: list[asyncio.Future] = []
+        self._sent: list[asyncio.Task] = []
+        self._open = False
+        self._came = asyncio.Condition()
+        gateway = self
+
+        class _Client:
+            def __init__(self, **_kwargs) -> None:
+                pass
+
+            async def embed(self, texts):
+                answer = asyncio.get_running_loop().create_future()
+                if gateway._open:
+                    answer.set_result(None)
+                async with gateway._came:
+                    gateway.requests.append(answer)
+                    gateway._came.notify_all()
+                await answer
+                return [[1.0] * 1024 for _ in texts]
+
+        monkeypatch.setattr("vts.services.embeddings.EmbeddingClient", _Client)
+        monkeypatch.setattr("vts.services.indexing._embedding_model", lambda settings: "bge-m3")
+
+    async def asked(self, times: int) -> None:
+        async with self._came:
+            await asyncio.wait_for(
+                self._came.wait_for(lambda: len(self.requests) >= times), timeout=10,
+            )
+
+
+    def send(self, request) -> asyncio.Task:
+        self._sent.append(asyncio.ensure_future(request))
+        return self._sent[-1]
+
+    async def close(self) -> None:
+        """Whatever a failed test left waiting would hold up the next one."""
+        self._open = True
+        for answer in self.requests:
+            if not answer.done():
+                answer.set_result(None)
+        await asyncio.gather(*self._sent, return_exceptions=True)
+
+
+@pytest.fixture
+async def gateway(authed_app, _no_embeddings, monkeypatch):
+    gateway = _Gateway(monkeypatch)
+    yield gateway
+    await gateway.close()
+
+
+async def _indexed(factory, rec_id) -> str:
+    """What a search of the recording finds."""
+    async with factory() as session:
+        return " ".join(await session.scalars(
+            select(TranscriptChunk.text).where(TranscriptChunk.recording_id == rec_id)
+            .order_by(TranscriptChunk.chunk_index)
+        ))
+
+
+async def _mark_noise(client, run_id, label: str):
+    return await client.post(f"/api/tasks/{run_id}/speakers", json={
+        "resolutions": [{
+            "speaker_label": label, "action": "leave_anonymous", "outcome": "left_anonymous",
+            "is_noise": True,
+        }],
+        "continue_task": False,
+    })
+
+
+async def _old_index(factory, rec_id) -> None:
+    async with factory() as session:
+        await session.execute(delete(TranscriptChunk))
+        session.add(TranscriptChunk(
+            recording_id=rec_id, user_id=USER_ID, chunk_index=0, text="old", start_sec=0.0,
+            end_sec=1.0, speakers=[], embedding=[1.0] * 1024, embedding_model="bge-m3",
+        ))
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_indexing_the_transcript_again_holds_up_nobody(
+    authed_app, client, redis, tmp_path, gateway,
+):
+    """The names were committed after the remote calls, and until then nobody
+    else could touch the run or the recording. A run that waited for its names
+    goes on at once."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, _first, run_id = await _rerun(factory, root)
+    await _old_index(factory, rec_id)
+
+    saving = gateway.send(client.post(f"/api/tasks/{run_id}/speakers", json={
+        "resolutions": [{
+            "speaker_label": "SPEAKER_00", "action": "bind_new", "new_name": "Zoe",
+            "add_fragment": False, "outcome": "manual_match",
+        }],
+        "continue_task": True,
+    }))
+    await gateway.asked(1)
+    try:
+        names = await _names(factory, rec_id)
+        status = (await _run(factory, run_id)).status.value
+        async with factory() as other:
+            idle = await other.scalar(text(
+                "select count(*) from pg_stat_activity"
+                " where datname = current_database() and state like 'idle in transaction%'"
+            ))
+            await other.execute(select(Task.id).where(Task.id == run_id).with_for_update(nowait=True))
+            await other.execute(
+                select(Recording.id).where(Recording.id == rec_id).with_for_update(nowait=True)
+            )
+    finally:
+        gateway.requests[0].set_result(None)
+        resp = await asyncio.wait_for(saving, timeout=10)
+
+    assert resp.status_code == 200, resp.text
+    assert (names, status, idle) == ({"SPEAKER_00": "Zoe"}, "queued", 0)
+    assert await _indexed(factory, rec_id) == "rerun one rerun two"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answered", [(0, 1), (1, 0)], ids=["in order", "the last one first"])
+async def test_two_saves_at_once_leave_the_index_of_the_last(
+    authed_app, client, redis, tmp_path, gateway, answered,
+):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _finished(factory, root)
+    saves = [gateway.send(_mark_noise(client, run_id, "SPEAKER_01"))]
+    await gateway.asked(1)
+    saves.append(gateway.send(client.post(f"/api/tasks/{run_id}/speakers", json={
+        "resolutions": [
+            {"speaker_label": "SPEAKER_00", "action": "leave_anonymous", "is_noise": True,
+             "outcome": "left_anonymous"},
+            {"speaker_label": "SPEAKER_01", "action": "leave_anonymous",
+             "outcome": "left_anonymous"},
+        ],
+        "continue_task": False,
+    })))
+    await gateway.asked(2)
+
+    for n in answered:
+        gateway.requests[n].set_result(None)
+        assert (await asyncio.wait_for(saves[n], timeout=10)).status_code == 200
+
+    assert b"base two" in _files(root)[T] and b"base one" not in _files(root)[T]
+    assert await _indexed(factory, rec_id) == "base two"
+
+
+@pytest.mark.asyncio
+async def test_a_save_stands_when_its_transcript_cannot_be_indexed(
+    authed_app, client, redis, tmp_path, gateway, caplog,
+):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _finished(factory, root)
+    await _old_index(factory, rec_id)
+
+    saving = gateway.send(_name(client, run_id))
+    await gateway.asked(1)
+    gateway.requests[0].set_exception(ConnectionError("the gateway is down"))
+    resp = await asyncio.wait_for(saving, timeout=10)
+
+    assert resp.status_code == 200, resp.text
+    assert await _names(factory, rec_id) == {"SPEAKER_00": "Zoe"}
+    assert await _indexed(factory, rec_id) == "old"
+    assert "failed to index recording" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_save_does_not_wait_long_for_the_recording_to_store_its_index(
+    authed_app, client, redis, tmp_path, gateway, monkeypatch, caplog,
+):
+    """Whoever holds it may be computing an index itself."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _finished(factory, root)
+    await _old_index(factory, rec_id)
+    monkeypatch.setattr("vts.services.indexing._STORE_LOCK_TIMEOUT", "50ms")
+
+    saving = gateway.send(_name(client, run_id))
+    await gateway.asked(1)
+    async with factory() as other:
+        await Repo(other).lock_recording(rec_id)
+        gateway.requests[0].set_result(None)
+        resp = await asyncio.wait_for(saving, timeout=10)
+
+    assert resp.status_code == 200, resp.text
+    assert await _indexed(factory, rec_id) == "old"
+    assert "its search index is stale" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_new_run_that_began_meanwhile_does_not_get_the_old_index_back(
+    authed_app, client, redis, tmp_path, gateway,
+):
+    """The start took the text away and its passages out of the search."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _finished(factory, root)
+
+    saving = gateway.send(_name(client, run_id))
+    await gateway.asked(1)
+    await asyncio.wait_for(_start(
+        factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("transcription"),
+    ), timeout=5)
+    gateway.requests[0].set_result(None)
+
+    assert (await asyncio.wait_for(saving, timeout=10)).status_code == 200
+    assert await _indexed(factory, rec_id) == ""
+
+
+@pytest.mark.asyncio
+async def test_the_index_is_stored_although_another_save_has_just_failed(
+    authed_app, client, redis, tmp_path, gateway, monkeypatch,
+):
+    """Its text lies there until somebody settles it. Taken for the current
+    one, it left the recording with the index from before both."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _finished(factory, root)
+    await _old_index(factory, rec_id)
+    saving = gateway.send(_name(client, run_id))
+    await gateway.asked(1)
+    failing, go = await _failed_save(factory, redis, monkeypatch, run_id, "lost", noise=True)
+    assert b"base one" not in _files(root)[T]
+
+    gateway.requests[0].set_result(None)
+    assert (await asyncio.wait_for(saving, timeout=10)).status_code == 200
+    go.set()
+
+    with pytest.raises(ConnectionError):
+        await asyncio.wait_for(failing, timeout=10)
+    assert b"Zoe: base one" in _files(root)[T]
+    assert await _indexed(factory, rec_id) == "base one base two"
+
+
+@pytest.mark.asyncio
+async def test_the_index_of_a_save_waits_for_the_next_save_under_way(
+    authed_app, client, redis, tmp_path, gateway, monkeypatch,
+):
+    """Its transcript is written and not committed: settled now, the names
+    would be stored and not shown."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, run_id = await _finished(factory, root)
+    saving = gateway.send(_name(client, run_id))
+    await gateway.asked(1)
+
+    written, commit = asyncio.Event(), asyncio.Event()
+    real = speaker_resolution.rerender_transcript
+
+    async def _rerender(*args, **kwargs):
+        await real(*args, **kwargs)
+        written.set()
+        await commit.wait()
+
+    monkeypatch.setattr(speaker_resolution, "rerender_transcript", _rerender)
+    other = gateway.send(_name(client, run_id, name="Ben"))
+    await asyncio.wait_for(written.wait(), timeout=10)
+    gateway.requests[0].set_result(None)
+    try:
+        await _wait_until_blocked(factory)
+    finally:
+        commit.set()
+    assert (await asyncio.wait_for(saving, timeout=10)).status_code == 200
+    await gateway.asked(2)
+    gateway.requests[1].set_result(None)
+
+    assert (await asyncio.wait_for(other, timeout=10)).status_code == 200
+    assert await _names(factory, rec_id) == {"SPEAKER_00": "Ben"}
+    assert b"Ben: base one" in _files(root)[T]
+    assert await _indexed(factory, rec_id) == "base one base two"
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_cannot_go_on_does_not_keep_the_names_from_the_index(
+    authed_app, client, redis, tmp_path, gateway, monkeypatch,
+):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id, _first, run_id = await _rerun(factory, root)
+
+    async def _refused(*_args, **_kwargs):
+        raise reprocess.RunInProgress()
+
+    monkeypatch.setattr(speaker_resolution, "_continue_waiting_run", _refused)
+    saving = gateway.send(client.post(
+        f"/api/tasks/{run_id}/speakers", json={"resolutions": [], "continue_task": True},
+    ))
+    await gateway.asked(1)
+    gateway.requests[0].set_result(None)
+
+    assert (await asyncio.wait_for(saving, timeout=10)).status_code == 409
+    assert await _indexed(factory, rec_id) == "rerun one"
 
 
 # --- the voices as the MCP view lists them ------------------------------------

@@ -632,9 +632,11 @@ after speakers are resolved or renamed. It REPLACES a recording's chunks rather
 than diffing them: a diff would have to decide which stored chunk "is" which
 after the text moved, and getting that wrong leaves passages that no longer
 exist but still answer searches. Embeddings are obtained BEFORE the old index
-is deleted, so a gateway outage costs a re-index, not the corpus. The whole
-thing runs inside a SAVEPOINT — indexing is derived data and must never take a
-speaker rename down with it.
+is deleted, so a gateway outage costs a re-index, not the corpus. In the
+pipeline the whole thing runs inside a SAVEPOINT — indexing is derived data and
+must never take the text down with it. A user's save of speaker names is
+committed first: the embeddings are computed with nothing locked and stored
+only if the text is still the one they were computed from.
 
 **5. Retrieval** (`services/corpus_search.py`) — see the threshold section
 below. The query is a direct top-k over raw rows (`ORDER BY embedding <=> q

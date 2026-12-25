@@ -13,10 +13,16 @@ All notable changes to this project are documented in this file.
   the results have changed since the voices were opened, the names are not
   saved and the message says so. (vts-63dt)
 - Saving voices no longer holds up a retry, a change of settings, archiving or
-  deletion of the recording while the voice samples are computed. (vts-63dt)
+  deletion of the recording while the voice samples and the search index are
+  computed. The names are stored, and the run that waited for them goes on,
+  before the index is; should computing it fail, the search finds the text
+  from before until the recording is next indexed. (vts-63dt)
+- A run that goes on after its voices were named is no longer canceled by a
+  request left over from an earlier deletion that was refused. (vts-63dt)
 - When the deletion of a paused or waiting reprocessing is refused because its
   files cannot be reached, the run stays paused or waiting. It read "failed"
-  and no longer asked for the names of the voices. (vts-63dt)
+  and no longer asked for the names of the voices. A second request to delete
+  it at the same time is refused as well, not answered "deleted". (vts-63dt)
 - A recording can be archived although a version made by an earlier failure is
   damaged, once a later retry has put its files in order without it. While the
   damaged version may still be needed, archiving is refused as before.
