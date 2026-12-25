@@ -11,10 +11,38 @@ import json
 import logging
 import os
 import sys
+import threading
 import time
 from collections.abc import Coroutine
 from datetime import datetime, timezone
 from typing import Any
+
+# For all checks together. Each has its own limit, system_status.CHECK_TIMEOUT_S;
+# this one holds when that one does not.
+COMMAND_TIMEOUT_S = 15.0
+# For the process, whatever it does: that limit is a timer of the event loop and
+# covers neither the imports nor code that blocks the loop.
+PROCESS_TIMEOUT_S = COMMAND_TIMEOUT_S + 2
+
+# Whoever ends the process takes it before writing and never gives it back: the
+# output is whole or there is none. Reentrant, for an error of the output itself.
+_ending = threading.RLock()
+
+
+def _end_late() -> None:
+    _ending.acquire()
+    try:
+        # Not print: the main thread may hang while it holds sys.stderr.
+        os.write(2, b"vts.status: TimeoutError\n")
+    finally:
+        os._exit(1)
+
+
+if __name__ == "__main__":
+    # Here and not in main(), for it to cover the imports below.
+    _timer = threading.Timer(PROCESS_TIMEOUT_S, _end_late)
+    _timer.daemon = True
+    _timer.start()
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -23,10 +51,6 @@ from vts import __version__
 from vts.core.config import Settings, get_settings
 from vts.services import system_status
 from vts.services.redis_client import make_redis
-
-# For all checks together. Each has its own limit, system_status.CHECK_TIMEOUT_S;
-# this one holds when that one does not.
-COMMAND_TIMEOUT_S = 15.0
 
 
 async def _check_database(url: str) -> dict:
@@ -57,6 +81,15 @@ async def _read_runs(url: str, now: datetime) -> dict:
         return await system_status.read_runs(session, now=now)
 
 
+async def _check_runs(url: str, now: datetime) -> tuple[dict | None, str | None]:
+    """The runs, or the class of the error that kept them from being read."""
+    try:
+        return await _read_runs(url, now), None
+    # Cancelled as well: without a word it would read as late, that is slow.
+    except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001
+        return None, type(exc).__name__
+
+
 async def _limited(check: Coroutine[Any, Any, Any], late: Any) -> Any:
     """The result of `check`, or `late` when it takes longer than a check may.
     Does not wait for the cancelled check: its cleanup can hang as well."""
@@ -85,7 +118,7 @@ async def collect(settings: Settings) -> dict:
             _limited(_check_redis_and_worker(settings, now), (down, unknown))
         ),
         "runs": asyncio.create_task(
-            _limited(_read_runs(settings.database_url, now), None)
+            _limited(_check_runs(settings.database_url, now), (None, "TimeoutError"))
         ),
     }
     probes = system_status.backend_probes(settings)
@@ -101,12 +134,16 @@ async def collect(settings: Settings) -> dict:
         if not task.done():
             task.cancel()
             return otherwise
-        return otherwise if task.exception() else task.result()
+        # First: exception() of a cancelled task raises.
+        return otherwise if task.cancelled() or task.exception() else task.result()
 
     database = outcome("database", unknown)
     redis, worker = outcome("redis_and_worker", (unknown, unknown))
-    runs = outcome("runs", None)
-    if runs is None or database["state"] != "ok":
+    runs, runs_error = outcome("runs", (None, "TimeoutError"))
+    if database["state"] != "ok":
+        # The state of the database says it.
+        runs, runs_error = None, None
+    if runs is None:
         runs = {"queue": None, "runs": None, "failures": None}
     return {
         "schema": 1,
@@ -119,6 +156,7 @@ async def collect(settings: Settings) -> dict:
             **{name: outcome(name, unknown) for name in probes},
         },
         **runs,
+        "runs_error": runs_error,
     }
 
 
@@ -149,8 +187,11 @@ def main() -> None:
     try:
         # Not asyncio.run: it waits for the threads of lookups that hang.
         report = asyncio.new_event_loop().run_until_complete(collect(get_settings()))
-        print(json.dumps(report), flush=True)
+        output = json.dumps(report)
+        _ending.acquire()
+        print(output, flush=True)
     except BaseException as exc:  # noqa: BLE001 - a traceback can quote a password
+        _ending.acquire()
         print(f"vts.status: {type(exc).__name__}", file=sys.stderr, flush=True)
         os._exit(1)
     # Those threads would keep the process alive.

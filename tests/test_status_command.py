@@ -85,6 +85,16 @@ async def database():
     await engine.dispose()
 
 
+@pytest.fixture
+async def no_tables():
+    """A database as before the first migration. Whoever needs the tables
+    makes them, as `database` does."""
+    engine = make_test_engine()
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+    await engine.dispose()
+
+
 def report_of(done: subprocess.CompletedProcess) -> dict:
     """The one object, from a run that said nothing else."""
     assert (done.returncode, done.stderr) == (0, "")
@@ -95,7 +105,7 @@ def test_the_command_prints_one_object(run, database):
     report = report_of(run())
 
     checks = report["checks"]
-    assert set(report) == {"schema", "version", "at", "checks", *PARTS}
+    assert set(report) == {"schema", "version", "at", "checks", *PARTS, "runs_error"}
     assert (report["schema"], report["version"]) == (1, __version__)
     assert datetime.fromisoformat(report["at"]).utcoffset() == timedelta(0)
     assert set(checks) == {"database", "redis", "worker", "asr", "diarization", "llm"}
@@ -111,6 +121,7 @@ def test_the_command_prints_one_object(run, database):
         "runs": {"last_success_at": None, "failed_since_success": 0, "active": []},
         "failures": [],
     }
+    assert report["runs_error"] is None
 
 
 def test_database_away(run):
@@ -121,7 +132,15 @@ def test_database_away(run):
     assert report["checks"]["database"]["state"] == "down"
     assert report["checks"]["database"]["error"].isidentifier()
     assert [report[part] for part in PARTS] == [None, None, None]
+    assert report["runs_error"] is None
     assert "s3cretpw" not in done.stdout + done.stderr
+
+
+def test_a_database_without_tables(run, no_tables):
+    report = report_of(run())
+    assert report["checks"]["database"]["state"] == "ok"
+    assert [report[part] for part in PARTS] == [None, None, None]
+    assert report["runs_error"] == "ProgrammingError"
 
 
 @pytest.mark.parametrize("name, check", [
@@ -148,6 +167,7 @@ system_status.read_runs = broken
     assert report["checks"]["database"]["state"] == "ok"
     assert report["checks"]["asr"]["error"] == "ConnectError"
     assert [report[part] for part in PARTS] == [None, None, None]
+    assert report["runs_error"] == "RuntimeError"
     assert "MARKER" not in done.stdout
 
 
@@ -157,13 +177,15 @@ from sqlalchemy import text
 async def slow(session, *, now):
     await session.execute(text("SELECT pg_sleep(20)"))
 system_status.read_runs = slow
-system_status.CHECK_TIMEOUT_S = 1.0
+system_status.CHECK_TIMEOUT_S = 2.0
 """))
     assert report["checks"]["database"]["state"] == "ok"
     assert [report[part] for part in PARTS] == [None, None, None]
+    assert report["runs_error"] == "TimeoutError"
 
-    # The server does not go on with it: a slow database gets no slower.
-    await asyncio.sleep(1)
+    # The server does not go on with it: a slow database gets no slower. Its
+    # limit counts from the query, which may begin late in the child's.
+    await asyncio.sleep(2.5)
     engine = make_test_engine()
     async with engine.connect() as conn:
         left = await conn.scalar(text(
@@ -196,6 +218,51 @@ socket.getaddrinfo = lambda *args, **kwargs: time.sleep(60)
         assert checks[name]["error"] == "TimeoutError"
         assert checks[name]["ms"] >= 4900
     assert {checks[name]["state"] for name in ("asr", "diarization", "llm")} <= {"slow", "down"}
+
+
+# The timer of the process, for the child to run at another time.
+TIMER = """
+import threading, time
+Timer = threading.Timer
+"""
+
+
+def test_a_check_that_blocks_the_loop_does_not_hold_the_command(run, database):
+    done = run(patch=TIMER + """
+def shorter(seconds, end):
+    assert seconds == 17
+    return Timer(1, end)
+threading.Timer = shorter
+async def blocking(url, *, headers=None):
+    time.sleep(5)
+system_status.check_http = blocking
+""")
+    assert (done.returncode, done.stdout) == (1, "")
+    assert done.stderr == "vts.status: TimeoutError\n"
+
+
+def test_the_end_of_the_time_does_not_cut_the_output(run, database):
+    """The timer goes off when half of the object is written."""
+    report_of(run(patch=TIMER + """
+import sys
+ends = []
+def never(seconds, end):
+    ends.append(end)
+    return Timer(1000, end)
+threading.Timer = never
+class Slow:
+    def write(self, text):
+        half = len(text) // 2
+        sys.__stdout__.write(text[:half])
+        sys.__stdout__.flush()
+        if half:
+            Timer(0, ends[0]).start()
+            time.sleep(1)
+        sys.__stdout__.write(text[half:])
+    def flush(self):
+        sys.__stdout__.flush()
+sys.stdout = Slow()
+"""))
 
 
 def test_settings_that_cannot_be_read(run):
@@ -281,6 +348,27 @@ async def test_what_is_open_when_the_time_is_over_is_unknown(silent_services, mo
     }
     assert all(check == {"state": "unknown"} for check in report["checks"].values())
     assert [report[part] for part in PARTS] == [None, None, None]
+
+
+async def test_a_cancelled_check_does_not_stop_the_others(silent_services, monkeypatch):
+    from vts import status
+
+    async def cancelled(*args, **kwargs):
+        raise asyncio.CancelledError
+
+    async def works(url):
+        return {"state": "ok", "ms": 1}
+
+    monkeypatch.setattr(system_status, "CHECK_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(system_status, "check_http", cancelled)
+    monkeypatch.setattr(status, "_check_database", works)
+    monkeypatch.setattr(status, "_read_runs", cancelled)
+    report = await status.collect(silent_services)
+    assert report["checks"]["llm"] == {"state": "unknown"}
+    assert report["checks"]["redis"]["error"] == "TimeoutError"
+    assert [report[part] for part in PARTS] == [None, None, None]
+    # Not TimeoutError, which reads as slow.
+    assert report["runs_error"] == "CancelledError"
 
 
 async def test_the_worker_is_read_under_the_prefix_of_the_settings(
