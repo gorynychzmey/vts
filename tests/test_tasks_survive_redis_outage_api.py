@@ -24,6 +24,7 @@ So: Redis unreachable means a list without positions, never a 500.
 """
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -31,6 +32,7 @@ import pytest
 import pytest_asyncio
 from redis.exceptions import ConnectionError as RedisConnectionError
 
+import vts.services.redis_outage as outage_mod
 from vts.db.models import Task, TaskStatus
 
 from tests.conftest import _TEST_USER_ID
@@ -119,6 +121,42 @@ async def test_a_single_task_is_served_while_redis_is_unreachable(client, factor
 
     assert response.status_code == 200, response.text
     assert response.json()["id"] == task_id
+
+
+class _SilentRedis:
+    """Takes every command and never answers it."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def _wait(self, name):
+        self.calls.append(name)
+        await asyncio.Event().wait()
+
+    async def get(self, *_a, **_k):
+        await self._wait("get")
+
+    async def setex(self, *_a, **_k):
+        await self._wait("setex")
+
+
+async def test_task_list_does_not_wait_for_a_silent_redis(
+    client, authed_app, factory, monkeypatch,
+):
+    """The list hung for as long as Redis kept the connection open. One call
+    waits for its limit; the others of this and the next request do not ask."""
+    app, _factory = authed_app
+    app.state.redis = silent = _SilentRedis()
+    monkeypatch.setattr(outage_mod, "redis_outage", outage_mod.RedisOutage())
+    monkeypatch.setattr(outage_mod, "_ANSWER_LIMIT_S", 0.05)
+    monkeypatch.setattr(outage_mod, "_QUIET_S", 60.0)
+    await _seed(factory, 2)
+
+    for _ in range(2):
+        response = await asyncio.wait_for(client.get("/api/tasks?limit=10"), timeout=10)
+        assert response.status_code == 200, response.text
+        assert len(response.json()) == 2
+    assert silent.calls == ["get"]
 
 
 def test_the_shared_client_can_notice_a_connection_that_died_idle():

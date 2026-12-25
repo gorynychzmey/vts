@@ -79,6 +79,7 @@ from vts.services import task_status as _ts
 from vts.services.auth import AuthenticatedUser
 from vts.services.recording_state import was_started_from_a_version
 from vts.services.redis_bus import RedisBus, announce_status, task_status_data
+from vts.services.redis_outage import OUTAGE_ERRORS, limited, redis_outage
 from vts.services.speaker_resolution import unresolved_voices_by_task
 from vts.services.storage import task_dir
 from vts.services.reprocess import (
@@ -1301,8 +1302,15 @@ async def get_events(
         )
         pubsub = redis.pubsub()
         channel = f"{settings.redis_prefix}events"
-        await pubsub.subscribe(channel)
         try:
+            try:
+                await limited(pubsub.subscribe(channel))
+            except OUTAGE_ERRORS as exc:
+                # The browser connects again when the stream ends, and then
+                # re-reads what it may have missed.
+                redis_outage.failed(exc)
+                return
+            redis_outage.answered()
             while True:
                 if shutting_down is not None and shutting_down.is_set():
                     # Second line of defence, and the one that gets a word
@@ -1371,7 +1379,8 @@ async def get_events(
                     continue
                 yield f"event: {data.get('event', 'message')}\ndata: {json.dumps(data, ensure_ascii=True)}\n\n"
         finally:
-            await pubsub.unsubscribe(channel)
+            # Ends the subscription with its connection. Unsubscribing first
+            # would connect once more where subscribing has failed.
             await pubsub.close()
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")

@@ -11,6 +11,9 @@ import asyncio
 import contextlib
 
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
+
+import vts.services.redis_outage as outage_mod
 
 
 class _FakePubSub:
@@ -259,6 +262,80 @@ async def test_sigterm_sets_the_shutdown_flag_before_the_lifespan(authed_app):
     assert signal.getsignal(signal.SIGTERM) is before, (
         "the previous SIGTERM handler was not restored"
     )
+
+
+class _SilentPubSub(_FakePubSub):
+    async def subscribe(self, channel: str) -> None:
+        await asyncio.Event().wait()
+
+
+class _RefusingPubSub(_FakePubSub):
+    async def subscribe(self, channel: str) -> None:
+        raise RedisConnectionError("connection refused")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pubsub", [_SilentPubSub, _RefusingPubSub])
+async def test_a_stream_that_cannot_subscribe_ends(authed_app, monkeypatch, pubsub):
+    """It hung before its subscription for as long as Redis stayed silent. An
+    ended stream is what makes the browser connect again and re-read what it
+    has missed."""
+    app, _factory = authed_app
+    monkeypatch.setattr("vts.api.routers.tasks.redis_outage", outage_mod.RedisOutage())
+    monkeypatch.setattr(outage_mod, "_ANSWER_LIMIT_S", 0.05)
+    app.state.redis = _FakeRedis()
+    made = pubsub()
+    monkeypatch.setattr(app.state.redis, "pubsub", lambda: made)
+
+    response = await _call_events_endpoint(app)
+
+    async def _read() -> list[str]:
+        return [frame async for frame in response.body_iterator]
+
+    frames = await asyncio.wait_for(_read(), timeout=5)
+    assert [frame.splitlines()[0] for frame in frames] == ["event: server_version"]
+    assert made.closed
+
+
+@pytest.mark.asyncio
+async def test_an_open_stream_holds_no_pooled_database_connection(authed_app, monkeypatch):
+    """FastAPI closes a request's session only after its response, which here
+    may last for hours: whoever checks the user must have ended the
+    transaction by then. Driven as an ASGI call, with the real user check."""
+    from vts.core.config import get_settings
+    from vts.services.auth import require_user
+
+    app, factory = authed_app
+    monkeypatch.setenv("VTS_OAUTH_MODE", "none")
+    get_settings.cache_clear()
+    del app.dependency_overrides[require_user]
+    app.state.redis = _FakeRedis()
+    app.state.shutting_down = asyncio.Event()
+    started, statuses = asyncio.Event(), []
+
+    async def _receive() -> dict:
+        await asyncio.Event().wait()
+
+    async def _send(message: dict) -> None:
+        if message["type"] == "http.response.start":
+            statuses.append(message["status"])
+        elif message.get("body"):
+            started.set()
+
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET",
+        "scheme": "http", "path": "/api/events", "raw_path": b"/api/events", "root_path": "",
+        "query_string": b"", "headers": [(b"host", b"test"), (b"x-forwarded-user", b"tester")],
+        "client": ("127.0.0.1", 1), "server": ("test", 80),
+    }
+    stream = asyncio.create_task(app(scope, _receive, _send))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=10)
+        assert statuses == [200]
+        assert factory.kw["bind"].pool.checkedout() == 0
+    finally:
+        app.state.shutting_down.set()
+        await asyncio.wait_for(stream, timeout=10)
 
 
 class _MessagePubSub(_FakePubSub):

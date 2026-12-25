@@ -908,6 +908,8 @@ Server-Sent Events stream of per-task updates, filtered to the requesting user. 
 | `summary_progress` | Per-window summarization | `window_index`, `total` |
 | `segment_summary_text` | One window summary as it lands | `window_index`, `text` |
 
+When Redis does not take the subscription within 2 s, the stream ends after `server_version`; the browser connects again and re-reads the list.
+
 All progress events that fire at high rates are throttled by `event_throttle_hz` (default 4 Hz) per task per channel.
 
 ## Task options

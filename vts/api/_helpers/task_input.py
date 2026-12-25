@@ -19,6 +19,7 @@ from vts.api._helpers.serialization import load_recording_tags, serialize_task
 from vts.api.schemas import TaskOut, stage_dependency_error
 from vts.db.repo import Repo
 from vts.services.redis_bus import RedisBus, task_status_data
+from vts.services.redis_outage import ask
 from vts.services.tags import MAX_TAGS_PER_REQUEST, TagNameError, dedupe_names
 from vts.services.task_progress import summary_progress_for_task
 
@@ -208,11 +209,13 @@ async def _get_cached_queue_positions(
     `redis.get` raised ConnectionError, which turned `GET /api/tasks` into a
     500 for two users — the list, not the positions on it, is what they came
     for. The cache write is guarded for the same reason: having computed the
-    answer, failing to memoise it is not a reason to withhold it.
+    answer, failing to memoise it is not a reason to withhold it. A Redis that
+    does not answer at all is asked for a limited time, and not again at once
+    (`ask`).
     """
     cache_key = f"{prefix}{_QUEUE_POS_CACHE_SUFFIX}"
     try:
-        cached = await redis.get(cache_key)
+        cached = await ask(redis.get(cache_key))
     except RedisError:
         logger.warning("queue-position cache unreadable; falling back to the database")
         cached = None
@@ -222,7 +225,7 @@ async def _get_cached_queue_positions(
     positions = await repo.get_global_queue_positions()
     serializable = {str(k): v for k, v in positions.items()}
     try:
-        await redis.setex(cache_key, _QUEUE_POS_TTL_SECONDS, json.dumps(serializable))
+        await ask(redis.setex(cache_key, _QUEUE_POS_TTL_SECONDS, json.dumps(serializable)))
     except RedisError:
         logger.warning("queue-position cache unwritable; serving uncached")
     return positions
@@ -232,7 +235,7 @@ async def _get_lane_positions(redis: Redis, prefix: str) -> dict[uuid.UUID, tupl
     # same answer this already gives for malformed JSON below. It decorates a
     # card; it must not decide whether the card is served at all.
     try:
-        raw = await redis.get(f"{prefix}queue:lanes")
+        raw = await ask(redis.get(f"{prefix}queue:lanes"))
     except RedisError:
         return {}
     if not raw:
