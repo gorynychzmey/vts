@@ -25,7 +25,7 @@ from vts.services.diarization.merge import (
     trim_repetitive_units,
 )
 from vts.services.storage import write_json
-from vts.pipeline.steps.base import Step, StepState, log_payload
+from vts.pipeline.steps.base import Step, StepState, log_payload, run_in_thread
 
 if TYPE_CHECKING:
     from vts.pipeline.context import PipelineContext
@@ -673,7 +673,11 @@ class MergeTranscriptStep(Step):
                 if st.recording_id is not None else {}
             )
 
-            entries, diarized_text, diarized_cleanup_meta = apply_diarization(
+            # In a thread: every word is compared with every speaker turn,
+            # which takes seconds for a recording of two hours, and the event
+            # loop serves the other runs and the heartbeat (vts-rsj7).
+            entries, diarized_text, diarized_cleanup_meta = await run_in_thread(
+                apply_diarization,
                 entries,
                 raw_json_by_index,
                 st.dirs["outputs"] / "diarization.json",

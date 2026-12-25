@@ -10,12 +10,14 @@ silent chunk), scattering speakers onto the wrong entries. See vts-5xz Finding 2
 import asyncio
 import json
 import logging
+import threading
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from vts.pipeline.steps import transcription
 from vts.pipeline.steps.base import StepState
 from vts.pipeline.steps.transcription import MergeTranscriptStep
 
@@ -227,6 +229,38 @@ def test_merge_transcript_step_attributes_speakers_correctly_across_a_silent_chu
     assert entries[1]["speaker"] == "SPEAKER_00"
     assert entries[2]["speaker"] == "SPEAKER_01"
     assert payload["text"] == "Голос 1: привет мир как быстро\n\nГолос 2: у дела"
+
+
+def test_attributing_the_words_leaves_the_event_loop_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every word is compared with every speaker turn: seconds for a recording
+    of two hours. On the loop itself that kept the whole worker from turning,
+    and its next Redis answer read as an outage (vts-rsj7)."""
+    dirs = _dirs(tmp_path)
+    ctx = _ctx(monkeypatch, _segments_with_one_silent_chunk())
+    real, turned = transcription.apply_diarization, []
+
+    def _apply(*args, **kwargs):
+        turn = threading.Event()
+        loop.call_soon_threadsafe(turn.set)
+        turned.append(turn.wait(2))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(transcription, "apply_diarization", _apply)
+    st = StepState(
+        recording_id=uuid.uuid4(), task_id=uuid.uuid4(), user_id=str(uuid.uuid4()), dirs=dirs,
+        logger=logging.getLogger("test_merge_transcript_step"), task_options={"language": "ru"},
+    )
+
+    async def _run() -> bool:
+        nonlocal loop
+        loop = asyncio.get_running_loop()
+        return await MergeTranscriptStep().run(ctx, st)
+
+    loop: asyncio.AbstractEventLoop | None = None
+    assert asyncio.run(_run()) is True
+    assert turned == [True]
 
 
 def test_merge_transcript_step_renders_registry_names(
