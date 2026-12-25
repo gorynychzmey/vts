@@ -11,6 +11,9 @@ All notable changes to this project are documented in this file.
   scripts and monitoring can read it. (vts-sf93.11)
 - The worker leaves a sign of life in Redis every 10 seconds, so a worker that
   is gone or stuck can be told from a long queue. (vts-sf93.11)
+- A run that is cancelled, or meets a database error, while it waits for the
+  graphics card no longer keeps its place taken: before, all later runs could
+  wait until the worker was restarted. (vts-bvzf)
 
 ## 1.15.8 — Names of voices, and interruptions of Redis
 
