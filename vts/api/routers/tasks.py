@@ -976,8 +976,9 @@ async def delete_tasks(
         # and finished by the worker (vts-6ybt). The decision is taken on the
         # run locked and read afresh, and taken again right before a
         # synchronous delete: the worker may start a queued run between the
-        # two. A rerun's cancel is requested only after the commit, so the
-        # worker can never let go of it before its mark is visible.
+        # two. A cancel is requested only after the commit: the worker can
+        # never let go of a rerun before its mark is visible, and a delete that
+        # fails leaves no cancel behind.
         for task in tasks_to_delete:
             locked = await lock_run_for_delete(session, task)
             if locked is not None and await _defers_delete(bus, locked):
@@ -985,9 +986,7 @@ async def delete_tasks(
                 deferred.append(task)
         if deferred:
             await session.commit()
-        # All of them before any recording is written, and before a worker is
-        # asked to let go: it settles a run it has cancelled under the run's
-        # lock, and must find it gone rather than queue it again.
+        # All of them before any recording is written.
         doomed: list = []
         for task in tasks_to_delete:
             if task in deferred:
@@ -1011,9 +1010,6 @@ async def delete_tasks(
                 restoring.append(task)
             else:
                 doomed.append(task)
-        await asyncio.gather(
-            *[bus.request_cancel(t.id) for t in doomed if not was_started_from_a_version(t.options)],
-        )
         for task in doomed:
             # One run goes; its recording stays with its files and segments,
             # unless the run left nothing behind (vts-6ybt). Deleting
@@ -1038,21 +1034,22 @@ async def delete_tasks(
     deleted = [AnnouncedRun.of(t) for t in tasks_to_delete]
     # Those deleted below get theirs once they are gone: should their delete be
     # refused, they may go on by the time the cancel is up.
-    rerun_ids = [t.id for t in [*tasks_to_delete, *deferred] if was_started_from_a_version(t.options)]
+    cancel_ids = [t.id for t in [*tasks_to_delete, *deferred]]
     held_ids = {t.id for t in deferred}
     restoring_runs = [(t.id, AnnouncedRun.of(t), TaskStatus(t.status)) for t in restoring]
-    kept_ids = [t.id for t in refused]
+    kept_ids: list[uuid.UUID] = []
     paused_deferred = [(t.id, AnnouncedRun.of(t)) for t in deferred if t.status == TaskStatus.paused]
     await session.commit()
-    # Committed: a rerun's mark (or its deletion) is visible before the
-    # worker is asked to let go of it.
+    # Committed: a run's mark (or its deletion) is visible before the worker is
+    # asked to let go of it. Should it not learn of it here, it looks itself
+    # (`WorkerPool.interrupt_deleted`).
     asked = await asyncio.gather(
-        *[bus.request_cancel(run_id) for run_id in rerun_ids], return_exceptions=True,
+        *[bus.request_cancel(run_id) for run_id in cancel_ids], return_exceptions=True,
     )
-    for run_id, answer in zip(rerun_ids, asked, strict=True):
+    for run_id, answer in zip(cancel_ids, asked, strict=True):
         if not isinstance(answer, BaseException):
             continue
-        logger.error("could not ask for the cancel of rerun %s", run_id, exc_info=answer)
+        logger.error("could not ask for the cancel of run %s", run_id, exc_info=answer)
         # Only a run a worker holds needs it. The others are deleted already.
         if run_id in held_ids and isinstance(answer, Exception):
             failure = failure or answer
@@ -1158,8 +1155,8 @@ async def _withdraw_delete(
 
     The recording's state needs nothing: neither a rerun's failure nor its
     pause changes it. The cancel flag goes first, under the run's lock: from
-    the commit on a worker may take a queued run, and would cancel it. While
-    it cannot be withdrawn the run stays failed; its Resume tries again."""
+    the commit on a worker may take a queued run. One that cannot be withdrawn
+    does not matter: the worker drops a cancel no delete stands behind."""
     queued = False
     try:
         run = await Repo(session).lock_task(run_id)
@@ -1172,15 +1169,14 @@ async def _withdraw_delete(
                 await bus.clear_cancel_request(run_id)
             except Exception:  # noqa: BLE001 - logged, see above
                 logger.warning("could not withdraw the cancel of %s", run_id, exc_info=True)
-            else:
-                if before is not None and run.status == TaskStatus.failed:
-                    # No newer run can have started: a failed one holds the
-                    # recording's place for its one unfinished run, too.
-                    await Repo(session).set_task_status(
-                        run, before.status, error_message=before.error_message,
-                    )
-                    run.awaiting_step = before.step
-                    queued = before.status is TaskStatus.queued
+            if before is not None and run.status == TaskStatus.failed:
+                # No newer run can have started: a failed one holds the
+                # recording's place for its one unfinished run, too.
+                await Repo(session).set_task_status(
+                    run, before.status, error_message=before.error_message,
+                )
+                run.awaiting_step = before.step
+                queued = before.status is TaskStatus.queued
         now = _Waited(TaskStatus(run.status), run.awaiting_step, run.error_message)
         await session.commit()
     except Exception:  # noqa: BLE001 - logged, the delete is refused in any case

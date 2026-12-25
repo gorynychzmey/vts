@@ -72,6 +72,10 @@ _PAUSE_GRACE_S = 3.0
 # worker has them (`WorkerPool.settle_unheld`). As long as the loop's idle wait.
 _UNHELD_SWEEP_S = 5.0
 
+# How often the pool looks whether its active runs were deleted
+# (`WorkerPool.interrupt_deleted`): normally the cancel has told it at once.
+_DELETED_LOOK_S = 5.0
+
 # A rerun whose requested delete failed is set failed from these statuses
 # only: held by a worker, or stopped by the delete's own cancel (vts-6ybt).
 _FAILABLE_UNDELETED = frozenset((*WORKER_HELD_STATUSES, TaskStatus.canceled))
@@ -315,11 +319,12 @@ class WorkerPool:
     lifecycle in three cooperating phases the loop calls each tick:
 
     * ``admit``   — dequeue queued tasks up to remaining capacity and spawn
-      ``processor.process_task`` coroutines. Skips (and marks canceled) any
-      task that already has a cancel request before it starts.
+      ``processor.process_task`` coroutines. Deletes a run whose delete was
+      requested instead of starting it.
     * ``watch_cancels`` — cancel the asyncio Task of any active task whose id
       has a cancel request, once. A pause request first gets a grace window
-      (``_PAUSE_GRACE_S``) in which the step may stop itself.
+      (``_PAUSE_GRACE_S``) in which the step may stop itself. The same for a
+      run whose row says it was deleted (``interrupt_deleted``).
     * ``reap`` — collect finished coroutines, log the outcome, and clear the
       cancel flag and internal bookkeeping.
 
@@ -359,6 +364,7 @@ class WorkerPool:
         # is asked again once it does (`_repeat_requests`).
         self._requests_unknown = False
         self._next_unheld_sweep = 0.0
+        self._next_deleted_look = 0.0
         self._log = logging.getLogger("vts.worker")
 
     @property
@@ -410,21 +416,18 @@ class WorkerPool:
                 continue
 
             if canceled:
+                # Only a delete asks for a cancel, and its run is gone or marked
+                # by then: this one is left over, from a delete that was refused.
+                # Should another delete's go with it, `interrupt_deleted` sees to
+                # the run.
+                self._log.info("dropping a cancel of %s that no delete stands behind", task_id)
                 await self._drop_cancel_request(task_id)
-                self._log.info("skipping canceled task %s before start", task_id)
-                async with self._session_factory() as session:
-                    repo = Repo(session)
-                    await repo.set_task_status_by_id(task_id, TaskStatus.canceled)
-                    await session.commit()
-                continue
 
             if paused:
-                # Symmetric with the cancel check above, for the same reason
-                # watch_cancels now honours pause: admitting a task whose pause
-                # is still pending starts a step that the very next
-                # watch_cancels tick interrupts. Nothing clears the flag on
-                # that path, so the task is re-queued and the whole cycle
-                # repeats on every restart until the flag's TTL expires.
+                # Admitting a task whose pause is still pending starts a step
+                # that the very next watch_cancels tick interrupts. Nothing
+                # clears the flag on that path, so the task is re-queued and the
+                # whole cycle repeats on every restart until the flag expires.
                 #
                 # Decided again under the run's lock, which a resume takes too:
                 # one that came since this look has withdrawn the flag, and the
@@ -453,6 +456,7 @@ class WorkerPool:
         the loop's idle wait. Returns whether anything was admitted."""
         admitted = await self.admit()
         await self.watch_cancels()
+        await self.interrupt_deleted()
         before = self.active_count
         await self.reap()
         await self.hold_active()
@@ -534,6 +538,33 @@ class WorkerPool:
             self._cancel_sent.add(task_id)
         if self._requests_unknown:
             await self._repeat_requests()
+
+    async def interrupt_deleted(self) -> None:
+        """Every `_DELETED_LOOK_S`: interrupt the active runs that are deleted,
+        or marked for it, by what their rows say. The cancel that tells the
+        pool may not have reached Redis: its answer to the API alone was late,
+        or it is away."""
+        now = time.monotonic()
+        if now < self._next_deleted_look:
+            return
+        self._next_deleted_look = now + _DELETED_LOOK_S
+        held = [
+            task_id for task_id, atask in self._active.items()
+            if not atask.done() and task_id not in self._cancel_sent
+        ]
+        if not held:
+            return
+        async with self._session_factory() as session:
+            wanted = set(await session.scalars(
+                select(Task.id).where(
+                    Task.id.in_(held), Task.options["delete_requested"].as_string().is_(None),
+                )
+            ))
+        for task_id in held:
+            if task_id not in wanted:
+                self._log.info("running task %s was deleted; interrupting it", task_id)
+                self._active[task_id].cancel()
+                self._cancel_sent.add(task_id)
 
     async def _repeat_requests(self) -> None:
         """Redis is back: request again what the rows say was asked of the

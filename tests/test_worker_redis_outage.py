@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import logging
 import time
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -29,6 +30,7 @@ from tests.test_edit_apply import (  # noqa: F401 - fixtures
     _no_embeddings,
     _pool,
     _processor,
+    _queued_first_run,
     _redis_bus,
     _run,
     _set,
@@ -169,6 +171,10 @@ async def _worker(monkeypatch, factory, redis, proc):
         worker.cancel()
         with contextlib.suppress(asyncio.CancelledError, RedisConnectionError):
             await worker
+
+
+async def _nothing(*args) -> None:
+    return None
 
 
 async def _refused(redis, times: int = 3) -> None:
@@ -700,6 +706,8 @@ async def test_a_delete_during_the_outage_takes_effect_after_it(
 ):
     """The mark is committed, the cancel request is refused: the step is
     interrupted once Redis is back, not left to run to its end."""
+    # Without the pool's own look at the deletes, which needs no Redis.
+    monkeypatch.setattr(main_mod.WorkerPool, "interrupt_deleted", _nothing, raising=False)
     factory, run_id, pool = await _pool_on_a_step(authed_app, redis, tmp_path, monkeypatch)
     redis.go_away()
     with contextlib.suppress(RedisConnectionError):
@@ -712,6 +720,103 @@ async def test_a_delete_during_the_outage_takes_effect_after_it(
     redis.away = False
     await _ticks_until(pool, _status_is(factory, run_id, "gone"))
     assert pool.active_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run_of", ["a rerun", "a first run"])
+@pytest.mark.parametrize("redis_is", ["back", "still away"])
+async def test_a_delete_whose_cancel_only_the_api_could_not_send(
+    authed_app, client, redis, tmp_path, monkeypatch, run_of, redis_is,
+):
+    """The answer to the API was late, and the worker's own calls were all
+    answered: nothing told it of the delete, and it worked the step to its
+    end. The pool looks at the rows of its runs."""
+    monkeypatch.setattr(main_mod, "_DELETED_LOOK_S", 0.0, raising=False)
+    factory, run_id, pool = await _pool_on_a_step(authed_app, redis, tmp_path, monkeypatch)
+    if run_of == "a first run":
+        run = await _run(factory, run_id)
+        await _set(factory, run_id, options={
+            k: v for k, v in run.options.items() if k != "base_version"
+        })
+    redis.go_away(silent=True)
+    with contextlib.suppress(RedisTimeoutError):
+        await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+    redis.away = redis_is == "still away"
+    assert _flags(redis, run_id) == set()
+
+    async def _let_go() -> bool:
+        return pool.active_count == 0
+
+    await _ticks_until(pool, _let_go)
+    assert await _run(factory, run_id) is None
+
+
+@pytest.mark.asyncio
+async def test_the_pool_asks_once_for_the_deletes_of_all_its_runs_and_not_on_every_tick(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    factory, run_id, pool = await _pool_on_a_step(authed_app, redis, tmp_path, monkeypatch)
+    opened, session_factory = 0, pool._session_factory
+
+    def _counted():
+        nonlocal opened
+        opened += 1
+        return session_factory()
+
+    monkeypatch.setattr(pool, "_session_factory", _counted)
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(main_mod.time, "monotonic", lambda: clock["now"])
+    pool._active.update({uuid.uuid4(): pool._active[run_id] for _ in range(3)})
+    pool._cancel_sent.update(set(pool._active) - {run_id})
+    pool._next_deleted_look = 0.0
+    for _ in range(3):
+        await pool.interrupt_deleted()
+    assert opened == 1
+    clock["now"] += main_mod._DELETED_LOOK_S
+    await pool.interrupt_deleted()
+    assert opened == 2
+    assert not pool._active[run_id].cancelling()
+    await pool.cancel_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["late", "refused"])
+async def test_a_first_run_is_deleted_though_its_cancel_cannot_be_sent(
+    authed_app, client, redis, tmp_path, monkeypatch, answer,
+):
+    """The cancel was asked for before the commit: a late answer refused the
+    delete and left the flag, and the worker canceled the queued run for good."""
+    _app, factory = authed_app
+    run_id, _rec = await _queued_first_run(factory, tmp_path / "art")
+
+    async def _late(self, key, value, ex=None):
+        redis.store[key] = value
+        if answer == "late":
+            await asyncio.Event().wait()
+        raise RedisConnectionError("connection lost")
+
+    monkeypatch.setattr(_Redis, "set", _late)
+    resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+    assert (resp.status_code, resp.json()["results"]) == (200, {str(run_id): "deleted"})
+    assert await _run(factory, run_id) is None
+
+
+@pytest.mark.asyncio
+async def test_a_delete_that_is_not_committed_asks_for_no_cancel(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    _app, factory = authed_app
+    run_id, _rec = await _queued_first_run(factory, tmp_path / "art")
+
+    async def _no_connection(*args, **kwargs):
+        raise OSError("the database is gone")
+
+    with monkeypatch.context() as broken:
+        broken.setattr("vts.api.routers.tasks.cancel_and_delete_run", _no_connection)
+        with pytest.raises(OSError):
+            await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+    assert _flags(redis, run_id) == set()
+    assert (await _run(factory, run_id)).status == TaskStatus.queued
 
 
 @pytest.mark.asyncio

@@ -375,7 +375,10 @@ async def test_watch_cancels_cancels_one_and_reap_drops_it(factory):
 
 
 @pytest.mark.asyncio
-async def test_pre_start_cancel_skip(factory):
+async def test_a_cancel_no_delete_stands_behind_does_not_keep_the_run_from_starting(factory):
+    """Only a delete asks for a cancel, once it is committed: the run is gone
+    or marked then. A flag on any other run is left over, and `canceled` could
+    not be resumed (vts-rsj7)."""
     ids = await _seed_queued(factory, 1)
     task_id = ids[0]
     bus = FakeBus()
@@ -383,21 +386,20 @@ async def test_pre_start_cancel_skip(factory):
     pool = WorkerPool(session_factory=factory, bus=bus, processor=proc, max_active=2)
 
     await bus.request_cancel(task_id)
-    admitted = await pool.admit()
+    assert await pool.admit() is True
+    await pool.watch_cancels()
 
-    assert admitted is False
-    assert pool.active_count == 0
-    assert task_id not in proc.entered
-    assert await _status(factory, task_id) == TaskStatus.canceled
-    # Cancel flag cleared.
+    assert pool.active_count == 1 and pool._cancel_sent == set()
+    assert await _status(factory, task_id) == TaskStatus.running
     assert await bus.is_cancel_requested(task_id) is False
+    await pool.cancel_all()
 
 
 @pytest.mark.asyncio
 async def test_pre_start_pause_skip(factory):
     """A queued task with a pending pause must not be started at all.
 
-    Symmetric with the cancel skip above. Without it the task is admitted,
+    Without it the task is admitted,
     begins a step, and the next watch_cancels tick interrupts it — and since
     nothing on that path clears the flag, the task is re-queued and the same
     cycle repeats on every restart until the flag's TTL runs out.

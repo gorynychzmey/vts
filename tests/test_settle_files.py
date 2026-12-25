@@ -727,15 +727,18 @@ async def test_a_refused_delete_of_a_run_its_worker_has_just_let_go_of_leaves_it
 
 
 @pytest.mark.asyncio
-async def test_a_refused_delete_whose_cancel_stays_up_leaves_the_run_failed(
-    authed_app, client, redis, tmp_path, monkeypatch,
+@pytest.mark.parametrize("status", ["awaiting_input", "queued"])
+async def test_a_refused_delete_while_redis_is_away_leaves_the_run_as_it_was(
+    authed_app, client, redis, tmp_path, monkeypatch, status,
 ):
-    """Otherwise the flag would cancel it as soon as a worker took it. A
-    Resume withdraws it."""
+    """It read failed, for fear of a cancel left up. The worker drops one that
+    no delete stands behind (test_worker_pool)."""
     _app, factory = authed_app
     root = tmp_path / "art"
     _rec, run_id = await _paused_rerun_from_transcription(factory, root)
-    await _set(factory, run_id, status="queued")
+    step = "match_speakers" if status == "awaiting_input" else None
+    await _set(factory, run_id, status=status, awaiting_step=step)
+    before = (await _run(factory, run_id)).options
     root.rename(tmp_path / "away")
 
     async def _down(self, task_id):
@@ -746,8 +749,7 @@ async def test_a_refused_delete_whose_cancel_stays_up_leaves_the_run_failed(
 
     assert (resp.status_code, resp.json()) == (409, {"detail": "delete_unsettled"})
     run = await _run(factory, run_id)
-    assert run.status is TaskStatus.failed
-    assert "delete_requested" not in run.options
+    assert (run.status.value, run.awaiting_step, run.options) == (status, step, before)
 
 
 @pytest.mark.asyncio
