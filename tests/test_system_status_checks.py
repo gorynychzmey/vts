@@ -145,7 +145,10 @@ async def test_http_error_answers(status):
 
 
 async def test_http_no_route_in_time(monkeypatch):
+    limits = []
+
     async def never_connected(self, request):
+        limits.append(request.extensions["timeout"]["connect"])
         raise httpx.ConnectTimeout("secret")
 
     monkeypatch.setattr(
@@ -153,6 +156,19 @@ async def test_http_no_route_in_time(monkeypatch):
     )
     result = await check_http("http://example.invalid/")
     assert result == {"state": "down", "ms": result["ms"], "error": "ConnectTimeout"}
+    # Shorter than the whole check, or the outer limit would call it `slow`.
+    assert limits[0] < system_status.CHECK_TIMEOUT_S
+
+
+async def test_http_request_not_taken_in_time(monkeypatch):
+    """The connection is open: the server is there."""
+
+    async def not_taken(self, request):
+        raise httpx.WriteTimeout("secret")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", not_taken)
+    result = await check_http("http://example.invalid/")
+    assert result == {"state": "slow", "ms": result["ms"]}
 
 
 async def test_http_bad_url_is_reported_by_class_only():
@@ -303,5 +319,7 @@ async def test_redis_silent(monkeypatch):
     redis_result, worker = await check_redis_and_worker(
         FakeRedis(silent=True), "p:", now=NOW
     )
-    assert redis_result == {"state": "slow", "ms": redis_result["ms"]}
+    assert redis_result == {
+        "state": "down", "ms": redis_result["ms"], "error": "TimeoutError",
+    }
     assert worker == {"state": "unknown"}

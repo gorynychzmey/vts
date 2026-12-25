@@ -41,8 +41,9 @@ One JSON object on stdout, exit code 0 whenever it could be built, whatever the 
                           "step_started_at": "...", "progress": "9f2c51d0a4be"}]},
      "failures": [{"task": "<uuid>", "step": "transcribe_segments", "at": "..."}]}
 
-- States: `ok`, `starting` (worker only), `slow` (no answer in time: usually busy), `down` (no
-  connection or an error answer), `unknown` (cannot be told).
+- States: `ok`, `starting` (worker only), `slow` (backends only; no answer in time: usually busy),
+  `down` (no connection or an error answer; a database or Redis that does not answer in time too),
+  `unknown` (cannot be told).
 - `queue`, `runs` and `failures` are null when the database does not answer.
 - All checks run at the same time, 5 s each; the whole command takes at most 15 s.
 - Backends get one cheap GET. Nothing is transcribed or generated.

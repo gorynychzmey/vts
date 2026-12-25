@@ -54,7 +54,7 @@ async def check_http(url: str, *, headers: dict[str, str] | None = None) -> dict
             state, error = "down", f"HTTP {code}"
     except httpx.ConnectTimeout as exc:
         state, error = "down", type(exc).__name__
-    except (httpx.ReadTimeout, TimeoutError):
+    except (httpx.ReadTimeout, httpx.WriteTimeout, TimeoutError):
         state = "slow"
     except Exception as exc:  # noqa: BLE001 - every failure is a result
         state, error = "down", type(exc).__name__
@@ -134,8 +134,6 @@ async def check_redis_and_worker(
         # Holds for the client's retries too.
         async with asyncio.timeout(CHECK_TIMEOUT_S):
             value = await redis.get(heartbeat_key(prefix))
-    except TimeoutError:
-        return {"state": "slow", "ms": _ms_since(began)}, {"state": "unknown"}
     except Exception as exc:  # noqa: BLE001 - every failure is a result
         down = {"state": "down", "ms": _ms_since(began), "error": type(exc).__name__}
         return down, {"state": "unknown"}
