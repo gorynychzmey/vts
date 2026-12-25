@@ -365,6 +365,8 @@ class WorkerPool:
         self._requests_unknown = False
         self._next_unheld_sweep = 0.0
         self._next_deleted_look = 0.0
+        # Active runs whose cancel flag was found to be left over (`admit`).
+        self._stale_cancels: set[uuid.UUID] = set()
         self._log = logging.getLogger("vts.worker")
 
     @property
@@ -375,8 +377,10 @@ class WorkerPool:
         """Whether a cancel and a pause of the run are requested. None while
         Redis is away: not known. A cancel makes a pause moot."""
         canceled = await ask(self._bus.is_cancel_requested(task_id))
-        if canceled:
+        if canceled and task_id not in self._stale_cancels:
             return True, False
+        if canceled is False:
+            self._stale_cancels.discard(task_id)
         paused = None if canceled is None else await ask(self._bus.is_pause_requested(task_id))
         return None if paused is None else (False, paused)
 
@@ -419,9 +423,12 @@ class WorkerPool:
                 # Only a delete asks for a cancel, and its run is gone or marked
                 # by then: this one is left over, from a delete that was refused.
                 # Should another delete's go with it, `interrupt_deleted` sees to
-                # the run.
+                # the run. Remembered, as Redis may refuse to drop it: the run
+                # would be interrupted for it and started again, over and over.
                 self._log.info("dropping a cancel of %s that no delete stands behind", task_id)
+                self._stale_cancels.add(task_id)
                 await self._drop_cancel_request(task_id)
+                paused = bool(await ask(self._bus.is_pause_requested(task_id)))
 
             if paused:
                 # Admitting a task whose pause is still pending starts a step
@@ -615,6 +622,7 @@ class WorkerPool:
                 await self._drop_cancel_request(task_id)
                 self._active.pop(task_id, None)
                 self._cancel_sent.discard(task_id)
+                self._stale_cancels.discard(task_id)
                 self._pause_deadline.pop(task_id, None)
                 # Before the delete: a delete drops the edit and says so, a
                 # forced pause applies it under the pause.

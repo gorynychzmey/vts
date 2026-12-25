@@ -6,6 +6,7 @@ import uuid
 
 import pytest
 import pytest_asyncio
+from redis.exceptions import ResponseError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from _db import make_test_engine
@@ -393,6 +394,53 @@ async def test_a_cancel_no_delete_stands_behind_does_not_keep_the_run_from_start
     assert await _status(factory, task_id) == TaskStatus.running
     assert await bus.is_cancel_requested(task_id) is False
     await pool.cancel_all()
+
+
+@pytest.mark.asyncio
+async def test_a_leftover_cancel_redis_refuses_to_drop_does_not_interrupt_the_run(
+    factory, monkeypatch,
+):
+    """Reads answer, writes are refused (a replica, a full disk): the run would
+    be interrupted for the flag and started again on every tick. A delete is
+    still seen, by the run's row."""
+    monkeypatch.setattr(main_mod, "_DELETED_LOOK_S", 0.0)
+    [run] = await _seed_queued(factory, 1)
+
+    class _ReadOnlyBus(FakeBus):
+        async def clear_cancel_request(self, task_id) -> None:
+            raise ResponseError("READONLY")
+
+    bus, proc = _ReadOnlyBus(), FakeProcessor()
+    pool = WorkerPool(session_factory=factory, bus=bus, processor=proc, max_active=2)
+    await bus.request_cancel(run)
+    await pool.tick()
+    first = pool._active[run]
+    for _ in range(5):
+        await pool.tick()
+        await asyncio.sleep(0)
+    assert pool._active[run] is first
+    assert (proc.cancelled, await _status(factory, run)) == (set(), TaskStatus.running)
+
+    async with factory() as session:
+        await session.delete(await session.get(Task, run))
+        await session.commit()
+    await pool.tick()
+    await asyncio.gather(first, return_exceptions=True)
+    assert proc.cancelled == {run}
+    await pool.tick()
+    assert (pool.active_count, pool._stale_cancels) == (0, set())
+
+
+@pytest.mark.asyncio
+async def test_a_pause_beside_a_leftover_cancel_holds_before_the_start(factory):
+    [run] = await _seed_queued(factory, 1)
+    bus, proc = FakeBus(), FakeProcessor()
+    pool = WorkerPool(session_factory=factory, bus=bus, processor=proc, max_active=2)
+    await bus.request_cancel(run)
+    await bus.request_pause(run)
+    assert await pool.admit() is False
+    assert (proc.entered, await _status(factory, run)) == (set(), TaskStatus.paused)
+    assert (bus._cancels, bus._pauses) == (set(), set())
 
 
 @pytest.mark.asyncio

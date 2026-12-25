@@ -766,17 +766,13 @@ async def _resume_run(
         pauses_withdrawn.add(task_id)
     async with unfinished_run_guard(session):
         await repo.set_task_status(task, TaskStatus.running if held else TaskStatus.queued)
-        # Clearing the pause flag alone is not enough. `admit` checks the
-        # cancel flag first and diverts the task straight to `canceled`
-        # without ever starting it, logging only "skipping canceled task
-        # before start" — so a resume of a task that carries a stale cancel
-        # flag reads to the user as a silent delete. Resume means "run this
-        # task as it is", so it withdraws every pending request against it
-        # (vts-gouq).
+        # Clearing the pause flag alone is not enough: a cancel flag would
+        # interrupt a run a worker still holds. Resume means "run this task as
+        # it is", so it withdraws every pending request against it (vts-gouq).
         #
         # Last before the commit, under the run's lock: from the commit on a
-        # worker may take the run, and a flag that could not be cleared would
-        # cancel it unseen. So a Redis error fails this resume, uncommitted.
+        # worker may take the run, and a pause that could not be cleared would
+        # stop it unseen. So a Redis error fails this resume, uncommitted.
         # Should the commit fail instead, the pause is requested again
         # (`_settle_failed_resume`): a worker may still be on the paused run's
         # step, and stops for the flag alone. A withdrawn cancel stays
@@ -1306,7 +1302,7 @@ async def get_events(
                 # re-reads what it may have missed.
                 redis_outage.failed(exc)
                 return
-            redis_outage.answered()
+            # Not `answered()`: subscribing only sends the request.
             while True:
                 if shutting_down is not None and shutting_down.is_set():
                     # Second line of defence, and the one that gets a word
