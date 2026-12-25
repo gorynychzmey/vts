@@ -11,6 +11,12 @@ All notable changes to this project are documented in this file.
   scripts and monitoring can read it. (vts-sf93.11)
 - The worker leaves a sign of life in Redis every 10 seconds, so a worker that
   is gone or stuck can be told from a long queue. (vts-sf93.11)
+- A Redis that takes the connection and never answers no longer hangs the task
+  list. Deleting a queued run or saving the names of voices no longer reports an
+  error then, a run whose voices were named goes on, and one being worked on
+  stops within seconds of its deletion. (vts-rsj7)
+- Assigning the words of a long recording to its speakers no longer holds up
+  the other runs. (vts-rsj7)
 
 ## 1.15.8 — Names of voices, and interruptions of Redis
 
