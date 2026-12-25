@@ -986,3 +986,23 @@ async def test_an_edit_does_not_undo_a_pause_whose_flag_redis_lost(
     run = await _run(factory, run_id)
     assert run.status == TaskStatus.paused
     assert run.pending_edit is None and run.options["language"] == "de"
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_run_is_interrupted_though_redis_lost_its_pause(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """Nothing says that a worker still holds the paused run, so it is deleted
+    at once. Its step must not go on and write over the restored version."""
+    factory, run_id, pool = await _pool_on_a_step(authed_app, redis, tmp_path, monkeypatch)
+    resp = await client.post("/api/tasks/pause", json={"task_ids": [str(run_id)]})
+    assert resp.json()["results"] == {str(run_id): "paused"}
+    await redis.delete(_redis_bus(redis)._pause_key(run_id))
+    resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+    assert resp.json()["results"] == {str(run_id): "deleted"}
+    assert pool.active_count == 1
+
+    async def _let_go() -> bool:
+        return pool.active_count == 0
+
+    await _ticks_until(pool, _let_go)

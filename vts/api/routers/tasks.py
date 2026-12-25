@@ -1035,9 +1035,8 @@ async def delete_tasks(
         ]
     # Read before the commit expires the deleted rows' attributes.
     deleted = [AnnouncedRun.of(t) for t in tasks_to_delete]
-    # Not for those deleted below: no worker holds them, and none takes a
-    # marked run. Should their delete be refused, they may go on by the time
-    # the cancel is up.
+    # Those deleted below get theirs once they are gone: should their delete be
+    # refused, they may go on by the time the cancel is up.
     rerun_ids = [t.id for t in [*tasks_to_delete, *deferred] if was_started_from_a_version(t.options)]
     held_ids = {t.id for t in deferred}
     restoring_runs = [(t.id, AnnouncedRun.of(t), TaskStatus(t.status)) for t in restoring]
@@ -1104,6 +1103,12 @@ async def delete_tasks(
         results[str(run_id)] = "deleted"
         if done is not None:
             deleted.append(done)
+        # No worker should hold it, but one may, unseen, when Redis has lost
+        # the flag of its pause: its step would write over what came back.
+        try:
+            await bus.request_cancel(run_id)
+        except Exception:  # noqa: BLE001 - it is deleted
+            logger.warning("could not ask for the cancel of %s", run_id, exc_info=True)
     # The list in another tab (or the page that sent this) drops each row.
     await announce_deleted(bus, deleted)
     await asyncio.gather(
