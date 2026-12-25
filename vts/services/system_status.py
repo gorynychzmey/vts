@@ -5,13 +5,19 @@ class of the exception or `HTTP <code>`."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import time
-from datetime import datetime, timezone
+import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
+from sqlalchemy import func, select, true
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from vts.db.models import AsrSegment, Step, StepStatus, Task, TaskStatus
+from vts.services import task_status
 from vts.services.worker_heartbeat import heartbeat_key
 
 CHECK_TIMEOUT_S = 5.0
@@ -19,6 +25,9 @@ CHECK_TIMEOUT_S = 5.0
 WORKER_SILENT_S = 60
 # For how long after its start a worker may still be recovering.
 WORKER_STARTING_S = 1800
+# The failures that are listed: not older than this, and no more than this.
+FAILURES_SINCE = timedelta(days=7)
+FAILURES_AT_MOST = 50
 
 
 def _ms_since(began: float) -> int:
@@ -131,3 +140,124 @@ async def check_redis_and_worker(
         down = {"state": "down", "ms": _ms_since(began), "error": type(exc).__name__}
         return down, {"state": "unknown"}
     return {"state": "ok", "ms": _ms_since(began)}, _worker(value, now=now)
+
+
+def _utc(value: datetime | None) -> str | None:
+    return value and value.astimezone(timezone.utc).isoformat()
+
+
+async def _queue(session: AsyncSession) -> dict:
+    rows = await session.execute(
+        select(Task.status, func.count(), func.min(Task.updated_at))
+        .where(Task.status.in_([TaskStatus.queued, *task_status.ACTIVE_STATUSES]))
+        .group_by(Task.status)
+    )
+    queued, running, oldest = 0, 0, None
+    for status, count, first in rows:
+        if status == TaskStatus.queued:
+            # Not created_at: a run that is queued again keeps it. Every change
+            # to `queued` sets updated_at, and so does any later write to the
+            # row, so the wait is never overstated.
+            queued, oldest = count, first
+        else:
+            running += count
+    return {"queued": queued, "running": running, "oldest_queued_at": _utc(oldest)}
+
+
+async def _last_success(session: AsyncSession) -> datetime | None:
+    return await session.scalar(
+        select(func.max(Step.finished_at))
+        .join(Task, Task.id == Step.task_id)
+        .where(Task.status.in_([TaskStatus.completed, TaskStatus.archived]))
+    )
+
+
+async def _failed_runs(session: AsyncSession) -> list[tuple[datetime, uuid.UUID, uuid.UUID, str | None]]:
+    """(time, run, recording, step) of every run that reads failed, newest
+    first. A run without a recording stands for itself."""
+    step = (
+        select(Step.name, Step.finished_at)
+        .where(Step.task_id == Task.id, Step.status == StepStatus.failed)
+        .order_by(Step.finished_at.desc().nulls_last(), Step.name)
+        .limit(1)
+        .lateral()
+    )
+    rows = await session.execute(
+        select(
+            func.coalesce(step.c.finished_at, Task.updated_at),
+            Task.id,
+            func.coalesce(Task.recording_id, Task.id),
+            step.c.name,
+        )
+        .outerjoin(step, true())
+        .where(Task.status == TaskStatus.failed)
+    )
+    return sorted((tuple(row) for row in rows), key=lambda row: row[:2], reverse=True)
+
+
+async def _active_runs(session: AsyncSession) -> list[dict]:
+    runs = (await session.execute(
+        select(Task.id, Task.summary_progress)
+        .where(Task.status.in_(task_status.ACTIVE_STATUSES))
+        .order_by(Task.created_at, Task.id)
+    )).all()
+    ids = [run.id for run in runs]
+    steps: dict[uuid.UUID, list] = {task_id: [] for task_id in ids}
+    for step in await session.execute(
+        select(Step.task_id, Step.name, Step.status, Step.attempt, Step.started_at)
+        .where(Step.task_id.in_(ids))
+        .order_by(Step.name)
+    ):
+        steps[step.task_id].append(step)
+    segments = dict((await session.execute(
+        select(AsrSegment.task_id, func.count())
+        .where(AsrSegment.task_id.in_(ids))
+        .group_by(AsrSegment.task_id)
+    )).all())
+
+    answer = []
+    for run in runs:
+        current = next(
+            (s for s in steps[run.id] if s.status == StepStatus.running), None,
+        )
+        state = json.dumps(
+            [
+                [[s.name, s.status.value, s.attempt] for s in steps[run.id]],
+                segments.get(run.id, 0),
+                run.summary_progress,
+            ],
+            sort_keys=True,
+        )
+        answer.append({
+            "task": str(run.id),
+            "step": current and current.name,
+            "step_started_at": current and _utc(current.started_at),
+            "progress": hashlib.sha256(state.encode()).hexdigest()[:12],
+        })
+    return answer
+
+
+async def read_runs(session: AsyncSession, *, now: datetime) -> dict:
+    """The queue, the runs and the failures. Only ids, step names, times,
+    counts and a hash: nothing that can hold content."""
+    last_success = await _last_success(session)
+    failed = await _failed_runs(session)
+    since_success = {
+        recording
+        for at, _, recording, step in failed
+        # A failed download is a wrong link, not a fault of the installation.
+        if step != "download" and (last_success is None or at > last_success)
+    }
+    return {
+        "queue": await _queue(session),
+        "runs": {
+            "last_success_at": _utc(last_success),
+            "failed_since_success": len(since_success),
+            "active": await _active_runs(session),
+        },
+        "failures": [
+            {"task": str(task_id), "step": step, "at": _utc(at)}
+            for at, task_id, _, step in failed
+            if at >= now - FAILURES_SINCE
+        ][:FAILURES_AT_MOST],
+    }
