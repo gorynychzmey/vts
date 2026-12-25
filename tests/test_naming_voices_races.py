@@ -13,6 +13,9 @@ from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import ResponseError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy import delete, select, text
 
 from tests.mcp.test_speakers_view import mcp_for  # noqa: F401 - a fixture
@@ -40,7 +43,7 @@ from tests.test_speaker_api import _FakeDiarizationBackend, _override_diarizatio
 from vts.api.main import _recover_interrupted_starts_in_background as _the_apis_start
 from vts.db.models import MatchDecision, Recording, Speaker, Task, TranscriptChunk
 from vts.db.repo import Repo
-from vts.services import recording_versions, reprocess, speaker_resolution
+from vts.services import recording_versions, redis_outage, reprocess, speaker_resolution
 from vts.services.voice_names_undo import undo_copies
 
 T = "outputs/transcript.txt"
@@ -315,6 +318,38 @@ async def test_a_run_that_goes_on_after_its_voices_are_named_is_not_cancelled(
     assert resp.status_code == 200, resp.text
     assert (await _run(factory, run_id)).status.value == "queued"
     assert not await bus.is_cancel_requested(run_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [
+    RedisConnectionError("refused"), RedisTimeoutError("late"), ResponseError("MISCONF"),
+])
+async def test_names_saved_while_redis_is_away_are_answered_as_saved_and_the_run_goes_on(
+    authed_app, client, redis, tmp_path, monkeypatch, error,
+):
+    """The names were stored, but the answer was an error and the run went on
+    waiting, because the requests against it could not be withdrawn."""
+    _app, factory = authed_app
+    rec_id, _first, run_id = await _rerun(factory, tmp_path / "art")
+    monkeypatch.setattr(redis_outage, "redis_outage", redis_outage.RedisOutage())
+
+    async def _fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(redis, "delete", _fail)
+    if not isinstance(error, ResponseError):
+        monkeypatch.setattr(redis, "publish", _fail)
+    resp = await client.post(f"/api/tasks/{run_id}/speakers", json={
+        "resolutions": [{
+            "speaker_label": "SPEAKER_00", "action": "bind_new", "new_name": "Zoe",
+            "add_fragment": False, "outcome": "manual_match",
+        }],
+        "continue_task": True,
+    })
+
+    assert (resp.status_code, resp.json()) == (200, {"results": {"SPEAKER_00": "resolved"}})
+    assert await _names(factory, rec_id) == {"SPEAKER_00": "Zoe"}
+    assert (await _run(factory, run_id)).status.value == "queued"
 
 
 # --- a save that stops half way -----------------------------------------------

@@ -37,6 +37,7 @@ from vts.services import task_status
 from vts.services.diarization.merge import speaker_label_word, speaker_shares
 from vts.services.indexing import chunks_to_index, index_committed
 from vts.services.redis_bus import RedisBus
+from vts.services.redis_outage import ask
 from vts.services.voice_names_undo import (
     forget_transcript,
     is_committed,
@@ -99,8 +100,15 @@ async def _continue_waiting_run(
         # leftover cancel may meet the run when it goes on. A cancel found here
         # is stale: a run being deleted is refused above. Last before the
         # commit: from the commit on a worker may take the run.
-        await bus.clear_cancel_request(task_id)
-        await bus.clear_pause_request(task_id)
+        #
+        # Without an answer the run goes on all the same, as the names are
+        # stored: a leftover is rare, the worker drops the cancel itself, and
+        # a pause leaves the run to be resumed.
+        try:
+            await ask(bus.clear_cancel_request(task_id), always=True)
+            await ask(bus.clear_pause_request(task_id))
+        except Exception:  # noqa: BLE001 - logged
+            logger.warning("could not withdraw the requests against %s", task_id, exc_info=True)
         await session.commit()
     return True
 
