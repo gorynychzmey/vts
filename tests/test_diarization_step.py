@@ -615,3 +615,26 @@ async def test_the_duration_probe_leaves_the_event_loop_alive(
     assert runs[0]["audio_duration_s"] == 12.5, (
         "the probed duration did not reach the metric"
     )
+
+
+@pytest.mark.asyncio
+async def test_step_goes_on_while_redis_is_away(tmp_path: Path) -> None:
+    """Whether a stop was asked for is not known then, which is no reason to
+    throw the diarization away (vts-8p5y)."""
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    class _AwayBus(_FakeBus):
+        async def is_cancel_requested(self, task_id) -> bool:
+            raise RedisConnectionError("connection refused")
+
+        is_pause_requested = is_cancel_requested
+
+    dirs = _dirs(tmp_path)
+    _write_silent_wav(dirs["media"] / "audio_16k.wav")
+    backend, bus = _FakeBackend(), _AwayBus()
+    st = _state(tmp_path, dirs, {"diarize": True})
+
+    await DiarizeStep().run(_ctx(backend, bus), st)
+
+    assert backend.cancelled == []
+    assert (dirs["outputs"] / "diarization.json").exists()

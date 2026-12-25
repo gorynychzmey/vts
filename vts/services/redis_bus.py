@@ -11,6 +11,7 @@ from typing import Any, NamedTuple
 from redis.asyncio import Redis
 
 from vts.core.config import Settings
+from vts.services.redis_outage import ask, limited
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,10 @@ class AnnouncedRun(NamedTuple):
         return cls(str(run.user_id), str(run.id), run.recording_id)
 
 
+# What an open page shows until it is reloaded. Progress is told again soon.
+_LASTING_EVENTS = frozenset({"task_status", "delivery", "transcript_updated", "recording_deleted"})
+
+
 async def announce_status(
     bus: Any, run: AnnouncedRun, status: str, *, action: str, **extra: Any,
 ) -> None:
@@ -73,6 +78,9 @@ async def announce_status(
 
 
 class RedisBus:
+    """Each call waits a limited time for its answer (`redis_outage.limited`):
+    several are made under a run's row lock, by the API as by the worker."""
+
     def __init__(self, redis: Redis, settings: Settings) -> None:
         self.redis = redis
         self.settings = settings
@@ -88,27 +96,31 @@ class RedisBus:
         return f"{self.settings.redis_prefix}task:{task_id}:pause"
 
     async def notify_queued(self) -> None:
-        """Wake the worker up via pub/sub after a task is committed to queued status."""
-        await self.redis.publish(f"{self.settings.redis_prefix}queue:notify", "1")
+        """Wake the worker up via pub/sub after a task is committed to queued
+        status. Best-effort: the worker looks by itself every few seconds, and
+        an error here would report a stored task as refused."""
+        await ask(
+            self.redis.publish(f"{self.settings.redis_prefix}queue:notify", "1"), always=True,
+        )
 
     async def request_cancel(self, task_id: uuid.UUID) -> None:
-        await self.redis.set(self._cancel_key(task_id), "1", ex=self.settings.task_cancel_ttl_seconds)
-        await self.redis.publish(self.cancel_channel, str(task_id))
+        await limited(self.redis.set(self._cancel_key(task_id), "1", ex=self.settings.task_cancel_ttl_seconds))
+        await limited(self.redis.publish(self.cancel_channel, str(task_id)))
 
     async def clear_cancel_request(self, task_id: uuid.UUID) -> None:
-        await self.redis.delete(self._cancel_key(task_id))
+        await limited(self.redis.delete(self._cancel_key(task_id)))
 
     async def is_cancel_requested(self, task_id: uuid.UUID) -> bool:
-        return bool(await self.redis.exists(self._cancel_key(task_id)))
+        return bool(await limited(self.redis.exists(self._cancel_key(task_id))))
 
     async def request_pause(self, task_id: uuid.UUID) -> None:
-        await self.redis.set(self._pause_key(task_id), "1", ex=self.settings.task_cancel_ttl_seconds)
+        await limited(self.redis.set(self._pause_key(task_id), "1", ex=self.settings.task_cancel_ttl_seconds))
 
     async def clear_pause_request(self, task_id: uuid.UUID) -> None:
-        await self.redis.delete(self._pause_key(task_id))
+        await limited(self.redis.delete(self._pause_key(task_id)))
 
     async def is_pause_requested(self, task_id: uuid.UUID) -> bool:
-        return bool(await self.redis.exists(self._pause_key(task_id)))
+        return bool(await limited(self.redis.exists(self._pause_key(task_id))))
 
     def _evict_stale_throttle_keys(self, now: float, interval: float) -> None:
         """Drop throttle entries that can no longer suppress anything (vts-swg1).
@@ -160,6 +172,8 @@ class RedisBus:
         data: dict[str, Any],
         throttle_key: str | None = None,
     ) -> None:
+        """Best-effort: an event is a courtesy to open pages, and a run must
+        not fail for want of one while Redis is away (vts-8p5y)."""
         if event == "task_status" and "recording_id" not in data:
             # Never raise here: a publish follows a commit, and an exception
             # would turn a finished run into a failed one. Clients treat null
@@ -183,4 +197,7 @@ class RedisBus:
             "event": event,
             "data": data,
         }
-        await self.redis.publish(self.events_channel, json.dumps(payload, ensure_ascii=True))
+        await ask(
+            self.redis.publish(self.events_channel, json.dumps(payload, ensure_ascii=True)),
+            always=event in _LASTING_EVENTS,
+        )

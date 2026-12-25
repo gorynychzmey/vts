@@ -371,41 +371,46 @@ async def test_a_second_pause_while_the_pool_interrupts_wins_over_the_resume(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("found_up", [False, True])
 @pytest.mark.parametrize("resumed", [False, True])
 async def test_a_pause_as_the_run_is_admitted_holds_unless_it_was_resumed(
-    authed_app, client, redis, tmp_path, monkeypatch, resumed,
+    authed_app, client, redis, tmp_path, monkeypatch, resumed, found_up,
 ):
-    """The pool has taken the run off the queue and finds a pause pending. A
-    resume that commits right after that look is not written over."""
+    """The pool reads the requests in the transaction that takes the run off
+    the queue, so a pause or a resume of it comes right after that at the
+    earliest: before the run starts. Neither is written over, whether or not
+    the pool had found a (stale) pause flag already."""
     _app, factory = authed_app
     root = tmp_path / "art"
     _rec_id, run_id = await _rerun(factory, root)
     finished = _steps_that_tell_their_settings(monkeypatch, root, {})
     pool = _pool(factory, _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)), redis)
-    real = pool._bus.is_pause_requested
+    if found_up:
+        await pool._bus.request_pause(run_id)
+    real = pool._delete_if_requested
     seen: list[str] = []
 
-    async def _look(task_id) -> bool:
-        if seen:
-            return await real(task_id)
-        seen.append(await _post(client, "pause", run_id))
-        up = await real(task_id)
-        if resumed:
-            seen.append(await _post(client, "resume", run_id))
-        return up
+    async def _right_after(task_id) -> bool:
+        if not seen:
+            seen.append(await _post(client, "pause", run_id))
+            if resumed:
+                seen.append(await _post(client, "resume", run_id))
+        return await real(task_id)
 
-    monkeypatch.setattr(pool._bus, "is_pause_requested", _look)
-    assert await pool.admit() is resumed
+    monkeypatch.setattr(pool, "_delete_if_requested", _right_after)
+    assert await pool.admit() is (resumed or not found_up)
+    async with _working(pool):
+        async def _settled() -> bool:
+            run = await _run(factory, run_id)
+            return run.status.value in ("paused", "completed", "failed") and not pool.active_count
+
+        await _until(_settled, tries=1000)
+    assert seen == ["paused", "queued"][:1 + resumed]
     assert _flags(redis, run_id) == set()
-    if resumed:
-        assert seen == ["paused", "queued"]
-        async with _working(pool):
-            await _until(_status_is(factory, run_id, "completed", "failed"), tries=1000)
-        assert finished == STEPS
-    else:
-        assert seen == ["paused"]
-        assert (await _run(factory, run_id)).status == TaskStatus.paused
-        assert finished == []
+    status = (await _run(factory, run_id)).status
+    assert (status, finished) == (
+        (TaskStatus.completed, STEPS) if resumed else (TaskStatus.paused, [])
+    )
 
 
 @pytest.mark.asyncio

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from vts.pipeline.steps.base import Step, StepState, run_stoppable
 from vts.services.media import probe_duration, run_ffmpeg
+from vts.services.redis_outage import ask
 from vts.services.source_timeline import shift_spans, source_offset
 from vts.services.storage import pending_output, write_json
 
@@ -151,7 +152,7 @@ class DiarizeStep(Step):
             # runs during diarization: the processor only tests between steps,
             # so a task deleted mid-run used to leave the sidecar grinding for
             # the rest of its 25 minutes with nobody left to want the answer.
-            if await ctx.bus.is_cancel_requested(st.task_id):
+            if await ask(ctx.bus.is_cancel_requested(st.task_id)):
                 await ctx.diarization.cancel(str(st.task_id))
                 raise DiarizationCancelled
             # A pause has to stop the sidecar for exactly the same reason, and
@@ -168,7 +169,7 @@ class DiarizeStep(Step):
             # TaskPaused is the exception that already carries the intended
             # outcome, and the finished steps are protected by already_done, so
             # resuming re-runs only this one.
-            if await ctx.bus.is_pause_requested(st.task_id):
+            if await ask(ctx.bus.is_pause_requested(st.task_id)):
                 # Imported here, not at module scope: processor imports this
                 # module, so the reverse edge is a cycle at import time. Same
                 # dodge as speaker_match.py uses for TaskAwaitingInput.

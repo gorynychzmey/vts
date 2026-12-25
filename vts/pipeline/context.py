@@ -17,6 +17,7 @@ from vts.services.llm_backends import discover_n_ctx
 from vts.services.prompt_results import upsert_result_entry
 from vts.services.push import notify_user as push_notify_user
 from vts.services.redis_bus import task_status_data
+from vts.services.redis_outage import ask
 from vts.services.recording_meta import recording_display_name
 
 # The options a pipeline step computes and writes back (extract_audio's
@@ -46,8 +47,10 @@ class PipelineContext:
         self._task_n_ctx = proc._task_n_ctx
 
     async def check_paused(self, task_id: uuid.UUID) -> None:
-        """Raise TaskPaused if a pause has been requested for this task."""
-        if await self.bus.is_pause_requested(task_id):
+        """Raise TaskPaused if a pause has been requested for this task. Not
+        known while Redis is away: the run goes on, and the worker pool sees
+        to the pause once Redis is back."""
+        if await ask(self.bus.is_pause_requested(task_id)):
             raise TaskPaused()
 
     async def refresh_task(self, session: AsyncSession, task: Any) -> None:

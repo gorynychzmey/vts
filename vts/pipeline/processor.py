@@ -30,6 +30,7 @@ from vts.worker.lanes import LaneManager
 from vts.services.indexing import reindex_task
 from vts.services.task_progress import selected_prompt_refs
 from vts.services.redis_bus import AnnouncedRun, RedisBus, announce_status, task_status_data
+from vts.services.redis_outage import ask
 from vts.services.recording_state import was_started_from_a_version
 from vts.services.recording_versions import VERSIONS_DIR
 from vts.services.versions_retention import drop_versions_audio
@@ -286,6 +287,9 @@ class TaskProcessor:
                     await self._ctx.refresh_task(session, task)
                     if task.status == TaskStatus.canceled:
                         return
+                    if task.status == TaskStatus.paused:
+                        # The row says it as well, should Redis not be able to.
+                        raise TaskPaused()
                     await self._run_step(
                         session,
                         repo,
@@ -536,6 +540,9 @@ class TaskProcessor:
           pause the user requested at the same time wins: the run pauses as
           the user's, and the dialog's close leaves it paused.
 
+        While Redis is away the row alone decides, and nothing waits for it: a
+        pause writes `paused` under the same lock as it raises its flag.
+
         `idle_commit` ends the transaction when nothing happens, so the row
         lock is not held into the next step (a lane wait would deadlock with
         `mark_waiting`); the completion passes False and keeps it.
@@ -549,7 +556,10 @@ class TaskProcessor:
         if locked.pending_edit and status in (
             TaskStatus.queued, TaskStatus.running, TaskStatus.waiting, TaskStatus.paused,
         ):
-            user_pause = await self.bus.is_pause_requested(task.id)
+            # The row is enough: Redis may be away, or have lost the flag.
+            user_pause = status is TaskStatus.paused or bool(
+                await ask(self.bus.is_pause_requested(task.id))
+            )
             if not await self._apply_pending_edit(
                 session, task, logger, requeue=not user_pause,
             ):
@@ -568,7 +578,8 @@ class TaskProcessor:
         ):
             # Read before the commit, which may expire the row.
             run_id, announced = locked.id, AnnouncedRun.of(locked)
-            user_pause = await self.bus.is_pause_requested(run_id)
+            # Not known: the user's pause would have made the row `paused`.
+            user_pause = bool(await ask(self.bus.is_pause_requested(run_id)))
             locked.paused_for_edit = not user_pause
             await repo.set_task_status(locked, TaskStatus.paused)
             await session.commit()
@@ -696,7 +707,7 @@ class TaskProcessor:
 
         try:
             await announce_delivery(self.bus, AnnouncedRun.of(task))
-            await self.redis.publish(f"{self.settings.redis_prefix}delivery:notify", "1")
+            await ask(self.redis.publish(f"{self.settings.redis_prefix}delivery:notify", "1"))
         except Exception:
             logger.exception("announcing the deliveries of task %s failed", task.id)
 
@@ -706,7 +717,7 @@ class TaskProcessor:
         (the restore after a failure, the announcement) goes on. The flag
         expires by itself, and a resume withdraws it again."""
         try:
-            await self.bus.clear_pause_request(task_id)
+            await ask(self.bus.clear_pause_request(task_id))
         except Exception:  # noqa: BLE001 - logged
             logger.warning("could not withdraw the pause of %s", task_id, exc_info=True)
 
@@ -724,6 +735,9 @@ class TaskProcessor:
         pool queues the run once it has reaped it. After: the resume finds the
         flag down and queues the run itself (vts-6ybt).
 
+        While Redis is away a flag left up is withdrawn by the pool's sweep,
+        which also settles a run that does not read `paused`.
+
         A completed run stays completed: the pause came for a run that had
         nothing left to stop (vts-1dhr). It is announced again, because the
         interruption may have come before the first announcement."""
@@ -733,21 +747,23 @@ class TaskProcessor:
             return False
         if locked.status == TaskStatus.completed:
             announced = AnnouncedRun.of(locked)
-            await self.bus.clear_pause_request(task_id)
+            await ask(self.bus.clear_pause_request(task_id))
             await session.commit()
             await announce_status(
                 self.bus, announced, TaskStatus.completed.value, action="completing",
             )
             return True
-        if locked.status != TaskStatus.paused and not await self.bus.is_pause_requested(task_id):
+        if locked.status != TaskStatus.paused and not await ask(
+            self.bus.is_pause_requested(task_id)
+        ):
             await session.commit()
-            logger.info("the pause of %s was withdrawn", task_id)
+            logger.info("the pause of %s was withdrawn, or is not known", task_id)
             return True
         announced = AnnouncedRun.of(locked)
         locked.paused_for_edit = False
         if locked.status != TaskStatus.paused:
             await repo.set_task_status(locked, TaskStatus.paused)
-        await self.bus.clear_pause_request(task_id)
+        await ask(self.bus.clear_pause_request(task_id))
         await session.commit()
         await announce_status(self.bus, announced, TaskStatus.paused.value, action="pausing")
         return True
@@ -858,14 +874,15 @@ class TaskProcessor:
         # An edit pending here is left alone: the pool settles it once it has
         # reaped the run (`reprocess.settle_pending_edit`), and a shutdown
         # (every deploy cancels every run) must not lose it (vts-6ybt).
-        if not await self.bus.is_pause_requested(task_id):
+        # Not known while Redis is away: the pool settles the run once it is.
+        if not await ask(self.bus.is_pause_requested(task_id)):
             logger.info("task canceled: %s", task_id)
             return
         logger.info("task interrupted for pause: %s", task_id)
         # What the interrupted step had not committed goes with it.
         await session.rollback()
         if not await self._let_go_paused(session, repo, task_id, logger):
-            await self.bus.clear_pause_request(task_id)
+            await ask(self.bus.clear_pause_request(task_id))
 
     async def _try_donor_clone(
         self, session, repo: Repo, task: Task, task_id: uuid.UUID
