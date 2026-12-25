@@ -37,7 +37,7 @@ One JSON object on stdout, exit code 0 whenever it could be built, whatever the 
        "llm":         {"state": "ok", "ms": 9}},
      "queue": {"queued": 3, "running": 1, "oldest_queued_at": "..."},
      "runs": {"last_success_at": "...", "failed_since_success": 0,
-              "active": [{"task": "<uuid>", "step": "transcribe_segments",
+              "active": [{"task": "<uuid>", "status": "running", "step": "transcribe_segments",
                           "step_started_at": "...", "progress": "9f2c51d0a4be"}]},
      "failures": [{"task": "<uuid>", "step": "transcribe_segments", "at": "..."}]}
 
@@ -51,8 +51,13 @@ One JSON object on stdout, exit code 0 whenever it could be built, whatever the 
   60 s; `starting` in that phase, for at most 30 minutes after `started_at`, then `down`.
 - `failed_since_success`: different recordings whose run reads failed and failed after the last
   success. Failures of the step `download` do not count: a wrong link is no fault of the installation.
+- Success: a completed run, or an archived one with a finished `pack_window_notes` step and no step
+  failed, running or pending; its time is the newest time a step of it finished.
 - `progress`: an opaque value that changes whenever the run gets on (a step begins or ends, a
   segment is transcribed, a window is summarized). The reader compares it with the one before.
+  Steps such as download, audio extraction and diarization write nothing while they run, so a
+  reader's limit must be longer than the longest of them. A run that reads `waiting` waits for its
+  lane and does not get on.
 - `failures`: runs that read failed now and failed in the last 7 days, newest first, at most 50.
   `step` may be null.
 - No error texts, titles, file names or URLs. An error is the class name of the exception or

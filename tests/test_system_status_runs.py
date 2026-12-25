@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tests._db import ensure_pgvector, make_test_engine
 from vts.db.base import Base
 from vts.db.models import (
-    AsrSegment,
     Recording,
     Step,
     StepStatus,
@@ -21,6 +20,7 @@ from vts.db.models import (
     TaskStatus,
     User,
 )
+from vts.db.repo import Repo
 from vts.services.system_status import read_runs
 
 NOW = datetime(2026, 12, 25, 12, 0, 0, tzinfo=UTC)
@@ -84,12 +84,14 @@ async def _step(session, task, name, status, **fields) -> Step:
     return row
 
 
-async def _segment(session, task, index) -> None:
-    session.add(AsrSegment(
-        task_id=task.id, segment_index=index, start_sec=index, end_sec=index + 1,
-        text=MARKER,
-    ))
-    await session.flush()
+async def _segment(session, task, index, *, raw_json) -> None:
+    """A segment row as the pipeline writes it: an empty `raw_json` is the
+    placeholder of segment_audio, the rest is a transcribed segment."""
+    await Repo(session).add_asr_segment(
+        recording_id=task.recording_id, task_id=task.id, segment_index=index,
+        start_sec=index, end_sec=index + 1, text=MARKER if raw_json else "",
+        raw_json=raw_json,
+    )
 
 
 async def _failed(session, user, at, *, step="transcribe_segments", recording=None) -> Task:
@@ -126,6 +128,34 @@ async def test_queue_counts_and_the_time_of_the_oldest_wait(session, user):
     }
 
 
+@pytest.mark.parametrize(("lock", "oldest"), [
+    # The open dialog holds the older run: the worker skips it on purpose.
+    (timedelta(minutes=1), "2026-12-25T10:00:00+00:00"),
+    # Until this very moment is still held, as for dequeue_task.
+    (timedelta(0), "2026-12-25T10:00:00+00:00"),
+    # An expired lock holds nothing.
+    (timedelta(seconds=-1), "2026-12-25T07:00:00+00:00"),
+])
+async def test_a_queued_run_under_the_edit_lock_does_not_wait(session, user, lock, oldest):
+    await _task(
+        session, user, TaskStatus.queued, created_at=ago(hours=5),
+        edit_lock_until=NOW + lock,
+    )
+    await _task(session, user, TaskStatus.queued, created_at=ago(hours=2))
+
+    queue = (await read_runs(session, now=NOW))["queue"]
+
+    assert queue == {"queued": 2, "running": 0, "oldest_queued_at": oldest}
+
+
+async def test_only_locked_runs_are_queued(session, user):
+    await _task(session, user, TaskStatus.queued, edit_lock_until=NOW + timedelta(minutes=1))
+
+    queue = (await read_runs(session, now=NOW))["queue"]
+
+    assert queue == {"queued": 1, "running": 0, "oldest_queued_at": None}
+
+
 async def test_active_runs(session, user):
     working = await _task(session, user, TaskStatus.running, created_at=ago(hours=3))
     await _step(session, working, "download", StepStatus.completed, finished_at=ago(hours=2))
@@ -140,18 +170,26 @@ async def test_active_runs(session, user):
 
     assert [{k: v for k, v in run.items() if k != "progress"} for run in active] == [
         {
-            "task": str(working.id), "step": "transcribe_segments",
+            "task": str(working.id), "status": "running", "step": "transcribe_segments",
             "step_started_at": "2026-12-25T11:55:00+00:00",
         },
-        {"task": str(between.id), "step": None, "step_started_at": None},
+        {"task": str(between.id), "status": "waiting", "step": None, "step_started_at": None},
     ]
     assert all(re.fullmatch("[0-9a-f]{12}", run["progress"]) for run in active)
 
 
 async def test_progress_changes_when_the_run_gets_on(session, user):
-    task = await _task(session, user, TaskStatus.running)
+    task = await _task(
+        session, user, TaskStatus.running, recording=await _recording(session, user),
+    )
     step = await _step(session, task, "transcribe_segments", StepStatus.running)
-    other = await _task(session, user, TaskStatus.running, created_at=ago(hours=1))
+    other = await _task(
+        session, user, TaskStatus.running, recording=await _recording(session, user),
+        created_at=ago(hours=1),
+    )
+    for index in range(3):
+        await _segment(session, task, index, raw_json={})
+    await _segment(session, other, 0, raw_json={})
 
     async def progress() -> str:
         active = (await read_runs(session, now=NOW))["runs"]["active"]
@@ -160,9 +198,12 @@ async def test_progress_changes_when_the_run_gets_on(session, user):
     seen = [await progress()]
     assert await progress() == seen[0]
 
-    await _segment(session, task, 0)
+    await _segment(session, task, 0, raw_json={"text": "a"})
     seen.append(await progress())
-    await _segment(session, other, 1)
+    assert await progress() == seen[-1]
+    await _segment(session, task, 1, raw_json={"text": "b"})
+    seen.append(await progress())
+    await _segment(session, other, 0, raw_json={"text": "c"})
     assert await progress() == seen[-1]
 
     task.summary_progress = {"current": 1, "total": 3}
@@ -182,7 +223,7 @@ async def test_progress_changes_when_the_run_gets_on(session, user):
     await _step(session, task, "merge_transcript", StepStatus.pending)
     seen.append(await progress())
 
-    assert len(set(seen)) == len(seen) == 7
+    assert len(set(seen)) == len(seen) == 8
 
 
 async def test_failed_since_success(session, user):
@@ -193,7 +234,7 @@ async def test_failed_since_success(session, user):
     await _step(session, done, "download", StepStatus.completed, finished_at=ago(hours=8))
     await _step(session, done, "merge_transcript", StepStatus.completed, finished_at=ago(hours=6))
     archived = await _task(session, user, TaskStatus.archived)
-    await _step(session, archived, "download", StepStatus.completed, finished_at=ago(hours=5))
+    await _step(session, archived, "pack_window_notes", StepStatus.completed, finished_at=ago(hours=5))
 
     # One run for a recording can read failed; it counts once however many of
     # its steps failed.
@@ -224,6 +265,43 @@ async def test_without_a_success_every_failure_counts_however_old(session, user)
     assert len(answer["failures"]) == 1
 
 
+@pytest.mark.parametrize(("steps", "success"), [
+    # Ran to its end, then archived.
+    ([("download", StepStatus.completed), ("pack_window_notes", StepStatus.completed)], True),
+    # No summary was ordered: the step is skipped, and finished all the same.
+    ([("download", StepStatus.completed), ("pack_window_notes", StepStatus.skipped)], True),
+    # Archived after a failure.
+    ([("pack_window_notes", StepStatus.completed), ("summarize_final", StepStatus.failed)], False),
+    # Archived after a crash that left its step as it was.
+    ([("pack_window_notes", StepStatus.completed), ("summarize_final", StepStatus.running)], False),
+    ([("pack_window_notes", StepStatus.completed), ("summarize_final", StepStatus.pending)], False),
+    # Archived from awaiting_input: the later steps have no rows yet.
+    ([("download", StepStatus.completed), ("match_speakers", StepStatus.completed)], False),
+])
+async def test_an_archived_run_is_a_success_only_if_it_reached_its_end(
+    session, user, steps, success,
+):
+    task = await _task(session, user, TaskStatus.archived)
+    for name, status in steps:
+        done = status not in (StepStatus.pending, StepStatus.running)
+        await _step(session, task, name, status, finished_at=ago(hours=1) if done else None)
+
+    runs = (await read_runs(session, now=NOW))["runs"]
+
+    assert runs["last_success_at"] == ("2026-12-25T11:00:00+00:00" if success else None)
+
+
+@pytest.mark.parametrize("status", [TaskStatus.completed, TaskStatus.archived])
+async def test_a_run_cloned_from_another_is_no_success(session, user, status):
+    task = await _task(session, user, status)
+    for name in ("download", "pack_window_notes"):
+        await _step(session, task, name, StepStatus.skipped)
+
+    runs = (await read_runs(session, now=NOW))["runs"]
+
+    assert runs["last_success_at"] is None
+
+
 async def test_a_failure_without_a_failed_step_counts(session, user):
     task = await _task(session, user, TaskStatus.failed, updated_at=ago(minutes=30))
     await _step(session, task, "download", StepStatus.completed, finished_at=ago(hours=1))
@@ -249,11 +327,11 @@ async def test_failures_are_limited(session, user):
 
 async def test_nothing_of_the_content_is_in_the_answer(session, user):
     running = await _task(
-        session, user, TaskStatus.running,
+        session, user, TaskStatus.running, recording=await _recording(session, user),
         summary_progress={"current": 1, "total": 2, "note": MARKER},
     )
     await _step(session, running, "transcribe_segments", StepStatus.running)
-    await _segment(session, running, 0)
+    await _segment(session, running, 0, raw_json={"text": MARKER})
     failed = await _failed(session, user, ago(hours=1))
     await session.execute(update(Task).values(options={"prompt": MARKER}))
 

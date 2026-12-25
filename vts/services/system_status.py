@@ -13,10 +13,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
-from sqlalchemy import func, select, true
+from sqlalchemy import func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
-from vts.db.models import AsrSegment, Step, StepStatus, Task, TaskStatus
+from vts.db.models import Step, StepStatus, Task, TaskStatus
+from vts.db.repo import Repo
 from vts.services import task_status
 from vts.services.worker_heartbeat import heartbeat_key
 
@@ -144,9 +146,13 @@ def _utc(value: datetime | None) -> str | None:
     return value and value.astimezone(timezone.utc).isoformat()
 
 
-async def _queue(session: AsyncSession) -> dict:
+async def _queue(session: AsyncSession, *, now: datetime) -> dict:
+    # A run the reprocess dialog holds is skipped by `Repo.dequeue_task`: it is
+    # queued, but it does not wait. The dialog renews the lock without touching
+    # updated_at.
+    unlocked = or_(Task.edit_lock_until.is_(None), Task.edit_lock_until < now)
     rows = await session.execute(
-        select(Task.status, func.count(), func.min(Task.updated_at))
+        select(Task.status, func.count(), func.min(Task.updated_at).filter(unlocked))
         .where(Task.status.in_([TaskStatus.queued, *task_status.ACTIVE_STATUSES]))
         .group_by(Task.status)
     )
@@ -163,16 +169,36 @@ async def _queue(session: AsyncSession) -> dict:
 
 
 async def _last_success(session: AsyncSession) -> datetime | None:
-    return await session.scalar(
-        select(func.max(Step.finished_at))
-        .join(Task, Task.id == Step.task_id)
-        .where(Task.status.in_([TaskStatus.completed, TaskStatus.archived]))
-    )
+    # Failed runs and runs awaiting input can be archived too. An archived run
+    # reached its end if the last step every run has is finished and no step was
+    # left open or failed.
+    last, left = aliased(Step), aliased(Step)
+    finished_last_step = select(last.id).where(
+        last.task_id == Task.id, last.name == "pack_window_notes",
+        last.finished_at.is_not(None),
+    ).exists()
+    left_open = select(left.id).where(
+        left.task_id == Task.id,
+        left.status.in_([StepStatus.failed, StepStatus.running, StepStatus.pending]),
+    ).exists()
+    newest = select(func.max(Step.finished_at)).join(Task, Task.id == Step.task_id)
+    # One subquery each: with an OR over both statuses the planner cannot turn
+    # the two EXISTS into joins. A run cloned from another one has only skipped
+    # steps without finished_at: it is no success here.
+    return await session.scalar(select(func.greatest(
+        newest.where(Task.status == TaskStatus.completed).scalar_subquery(),
+        newest.where(
+            Task.status == TaskStatus.archived, finished_last_step, ~left_open,
+        ).scalar_subquery(),
+    )))
 
 
 async def _failed_runs(session: AsyncSession) -> list[tuple[datetime, uuid.UUID, uuid.UUID, str | None]]:
     """(time, run, recording, step) of every run that reads failed, newest
-    first. A run without a recording stands for itself."""
+    first. A run without a recording stands for itself.
+
+    A retried run that fails before the step that failed earlier is dated by the
+    old step row. updated_at, used without a failed step, can move later."""
     step = (
         select(Step.name, Step.finished_at)
         .where(Step.task_id == Task.id, Step.status == StepStatus.failed)
@@ -195,7 +221,7 @@ async def _failed_runs(session: AsyncSession) -> list[tuple[datetime, uuid.UUID,
 
 async def _active_runs(session: AsyncSession) -> list[dict]:
     runs = (await session.execute(
-        select(Task.id, Task.summary_progress)
+        select(Task.id, Task.status, Task.summary_progress)
         .where(Task.status.in_(task_status.ACTIVE_STATUSES))
         .order_by(Task.created_at, Task.id)
     )).all()
@@ -207,11 +233,9 @@ async def _active_runs(session: AsyncSession) -> list[dict]:
         .order_by(Step.name)
     ):
         steps[step.task_id].append(step)
-    segments = dict((await session.execute(
-        select(AsrSegment.task_id, func.count())
-        .where(AsrSegment.task_id.in_(ids))
-        .group_by(AsrSegment.task_id)
-    )).all())
+    # The finished segments: every segment has its row before the first one is
+    # transcribed, so the number of rows stands still.
+    segments = await Repo(session).get_asr_progress_for_tasks(ids)
 
     answer = []
     for run in runs:
@@ -221,13 +245,14 @@ async def _active_runs(session: AsyncSession) -> list[dict]:
         state = json.dumps(
             [
                 [[s.name, s.status.value, s.attempt] for s in steps[run.id]],
-                segments.get(run.id, 0),
+                segments.get(run.id, (0, 0))[0],
                 run.summary_progress,
             ],
             sort_keys=True,
         )
         answer.append({
             "task": str(run.id),
+            "status": run.status.value,
             "step": current and current.name,
             "step_started_at": current and _utc(current.started_at),
             "progress": hashlib.sha256(state.encode()).hexdigest()[:12],
@@ -247,7 +272,7 @@ async def read_runs(session: AsyncSession, *, now: datetime) -> dict:
         if step != "download" and (last_success is None or at > last_success)
     }
     return {
-        "queue": await _queue(session),
+        "queue": await _queue(session, now=now),
         "runs": {
             "last_success_at": _utc(last_success),
             "failed_since_success": len(since_success),
