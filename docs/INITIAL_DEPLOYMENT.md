@@ -252,7 +252,8 @@ It prints one JSON object on one line; formatted, with example values:
                       "progress": "9f2c51d0a4be"}]},
  "failures": [{"task": "00000000-0000-0000-0000-000000000002",
                "step": "transcribe_segments",
-               "at": "2026-01-14T09:00:00+00:00"}]}
+               "at": "2026-01-14T09:00:00+00:00"}],
+ "runs_error": null}
 ```
 
 | State | Meaning |
@@ -263,10 +264,21 @@ It prints one JSON object on one line; formatted, with example values:
 | `down` | No connection, or an answer that is an error; `error` names its kind. A database or Redis without an answer within 5 s is `down` too. For the worker: no sign of life, or an old one. |
 | `unknown` | Cannot be told, for example the worker while Redis is down. |
 
-- `diarization` reads `down` on an installation without the diarization sidecar.
-- `queue`, `runs` and `failures` are `null` when the database does not answer.
-  With `database` at `ok` it means that reading them took more than 5 s or
-  failed, for example because the tables are missing.
+- `worker` can read `down` during one very long turn of its loop, for example on
+  a slow disk; `diarization` reads `down` on an installation without the
+  optional diarization sidecar.
+- A `started_at` of the worker that is new at every call means that it keeps
+  restarting, whatever `state` says. While its starts fail one after another,
+  `started_at` stays at the first of them, and `state` becomes `down` after 30
+  minutes.
+- `queue`, `runs` and `failures` are `null` when `database` is not `ok`. They are
+  `null` too when it is `ok` but reading them failed or took more than 5 s;
+  `runs_error` then names the kind of error and is `null` otherwise. Take
+  `TimeoutError` as slow and any other value as "does not work", for example
+  `ProgrammingError` when the tables are missing.
+- `oldest_queued_at` is the time of the last change of the queued run whose last
+  change is the furthest back. Runs held by the reprocess dialog are left out, so
+  it may be `null` while `queued` is above 0.
 - `failed_since_success` counts recordings that failed after the last success.
   Failed downloads do not count: usually the link was wrong.
 - `progress` changes whenever the run gets on: a step begins or ends, a segment
@@ -277,9 +289,12 @@ It prints one JSON object on one line; formatted, with example values:
 - `failures` lists the failed runs of the last 7 days, at most 50.
 - The exit code is 0 whatever the states are, so read the object. It is 1, with
   nothing on stdout, when the command itself could not run, for example because
-  the settings are invalid.
-- The command takes at most 15 s. It transcribes and generates nothing, and it
-  prints no titles, file names, addresses or error texts.
+  the settings are invalid or its time was over.
+- The checks take at most 15 s, and after 17 s the command ends itself. Set a
+  limit in the calling program all the same: a container that does not start
+  the command, or a system that stands still, is beyond its reach.
+- It transcribes and generates nothing, and it prints no titles, file names,
+  addresses or error texts.
 
 Open UI via reverse proxy that injects `X-Forwarded-User`.
 
