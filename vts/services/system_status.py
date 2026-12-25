@@ -32,10 +32,11 @@ async def check_http(url: str, *, headers: dict[str, str] | None = None) -> dict
     began = time.monotonic()
     state, error = "ok", None
     try:
-        # httpx limits each step by itself; the outer limit, a little later so
-        # that httpx can say which step it was, holds for the sum of them.
-        async with asyncio.timeout(CHECK_TIMEOUT_S * 1.2):
-            async with httpx.AsyncClient(timeout=CHECK_TIMEOUT_S) as client:
+        # httpx limits each step by itself, so the outer limit holds for the
+        # sum. A connection gets a shorter one, for httpx to tell it apart.
+        limit = httpx.Timeout(CHECK_TIMEOUT_S, connect=CHECK_TIMEOUT_S * 0.8)
+        async with asyncio.timeout(CHECK_TIMEOUT_S):
+            async with httpx.AsyncClient(timeout=limit) as client:
                 async with client.stream("GET", url, headers=headers) as response:
                     code = response.status_code
         # Another answer below 500 still shows a server at work. A refused key
