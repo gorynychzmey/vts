@@ -44,6 +44,7 @@ from vts.services.redis_outage import OUTAGE_ERRORS, ask, limited, redis_outage,
 from vts.services.step_weights_recompute import recompute_all_users
 from vts.services.upload_session import delete_abandoned_sessions, find_abandoned_sessions
 from vts.services.versions_retention import sweep_versions
+from vts.services.worker_heartbeat import WorkerHeartbeat
 from vts.worker.lanes import LaneManager
 
 
@@ -859,6 +860,8 @@ async def worker_loop() -> None:
     log = logging.getLogger("vts.worker")
     notify_channel = f"{settings.redis_prefix}queue:notify"
 
+    heartbeat = WorkerHeartbeat(redis, settings.redis_prefix)
+    starting_task: asyncio.Task[None] | None = None
     pump_task: asyncio.Task[None] | None = None
     weights_task: asyncio.Task[None] | None = None
     upload_gc_task: asyncio.Task[None] | None = None
@@ -874,6 +877,9 @@ async def worker_loop() -> None:
     )
 
     try:
+        # The recovery may take many minutes. Afterwards the loop beats itself,
+        # so that a stuck one goes silent.
+        starting_task = asyncio.create_task(heartbeat.starting())
         await recover_pending_tasks(log, bus=bus, settings=settings)
         # Before subscribing to the work queue: the requeued tasks have not been
         # picked up yet, so any job the sidecar still holds is the pre-restart
@@ -908,9 +914,15 @@ async def worker_loop() -> None:
             delivery_loop(SessionLocal, settings, redis)
         )
 
+        starting_task.cancel()
+        # Not `await starting_task` with its CancelledError suppressed: that
+        # would swallow a shutdown that arrives here.
+        await asyncio.wait({starting_task})
+
         while True:
             # Before the turn: what wakes the loop during it is not lost.
             wakeup.clear()
+            await heartbeat.beat("running", pool.active_count)
             admitted = await pool.tick()
             if not admitted and pool.active_count == 0:
                 with suppress(asyncio.TimeoutError):
@@ -919,6 +931,10 @@ async def worker_loop() -> None:
                 await asyncio.sleep(0.2)
     finally:
         await pool.cancel_all()
+        if starting_task is not None:
+            starting_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await starting_task
         if pump_task is not None:
             pump_task.cancel()
             with suppress(BaseException):
