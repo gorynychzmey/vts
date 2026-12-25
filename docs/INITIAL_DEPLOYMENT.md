@@ -247,7 +247,7 @@ It prints one JSON object on one line; formatted, with example values:
  "runs": {"last_success_at": "2026-01-15T11:30:00+00:00",
           "failed_since_success": 0,
           "active": [{"task": "00000000-0000-0000-0000-000000000001",
-                      "step": "transcribe_segments",
+                      "status": "running", "step": "transcribe_segments",
                       "step_started_at": "2026-01-15T11:50:00+00:00",
                       "progress": "9f2c51d0a4be"}]},
  "failures": [{"task": "00000000-0000-0000-0000-000000000002",
@@ -268,8 +268,11 @@ It prints one JSON object on one line; formatted, with example values:
   takes too long to read them.
 - `failed_since_success` counts recordings that failed after the last success.
   Failed downloads do not count: usually the link was wrong.
-- `progress` changes whenever the run gets on. If it stays the same for a long
-  time, the run may be stuck.
+- `progress` changes whenever the run gets on: a step begins or ends, a segment
+  is transcribed, a window is summarized. Steps such as the download, the audio
+  extraction and the diarization leave it as it is while they run, so take a
+  run for stuck only after longer than the longest of them. A run whose `status`
+  is `waiting` waits for its turn and does not get on.
 - `failures` lists the failed runs of the last 7 days, at most 50.
 - The exit code is 0 whatever the states are, so read the object. It is 1, with
   nothing on stdout, when the command itself could not run, for example because
