@@ -1,9 +1,10 @@
 // record.js — the recording page (/r/{id}, vts-0ze3): the entry module.
 // The page is the same shell as the task list; start.js skips the list's
 // bootstrap() on a record address and this module boots instead. It uses the
-// classic scripts' globals (state, api, bootstrapCommon, loadUserContext,
-// connectEvents, recordPageId, …), which all exist by the time a module runs;
-// nothing in the classic scripts depends on this module.
+// classic scripts' globals (state, api, loadUserContext, connectEvents,
+// recordPageId, …), which all exist by the time a module runs; nothing in the
+// classic scripts depends on this module.
+import { bootstrapCommon } from "./bootstrap.js";
 import { resolveRecording, reloadRecording, loadRuns, followedTask, RecordNotFound } from "./record/load.js";
 import { initHeaderControls, renderHeader } from "./record/header.js";
 import { mediaAvailable, mountMedia } from "./record/media.js";

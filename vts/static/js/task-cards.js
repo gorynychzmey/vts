@@ -651,6 +651,7 @@ async function loadNextPage() {
 async function loadTasks() {
   await loadFirstPage();
 }
+refreshBtn.addEventListener("click", loadTasks);
 
 function syncSourceType() {
   const isFile = getSourceType() === "file";

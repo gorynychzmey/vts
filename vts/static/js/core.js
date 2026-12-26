@@ -60,6 +60,14 @@ let tagsCache = [];
 // False until GET /api/tags has answered with a list: before that, tag ids
 // cannot be mapped to names, and a save must not treat "none shown" as "none".
 let tagsLoadedOk = false;
+// Setters, here and in other files: a file does not assign another's variable,
+// since an ES module cannot (docs/superpowers/plans/2026-12-26-es-modules.md).
+function setTagsCache(tags) {
+  tagsCache = tags;
+}
+function setTagsLoadedOk(ok) {
+  tagsLoadedOk = ok;
+}
 const presetSelect = document.getElementById("preset-select");
 const presetSaveBtn = document.getElementById("preset-save-btn");
 const presetDanglingHint = document.getElementById("preset-dangling-hint");
@@ -127,6 +135,13 @@ const FINAL_SUMMARY_WEIGHT_FALLBACK_SECONDS = 514.4;
 let serverStepWeights = null;
 let serverFinalFallback = null;
 let uploadConfig = null;
+function setServerWeights(weights, finalFallback) {
+  serverStepWeights = weights;
+  serverFinalFallback = finalFallback;
+}
+function setUploadConfig(config) {
+  uploadConfig = config;
+}
 
 window.__VTS_I18N = window.__VTS_I18N || {};
 const I18N = window.__VTS_I18N || {};
@@ -250,25 +265,6 @@ function statusText(status) {
   return translated === key ? String(status || "") : translated;
 }
 
-function stepText(stepName) {
-  const name = String(stepName || "");
-  // Dynamic per-prompt finalize steps ("finalize:<source>:<id>") have no static
-  // i18n key. Render a human label with the resolved prompt name instead of the
-  // raw "finalize:user:<uuid>".
-  if (name.startsWith("finalize:")) {
-    const rest = name.slice("finalize:".length);
-    const idx = rest.indexOf(":");
-    const source = idx >= 0 ? rest.slice(0, idx) : rest;
-    const id = idx >= 0 ? rest.slice(idx + 1) : "";
-    if (source && id) {
-      return t("step.finalize_prompt", { name: aboutResolvePromptName(source, id) });
-    }
-  }
-  const key = `steps.${name}`;
-  const translated = t(key);
-  return translated === key ? name : translated;
-}
-
 // The pipeline writes "YYYY-MM-DD HH:MM:SS,mmm" at the start of each log line,
 // in the SERVER's zone — which in practice is UTC, because the `timezone`
 // setting that would change it is not configured. Reading "13:37" for something
@@ -334,18 +330,20 @@ function applyI18n(root = document) {
   });
 }
 
+// What a file repaints itself when the page's texts change: text composed of
+// translated words, which no data-i18n attribute describes.
+const i18nRepaints = [];
+function onPageI18n(repaint) {
+  i18nRepaints.push(repaint);
+}
+
 function applyI18nToPage() {
   document.documentElement.lang = state.locale;
   // The tab title is not a [data-i18n] node; it carries the product name, which
   // differs per locale while the rename is rolled out (de: Ohrchiv).
   document.title = t("app.name");
   applyI18n(document);
-  // Library rows compose line 2 from translated words; repaint them in place.
-  if (typeof paintRecordingRow === "function") {
-    document.querySelectorAll(".recording-row").forEach((row) => {
-      if (row._recording) paintRecordingRow(row, row._recording);
-    });
-  }
+  i18nRepaints.forEach((repaint) => repaint());
 }
 
 // Show a line at the foot of the window for a few seconds (#app-toast). As
@@ -514,6 +512,35 @@ async function api(path, options = {}) {
     return response.json();
   }
   return response.text();
+}
+
+function apiStatus(err) {
+  const match = String((err && err.message) || "").match(/^(\d{3}):/);
+  return match ? Number(match[1]) : 0;
+}
+
+// The parsed JSON body of an API error, {} when it is not JSON.
+function apiErrorBody(err) {
+  const text = String((err && err.message) || "").replace(/^\d{3}:\s*/, "");
+  try {
+    const body = JSON.parse(text);
+    return body && typeof body === "object" ? body : {};
+  } catch {
+    return {};
+  }
+}
+
+// The server's `detail` for an error shown as it is (a 422 on a bad name).
+function apiErrorDetail(err) {
+  const text = String((err && err.message) || "").replace(/^\d{3}:\s*/, "");
+  try {
+    const detail = JSON.parse(text).detail;
+    if (typeof detail === "string") return detail;
+    if (Array.isArray(detail) && detail[0] && typeof detail[0].msg === "string") return detail[0].msg;
+  } catch {
+    // not JSON: show the text
+  }
+  return text;
 }
 
 // An API error as a sentence for the user. api() throws "NNN: <body>" (the

@@ -7,6 +7,9 @@ let promptsCache = [];
 let promptsLoadedOk = false;
 // Whether reading it has failed; says nothing once it has been read.
 let promptsReadFailed = false;
+function setPromptsCache(prompts) {
+  promptsCache = prompts;
+}
 
 // The name the backend gives the user's copy of the vendor prompt when it
 // creates it (SystemPromptDef "summary" in vts/services/prompt_registry.py).
@@ -801,7 +804,7 @@ function resetComposerForUserSwitch() {
   if (deliverySelectField) deliverySelectField.hidden = true;
   if (presetSelect) presetSelect.innerHTML = "";
   if (formTagField) formTagField.setNames([]);
-  presetTagContribution = [];
+  setPresetTagContribution([]);
   syncSummaryToggle();
   updatePresetSaveBtn();
   setTaskSettingsOpen(false);
@@ -850,6 +853,9 @@ function refreshTaskSettingsSummary() {
 // against the applied snapshot instead, so "back to where I started" is a state
 // the form can actually reach (vts-oz84).
 let appliedPresetOptions = null;
+function setAppliedPresetOptions(options) {
+  appliedPresetOptions = options;
+}
 
 function recomputePresetDirty() {
   if (formInReprocessMode()) {

@@ -44,8 +44,8 @@ async function loadTags() {
     const list = await api("/api/tags");
     if (gate !== composerGate) return tagsCache;
     if (Array.isArray(list)) {
-      tagsCache = list.filter((tag) => tag && tag.id && typeof tag.name === "string");
-      tagsLoadedOk = true;
+      setTagsCache(list.filter((tag) => tag && tag.id && typeof tag.name === "string"));
+      setTagsLoadedOk(true);
     }
   } catch {
     // keep the old list
@@ -84,7 +84,7 @@ async function tagIdsForNames(names) {
         });
         if (made && made.id) {
           tag = { id: made.id, name: made.name || name, count: 0 };
-          tagsCache = [...tagsCache, tag];
+          setTagsCache([...tagsCache, tag]);
         }
       } catch (err) {
         if (apiStatus(err) !== 409) throw err;
@@ -92,7 +92,7 @@ async function tagIdsForNames(names) {
         const existing = apiErrorBody(err).tag;
         if (!existing || !existing.id) throw err;
         tag = { id: existing.id, name: existing.name || name, count: 0 };
-        tagsCache = [...tagsCache, tag];
+        setTagsCache([...tagsCache, tag]);
       }
     }
     if (tag && tag.id && !ids.includes(String(tag.id))) ids.push(String(tag.id));
@@ -415,6 +415,9 @@ const formTagField = document.getElementById("task-tags-field")
 // already had). Choosing another preset takes these back out first, so the
 // form never carries one preset's tags into another's "Save changes".
 let presetTagContribution = [];
+function setPresetTagContribution(names) {
+  presetTagContribution = names;
+}
 
 // Swap the previous preset's contribution for this preset's tags.
 function applyPresetTags(ids) {
@@ -553,7 +556,7 @@ function setCardTags(card, tags) {
   if (card._recording) {
     card._recording = { ...card._recording, tags };
     const id = String(card._recording.id);
-    libraryItems = libraryItems.map((r) => (String(r.id) === id ? card._recording : r));
+    setLibraryItems(libraryItems.map((r) => (String(r.id) === id ? card._recording : r)));
   }
   renderTaskTags(card);
 }

@@ -785,7 +785,7 @@ function renderDeliverySelectors() {
   // With no destination left as well: the ticks of the last one would stay in
   // the hidden field and go out with the next task, which is then refused.
   renderDeliveryMultiselect(deliverySelect, chosen);
-  appliedPresetOptions = dropDeletedFromApplied(appliedPresetOptions);
+  setAppliedPresetOptions(dropDeletedFromApplied(appliedPresetOptions));
   // The dialog previews again only what did change.
   const lost = selectedDeliveryRefs(deliverySelect).length !== chosen.length;
   if (formInReprocessMode() ? lost : appliedPresetOptions) recomputePresetDirty();
