@@ -212,6 +212,9 @@ function createTagField({
 
   function renderChips() {
     paintedAs = chipState();
+    // The chips are made anew: one that has the keyboard focus hands it on
+    // first, or it would fall out of the field.
+    if (chipsEl.contains(document.activeElement)) input.focus();
     chipsEl.replaceChildren(
       ...names.map((name) =>
         buildTagChip(labelOf(name), {

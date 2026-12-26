@@ -59,9 +59,11 @@ const PEOPLE_VOCAB = {
     const person = peopleCache.find((p) => p.id === value);
     return person ? personEntry(person) : null;
   },
-  // On focus: somebody chosen may have been deleted or merged elsewhere.
+  // On focus: somebody chosen may have been deleted or merged elsewhere. A new
+  // name is the field's to paint: chips made anew each time would hold up the
+  // keyboard at the first one.
   load: async () => {
-    if (await loadPeople()) dropMissingPeople().forEach(reloadPersonFiltered);
+    if (await loadPeople()) dropMissingPeople({ repaint: false }).forEach(reloadPersonFiltered);
   },
   freeText: false,
 };
@@ -110,12 +112,14 @@ function reloadPersonFiltered(scope) {
 
 /** Drop chosen people who are not in the registry any more (deleted, or
  *  another user's after a switch) and repaint the rest under their current
- *  names. Returns the scopes that lost one. */
-function dropMissingPeople() {
+ *  names, without `repaint` only where one was dropped. Returns the scopes that
+ *  lost one. */
+function dropMissingPeople({ repaint = true } = {}) {
   if (!peopleLoadedOk) return [];
   return ["tasks", "library"].filter((scope) => {
     const ids = personFilterIds(scope);
     const kept = ids.filter((id) => PEOPLE_VOCAB.find(id));
+    if (!repaint && kept.length === ids.length) return false;
     // Setting the field empties its input, and this may answer a focus while a
     // name is being typed.
     const input = personFilters[scope].field?.input;

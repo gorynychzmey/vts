@@ -77,10 +77,15 @@ def _run_of(recording, task):
 
 def _is_run_of_any(recording_ids):
     """WHERE clause on `Task`: it is a run of one of these recordings (ids or a
-    subquery of them), by the same link as `_run_of`."""
+    subquery of them), by the same link as `_run_of`.
+
+    Two plain IN lists and not `_run_of` in an EXISTS: its OR leaves the
+    database comparing every task with every recording (seconds at 20,000)."""
     rec = aliased(Recording)
-    return exists(
-        select(1).select_from(rec).where(rec.id.in_(recording_ids), _run_of(rec, Task))
+    legacy = select(rec.source_task_id).where(rec.id.in_(recording_ids), rec.source_task_id.is_not(None))
+    return or_(
+        and_(Task.recording_id.is_not(None), Task.recording_id.in_(recording_ids)),
+        and_(Task.recording_id.is_(None), Task.id.in_(legacy)),
     )
 
 

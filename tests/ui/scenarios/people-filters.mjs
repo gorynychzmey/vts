@@ -446,6 +446,35 @@ export async function run() {
     await enter("#filter-people");
     await expectChips(page, "#filter-people", ["Anna", "Boris"], "a failed registry read must drop nobody");
     registry.fails = false;
+
+    const peopleAtHand = registry.people;
+    // ---- the keyboard gets past the chips, whatever the registry answers ----
+    const focused = () => page.evaluate(() => {
+      const el = document.activeElement;
+      if (!el?.closest("#filter-people")) return el === document.body ? "nothing" : "outside";
+      return el.tagName === "INPUT" ? "input" : "chip";
+    });
+    const tabOnto = async (which) => {
+      await page.evaluate(() => document.activeElement?.blur());
+      const before = requests.length;
+      await page.evaluate((n) => document.querySelectorAll("#filter-people .tag-field button")[n].focus(), which);
+      await waitRequest(requests, before, (r) => r.path === "/api/speakers");
+      await page.waitForTimeout(200);
+    };
+    await tabOnto(0);
+    if (await focused() !== "chip") failures.push(`the registry's answer took the focus off the chip; it is on ${await focused()}`);
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    if (await focused() !== "input") failures.push(`two Tabs from the first of two chips should reach the input; focus is on ${await focused()}`);
+
+    registry.people = registry.people.filter((x) => x.id !== BORIS);
+    // The focused chip itself goes away: the field keeps the focus.
+    await tabOnto(1);
+    if (await focused() !== "input") failures.push(`when the focused person is gone the input should have the focus; it is on ${await focused()}`);
+    registry.people = peopleAtHand;
+    await enter("#filter-people");
+    await pick(page, "#filter-people", "bor");
+    await settle();
     registry.people = registry.people.filter((x) => x.id !== BORIS);
     from = await enter("#filter-people");
     await expectChips(page, "#filter-people", ["Anna"], "a person gone elsewhere should leave on focus");
