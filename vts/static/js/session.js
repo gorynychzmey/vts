@@ -91,6 +91,7 @@ async function reloadForUser() {
     return;
   }
   resetComposerForUserSwitch();
+  clearPersonFilters();
   await refreshAll();
 }
 
@@ -145,6 +146,7 @@ async function loadUserContext() {
   // them before the lists, whose tag filters are checked against them.
   setTagsCache([]);
   setTagsLoadedOk(false);
+  resetPeople();
   await loadTags();
   // Prompts, delivery and presets are PER-USER, and refreshAll() is what runs on
   // an impersonation change — so they have to reload here. They used to be
@@ -168,6 +170,10 @@ async function refreshAll() {
     // The list filters keep only tags this user has (and are saved); list
     // state, so not part of the shared context.
     pruneTagFilters();
+    // The registry is read only if a filter names someone (else on focus).
+    await loadChosenPeople();
+    if (gate !== composerGate) return;
+    prunePersonFilters();
     // Variants come with the adapters, and they are PER-USER too: the list
     // includes this user's own prompts. Loading only the entities left
     // deliveryState.variants empty everywhere except the delivery manager

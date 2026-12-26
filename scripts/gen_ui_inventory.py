@@ -279,7 +279,7 @@ CAPABILITIES: list[Cap] = [
         "action": "List, filter and page",
         "label": "processing.title",
         "endpoints": ["GET /api/tasks"],
-        "screen": "Tasks card — `#task-filters` (text, source type, date range) + infinite scroll `#task-sentinel`",
+        "screen": "Tasks card — `#task-filters` (text, source type, date range, tags, people) + infinite scroll `#task-sentinel`",
         "states": "any",
     },
     {

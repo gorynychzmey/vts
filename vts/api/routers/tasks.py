@@ -366,16 +366,18 @@ async def list_tasks(
     source_type: str | None = None,
     tag: list[str] | None = Query(default=None),
     tag_match: Literal["all", "any"] = "all",
+    person: list[uuid.UUID] | None = Query(default=None),
+    person_match: Literal["all", "any"] = "all",
     view: Literal["all", "processing"] = "all",
     user: AuthenticatedUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_session_dep),
     redis: Redis = Depends(get_redis),
     settings: Settings = Depends(get_settings_dep),
 ) -> list[TaskOut] | list[TaskCompactOut]:
-    """List the user's tasks, newest first. Page with `limit`/`offset` or the
-    `before_*`/`after_*` cursors plus `order`; `compact=true` for slim records.
-    Filter with `q`, `created_from`/`created_to`, `source_type` (`file`|`url`),
-    `tag` (repeatable) and `tag_match`; `view=processing` for in-progress runs."""
+    """List the user's tasks, newest first. Page with `limit`/`offset` or
+    `before_*`/`after_*` plus `order`; `compact=true` for slim records. Filter
+    with `q`, `created_from`/`created_to`, `source_type` (`file`|`url`), `tag`,
+    `person` (repeatable; `*_match=all|any`); `view=processing`."""
     if limit is not None and limit < 0:
         raise HTTPException(status_code=422, detail="limit must be non-negative")
     if offset < 0:
@@ -411,10 +413,13 @@ async def list_tasks(
         "source_type": source_type,
         "tags": tag_filter_or_none(tag),
         "tag_match": tag_match,
+        "persons": person,
+        "person_match": person_match,
     }
-    # tag_match alone narrows nothing, so it is not part of the "filtered" test.
+    # A match mode alone narrows nothing, so it is not part of the "filtered" test.
     filtering = any(
-        v is not None and v != "" for k, v in filters.items() if k != "tag_match"
+        v is not None and v != ""
+        for k, v in filters.items() if k not in ("tag_match", "person_match")
     )
     if before is not None or after is not None or filtering or view == "processing":
         # A filtered request goes through the cursor query even without a
@@ -498,6 +503,8 @@ async def count_tasks(
     source_type: str | None = None,
     tag: list[str] | None = Query(default=None),
     tag_match: Literal["all", "any"] = "all",
+    person: list[uuid.UUID] | None = Query(default=None),
+    person_match: Literal["all", "any"] = "all",
     view: Literal["all", "processing"] = "all",
     user: AuthenticatedUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_session_dep),
@@ -530,6 +537,8 @@ async def count_tasks(
         source_type=source_type,
         tags=tag_filter_or_none(tag),
         tag_match=tag_match,
+        persons=person,
+        person_match=person_match,
         processing=view == "processing",
     )
     return JSONResponse({"total": total})

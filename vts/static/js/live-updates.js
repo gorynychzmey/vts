@@ -623,6 +623,14 @@ function connectEvents() {
     // names the run's recording, which is what the library lists (vts-6ybt).
     scheduleLibraryLookup(payload.task_id, payload.data && payload.data.recording_id);
   });
+  // Voices matched automatically name people without a pause or a status
+  // change, after a run with nobody named yet was left off the filtered list.
+  state.eventSource.addEventListener("transcript_updated", (event) => {
+    const payload = JSON.parse(event.data);
+    if (!recordPageId() && personFilterIds("tasks").length && !findTaskEl(payload.task_id)) {
+      void maybeFlagNewerTask(payload.task_id);
+    }
+  });
   // Its runs say so too, but a recording may have none left (vts-dzin).
   state.eventSource.addEventListener("recording_deleted", (event) => {
     const payload = JSON.parse(event.data);

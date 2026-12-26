@@ -78,6 +78,20 @@ def _run_of(recording, task):
     )
 
 
+def _is_run_of_any(recording_ids):
+    """WHERE clause on `Task`: it is a run of one of these recordings (ids or a
+    subquery of them), by the same link as `_run_of`.
+
+    Two plain IN lists and not `_run_of` in an EXISTS: its OR leaves the
+    database comparing every task with every recording (seconds at 20,000)."""
+    rec = aliased(Recording)
+    legacy = select(rec.source_task_id).where(rec.id.in_(recording_ids), rec.source_task_id.is_not(None))
+    return or_(
+        and_(Task.recording_id.is_not(None), Task.recording_id.in_(recording_ids)),
+        and_(Task.recording_id.is_(None), Task.id.in_(legacy)),
+    )
+
+
 def _recordings_of_runs(task_ids: list[uuid.UUID]):
     """Ids of the recordings these runs belong to, as a subquery."""
     # Aliased: the caller's outer query is on `recordings` too, and an
@@ -137,6 +151,45 @@ def _tag_clause(
     return and_(*clauses) if tag_match == "all" else or_(*clauses)
 
 
+def _current_bindings(user_id: uuid.UUID) -> Any:
+    """(recording_id, speaker_id) of the user's labels as they stand: the
+    LATEST decision per label, the reduction of `_latest_names_by_label`.
+    A person a label was later taken from is not in it (vts-g4sv); one
+    since deleted has NULL for `speaker_id`."""
+    return (
+        select(MatchDecision.recording_id, MatchDecision.speaker_id)
+        .where(MatchDecision.user_id == user_id, MatchDecision.recording_id.isnot(None))
+        .distinct(MatchDecision.recording_id, MatchDecision.speaker_label)
+        .order_by(
+            MatchDecision.recording_id, MatchDecision.speaker_label,
+            MatchDecision.created_at.desc(), MatchDecision.id.desc(),
+        )
+        .subquery()
+    )
+
+
+def _recordings_featuring(
+    user_id: uuid.UUID,
+    speaker_ids: list[uuid.UUID],
+    match: Literal["all", "any"] = "all",
+):
+    """Subquery: ids of the recordings these people are identified in — the one
+    membership rule behind the web and the MCP `person` filters (vts-tjn4).
+
+    Only the user's own people count, so another user's or an unknown id
+    matches nothing: with "all" it empties the result, with "any" it is ignored.
+    """
+    wanted = set(speaker_ids)
+    now = _current_bindings(user_id).c
+    own = select(Speaker.id).where(Speaker.user_id == user_id, Speaker.id.in_(wanted))
+    stmt = select(now.recording_id).where(now.speaker_id.in_(own))
+    if match == "all":
+        stmt = stmt.group_by(now.recording_id).having(
+            func.count(func.distinct(now.speaker_id)) == len(wanted)
+        )
+    return stmt
+
+
 @dataclass(frozen=True)
 class RecordingFilters:
     """What narrows the recording library, built once by the caller and handed
@@ -150,7 +203,10 @@ class RecordingFilters:
     created_from: datetime | None = None
     created_to: datetime | None = None
     task_ids: list[uuid.UUID] | None = None
-    # The voice filters: recordings in which someone is identified.
+    # The web's person filter: speaker ids, matched by `_recordings_featuring`.
+    persons: list[uuid.UUID] | None = None
+    person_match: Literal["all", "any"] = "all"
+    # The MCP voice filters, already resolved to recording ids.
     recording_ids: list[uuid.UUID] | None = None
     exclude_recording_ids: list[uuid.UUID] | None = None
     tags: list[str] | None = None
@@ -392,15 +448,19 @@ class Repo:
     def _apply_task_filters(
         stmt,
         *,
+        user_id: uuid.UUID,
         q: str | None = None,
         created_from: datetime | None = None,
         created_to: datetime | None = None,
         source_type: str | None = None,
         tags: list[str] | None = None,
         tag_match: Literal["all", "any"] = "all",
+        persons: list[uuid.UUID] | None = None,
+        person_match: Literal["all", "any"] = "all",
     ):
         """Narrow a Task query by search text, creation date, source type and
-        the tags of the task's recording (a task without one has no tags).
+        the tags and identified people of the task's recording (a task without
+        one has neither).
 
         Shared by the cursor page and the legacy list so the two cannot drift.
         These only NARROW the set — the cursor/order logic is untouched, the
@@ -432,6 +492,10 @@ class Repo:
             stmt = stmt.where(
                 _tag_clause(tags, tag_match, lambda rec: _run_of(rec, Task))
             )
+        if persons:
+            stmt = stmt.where(
+                _is_run_of_any(_recordings_featuring(user_id, persons, person_match))
+            )
         return stmt
 
     async def list_tasks_page(
@@ -449,6 +513,8 @@ class Repo:
         source_type: str | None = None,
         tags: list[str] | None = None,
         tag_match: Literal["all", "any"] = "all",
+        persons: list[uuid.UUID] | None = None,
+        person_match: Literal["all", "any"] = "all",
         recording_ids: list[uuid.UUID] | None = None,
         exclude_recording_ids: list[uuid.UUID] | None = None,
         processing: bool = False,
@@ -481,9 +547,10 @@ class Repo:
         if processing:
             stmt = self._apply_processing(stmt)
         stmt = self._apply_task_filters(
-            stmt, q=q, created_from=created_from,
+            stmt, user_id=user_id, q=q, created_from=created_from,
             created_to=created_to, source_type=source_type,
             tags=tags, tag_match=tag_match,
+            persons=persons, person_match=person_match,
         )
         if before is not None:
             stmt = stmt.where(key < tuple_(*before))
@@ -509,12 +576,9 @@ class Repo:
         in an excluded recording, so it stays.
         """
         if recording_ids is not None:
-            stmt = stmt.where(Task.recording_id.in_(recording_ids))
+            stmt = stmt.where(_is_run_of_any(recording_ids))
         if exclude_recording_ids:
-            stmt = stmt.where(or_(
-                Task.recording_id.is_(None),
-                Task.recording_id.notin_(exclude_recording_ids),
-            ))
+            stmt = stmt.where(~_is_run_of_any(exclude_recording_ids))
         return stmt
 
     @staticmethod
@@ -541,6 +605,8 @@ class Repo:
         source_type: str | None = None,
         tags: list[str] | None = None,
         tag_match: Literal["all", "any"] = "all",
+        persons: list[uuid.UUID] | None = None,
+        person_match: Literal["all", "any"] = "all",
         recording_ids: list[uuid.UUID] | None = None,
         exclude_recording_ids: list[uuid.UUID] | None = None,
         processing: bool = False,
@@ -562,9 +628,10 @@ class Repo:
         if processing:
             stmt = self._apply_processing(stmt)
         stmt = self._apply_task_filters(
-            stmt, q=q, created_from=created_from,
+            stmt, user_id=user_id, q=q, created_from=created_from,
             created_to=created_to, source_type=source_type,
             tags=tags, tag_match=tag_match,
+            persons=persons, person_match=person_match,
         )
         return int((await self.session.scalar(stmt)) or 0)
 
@@ -1085,6 +1152,7 @@ class Repo:
     def _apply_recording_filters(
         self,
         stmt: Any,
+        user_id: uuid.UUID,
         filters: RecordingFilters,
         *,
         before: tuple[datetime, uuid.UUID] | None = None,
@@ -1129,6 +1197,10 @@ class Repo:
             stmt = stmt.where(
                 _tag_clause(filters.tags, filters.tag_match, lambda rec: rec.id == Recording.id)
             )
+        if filters.persons:
+            stmt = stmt.where(Recording.id.in_(
+                _recordings_featuring(user_id, filters.persons, filters.person_match)
+            ))
         if filters.only_new:
             stmt = stmt.where(Recording.seen_at.is_(None))
         return stmt
@@ -1154,7 +1226,7 @@ class Repo:
         """
         stmt = self._apply_recording_filters(
             select(Recording).where(Recording.user_id == user_id),
-            filters or RecordingFilters(), before=before, after=after,
+            user_id, filters or RecordingFilters(), before=before, after=after,
         )
         if order == "asc":
             ordering = (Recording.listed_at.asc(), Recording.id.asc())
@@ -1178,7 +1250,7 @@ class Repo:
             select(func.count()).select_from(Recording).where(
                 Recording.user_id == user_id
             ),
-            filters or RecordingFilters(),
+            user_id, filters or RecordingFilters(),
         )
         return int((await self.session.scalar(stmt)) or 0)
 
@@ -2087,23 +2159,6 @@ class Repo:
         ).order_by(Speaker.name.asc())
         return list((await self.session.execute(stmt)).scalars().all())
 
-    @staticmethod
-    def _current_bindings(user_id: uuid.UUID) -> Any:
-        """(recording_id, speaker_id) of the user's labels as they stand: the
-        LATEST decision per label, the reduction of `_latest_names_by_label`.
-        A person a label was later taken from is not in it (vts-g4sv); one
-        since deleted has NULL for `speaker_id`."""
-        return (
-            select(MatchDecision.recording_id, MatchDecision.speaker_id)
-            .where(MatchDecision.user_id == user_id, MatchDecision.recording_id.isnot(None))
-            .distinct(MatchDecision.recording_id, MatchDecision.speaker_label)
-            .order_by(
-                MatchDecision.recording_id, MatchDecision.speaker_label,
-                MatchDecision.created_at.desc(), MatchDecision.id.desc(),
-            )
-            .subquery()
-        )
-
     async def diarized_recording_ids(self, user_id: uuid.UUID) -> list[uuid.UUID]:
         """Recordings with at least one label bound to a named person.
 
@@ -2113,7 +2168,7 @@ class Repo:
         return rows indistinguishable from the ones it excludes. By recording,
         so a rerun and a recording whose runs were deleted count (vts-6ybt).
         """
-        now = self._current_bindings(user_id).c
+        now = _current_bindings(user_id).c
         stmt = select(now.recording_id).where(now.speaker_id.isnot(None)).distinct()
         return list((await self.session.scalars(stmt)).all())
 
@@ -2122,13 +2177,12 @@ class Repo:
     ) -> list[uuid.UUID]:
         """Recordings where this person is identified — the filter's backing
         set, by recording like `diarized_recording_ids`."""
-        now = self._current_bindings(user_id).c
-        stmt = select(now.recording_id).where(now.speaker_id == speaker_id).distinct()
+        stmt = _recordings_featuring(user_id, [speaker_id], "any").distinct()
         return list((await self.session.scalars(stmt)).all())
 
     async def run_counts_by_speaker(self, user_id: uuid.UUID) -> dict[uuid.UUID, int]:
         """Per person, how many runs the recordings they are identified in have."""
-        now = self._current_bindings(user_id).c
+        now = _current_bindings(user_id).c
         stmt = (
             select(now.speaker_id, func.count(func.distinct(Task.id)))
             .join(Task, Task.recording_id == now.recording_id)

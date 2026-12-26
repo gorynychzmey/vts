@@ -23,6 +23,7 @@ EXPECTED = [
     "upload",
     "task-form",
     "tags",
+    "person-filter",
     "task-submit",
     "task-actions",
     "recording-actions",

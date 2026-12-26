@@ -214,6 +214,7 @@ export async function mergeSpeakerInto(source, target) {
     console.error("speaker merge failed", err);
     return;
   }
+  onPeopleMerged(source.id, target.id);
   // The source is gone; follow the data to the target so the panel stays open
   // on the person the fragments now belong to.
   if (selectedSpeakerId === source.id) setSelectedSpeakerId(target.id);
@@ -245,6 +246,7 @@ async function mergeSpeaker(source) {
         console.error("speaker merge failed", err);
         return;
       }
+      onPeopleMerged(source.id, item.id);
       closeSpeakerPicker();
       // The source is gone; if it was selected, follow the data to the target.
       if (selectedSpeakerId === source.id) {
@@ -273,8 +275,12 @@ export async function refreshSpeakerSamples(speakerId) {
 export async function refreshSpeakerRegistry(options = {}) {
   if (!speakerListEl) return;
   try {
+    // An answer that was asked for another user is dropped (vts-kmkv).
+    const gate = composerGate;
     const speakers = await api("/api/speakers");
+    if (gate !== composerGate) return;
     renderSpeakers(speakers);
+    onPeopleListed(speakers);
     if (selectedSpeakerId && !speakers.some((s) => s.id === selectedSpeakerId)) {
       setSelectedSpeakerId("");
       renderSamples([]);
