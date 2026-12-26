@@ -289,8 +289,12 @@ function watchRowList(list) {
       });
     }
   }).observe(list, { childList: true });
-  // Web fonts change chip and text widths once they load.
-  if (document.fonts && document.fonts.ready) void document.fonts.ready.then(() => refitRowTags(list));
+  // Web fonts change chip and text widths once they load, and each script is a
+  // file of its own: the first Russian word brings one long after the start.
+  if (document.fonts && document.fonts.ready) {
+    void document.fonts.ready.then(() => refitRowTags(list));
+    document.fonts.addEventListener("loadingdone", () => refitRowTags(list));
+  }
 }
 
 // Line 2 of a row changed: fit its tags again if that left them another width.

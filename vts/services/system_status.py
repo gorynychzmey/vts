@@ -173,8 +173,8 @@ async def _last_success(session: AsyncSession) -> datetime | None:
     ).exists()
     newest = select(func.max(Step.finished_at)).join(Task, Task.id == Step.task_id)
     # One subquery each: with an OR over both statuses the planner cannot turn
-    # the two EXISTS into joins. A run cloned from another one has only skipped
-    # steps without finished_at: it is no success here.
+    # the two EXISTS into joins. A run with only skipped steps has no
+    # finished_at: it is no success here.
     return await session.scalar(select(func.greatest(
         newest.where(Task.status == TaskStatus.completed).scalar_subquery(),
         newest.where(

@@ -47,7 +47,7 @@ function makeRow() {
   link.rel = "noopener noreferrer";
   const retry = document.createElement("button");
   retry.type = "button";
-  retry.className = "btn-text about-delivery-retry";
+  retry.className = "btn-text primary about-delivery-retry";
   row.append(head, hint, link, retry);
   return row;
 }

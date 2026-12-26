@@ -292,7 +292,7 @@ async def test_an_archived_run_is_a_success_only_if_it_reached_its_end(
 
 
 @pytest.mark.parametrize("status", [TaskStatus.completed, TaskStatus.archived])
-async def test_a_run_cloned_from_another_is_no_success(session, user, status):
+async def test_a_run_with_only_skipped_steps_is_no_success(session, user, status):
     task = await _task(session, user, status)
     for name in ("download", "pack_window_notes"):
         await _step(session, task, name, StepStatus.skipped)

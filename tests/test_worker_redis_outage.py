@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import time
 import uuid
@@ -34,13 +35,16 @@ from tests.test_edit_apply import (  # noqa: F401 - fixtures
     _redis_bus,
     _run,
     _set,
+    _store_edit,
     _until,
     _wire_redis,
 )
 from tests.test_edit_lock import _CapturingRedis
-from tests.test_worker_holds_run import STEPS, _rerun, _status_is, _steps_that_tell_their_settings
+from tests.test_worker_holds_run import STEPS, _rerun, _status_is, _steps_that_tell_their_settings, _write
 from vts.db.models import Recording, TaskStatus
 from vts.delivery.consumer import delivery_loop
+from vts.pipeline.processor import TaskAwaitingInput
+from vts.services.reprocess import PAUSE_WITHDRAWN_KEY
 from vts.worker.lanes import LaneManager
 
 
@@ -910,6 +914,292 @@ async def test_a_pause_before_the_outage_takes_effect_after_it(
     await _ticks_until(pool, _let_go)
     assert (await _run(factory, run_id)).status == TaskStatus.paused
     assert _flags(redis, run_id) == set()
+
+
+async def _named_during_the_outage(
+    authed_app, client, redis, tmp_path, monkeypatch, *, silent: bool = False,
+):
+    """A run paused in the very moment its label wait began, whose voices were
+    then named, both while Redis was away: queued, its pause flag still up.
+    Redis is still away. `second` is set when the run is on its step again,
+    which `go_on` ends."""
+    _app, factory = authed_app
+    _rec_id, run_id = await _rerun(factory, tmp_path / "art")
+    _write(tmp_path / "art", "outputs/speaker_matches.json", json.dumps({"speakers": {}}))
+    second, go_on = asyncio.Event(), asyncio.Event()
+    during: dict = {}
+
+    async def _pause_then_wait() -> None:
+        resp = await client.post("/api/tasks/pause", json={"task_ids": [str(run_id)]})
+        assert resp.json()["results"] == {str(run_id): "paused"}
+        redis.go_away(silent=silent)
+        during["transcribe_segments"] = _blocking(second, go_on)
+        raise TaskAwaitingInput("match_speakers")
+
+    during["transcribe_segments"] = _pause_then_wait
+    finished = _steps_that_tell_their_settings(monkeypatch, tmp_path / "art", during)
+    pool = _pool(factory, _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)), redis)
+
+    async def _waiting() -> bool:
+        return pool.active_count == 0
+
+    await pool.tick()
+    await _ticks_until(pool, _waiting)
+    assert (await _run(factory, run_id)).status == TaskStatus.awaiting_input
+    assert _flags(redis, run_id) == {"pause"}
+
+    resp = await client.post(
+        f"/api/tasks/{run_id}/speakers", json={"resolutions": [], "continue_task": True},
+    )
+    assert resp.status_code == 200, resp.text
+    assert (await _run(factory, run_id)).status == TaskStatus.queued
+    assert _flags(redis, run_id) == {"pause"}
+    return factory, run_id, pool, finished, second, go_on
+
+
+def _is_set(event: asyncio.Event):
+    async def _check() -> bool:
+        return event.is_set()
+    return _check
+
+
+async def _pause(client, run_id) -> None:
+    resp = await client.post("/api/tasks/pause", json={"task_ids": [str(run_id)]})
+    assert resp.json()["results"] == {str(run_id): "paused"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("silent", [False, True])
+async def test_a_pause_from_before_the_label_wait_does_not_stop_the_named_run(
+    authed_app, client, redis, tmp_path, monkeypatch, silent,
+):
+    """The label wait made the pause moot, but neither the worker nor the
+    dialog could withdraw it (vts-3we4)."""
+    factory, run_id, pool, finished, second, go_on = await _named_during_the_outage(
+        authed_app, client, redis, tmp_path, monkeypatch, silent=silent)
+    go_on.set()
+    redis.away = False
+    await _ticks_until(pool, _status_is(factory, run_id, "completed", "paused"))
+    run = await _run(factory, run_id)
+    assert (run.status, _flags(redis, run_id)) == (TaskStatus.completed, set())
+    assert PAUSE_WITHDRAWN_KEY not in run.options
+    assert finished == STEPS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["up", "expired"])
+async def test_a_pause_after_the_named_run_was_taken_up_holds(
+    authed_app, client, redis, tmp_path, monkeypatch, flag,
+):
+    """What withdrew the old pause ends as the run is taken up, also when the
+    old flag was gone by then."""
+    monkeypatch.setattr(main_mod, "_PAUSE_GRACE_S", 0.05)
+    factory, run_id, pool, finished, second, _go_on = await _named_during_the_outage(
+        authed_app, client, redis, tmp_path, monkeypatch)
+    if flag == "expired":
+        redis.store.clear()
+    redis.away = False
+    await _ticks_until(pool, _is_set(second))
+    assert PAUSE_WITHDRAWN_KEY not in (await _run(factory, run_id)).options
+    await _pause(client, run_id)
+
+    async def _let_go() -> bool:
+        return pool.active_count == 0
+
+    await _ticks_until(pool, _let_go)
+    for _ in range(3):
+        await pool.tick()
+    assert (await _run(factory, run_id)).status == TaskStatus.paused
+    assert (_flags(redis, run_id), finished) == (set(), STEPS[:1])
+
+
+@pytest.mark.asyncio
+async def test_a_pause_of_the_named_run_in_the_queue_holds(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """And a Resume of it runs, whatever is left of the old one."""
+    factory, run_id, pool, finished, _second, go_on = await _named_during_the_outage(
+        authed_app, client, redis, tmp_path, monkeypatch)
+    await _pause(client, run_id)
+    redis.away = False
+    for _ in range(3):
+        await pool.tick()
+    assert (await _run(factory, run_id)).status == TaskStatus.paused
+    assert (_flags(redis, run_id), finished) == (set(), STEPS[:1])
+
+    go_on.set()
+    resp = await client.post("/api/tasks/resume", json={"task_ids": [str(run_id)]})
+    assert resp.json()["results"] == {str(run_id): "queued"}
+    await _ticks_until(pool, _status_is(factory, run_id, "completed", "paused"))
+    assert (await _run(factory, run_id)).status == TaskStatus.completed
+
+
+@pytest.mark.asyncio
+async def test_a_pause_while_the_old_one_is_withdrawn_holds(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """Between the worker taking the run and its dropping the old flag the run
+    reads `running`, and the user may pause it."""
+    factory, run_id, pool, finished, _second, _go_on = await _named_during_the_outage(
+        authed_app, client, redis, tmp_path, monkeypatch)
+    redis.away = False
+    settle = pool._settle_let_go
+
+    async def _paused_first(task_id, **kw) -> bool:
+        await _pause(client, run_id)
+        return await settle(task_id, **kw)
+
+    monkeypatch.setattr(pool, "_settle_let_go", _paused_first)
+    await pool.admit()
+    assert (await _run(factory, run_id)).status == TaskStatus.paused
+    assert (_flags(redis, run_id), finished) == (set(), STEPS[:1])
+
+
+@pytest.mark.asyncio
+async def test_an_old_pause_that_cannot_be_dropped_does_not_hold_the_worker(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """Redis answers everything but loses the connection on each delete: the
+    run is left for the next turn, not taken again and again in this one."""
+    factory, run_id, pool, finished, _second, go_on = await _named_during_the_outage(
+        authed_app, client, redis, tmp_path, monkeypatch)
+    redis.away = False
+    delete = redis.delete
+
+    async def _lost(*_keys):
+        raise RedisConnectionError("lost")
+
+    monkeypatch.setattr(redis, "delete", _lost)
+    await asyncio.wait_for(pool.admit(), 5)
+    assert (await _run(factory, run_id)).status == TaskStatus.queued
+    assert finished == STEPS[:1]
+
+    monkeypatch.setattr(redis, "delete", delete)
+    go_on.set()
+    await _ticks_until(pool, _status_is(factory, run_id, "completed", "paused"))
+    assert (await _run(factory, run_id)).status == TaskStatus.completed
+
+
+@pytest.mark.asyncio
+async def test_an_old_pause_redis_refuses_to_drop_does_not_pause_the_named_run(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """Redis is back, but takes no writes at first: the run waits, and goes on
+    once the flag is gone."""
+    factory, run_id, pool, finished, _second, go_on = await _named_during_the_outage(
+        authed_app, client, redis, tmp_path, monkeypatch)
+    go_on.set()
+
+    async def _refuse(*keys):
+        raise ResponseError("MISCONF")
+
+    with monkeypatch.context() as refusing:
+        refusing.setattr(redis, "delete", _refuse)
+        redis.away = False
+        for _ in range(3):
+            await pool.tick()
+        assert pool.active_count == 0
+        assert (await _run(factory, run_id)).status == TaskStatus.running
+        assert finished == STEPS[:1]
+    await _ticks_until(pool, _status_is(factory, run_id, "completed", "paused"))
+    assert (await _run(factory, run_id)).status == TaskStatus.completed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["up", "expired"])
+async def test_an_old_pause_beside_a_leftover_cancel_does_not_stop_the_named_run(
+    authed_app, client, redis, tmp_path, monkeypatch, flag,
+):
+    """The mark goes too, though the pause is not looked for beside a cancel."""
+    factory, run_id, pool, _finished, _second, go_on = await _named_during_the_outage(
+        authed_app, client, redis, tmp_path, monkeypatch)
+    go_on.set()
+    if flag == "expired":
+        redis.store.clear()
+    redis.away = False
+    await _redis_bus(redis).request_cancel(run_id)
+    await _ticks_until(pool, _status_is(factory, run_id, "completed", "paused"))
+    run = await _run(factory, run_id)
+    assert (run.status, _flags(redis, run_id)) == (TaskStatus.completed, set())
+    assert PAUSE_WITHDRAWN_KEY not in run.options
+
+
+@pytest.mark.asyncio
+async def test_a_delete_of_the_named_run_is_not_lost(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    factory, run_id, pool, finished, _second, _go_on = await _named_during_the_outage(
+        authed_app, client, redis, tmp_path, monkeypatch)
+    await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+    redis.away = False
+    await _ticks_until(pool, _status_is(factory, run_id, "gone"))
+    assert (pool.active_count, finished) == (0, STEPS[:1])
+
+
+@pytest.mark.asyncio
+async def test_a_pause_stands_when_an_edit_replaces_the_label_wait(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """No wait begins, so nothing made this pause moot. It holds while Redis is
+    away and after, and a Resume goes on with the edit (vts-vvjo)."""
+    _app, factory = authed_app
+    rec_id, run_id = await _rerun(factory, tmp_path / "art")
+
+    async def _edit_pause_then_wait() -> None:
+        await _store_edit(
+            client, factory, rec_id, run_id, options={**BASE_OPTIONS, "language": "de"},
+            start_stage="transcription",
+        )
+        await _pause(client, run_id)
+        redis.go_away()
+        raise TaskAwaitingInput("match_speakers")
+
+    async def _nothing() -> None:
+        return None
+
+    during = {"transcribe_segments": _edit_pause_then_wait}
+    finished = _steps_that_tell_their_settings(monkeypatch, tmp_path / "art", during)
+    pool = _pool(factory, _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)), redis)
+    await pool.tick()
+
+    async def _let_go() -> bool:
+        return pool.active_count == 0
+
+    await _ticks_until(pool, _let_go)
+    assert (await _run(factory, run_id)).status == TaskStatus.paused
+    redis.away = False
+
+    async def _flag_gone() -> bool:
+        return _flags(redis, run_id) == set()
+
+    await _ticks_until(pool, _flag_gone)
+    run = await _run(factory, run_id)
+    assert (run.status, run.options["language"]) == (TaskStatus.paused, "de")
+    assert finished == STEPS[:1]
+
+    during["transcribe_segments"] = _nothing
+    resp = await client.post("/api/tasks/resume", json={"task_ids": [str(run_id)]})
+    assert resp.json()["results"] == {str(run_id): "queued"}
+    await _ticks_until(pool, _status_is(factory, run_id, "completed", "paused"))
+    assert (await _run(factory, run_id)).status == TaskStatus.completed
+
+
+@pytest.mark.asyncio
+async def test_naming_with_redis_there_leaves_no_mark(
+    authed_app, client, redis, tmp_path,
+):
+    _app, factory = authed_app
+    _rec_id, run_id = await _rerun(factory, tmp_path / "art")
+    _write(tmp_path / "art", "outputs/speaker_matches.json", json.dumps({"speakers": {}}))
+    await _set(factory, run_id, status="awaiting_input")
+    await _redis_bus(redis).request_pause(run_id)
+    resp = await client.post(
+        f"/api/tasks/{run_id}/speakers", json={"resolutions": [], "continue_task": True},
+    )
+    assert resp.status_code == 200, resp.text
+    run = await _run(factory, run_id)
+    assert (run.status, _flags(redis, run_id)) == (TaskStatus.queued, set())
+    assert PAUSE_WITHDRAWN_KEY not in run.options
 
 
 @pytest.mark.asyncio

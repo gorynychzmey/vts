@@ -143,7 +143,6 @@ async def _run_until_cancelled(proc: TaskProcessor, task_id: uuid.UUID, monkeypa
         await asyncio.sleep(3600)
 
     monkeypatch.setattr(TaskProcessor, "_run_step", _forever)
-    monkeypatch.setattr(TaskProcessor, "_try_donor_clone", _passthrough_clone)
 
     atask = asyncio.create_task(proc.process_task(task_id))
     # Wait for the real thing rather than spinning a fixed number of times:
@@ -152,10 +151,6 @@ async def _run_until_cancelled(proc: TaskProcessor, task_id: uuid.UUID, monkeypa
     # handler under test never runs and the test passes for the wrong reason.
     await asyncio.wait_for(entered.wait(), timeout=10)
     return atask
-
-
-async def _passthrough_clone(self, session, repo, task, task_id):
-    return task
 
 
 @pytest.mark.asyncio

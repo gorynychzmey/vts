@@ -520,7 +520,7 @@
           </div>
           <div class="row preset-dangling-hint" id="preset-dangling-hint" hidden>
             <span data-i18n="preset.dangling_prompts">This preset has deleted prompts</span>
-            <button type="button" id="preset-resave-btn" class="btn-text" data-i18n="preset.resave"
+            <button type="button" id="preset-resave-btn" class="btn-text primary" data-i18n="preset.resave"
                     title="Overwrite the selected preset with the current settings"
                     data-i18n-title="preset.resave_tooltip">Re-save</button>
           </div>
@@ -1434,7 +1434,7 @@
       </p>
       <p class="share-note" id="share-link-status" role="status" hidden></p>
       <div class="prompt-form-actions">
-        <button type="button" id="share-copy-link-btn" class="btn-text" hidden>
+        <button type="button" id="share-copy-link-btn" class="btn-text ghost" hidden>
           <span data-i18n="share.copy_link">Copy link</span>
         </button>
         <button type="button" id="share-submit-btn" class="btn-text primary"
@@ -1629,7 +1629,7 @@
       <form id="speaker-create-form" class="speaker-create-form">
         <span class="field-label" data-i18n="speakers.registry.new_person">New person</span>
         <div class="speaker-create-row">
-          <input type="text" id="speaker-create-name" name="name" required
+          <input type="text" class="text-input" id="speaker-create-name" name="name" required
                  maxlength="255" autocomplete="off"
                  data-i18n-placeholder="speakers.registry.name_placeholder"
                  placeholder="Name" />
@@ -1659,7 +1659,7 @@
       <p id="voice-dialog-error" class="form-error hidden" role="alert"></p>
       <div class="voice-dialog-actions">
         <button type="button" id="voice-cancel" class="btn-text ghost" data-i18n="voices.dialog.cancel">Cancel</button>
-        <button type="button" id="voice-save" class="btn-text" data-i18n="voices.dialog.save"
+        <button type="button" id="voice-save" class="btn-text primary" data-i18n="voices.dialog.save"
                 data-i18n-title="voices.dialog.save_tooltip">Save</button>
         <button type="button" id="voice-save-continue" class="btn-text primary" data-i18n="voices.dialog.save_continue"
                 data-i18n-title="voices.dialog.save_continue_tooltip">Save &amp; continue</button>

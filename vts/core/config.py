@@ -494,9 +494,6 @@ class Settings(BaseSettings):
     versions_retention_days: int = Field(default=60, ge=0)
     versions_gc_interval_seconds: int = Field(default=86_400, ge=1)
 
-    # Feature flags
-    features_donor_clone: bool = False
-
     # Metrics collection
     metrics_enabled: bool = True
     metrics_jsonl_path: Path = Path("/opt/vts/logs/metrics.jsonl")

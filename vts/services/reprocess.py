@@ -875,12 +875,22 @@ async def start_reprocess(
 # - `delete_requested`: the user deleted the run while a worker held it. The
 #   worker deletes it once it lets go of it (`finish_requested_delete`).
 #
+# Any run may carry `pause_withdrawn` (PAUSE_WITHDRAWN_KEY): its voices were
+# named while Redis was away, so a pause from before the wait for the names may
+# still be up there, and means nothing any more (vts-3we4). Set as the run is
+# queued, removed as a worker starts it. In between only a run that is
+# `running` or `waiting` gets a pause flag, and with it reads `paused`: so a
+# flag on one with the mark that does not read `paused` is the old one.
+#
 # While `base_restored` is set the run is "parked": failed, its results in a
 # version, the recording back as it was. The run is not the recording's
 # current run then, so nothing it does may write the recording.
 #
 # Every hook locks the run's row and reads its status and options afresh: the
 # worker's failure hook and a Retry from the API can meet on the same run.
+
+
+PAUSE_WITHDRAWN_KEY = "pause_withdrawn"
 
 
 def is_rerun(run: Any) -> bool:
