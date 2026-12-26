@@ -1,39 +1,28 @@
 // speaker-registry.js — voice registry dialog.
-// Classic script: shares the global scope with the files index.html loads before it.
+// ES module: person-picker.js imports it, and it imports person-picker.js back;
+// that is safe because neither uses the other's names while it loads. It uses the
+// classic scripts' globals (t, api, buildPath, displayNameFor, formatDuration,
+// formatLocaleDate, recordingPageHref, ICON_EDIT, ICON_DELETE), which all exist
+// by the time a module runs.
+import { mergeSpeakerInto, moveSample, refreshSpeakerRegistry, refreshSpeakerSamples } from "./person-picker.js";
 
 // ---------- Speaker voice registry dialog ----------
 
-const speakerRegistryDialog = document.getElementById("speaker-registry-dialog");
-const speakerListEl = document.getElementById("speaker-list");
+export const speakerListEl = document.getElementById("speaker-list");
 const speakerSamplesEl = document.getElementById("speaker-samples");
 const speakerSamplesEmptyEl = document.getElementById("speaker-samples-empty");
-const speakerCreateForm = document.getElementById("speaker-create-form");
-const speakerCreateNameInput = document.getElementById("speaker-create-name");
-
-const speakerPickerDialog = document.getElementById("speaker-picker-dialog");
-const speakerPickerTitleEl = document.getElementById("speaker-picker-title");
-const speakerPickerListEl = document.getElementById("speaker-picker-list");
-const speakerPickerEmptyEl = document.getElementById("speaker-picker-empty");
-const speakerPickerSortEl = document.getElementById("speaker-picker-sort");
-const speakerPickerSortDistanceBtn = document.getElementById("speaker-picker-sort-distance");
-const speakerPickerSortAlphaBtn = document.getElementById("speaker-picker-sort-alpha");
-const speakerPickerCloseBtn = document.getElementById("speaker-picker-close-btn");
-const speakerPickerCancelBtn = document.getElementById("speaker-picker-cancel");
-
-let speakerRegistryCache = [];
-let selectedSpeakerId = "";
-// Picker state: candidates as loaded, how they are currently ordered, and what
-// to do once one is chosen. Shared by "move fragment" and "merge persons".
-let speakerPickerCandidates = [];
-let speakerPickerSort = "distance";
-let speakerPickerOnPick = null;
-let speakerPickerAllowNew = false;
+export let speakerRegistryCache = [];
+export let selectedSpeakerId = "";
+// An importer sees selectedSpeakerId change but cannot assign it.
+export function setSelectedSpeakerId(id) {
+  selectedSpeakerId = id;
+}
 
 function speakerRowById(id) {
   return speakerListEl?.querySelector(`[data-speaker-id="${CSS.escape(String(id))}"]`);
 }
 
-function renderSpeakers(list) {
+export function renderSpeakers(list) {
   speakerRegistryCache = Array.isArray(list) ? list : [];
   if (!speakerListEl) return;
   speakerListEl.innerHTML = "";
@@ -229,7 +218,7 @@ async function deleteSpeaker(speaker) {
   await refreshSpeakerRegistry();
 }
 
-async function selectSpeaker(speakerId) {
+export async function selectSpeaker(speakerId) {
   selectedSpeakerId = speakerId;
   // Re-render the list: the open person's block grows a samples panel, and the
   // previously open one loses its own. Cheap — this list is a handful of rows.
@@ -237,7 +226,7 @@ async function selectSpeaker(speakerId) {
   if (speakerId) await refreshSpeakerSamples(speakerId);
 }
 
-function renderSamples(samples) {
+export function renderSamples(samples) {
   // Resolved at call time, not captured at load: the panel belongs to whichever
   // person is currently open and is created with that person's block.
   const panel = speakerListEl?.querySelector(

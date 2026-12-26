@@ -38,7 +38,7 @@ const KEEP = [
   "bindTabsScrollHints", "updateTabsScrollHints",
   // recording actions
   "renameRecording", "saveRecordingTags", "downloadMediaFrom",
-  "openShareDialog", "archiveRecordingConfirmed",
+  "archiveRecordingConfirmed",
   "deleteRecordingConfirmed", "cancelRunConfirmed", "markRecordingSeen",
   // tags, menus and About
   "createTagField", "showCardTagsError", "loadTags", "closeAllMenus", "aboutRow", "isHttpUrl",

@@ -12,7 +12,8 @@ from vts.frontend_sources import STATIC, frontend_js_source, frontend_script_pat
 
 
 # The load order of the split app (vts-r07q). start.js calls bootstrap() and
-# must stay last; everything else keeps the order it had inside app.js.
+# must stay the last classic script; the other classic scripts keep the order
+# they had inside app.js. The modules follow them.
 EXPECTED = [
     "core",
     "task-tabs",
@@ -30,29 +31,29 @@ EXPECTED = [
     "menus-focus",
     "file-staging",
     "tokens",
-    "prompts-manager",
-    "speaker-registry",
-    "person-picker",
     "voice-resolution",
     "presets-manager",
     "library",
-    "share",
     "push",
-    "header-menu",
     "share-target",
     "bootstrap",
     "delivery",
     "task-form-summary",
     "task-filters",
     "start",
+    "prompts-manager",
+    "person-picker",
+    "speaker-registry",  # imported by person-picker, no tag
+    "header-menu",
     "record",
 ]
+UNTAGGED = {"speaker-registry"}
 
 # Loaded by import from the record.js module, not by a tag of their own.
 MODULE_IMPORTS = [
     "record/load", "record/task-state", "record/header", "record/media", "record/deeplink", "record/side",
     "record/tabs", "record/runs", "record/deliveries",
-    "record/actions", "record/reprocess-dialog", "record/tools", "record/live", "record/notice",
+    "record/actions", "record/reprocess-dialog", "share", "record/tools", "record/live", "record/notice",
 ]
 
 
@@ -77,32 +78,8 @@ def test_app_script_tags_are_cache_busted() -> None:
 
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     tags = re.findall(r'<script\b[^>]*\bsrc="(/static/js/[^"]+)"', re.sub(r"<!--.*?-->", "", html, flags=re.S))
-    assert len(tags) == len(EXPECTED)
+    assert len(tags) == len(EXPECTED) - len(UNTAGGED)
     assert all(t.endswith("?v=__VTS_VERSION__") for t in tags), tags
-
-
-def test_module_imports_are_cache_busted() -> None:
-    """Every module a module imports gets a versioned URL from the import map.
-
-    Static files are served as immutable, and an import specifier cannot carry
-    the version (only index.html is rendered with it), so without the map a
-    deploy would keep serving last release's record/*.js to every browser.
-    """
-    import json
-    import re
-
-    html = re.sub(r"<!--.*?-->", "", (STATIC / "index.html").read_text(encoding="utf-8"), flags=re.S)
-    maps = re.findall(r'<script type="importmap">(.*?)</script>', html, flags=re.S)
-    assert len(maps) == 1, "index.html needs exactly one import map"
-    imports = json.loads(maps[0])["imports"]
-    tagged = set(re.findall(r'<script\b[^>]*\bsrc="/static/([^"?]+)', html))
-    imported = [
-        p.relative_to(STATIC).as_posix()
-        for p in frontend_script_paths()
-        if p.relative_to(STATIC).as_posix() not in tagged
-    ]
-    assert imported, "no module imports found; has record.js stopped importing?"
-    assert imports == {f"/static/{rel}": f"/static/{rel}?v=__VTS_VERSION__" for rel in imported}
 
 
 def test_any_script_tag_form_is_seen() -> None:

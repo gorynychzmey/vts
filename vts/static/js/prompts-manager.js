@@ -1,5 +1,7 @@
 // prompts-manager.js — prompts manager dialog.
-// Classic script: shares the global scope with the files index.html loads before it.
+// ES module; its own <script type="module"> tag in index.html loads it. It uses
+// the classic scripts' globals (t, api, buildPath, promptDisplayName,
+// VENDOR_PROMPT_NAME, loadPrompts), which all exist by the time a module runs.
 
 // ---------- Manage prompts ----------
 
