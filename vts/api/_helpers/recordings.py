@@ -118,6 +118,21 @@ async def delete_recording(session: AsyncSession, recording: Any) -> Path | None
     return Path(artifact_dir) if removable else None
 
 
+async def request_cancels(bus: Any, run_ids: list[uuid.UUID]) -> None:
+    """Ask the worker to let go of runs whose deletion is committed. Call it
+    after the commit: a delete that fails must not interrupt a run. Best-effort,
+    each run by itself: a worker that does not learn of it here looks at its
+    runs' rows itself (`WorkerPool.interrupt_deleted`)."""
+    asked = await asyncio.gather(
+        *[bus.request_cancel(run_id) for run_id in run_ids], return_exceptions=True,
+    )
+    for run_id, answer in zip(run_ids, asked, strict=True):
+        if isinstance(answer, BaseException):
+            logger.warning(
+                "could not ask for the cancel of the deleted run %s", run_id, exc_info=answer,
+            )
+
+
 async def delete_recording_and_files(
     session: AsyncSession,
     recording: Any,
@@ -128,13 +143,12 @@ async def delete_recording_and_files(
     via: str,
 ) -> list[str]:
     """The whole "delete everything" action, shared by the HTTP route and the
-    MCP tool: cancel every run, write the audit line, delete the rows, commit,
-    then remove the directory. Returns the ids of the runs that went.
+    MCP tool: write the audit line, delete the rows, commit, cancel every run
+    (`request_cancels`), then remove the directory. Returns the ids of the runs
+    that went.
 
-    Every run is cancelled first because the cascade removes them all, and a
-    worker still running one would otherwise lose its rows and its directory
-    mid-stage. Cancelling is best-effort: an unreachable Redis must not turn
-    "delete this" into an error the user cannot act on.
+    A worker still running one of them may write until the cancel reaches it;
+    it removes what it wrote (`remove_files_of_deleted_run`).
     """
     import shutil
 
@@ -150,18 +164,6 @@ async def delete_recording_and_files(
     ).all()
     run_ids = [run_id for run_id, _owner in runs]
     recording_id, owner_id = recording.id, recording.user_id
-    for run_id in run_ids:
-        # One by one: a failure for one run must not skip the others.
-        try:
-            await bus.request_cancel(run_id)
-        except Exception:  # noqa: BLE001 - cancellation is best-effort
-            logger.warning(
-                "recording.delete could not cancel task_id=%s of recording_id=%s; "
-                "a worker may still be running it",
-                run_id,
-                recording.id,
-                exc_info=True,
-            )
     # Audit, not debug output (vts-om71): an irreversible delete must say who
     # removed what. Both identities, because acting_as alone cannot tell a
     # user from an admin impersonating them.
@@ -175,6 +177,7 @@ async def delete_recording_and_files(
     )
     artifact = await delete_recording(session, recording)
     await session.commit()
+    await request_cancels(bus, run_ids)
     # A list or page open in another tab learns that every run is gone.
     await announce_deleted(
         bus, [AnnouncedRun(str(owner), str(run_id), recording_id) for run_id, owner in runs]

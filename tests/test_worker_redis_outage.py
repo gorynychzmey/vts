@@ -39,7 +39,7 @@ from tests.test_edit_apply import (  # noqa: F401 - fixtures
 )
 from tests.test_edit_lock import _CapturingRedis
 from tests.test_worker_holds_run import STEPS, _rerun, _status_is, _steps_that_tell_their_settings
-from vts.db.models import TaskStatus
+from vts.db.models import Recording, TaskStatus
 from vts.delivery.consumer import delivery_loop
 from vts.worker.lanes import LaneManager
 
@@ -817,6 +817,73 @@ async def test_a_delete_that_is_not_committed_asks_for_no_cancel(
             await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
     assert _flags(redis, run_id) == set()
     assert (await _run(factory, run_id)).status == TaskStatus.queued
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("committed", [True, False])
+async def test_deleting_a_recording_asks_for_the_cancel_once_it_is_committed(
+    authed_app, client, redis, tmp_path, monkeypatch, committed,
+):
+    """Asked for before, a delete that failed interrupted the run all the same."""
+    from vts.api._helpers import recordings as helpers
+
+    _app, factory = authed_app
+    run_id, rec_id = await _queued_first_run(factory, tmp_path / "art")
+    if committed:
+        resp = await client.delete(f"/api/recordings/{rec_id}")
+        assert resp.status_code == 200
+        assert await _run(factory, run_id) is None
+        assert _flags(redis, run_id) == {"cancel"}
+        return
+
+    async def _no_connection(*args, **kwargs):
+        raise OSError("the database is gone")
+
+    monkeypatch.setattr(helpers, "delete_recording", _no_connection)
+    with pytest.raises(OSError):
+        await client.delete(f"/api/recordings/{rec_id}")
+    assert _flags(redis, run_id) == set()
+    assert (await _run(factory, run_id)).status == TaskStatus.queued
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("committed", [True, False])
+async def test_the_mcp_delete_of_a_run_without_a_recording_does_so_too(
+    authed_app, redis, tmp_path, monkeypatch, committed,
+):
+    from fastmcp import Client
+
+    import vts.mcp.server as server_mod
+    import vts.mcp.tools_registry.tasks as tools_mod
+
+    _app, factory = authed_app
+    run_id, rec_id = await _queued_first_run(factory, tmp_path / "art")
+    user_id = (await _run(factory, run_id)).user_id
+    await _set(factory, run_id, recording_id=None)
+    async with factory() as session:
+        await session.delete(await session.get(Recording, rec_id))
+        await session.commit()
+
+    async def _user(_session):
+        user = SimpleNamespace(id=str(user_id), requested_by="u", acting_as="u")
+        return user, main_mod.get_settings()
+
+    async def _no_connection(*args, **kwargs):
+        raise OSError("the database is gone")
+
+    monkeypatch.setattr(tools_mod, "mcp_authenticate", _user)
+    monkeypatch.setattr(tools_mod, "get_db_session_factory", lambda: factory)
+    monkeypatch.setattr(tools_mod, "make_redis", lambda url: redis)
+    if not committed:
+        monkeypatch.setattr(tools_mod, "cancel_and_delete_run", _no_connection)
+    async with Client(server_mod.build_mcp_server()) as mcp:
+        answer = await mcp.call_tool(
+            "delete_task", {"task_id": str(run_id)}, raise_on_error=False,
+        )
+    assert answer.is_error is not committed
+    assert _flags(redis, run_id) == ({"cancel"} if committed else set())
+    left = await _run(factory, run_id)
+    assert left is None if committed else left.status == TaskStatus.queued
 
 
 @pytest.mark.asyncio
