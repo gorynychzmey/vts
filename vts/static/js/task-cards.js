@@ -433,6 +433,21 @@ function showNewTasksBanner() {
   b.hidden = false;
 }
 
+function announceRun(task) {
+  state.taskPaging.newIds.set(String(task.id), { ts: task.created_at, id: String(task.id) });
+}
+
+// Where the banner's load starts: the newest row below every announced run.
+// Not simply the top row, which may be a run created here since, newer than
+// the announced ones (vts-li5u). Null when no such row is left.
+function belowAnnouncedRuns() {
+  const { newIds, head } = state.taskPaging;
+  if (!newIds.size) return head;
+  const oldest = [...newIds.values()].reduce((a, b) => (isNewerThan(b.ts, b.id, a) ? a : b));
+  return cursorOf(Array.from(taskList.querySelectorAll(".task"))
+    .find((el) => isNewerThan(oldest.ts, oldest.id, cursorOf(el))));
+}
+
 // Lookups under way for runs not on screen: {taskId, left}.
 const newRunLookups = new Set();
 
@@ -491,12 +506,12 @@ async function maybeFlagNewerTask(taskId, status) {
     return;
   }
   // Above the newest row, a rerun may take its recording's row to the top only
-  // when the whole list is on screen: a row put there moves the cursor the
-  // banner loads from, past any run announced and not loaded yet (vts-0234).
-  // Otherwise the old row goes, and the banner brings the rerun with the rest.
+  // when the whole list is on screen: a row put there would stand above runs
+  // announced and not loaded yet (vts-0234). Otherwise the old row goes, and
+  // the banner brings the rerun with the rest.
   const wholeList = p.exhausted && !p.newIds.size;
   if (isNewerThan(task.created_at, task.id, p.head) && !(shown && wholeList)) {
-    p.newIds.add(taskId);
+    announceRun(task);
     showNewTasksBanner();
     // The last row on screen: the list loads again, the announced runs with it.
     if (shown) void dropTaskRow(shown);
@@ -512,15 +527,21 @@ async function maybeFlagNewerTask(taskId, status) {
 async function loadNewer() {
   const p = state.taskPaging;
   if (p.loading || !p.head) return;
+  const from = belowAnnouncedRuns();
+  if (!from) {
+    // Nothing on screen to go on from: the list starts over, with them in it.
+    await loadFirstPage();
+    return;
+  }
   const myEpoch = p.epoch;
   p.loading = true;
   // What this load answers for; a run announced later is not in it.
-  const announced = [...p.newIds];
+  const announced = [...p.newIds.values()];
   const q = appendFilterParams(new URLSearchParams({
     limit: String(p.pageSize),
     order: "asc",
-    after_ts: p.head.ts,
-    after_id: p.head.id,
+    after_ts: from.ts,
+    after_id: from.id,
   }));
   try {
     let tasks;
@@ -533,12 +554,16 @@ async function loadNewer() {
     // flight (same guard loadNextPage uses): discard the stale result
     // instead of prepending onto a list that's been rebuilt/invalidated.
     if (myEpoch !== p.epoch) return;
-    // Ascending from the server: each one goes on top of the previous.
-    tasks.forEach((t) => prependTaskCard(t));
+    tasks.forEach((t) => placeTaskRow(t));
     updateHeadTail();
-    // Drop now-loaded ids; if a full page came back there may be more above.
-    tasks.forEach((t) => p.newIds.delete(t.id));
-    if (tasks.length < p.pageSize) announced.forEach((id) => p.newIds.delete(id));
+    // The answer covers everything up to its last run, or up to the top when
+    // the page is not full: what it announced there is loaded, or gone. Above
+    // a full page there may be more.
+    const last = tasks.length < p.pageSize ? null : tasks[tasks.length - 1];
+    tasks.forEach((t) => p.newIds.delete(String(t.id)));
+    announced
+      .filter((run) => !last || !isNewerThan(run.ts, run.id, { ts: last.created_at, id: last.id }))
+      .forEach((run) => p.newIds.delete(run.id));
     showNewTasksBanner();
     window.scrollTo({ top: 0, behavior: "smooth" });
   } finally {

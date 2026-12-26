@@ -222,15 +222,21 @@ function makeRoomForRun(task) {
   return true;
 }
 
-// Put a row that just entered Processing where the list's order puts it:
-// newest first by (created_at, id). False when it is already shown (or a
-// newer run of its recording is).
-function insertTaskRowInOrder(task) {
+// Put a run's row where the list's order puts it: newest first by
+// (created_at, id). False when it is already shown (or a newer run of its
+// recording is).
+function placeTaskRow(task) {
   if (!task || !task.id || findTaskEl(task.id) || !makeRoomForRun(task)) return false;
   const row = renderTaskRow(task);
   const rows = Array.from(taskList.querySelectorAll(".task"));
   const before = rows.find((el) => isNewerThan(task.created_at, task.id, cursorOf(el)));
   taskList.insertBefore(row, before || null);
+  return true;
+}
+
+// Put in the row of a run that just entered Processing. False as placeTaskRow.
+function insertTaskRowInOrder(task) {
+  if (!placeTaskRow(task)) return false;
   // On screen now, however it got here.
   if (state.taskPaging.newIds.delete(String(task.id))) showNewTasksBanner();
   updateHeadTail();

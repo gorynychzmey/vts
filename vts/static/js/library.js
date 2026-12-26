@@ -472,6 +472,8 @@ async function loadNewerRecordings() {
   }
   const myEpoch = p.epoch;
   p.loading = true;
+  // What this load answers for; a recording announced later is not in it.
+  const announced = [...p.newIds.keys()];
   try {
     const params = libraryFilterParams(new URLSearchParams({
       limit: String(p.pageSize),
@@ -498,12 +500,10 @@ async function loadNewerRecordings() {
     }
     updateLibraryCursors();
     updateLibraryCount(libraryItems);
-    // A full page may have more above it; a short one has brought everything.
-    if (fetched.length < p.pageSize) {
-      clearNewRecordingsBanner();
-    } else {
-      showNewRecordingsBanner();
-    }
+    // A full page may have more above it; a short one has brought everything
+    // there was when it was asked for (vts-li5u).
+    if (fetched.length < p.pageSize) announced.forEach((id) => p.newIds.delete(id));
+    showNewRecordingsBanner();
     window.scrollTo({ top: 0, behavior: "smooth" });
   } finally {
     if (myEpoch === p.epoch) {

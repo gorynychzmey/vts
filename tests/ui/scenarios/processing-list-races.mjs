@@ -21,6 +21,12 @@
 //     filter changed is dropped; so is one older than a status event.
 //  f. A Resume or Retry the server did not carry out says why, in en, ru and
 //     de, and fits a 375 px screen; a queued one says nothing.
+//  g. (vts-li5u) A run created here goes on top while the banner announces
+//     runs from elsewhere: its click still brings every one of them, page by
+//     page, in the list's order.
+//  h. (vts-li5u) More new runs than a page came while the stream was down:
+//     all of them are shown after the reconnect. When a page of them cannot
+//     be read, the banner offers them instead.
 import { launch } from "../harness.mjs";
 import { startRecordServer, waitUntil } from "../record-stub.mjs";
 import { STATUS_FLAGS } from "../status-flags.mjs";
@@ -58,7 +64,8 @@ function listAnswer(rows, q, page) {
   return pool.slice(0, Number(q.get("limit") || page));
 }
 
-// s: {rows, page, config: () => [status, body], resume: (ids) => [status, body]}
+// s: {rows, page, config: () => [status, body], resume: (ids) => [status, body],
+//     create: () => task, broken: (query) => the list request fails}
 async function startServer(s) {
   const page = s.page || 10;
   const held = []; // {path, release()}: requests `s.hold(path, q)` stopped
@@ -95,7 +102,9 @@ async function startServer(s) {
         const [status, body] = s.resume(JSON.parse(text).task_ids);
         return json(body, status);
       }
+      if (req.method === "POST" && path === "/api/tasks" && s.create) return json(s.create());
       if (req.method !== "GET") return false;
+      if (path === "/api/tasks" && s.broken && s.broken(q)) return json({ detail: "boom" }, 500);
       if (path === "/api/tasks") return answer(listAnswer(s.rows, q, page));
       if (path === "/api/tasks/count") return json({ total: listAnswer(s.rows, new URLSearchParams({ limit: "999" }), page).length });
       if (path === "/api/tasks/queue-positions") return json({});
@@ -350,6 +359,101 @@ export async function run() {
       await marked(page, push, "e late", 2, "queued");
       await rowsAre(page, "e after the late re-read", [2]);
       if (errors.length) fail(`e: ${errors.join("; ")}`);
+      await page.close();
+    });
+
+    // The new-task form, sent with a link: the server makes `made`.
+    const createHere = async (s, page, made) => {
+      s.create = () => {
+        s.rows.push(made);
+        return made;
+      };
+      await page.fill("#url", "https://example.com/mine");
+      await page.press("#url", "Enter");
+    };
+    await step("g", async () => {
+      const s = { rows: [task(1, 10, "running"), task(2, 5, "running")] };
+      const { page, errors, push } = await open(s, { rows: 2 });
+      s.rows.push(task(3, 20, "queued"), task(4, 21, "queued"));
+      push(3, "queued");
+      push(4, "queued");
+      await bannerIs(page, "g two from elsewhere", "(2)");
+      await createHere(s, page, task(5, 30, "queued"));
+      await rowsAre(page, "g after the own run", [5, 1, 2]);
+      await bannerIs(page, "g after the own run", "(2)");
+      await page.click("#new-tasks-banner");
+      await rowsAre(page, "g after the click", [5, 4, 3, 1, 2]);
+      await bannerIs(page, "g after the click", null);
+      if (errors.length) fail(`g: ${errors.join("; ")}`);
+      await page.close();
+    });
+
+    await step("g more than a page", async () => {
+      const s = { page: 2, rows: [task(1, 10, "running")] };
+      const { page, errors, push } = await open(s, { rows: 1 });
+      const others = [3, 4, 6].map((n, i) => task(n, 20 + i, "queued"));
+      s.rows.push(...others);
+      for (const n of [3, 4, 6]) push(n, "queued");
+      await bannerIs(page, "g more than a page", "(3)");
+      await createHere(s, page, task(5, 30, "queued"));
+      await rowsAre(page, "g more than a page, the own run", [5, 1]);
+      await page.click("#new-tasks-banner");
+      await rowsAre(page, "g more than a page, one click", [5, 4, 3, 1]);
+      await bannerIs(page, "g more than a page, one click", "(1)");
+      await page.click("#new-tasks-banner");
+      await rowsAre(page, "g more than a page, two clicks", [5, 6, 4, 3, 1]);
+      await bannerIs(page, "g more than a page, two clicks", null);
+      if (errors.length) fail(`g more than a page: ${errors.join("; ")}`);
+      await page.close();
+    });
+
+    // The rows below the announced runs went meanwhile: only the own one is
+    // left, and it is newer than they are.
+    await step("g only the own run", async () => {
+      const s = { rows: [task(1, 10, "running")] };
+      const { page, errors, push } = await open(s, { rows: 1 });
+      s.rows.push(task(3, 20, "queued"));
+      push(3, "queued");
+      await bannerIs(page, "g only the own run", "(1)");
+      await createHere(s, page, task(5, 30, "queued"));
+      await rowsAre(page, "g only the own run, created", [5, 1]);
+      s.rows.find((r) => r.id === id(1)).status = "completed";
+      push(1, "completed");
+      await rowsAre(page, "g only the own run, the rest gone", [5]);
+      await page.click("#new-tasks-banner");
+      await rowsAre(page, "g only the own run, clicked", [5, 3]);
+      await bannerIs(page, "g only the own run, clicked", null);
+      if (errors.length) fail(`g only the own run: ${errors.join("; ")}`);
+      await page.close();
+    });
+
+    await step("h", async () => {
+      const s = { page: 3, rows: [task(1, 10, "running"), task(2, 5, "running")] };
+      const { srv, page, errors } = await open(s, { rows: 2 });
+      s.rows.push(...[11, 12, 13, 14, 15, 16, 17].map((n) => task(n, n + 10, "queued")));
+      srv.dropEvents();
+      await until(page, () => document.querySelectorAll("#task-list > .task").length > 2, null, 6000);
+      await rowsAre(page, "h after the reconnect", [17, 16, 15, 14, 13, 12, 11, 1, 2]);
+      await bannerIs(page, "h after the reconnect", null);
+      if (errors.length) fail(`h: ${errors.join("; ")}`);
+      await page.close();
+    });
+
+    await step("h a page fails", async () => {
+      const s = { page: 3, rows: [task(1, 10, "running"), task(2, 5, "running")] };
+      const { srv, page, errors } = await open(s, { rows: 2 });
+      s.rows.push(...[11, 12, 13, 14, 15].map((n) => task(n, n + 10, "queued")));
+      s.broken = (q) => Boolean(q.get("before_ts"));
+      srv.dropEvents();
+      if (!(await waitUntil(() => srv.requests.some((u) => u.startsWith("/api/tasks?") && u.includes("before_ts")), 6000))) fail("h a page fails: the second page was not asked for");
+      await bannerIs(page, "h a page fails", "(3)");
+      await rowsAre(page, "h a page fails", [1, 2]);
+      await page.click("#new-tasks-banner");
+      await rowsAre(page, "h a page fails, one click", [13, 12, 11, 1, 2]);
+      await page.click("#new-tasks-banner");
+      await rowsAre(page, "h a page fails, two clicks", [15, 14, 13, 12, 11, 1, 2]);
+      await bannerIs(page, "h a page fails, two clicks", null);
+      if (errors.length) fail(`h a page fails: ${errors.join("; ")}`);
       await page.close();
     });
 

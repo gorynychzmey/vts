@@ -157,6 +157,29 @@ async function resyncAfterReconnect() {
   // The list was loaded anew meanwhile (another filter, another user): the
   // answer describes one that is no longer on screen.
   if (epoch !== state.taskPaging.epoch) return;
+  let exhausted = fresh.length < pageSize;
+  // More new runs than one page: read on down to the top row, or the ones in
+  // between would be missing from the list (vts-li5u). `met`: it was reached.
+  let met;
+  const top = cursorOf(cards[0]);
+  for (;;) {
+    const lowest = fresh[fresh.length - 1];
+    met = exhausted || !isNewerThan(lowest.created_at, lowest.id, top);
+    if (met) break;
+    let page;
+    try {
+      const params = appendFilterParams(new URLSearchParams({
+        limit: String(pageSize), order: "desc", before_ts: lowest.created_at, before_id: lowest.id,
+      }));
+      page = await api(`/api/tasks?${params.toString()}`);
+    } catch {
+      break;
+    }
+    if (epoch !== state.taskPaging.epoch) return;
+    if (!Array.isArray(page)) break;
+    fresh = fresh.concat(page);
+    exhausted = page.length < pageSize;
+  }
   // An event since the request is newer than this answer.
   const unmoved = (el) => statusRevision(el._runtime) === revisions.get(el);
   fresh.forEach((task) => {
@@ -173,11 +196,11 @@ async function resyncAfterReconnect() {
     );
   });
   // A row the fresh page should hold and does not left Processing while the
-  // stream was down (it completed, or was cancelled). The fresh page covers
+  // stream was down (it completed, or was cancelled). The fresh answer covers
   // everything from its last row up — or the whole list when it is not full.
   const freshIds = new Set(fresh.map((task) => String(task && task.id)));
   const last = fresh[fresh.length - 1];
-  const covers = (el) => fresh.length < pageSize
+  const covers = (el) => exhausted
     || !isNewerThan(last.created_at, last.id, cursorOf(el));
   const gone = cards.filter((el) => !freshIds.has(el.dataset.taskId) && covers(el) && unmoved(el));
   for (const el of gone) await dropTaskRow(el);
@@ -186,10 +209,16 @@ async function resyncAfterReconnect() {
   // Anything on the fresh page we don't have a row for entered Processing
   // while the stream was down; put it in its place rather than rebuilding.
   const known = new Set(cards.map((el) => el.dataset.taskId));
-  fresh
-    .filter((task) => task && task.id && !known.has(String(task.id)))
-    .forEach((task) => insertTaskRowInOrder(task));
-  updateHeadTail();
+  const entered = fresh.filter((task) => task && task.id && !known.has(String(task.id)));
+  if (met) {
+    entered.forEach((task) => insertTaskRowInOrder(task));
+    updateHeadTail();
+  } else {
+    // The runs below these could not be read: the banner's load brings them
+    // all, from the top row up.
+    entered.filter((task) => !findTaskEl(task.id)).forEach((task) => announceRun(task));
+    showNewTasksBanner();
+  }
   void refreshQueuePositions();
 }
 

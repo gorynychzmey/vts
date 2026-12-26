@@ -218,7 +218,9 @@ const state = {
   queueRefreshInFlight: false,
   taskPaging: {
     head: null, tail: null, pageSize: 10,
-    loading: false, exhausted: false, newIds: new Set(), epoch: 0,
+    loading: false, exhausted: false, epoch: 0,
+    // Runs the "New runs" banner announces: id -> {ts, id}, their place.
+    newIds: new Map(),
     // Tasks this tab just created. The server publishes task_status BEFORE
     // returning the HTTP response, so for a slow create (a chunked upload)
     // the SSE event arrives while the request is still in flight — with no
