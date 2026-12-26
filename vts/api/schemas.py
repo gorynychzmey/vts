@@ -512,9 +512,12 @@ class ReprocessPreview(BaseModel):
 
     first_changed: Stage | None
     stages: list[ReprocessStageOut]
+    # The recording's media is gone: only the stages that work from the saved
+    # text can be selected.
+    media_gone: bool = False
     # Why a start with these settings would be refused: the start's own code
-    # (`archived`, `no_media`, `unknown_prompt`, `lock_required`, `lock_lost`,
-    # `being_deleted`, `not_editable`), or a broken stage dependency or a
+    # (`archived`, `no_media`, `needs_media`, `unknown_prompt`, `lock_required`,
+    # `lock_lost`, `being_deleted`, `not_editable`), or a broken stage dependency or a
     # destination that cannot be used, as POST /api/tasks words it.
     error: str | None = None
     # The code of an `error` that is a sentence, for the dialog to translate.

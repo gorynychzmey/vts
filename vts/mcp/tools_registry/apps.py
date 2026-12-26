@@ -263,14 +263,14 @@ def regenerate_state(
     recording: Any, *, unfinished: TaskStatus | None, vendor_prompt: uuid.UUID | None = None,
 ) -> dict[str, Any]:
     """Whether the view may offer to re-run the prompts, and with which set
-    preselected. Computed from the recording: it needs media, must not be
-    archived and must have no unfinished run (the one run `reprocess_recording`
+    preselected. Computed from the recording: it needs its media or its saved
+    text, must not be archived and must have no unfinished run (the one run `reprocess_recording`
     would refuse). `unfinished` is that run's status: a run that has stopped
     (failed, paused, waiting for the user) reads `run_<status>`, one that goes
     on by itself `run_in_progress`. `vendor_prompt` is the id of the user's
     row of the vendor prompt: an order may name the summary by it, while the
     view's boxes (`list_prompts`) name it system:summary."""
-    from vts.api._helpers.base import _find_media_file
+    from vts.services.reprocess import ReprocessRefused, check_recording_state
 
     options = recording.options if isinstance(recording.options, dict) else {}
     current: list[str] = []
@@ -282,14 +282,13 @@ def regenerate_state(
             ref = "system:summary"
         if ref not in current:
             current.append(ref)
-    if recording.archived_at is not None:
-        reason: str | None = "archived"
-    elif _find_media_file(recording.artifact_dir) is None:
-        reason = "no_media"
-    elif unfinished is not None:
+    reason: str | None = None
+    try:
+        check_recording_state(recording)
+    except ReprocessRefused as exc:
+        reason = exc.reason
+    if reason is None and unfinished is not None:
         reason = f"run_{unfinished.value}" if can_resume(unfinished) else "run_in_progress"
-    else:
-        reason = None
     return {
         "available": reason is None,
         "reason": reason,
