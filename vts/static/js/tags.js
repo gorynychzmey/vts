@@ -143,6 +143,19 @@ function buildTagChip(name, { isNew = false, onRemove = null } = {}) {
   return chip;
 }
 
+// What a tag field picks from. Entries are {value, label}: tags go by name,
+// the people filter brings its own vocabulary of ids. `freeText`: typed text is
+// itself a value (commas separate, the tag name limit applies).
+const TAG_VOCAB = {
+  entries: () => tagsCache.map((tag) => ({ value: tag.name, label: tag.name })),
+  find: (value) => {
+    const tag = findCachedTag(value);
+    return tag ? { value: tag.name, label: tag.name } : null;
+  },
+  load: () => loadTags(),
+  freeText: true,
+};
+
 /** The tag field: chips for the chosen tags and an input with suggestions
  *  from tagsCache, filtered by the typed text (by key). Enter, comma or a
  *  suggestion click adds; arrows move through the suggestions; × or Backspace
@@ -159,6 +172,7 @@ function createTagField({
   onSubmit = null,
   onCancel = null,
   onLeave = null,
+  vocab = TAG_VOCAB,
 } = {}) {
   const root = document.createElement("div");
   root.className = "tag-field";
@@ -192,14 +206,19 @@ function createTagField({
   // Which chips read as new depends on tagsCache; repaint only when that
   // changes, so a refresh does not swap a chip out from under the pointer.
   let paintedAs = "";
-  const chipState = () => names.map((n) => `${n}\u0000${findCachedTag(n) ? 0 : 1}`).join("\u0001");
+  // A value the vocabulary does not know: a new tag, or a person not read yet.
+  const labelOf = (value) => vocab.find(value)?.label ?? (vocab.freeText ? value : "…");
+  const chipState = () => names.map((n) => `${n}\u0000${labelOf(n)}\u0000${vocab.find(n) ? 0 : 1}`).join("\u0001");
 
   function renderChips() {
     paintedAs = chipState();
+    // The chips are made anew: one that has the keyboard focus hands it on
+    // first, or it would fall out of the field.
+    if (chipsEl.contains(document.activeElement)) input.focus();
     chipsEl.replaceChildren(
       ...names.map((name) =>
-        buildTagChip(name, {
-          isNew: !findCachedTag(name),
+        buildTagChip(labelOf(name), {
+          isNew: vocab.freeText && !vocab.find(name),
           onRemove: () => {
             names = names.filter((n) => n !== name);
             renderChips();
@@ -213,11 +232,11 @@ function createTagField({
 
   function add(raw) {
     const name = normalizeTagName(raw);
-    if (!name || Array.from(name).length > TAG_NAME_MAX) return false;
-    const existing = findCachedTag(name);
+    if (!name || (vocab.freeText && Array.from(name).length > TAG_NAME_MAX)) return false;
+    const existing = vocab.find(name);
     if (!existing && !allowCreate) return false;
     // An existing tag is shown under its stored spelling.
-    const display = existing ? existing.name : name;
+    const display = existing ? existing.value : name;
     if (has(display)) return true; // a duplicate is consumed, not added
     names.push(display);
     renderChips();
@@ -237,16 +256,16 @@ function createTagField({
 
   function openSuggestions() {
     const query = tagKey(input.value);
-    shown = tagsCache.filter((tag) => !has(tag.name) && (!query || tagKey(tag.name).includes(query)));
+    shown = vocab.entries().filter((e) => !has(e.value) && (!query || tagKey(e.label).includes(query)));
     active = -1;
     list.replaceChildren(
-      ...shown.map((tag) => {
+      ...shown.map((entry) => {
         const li = document.createElement("li");
         li.className = "tag-suggestion";
         li.setAttribute("role", "option");
-        li.textContent = tag.name;
+        li.textContent = entry.label;
         li.addEventListener("click", () => {
-          add(tag.name);
+          add(entry.value);
           input.value = "";
           openSuggestions();
         });
@@ -268,7 +287,7 @@ function createTagField({
 
   input.addEventListener("input", () => {
     const value = input.value;
-    if (value.includes(",")) {
+    if (vocab.freeText && value.includes(",")) {
       // A pasted "a, b" adds both; whatever follows the last comma stays typed.
       const parts = value.split(",");
       input.value = parts.pop();
@@ -277,7 +296,7 @@ function createTagField({
     openSuggestions();
   });
   // After the split above: the limit is one name's, not a pasted list's.
-  limitTagInput(input);
+  if (vocab.freeText) limitTagInput(input);
 
   input.addEventListener("keydown", (event) => {
     // An IME is still composing: Enter or comma belongs to it, not to us.
@@ -296,9 +315,10 @@ function createTagField({
       // A picker that only takes existing tags reads partial text as "the
       // first match", since the text itself can never become a tag.
       const pick = active >= 0 ? shown[active]
-        : (!allowCreate && normalizeTagName(input.value) && !findCachedTag(input.value) ? shown[0] : null);
+        : (!allowCreate && normalizeTagName(input.value) && !vocab.find(input.value)
+          ? shown.find((e) => tagKey(e.label) === tagKey(input.value)) || shown[0] : null);
       if (pick) {
-        add(pick.name);
+        add(pick.value);
         input.value = "";
         openSuggestions();
       } else if (commitPending()) {
@@ -306,7 +326,7 @@ function createTagField({
       } else {
         openSuggestions();
       }
-    } else if (event.key === ",") {
+    } else if (event.key === "," && vocab.freeText) {
       event.preventDefault();
       commitPending();
       openSuggestions();
@@ -333,7 +353,7 @@ function createTagField({
   root.addEventListener("focusin", (event) => {
     if (event.relatedTarget instanceof Node && root.contains(event.relatedTarget)) return;
     openSuggestions();
-    void loadTags().then(() => {
+    void vocab.load().then(() => {
       if (chipState() !== paintedAs) renderChips();
       if (root.contains(document.activeElement)) openSuggestions();
     });
@@ -443,75 +463,105 @@ function resetFormTags() {
   formTagField.setNames(presetTagContribution);
 }
 
-// ---- tag filters (task list and library) ----
-// The tag field limited to existing tags, plus an all/any choice that only
-// shows once two or more tags are chosen (with one they mean the same).
+// ---- list filters over a tag field (task list and library) ----
+// The tag field limited to what exists, plus an all/any choice that only shows
+// once two or more are chosen (with one they mean the same). The tag filter and
+// the people filter (person-filter.js) are both made of this. `scopes` holds
+// {field, match} per list; `param` names the query params, `segment` the ids of
+// the choice, `labelKey` the field's label.
+function createListFilter({ scopes, param, segment, labelKey, vocab }) {
+  const matchSeg = (scope) =>
+    document.getElementById(`${scope === "tasks" ? "filter" : "library"}-${segment}-match`);
 
-function tagMatchSeg(scope) {
-  return document.getElementById(scope === "tasks" ? "filter-tags-match" : "library-tags-match");
+  const values = (scope) => {
+    const field = scopes[scope].field;
+    return field ? field.getNames() : [];
+  };
+
+  function syncMatch(scope) {
+    const seg = matchSeg(scope);
+    if (!seg) return;
+    seg.classList.toggle("hidden", values(scope).length < 2);
+    seg.querySelectorAll("button[data-match]").forEach((btn) => {
+      const on = btn.dataset.match === scopes[scope].match;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    });
+  }
+
+  // Sets the filter without firing its change (a restore, a reset, a repaint).
+  function set(scope, chosen, match) {
+    const f = scopes[scope];
+    f.match = match === "any" ? "any" : "all";
+    if (f.field) f.field.setNames(chosen);
+    syncMatch(scope);
+  }
+
+  // One `param` per chosen value and, with two or more, `<param>_match`.
+  function appendParams(params, scope) {
+    const chosen = values(scope);
+    chosen.forEach((value) => params.append(param, value));
+    if (chosen.length >= 2) params.set(`${param}_match`, scopes[scope].match);
+    return params;
+  }
+
+  function build(scope, hostId, onChange) {
+    const host = document.getElementById(hostId);
+    if (!host) return;
+    const f = scopes[scope];
+    f.field = createTagField({
+      container: host,
+      allowCreate: false,
+      vocab,
+      onChange: () => {
+        syncMatch(scope);
+        onChange();
+      },
+    });
+    // A filter picks from what exists, so it is labelled "Tags", not "Add a tag".
+    for (const attr of ["data-i18n-placeholder", "data-i18n-aria-label"]) {
+      f.field.input.setAttribute(attr, labelKey);
+    }
+    f.field.input.placeholder = t(labelKey);
+    f.field.input.setAttribute("aria-label", t(labelKey));
+    matchSeg(scope)?.querySelectorAll("button[data-match]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (f.match === btn.dataset.match) return;
+        f.match = btn.dataset.match;
+        syncMatch(scope);
+        onChange();
+      });
+    });
+    syncMatch(scope);
+  }
+
+  return { values, syncMatch, set, appendParams, build };
 }
 
+const tagListFilter = createListFilter({
+  scopes: tagFilters, param: "tag", segment: "tags", labelKey: "tags.label", vocab: TAG_VOCAB,
+});
+
 function tagFilterNames(scope) {
-  const field = tagFilters[scope].field;
-  return field ? field.getNames() : [];
+  return tagListFilter.values(scope);
 }
 
 function syncTagMatch(scope) {
-  const seg = tagMatchSeg(scope);
-  if (!seg) return;
-  seg.classList.toggle("hidden", tagFilterNames(scope).length < 2);
-  seg.querySelectorAll("button[data-match]").forEach((btn) => {
-    const on = btn.dataset.match === tagFilters[scope].match;
-    btn.classList.toggle("active", on);
-    btn.setAttribute("aria-pressed", String(on));
-  });
+  tagListFilter.syncMatch(scope);
 }
 
-// Sets the filter without firing its change (a restore or a reset).
 function setTagFilter(scope, names, match) {
-  const f = tagFilters[scope];
-  f.match = match === "any" ? "any" : "all";
-  if (f.field) f.field.setNames(names);
-  syncTagMatch(scope);
+  tagListFilter.set(scope, names, match);
 }
 
-/** The tag filter as query params: one `tag` per chosen tag and, with two or
- *  more, `tag_match`. Every request of that list sends it, like q and dates. */
+/** The tag filter as query params. Every request of that list sends it, like q
+ *  and dates. */
 function appendTagParams(params, scope) {
-  const names = tagFilterNames(scope);
-  names.forEach((name) => params.append("tag", name));
-  if (names.length >= 2) params.set("tag_match", tagFilters[scope].match);
-  return params;
+  return tagListFilter.appendParams(params, scope);
 }
 
-function buildTagFilter(scope, hostId, onChange) {
-  const host = document.getElementById(hostId);
-  if (!host) return;
-  const f = tagFilters[scope];
-  f.field = createTagField({
-    container: host,
-    allowCreate: false,
-    onChange: () => {
-      syncTagMatch(scope);
-      onChange();
-    },
-  });
-  // A filter picks from what exists, so it is labelled "Tags", not "Add a tag".
-  f.field.input.setAttribute("data-i18n-placeholder", "tags.label");
-  f.field.input.placeholder = t("tags.label");
-  tagMatchSeg(scope)?.querySelectorAll("button[data-match]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      if (f.match === btn.dataset.match) return;
-      f.match = btn.dataset.match;
-      syncTagMatch(scope);
-      onChange();
-    });
-  });
-  syncTagMatch(scope);
-}
-
-buildTagFilter("tasks", "filter-tags", () => onFilterChanged());
-buildTagFilter("library", "library-tags", () => reloadLibraryFiltered(0));
+tagListFilter.build("tasks", "filter-tags", () => onFilterChanged());
+tagListFilter.build("library", "library-tags", () => reloadLibraryFiltered(0));
 
 // After the user's tags loaded: drop filter tags that no longer exist (deleted,
 // or another user's after a switch) and repaint the rest under their stored

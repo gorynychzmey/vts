@@ -199,6 +199,8 @@ async def list_recordings(
     recording_id: list[uuid.UUID] | None = Query(default=None),
     tag: list[str] | None = Query(default=None),
     tag_match: Literal["all", "any"] = "all",
+    person: list[uuid.UUID] | None = Query(default=None),
+    person_match: Literal["all", "any"] = "all",
     only_new: bool = False,
     user: AuthenticatedUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_session_dep),
@@ -206,7 +208,7 @@ async def list_recordings(
     """The user's recordings, newest first by when each got text, filtered
     server-side. Page with `limit`/`offset` or the `before_*`/`after_*`
     cursors plus `order`. Repeatable filters: `task_id` (any run of it),
-    `recording_id`, `tag` (with `tag_match=all|any`).
+    `recording_id`, `tag` and `person` (with `tag_match`/`person_match`).
     """
     # The filters live here rather than in the browser because the client only
     # holds the pages it has loaded: filtering there answers "not among the 30
@@ -228,6 +230,7 @@ async def list_recordings(
         task_ids=task_id or None,
         recording_ids=recording_id or None,
         tags=tag_filter_or_none(tag), tag_match=tag_match, only_new=only_new,
+        persons=person, person_match=person_match,
     )
     items = await repo.list_recordings(
         user_id, limit=limit, offset=offset, before=before, after=after,

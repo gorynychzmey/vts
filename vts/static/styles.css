@@ -6195,6 +6195,20 @@ dialog:not([open]) {
   min-width: 0;
 }
 
+/* With two or more chosen the all/any choice shows: the picker then asks for
+   room for both, or takes the next row, so the chips keep a field to sit in. */
+.filter-tags-wrap:has(> .tag-match-seg:not(.hidden)) {
+  flex-basis: 22rem;
+}
+
+/* On a phone each picker takes its own row, so what follows it in the bar
+   cannot squeeze its chips into a sliver. */
+@media (max-width: 600px) {
+  .filter-tags-wrap {
+    flex-basis: 100%;
+  }
+}
+
 /* .segmented is display:flex, which a bare .hidden does not beat. */
 .tag-match-seg.hidden {
   display: none;

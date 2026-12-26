@@ -338,6 +338,7 @@ window.__VTS_I18N.de = {
 "tasks.more_actions": "Weitere Aktionen",
 "menu.rename": "Umbenennen",
 "menu.edit_tags": "Tags bearbeiten",
+"people.label": "Personen",
 "tags.label": "Tags",
 "tags.placeholder": "Tag hinzufügen…",
 "tags.new": "neu",

@@ -21,13 +21,17 @@ function currentFilters() {
     created_to: filterInputs.to?.value || "",
     tags: tagFilterNames("tasks"),
     tag_match: tagFilters.tasks.match,
+    persons: personFilterIds("tasks"),
+    person_match: personFilters.tasks.match,
   };
 }
 
-// tag_match alone narrows nothing, so it does not count (the server agrees).
+// A match mode alone narrows nothing, so it does not count (the server agrees).
 function hasActiveFilters() {
   const f = currentFilters();
-  return Boolean(f.q || f.source_type || f.created_from || f.created_to || f.tags.length);
+  return Boolean(
+    f.q || f.source_type || f.created_from || f.created_to || f.tags.length || f.persons.length
+  );
 }
 
 /** The moments the date filters stand for, "" for one that is not set.
@@ -95,7 +99,7 @@ function appendFilterParams(params) {
   const day = filterDayBounds(f);
   if (day.from) params.set("created_from", day.from);
   if (day.to) params.set("created_to", day.to);
-  return appendTagParams(params, "tasks");
+  return appendPersonParams(appendTagParams(params, "tasks"), "tasks");
 }
 
 function saveFilters() {
@@ -103,7 +107,9 @@ function saveFilters() {
     if (!hasActiveFilters()) {
       window.sessionStorage.removeItem(FILTERS_STORAGE_KEY);
     } else {
-      window.sessionStorage.setItem(FILTERS_STORAGE_KEY, JSON.stringify(currentFilters()));
+      // The chosen people are the viewed user's: saved with whose they are.
+      const saved = { ...currentFilters(), persons_of: state.actingAs };
+      window.sessionStorage.setItem(FILTERS_STORAGE_KEY, JSON.stringify(saved));
     }
   } catch {
     // Private mode / storage disabled: filtering still works, it just does
@@ -128,6 +134,13 @@ function restoreFilters() {
       "tasks",
       Array.isArray(saved.tags) ? saved.tags.filter((n) => typeof n === "string") : [],
       saved.tag_match
+    );
+    // Ids; prunePersonFilters() checks them once the registry loads.
+    setPersonFilter(
+      "tasks",
+      Array.isArray(saved.persons) && saved.persons_of === state.actingAs
+        ? saved.persons.filter((id) => typeof id === "string") : [],
+      saved.person_match
     );
     // Same reason as the clear button: a restored filter has to show up on the
     // segmented skin, and .value assignment fires no event.
@@ -167,9 +180,13 @@ function updateEmptyState() {
  * excluded by the filter would pop into a filtered list on its next update.
  * Mirrors the server's predicates; the server stays the authority for what a
  * page contains.
+ *
+ * The task does not say whom its recording features. With people chosen the
+ * answer is no, unless the caller has asked the server (`peopleChecked`).
  */
-function taskMatchesFilters(task) {
+function taskMatchesFilters(task, { peopleChecked = false } = {}) {
   const f = currentFilters();
+  if (f.persons.length && !peopleChecked) return false;
   if (f.source_type) {
     const isFile = String(task.source_url || "").startsWith("file://");
     if (f.source_type === "file" && !isFile) return false;
@@ -263,6 +280,7 @@ document.getElementById("filter-clear")?.addEventListener("click", () => {
   if (filterInputs.from) filterInputs.from.value = "";
   if (filterInputs.to) filterInputs.to.value = "";
   setTagFilter("tasks", [], "all");
+  setPersonFilter("tasks", [], "all");
   // Assigning .value does not fire `change`, so the segmented skin would keep
   // showing the cleared filter as active.
   renderFilterTypeSegments();
