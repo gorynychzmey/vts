@@ -30,7 +30,6 @@ from vts.api._helpers.recording_content import (  # noqa: F401 — re-exported
     _MAX_TEXT_SLICE_CHARS,
     _parse_range_header,
     _serve_text,
-    recording_entries,
     recording_for_task_or_404,
     recording_subtitles,
     serve_recording_text,
@@ -78,25 +77,6 @@ async def get_transcript(
 
 
 @router.get(
-    "/api/tasks/{task_id}/transcript-entries",
-    include_in_schema=False,
-)
-async def get_transcript_entries(
-    task_id: uuid.UUID,
-    user: AuthenticatedUser = Depends(get_current_user),
-    session: AsyncSession = Depends(get_session_dep),
-) -> dict[str, Any]:
-    """Two-level transcript, addressed by task: blocks (ASR segment /
-    speaker turn) each carrying a resolved speaker `label` and a list of
-    clickable `sentences` with their own timecodes (vts-at8, vts-u6w).
-    Returns {"blocks": []} (200, not 404) when the transcript isn't ready
-    yet, so the page can poll on transcript_updated without special-casing
-    the not-ready state. A task with no recording (legacy row) is a 404."""
-    recording = await recording_for_task_or_404(Repo(session), uuid.UUID(user.id), task_id)
-    return await recording_entries(recording, session)
-
-
-@router.get(
     "/api/tasks/{task_id}/subtitles",
     responses={
         200: {
@@ -124,7 +104,7 @@ async def get_subtitles(
     #
     # Not-ready yields 200 with an empty track, not 404, so a caller can show an
     # empty subtitle view without special-casing it — matching how
-    # /transcript-entries returns an empty block list.
+    # /api/recordings/{id}/entries returns an empty block list.
     recording = await recording_for_task_or_404(Repo(session), uuid.UUID(user.id), task_id)
     return await recording_subtitles(recording, session)
 

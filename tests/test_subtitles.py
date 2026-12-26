@@ -256,7 +256,7 @@ async def test_subtitles_endpoint_returns_empty_track_when_not_ready(
         await session.commit()
 
     # No transcript yet -> a valid header-only track (200), matching how
-    # /transcript-entries returns an empty block list rather than a 404.
+    # /api/recordings/{id}/entries returns an empty block list rather than a 404.
     r = await client.get(f"/api/tasks/{task_id}/subtitles")
     assert r.status_code == 200, r.text
     assert r.text.strip() == "WEBVTT"

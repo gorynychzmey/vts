@@ -11,6 +11,8 @@ thing an LLM client reads before choosing.
 """
 from __future__ import annotations
 
+import pytest
+
 
 async def _tools():
     from vts.mcp.server import build_mcp_server
@@ -55,6 +57,19 @@ async def test_the_task_tools_are_still_there() -> None:
     tools = await _tools()
     for name in ("get_transcript", "get_status", "list_tasks"):
         assert name in tools
+
+
+@pytest.mark.parametrize("old, new", [
+    ("get_transcript", "get_recording_transcript"),
+    ("get_prompt_result", "get_recording_prompt_result"),
+])
+async def test_the_task_tools_name_their_successor(old, new) -> None:
+    """vts-xm9y: with two ways to one text, a client picks at random unless the
+    description says which to take."""
+    tools = await _tools()
+    description = tools[old].description or ""
+    assert "Deprecated" in description
+    assert new in description and new in tools
 
 
 # ---------------------------------------------------- links a client can follow

@@ -4,7 +4,7 @@ rerender_transcript on speaker resolve/save, so both the /player page and the
 main SPA can re-fetch the transcript live rather than each owning ad-hoc
 refresh logic.
 
-Also covers GET /api/tasks/{id}/transcript-entries, the JSON endpoint the
+Also covers GET /api/recordings/{id}/entries, the JSON endpoint the
 /player page pulls when it receives the event.
 """
 from __future__ import annotations
@@ -63,7 +63,7 @@ def test_merge_transcript_step_publishes_transcript_updated(
     assert str(events[0]["task_id"]) == str(st.task_id)
 
 
-# ------------------------------------------------------- transcript-entries API
+# ------------------------------------------------------- recording entries API
 
 @pytest.mark.asyncio
 async def test_transcript_entries_endpoint_returns_entries(authed_app, client, tmp_path):
@@ -88,7 +88,7 @@ async def test_transcript_entries_endpoint_returns_entries(authed_app, client, t
     task_id = uuid.uuid4()
     async with factory() as session:
         repo = Repo(session)
-        await repo.create_task(
+        task = await repo.create_task(
             user_id=uuid.UUID(_TEST_USER_ID),
             source_url="https://example.com/v",
             options={"transcript": True},
@@ -97,7 +97,7 @@ async def test_transcript_entries_endpoint_returns_entries(authed_app, client, t
         )
         await session.commit()
 
-    r = await client.get(f"/api/tasks/{task_id}/transcript-entries")
+    r = await client.get(f"/api/recordings/{task.recording_id}/entries")
     assert r.status_code == 200, r.text
     payload = r.json()
     # Two-level shape: blocks, each with clickable sentences (vts-u6w).
@@ -199,7 +199,7 @@ async def test_transcript_entries_endpoint_empty_when_no_transcript(authed_app, 
     task_id = uuid.uuid4()
     async with factory() as session:
         repo = Repo(session)
-        await repo.create_task(
+        task = await repo.create_task(
             user_id=uuid.UUID(_TEST_USER_ID),
             source_url="https://example.com/v",
             options={"transcript": True},
@@ -208,6 +208,6 @@ async def test_transcript_entries_endpoint_empty_when_no_transcript(authed_app, 
         )
         await session.commit()
 
-    r = await client.get(f"/api/tasks/{task_id}/transcript-entries")
+    r = await client.get(f"/api/recordings/{task.recording_id}/entries")
     assert r.status_code == 200, r.text
     assert r.json()["blocks"] == []
