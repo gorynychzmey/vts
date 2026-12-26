@@ -92,7 +92,7 @@ async def _preview(client, rec_id, options, **extra) -> dict:
     return resp.json()
 
 
-UNTOUCHED = {"first_changed": None, "stages": EVERY_STAGE, "error": None}
+UNTOUCHED = {"first_changed": None, "stages": EVERY_STAGE, "error": None, "error_code": None}
 
 
 # --- an untouched dialog changes nothing ------------------------------------
@@ -278,13 +278,83 @@ async def test_a_destination_the_start_refuses_is_refused_by_the_preview(
     rec_id = await _seeded(factory, root)
     options = {**FORM_SEEDED, "delivery": [{"deliver_to": GHOST_TARGET}]}
 
+    await _refused_with_a_code(
+        client, rec_id, options, "delivery",
+        text=f"Unknown delivery target: {GHOST_TARGET}", code="unknown_destination",
+    )
+    assert _versions(root) == []
+
+
+async def _refused_with_a_code(client, rec_id, options, stage, *, text, code) -> None:
+    """The start and the preview refuse with the same English sentence and the
+    code the dialog translates (vts-i9ao)."""
     resp = await client.post(f"/api/recordings/{rec_id}/reprocess", json={
-        "options": options, "start_stage": "delivery",
+        "options": options, "start_stage": stage,
     })
     assert resp.status_code == 422
-    assert resp.json() == {"detail": f"Unknown delivery target: {GHOST_TARGET}"}
+    assert resp.json() == {"detail": text, "code": code}
     preview = await _preview(client, rec_id, options)
-    assert preview["error"] == f"Unknown delivery target: {GHOST_TARGET}"
+    assert (preview["error"], preview["error_code"]) == (text, code)
+
+
+@pytest.mark.asyncio
+async def test_a_destination_whose_adapter_is_not_loaded_is_refused_with_a_code(
+    authed_app, client, monkeypatch, tmp_path,
+):
+    import vts.delivery.registry as registry
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id = await _seeded(factory, root)
+    target = await _destination(factory, monkeypatch)
+
+    def _gone(name):
+        raise registry.UnknownAdapter(name)
+
+    monkeypatch.setattr(registry, "get_adapter", _gone)
+    await _refused_with_a_code(
+        client, rec_id, {**FORM_SEEDED, "delivery": [{"deliver_to": target}]}, "delivery",
+        text="Delivery target 'out' uses adapter 'rec', which is not available right now",
+        code="destination_unavailable",
+    )
+    assert _versions(root) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change,text,code", [
+    ({"transcript": False}, "prompts require transcript", "prompts_need_transcript"),
+    ({"transcript": False, "prompts": []}, "diarize requires transcript", "speakers_need_transcript"),
+    ({"diarize": False, "speaker_no_manual_stop": True},
+     "speaker_no_manual_stop requires diarize", "no_stop_needs_speakers"),
+])
+async def test_a_broken_setting_dependency_is_refused_with_a_code(
+    authed_app, client, tmp_path, change, text, code,
+):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id = await _seeded(factory, root)
+    await _refused_with_a_code(
+        client, rec_id, {**FORM_SEEDED, **change}, "download", text=text, code=code)
+    assert _versions(root) == []
+
+
+@pytest.mark.asyncio
+async def test_a_delivery_of_an_unselected_prompt_is_refused_with_a_code(
+    authed_app, client, monkeypatch, tmp_path,
+):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    rec_id = await _seeded(factory, root)
+    target = await _destination(factory, monkeypatch)
+    for prompts, variant, text in (
+        ([], "summary", "delivery variant 'summary' requires prompts"),
+        (FORM_SEEDED["prompts"], f"user:{GHOST_PROMPT}",
+         f"delivery variant 'user:{GHOST_PROMPT}' needs that prompt selected"),
+    ):
+        await _refused_with_a_code(client, rec_id, {
+            **FORM_SEEDED, "prompts": prompts,
+            "delivery": [{"deliver_to": target, "variant": variant}],
+        }, "download", text=text, code="delivery_needs_prompt")
     assert _versions(root) == []
 
 

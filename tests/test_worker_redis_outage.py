@@ -39,7 +39,7 @@ from tests.test_edit_apply import (  # noqa: F401 - fixtures
 )
 from tests.test_edit_lock import _CapturingRedis
 from tests.test_worker_holds_run import STEPS, _rerun, _status_is, _steps_that_tell_their_settings
-from vts.db.models import TaskStatus
+from vts.db.models import Recording, TaskStatus
 from vts.delivery.consumer import delivery_loop
 from vts.worker.lanes import LaneManager
 
@@ -710,8 +710,8 @@ async def test_a_delete_during_the_outage_takes_effect_after_it(
     monkeypatch.setattr(main_mod.WorkerPool, "interrupt_deleted", _nothing, raising=False)
     factory, run_id, pool = await _pool_on_a_step(authed_app, redis, tmp_path, monkeypatch)
     redis.go_away()
-    with contextlib.suppress(RedisConnectionError):
-        await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+    resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+    assert (resp.status_code, resp.json()["results"]) == (200, {str(run_id): "deleting"})
     assert (await _run(factory, run_id)).options.get("delete_requested")
     for _ in range(3):
         await pool.tick()
@@ -739,8 +739,10 @@ async def test_a_delete_whose_cancel_only_the_api_could_not_send(
             k: v for k, v in run.options.items() if k != "base_version"
         })
     redis.go_away(silent=True)
-    with contextlib.suppress(RedisTimeoutError):
-        await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+    resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+    assert (resp.status_code, resp.json()["results"]) == (
+        200, {str(run_id): "deleting" if run_of == "a rerun" else "deleted"},
+    )
     redis.away = redis_is == "still away"
     assert _flags(redis, run_id) == set()
 
@@ -817,6 +819,73 @@ async def test_a_delete_that_is_not_committed_asks_for_no_cancel(
             await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
     assert _flags(redis, run_id) == set()
     assert (await _run(factory, run_id)).status == TaskStatus.queued
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("committed", [True, False])
+async def test_deleting_a_recording_asks_for_the_cancel_once_it_is_committed(
+    authed_app, client, redis, tmp_path, monkeypatch, committed,
+):
+    """Asked for before, a delete that failed interrupted the run all the same."""
+    from vts.api._helpers import recordings as helpers
+
+    _app, factory = authed_app
+    run_id, rec_id = await _queued_first_run(factory, tmp_path / "art")
+    if committed:
+        resp = await client.delete(f"/api/recordings/{rec_id}")
+        assert resp.status_code == 200
+        assert await _run(factory, run_id) is None
+        assert _flags(redis, run_id) == {"cancel"}
+        return
+
+    async def _no_connection(*args, **kwargs):
+        raise OSError("the database is gone")
+
+    monkeypatch.setattr(helpers, "delete_recording", _no_connection)
+    with pytest.raises(OSError):
+        await client.delete(f"/api/recordings/{rec_id}")
+    assert _flags(redis, run_id) == set()
+    assert (await _run(factory, run_id)).status == TaskStatus.queued
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("committed", [True, False])
+async def test_the_mcp_delete_of_a_run_without_a_recording_does_so_too(
+    authed_app, redis, tmp_path, monkeypatch, committed,
+):
+    from fastmcp import Client
+
+    import vts.mcp.server as server_mod
+    import vts.mcp.tools_registry.tasks as tools_mod
+
+    _app, factory = authed_app
+    run_id, rec_id = await _queued_first_run(factory, tmp_path / "art")
+    user_id = (await _run(factory, run_id)).user_id
+    await _set(factory, run_id, recording_id=None)
+    async with factory() as session:
+        await session.delete(await session.get(Recording, rec_id))
+        await session.commit()
+
+    async def _user(_session):
+        user = SimpleNamespace(id=str(user_id), requested_by="u", acting_as="u")
+        return user, main_mod.get_settings()
+
+    async def _no_connection(*args, **kwargs):
+        raise OSError("the database is gone")
+
+    monkeypatch.setattr(tools_mod, "mcp_authenticate", _user)
+    monkeypatch.setattr(tools_mod, "get_db_session_factory", lambda: factory)
+    monkeypatch.setattr(tools_mod, "make_redis", lambda url: redis)
+    if not committed:
+        monkeypatch.setattr(tools_mod, "cancel_and_delete_run", _no_connection)
+    async with Client(server_mod.build_mcp_server()) as mcp:
+        answer = await mcp.call_tool(
+            "delete_task", {"task_id": str(run_id)}, raise_on_error=False,
+        )
+    assert answer.is_error is not committed
+    assert _flags(redis, run_id) == ({"cancel"} if committed else set())
+    left = await _run(factory, run_id)
+    assert left is None if committed else left.status == TaskStatus.queued
 
 
 @pytest.mark.asyncio
@@ -1129,6 +1198,157 @@ async def test_a_redis_that_refuses_to_write_does_not_end_the_loop(
     await pool.reap()
     assert pool.active_count == 0
     assert "could not withdraw the cancel" in caplog.text
+
+
+def _refusing_to_write(redis, monkeypatch, *, only: str = "") -> list[str]:
+    """Redis answers, but refuses to set the keys that contain `only`. Returns
+    the keys it refused."""
+    asked: list[str] = []
+    accept = redis.set
+
+    async def _set_refused(key, value, ex=None) -> None:
+        if only in key:
+            asked.append(key)
+            raise ResponseError("MISCONF Redis is configured to save RDB snapshots")
+        await accept(key, value, ex=ex)
+
+    monkeypatch.setattr(redis, "set", _set_refused)
+    return asked
+
+
+@pytest.mark.asyncio
+async def test_a_pause_refused_after_the_outage_is_honoured_once_redis_writes(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """Redis came back without its data and refuses to write: the error ended
+    the loop, whose teardown interrupts every run."""
+    monkeypatch.setattr(main_mod, "_PAUSE_GRACE_S", 0.05)
+    monkeypatch.setattr(main_mod, "_REFUSED_PAUSE_S", 0.05, raising=False)
+    _app, factory = authed_app
+    _rec_id, run_id = await _rerun(factory, tmp_path / "art")
+    inside, stopped = asyncio.Event(), asyncio.Event()
+
+    async def _step() -> None:
+        inside.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    _steps_that_tell_their_settings(
+        monkeypatch, tmp_path / "art", {"transcribe_segments": _step},
+    )
+    proc = _processor(factory, tmp_path, monkeypatch, _redis_bus(redis))
+    async with _worker(monkeypatch, factory, redis, proc) as worker:
+        await asyncio.wait_for(inside.wait(), timeout=10)
+        resp = await client.post("/api/tasks/pause", json={"task_ids": [str(run_id)]})
+        assert resp.json()["results"] == {str(run_id): "paused"}
+        met, look = asyncio.Event(), redis.exists
+
+        async def _look(*keys) -> int:
+            if redis.away:
+                met.set()
+            return await look(*keys)
+
+        monkeypatch.setattr(redis, "exists", _look)
+        redis.go_away()
+        # The pool itself, not only the subscription, which asks more often.
+        await asyncio.wait_for(met.wait(), timeout=10)
+        redis.store.clear()
+        with monkeypatch.context() as refusing:
+            asked = _refusing_to_write(redis, refusing, only=":pause")
+            redis.away = False
+
+            async def _tried_again() -> bool:
+                return len(asked) >= 2 or worker.done()
+
+            await _until(_tried_again, tries=500)
+            assert not worker.done() and not stopped.is_set()
+        await asyncio.wait_for(stopped.wait(), timeout=10)
+
+        async def _let_go() -> bool:
+            return _flags(redis, run_id) == set()
+
+        await _until(_let_go)
+        assert not worker.done()
+        assert (await _run(factory, run_id)).status == TaskStatus.paused
+
+
+@pytest.mark.asyncio
+async def test_a_refused_pause_does_not_keep_the_other_runs_from_theirs(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(main_mod, "_PAUSE_GRACE_S", 0.0)
+    _app, factory = authed_app
+    proc = _processor(factory, tmp_path, monkeypatch, _redis_bus(redis))
+
+    async def _endless(_task_id) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(proc, "process_task", _endless)
+    pool = _pool(factory, proc, redis)
+    pool._max_active = 2
+    for name in ("a", "b"):
+        await _queued_first_run(factory, tmp_path / name)
+    await pool.tick()
+    refused, other = pool._active
+    for run_id in (refused, other):
+        await _set(factory, run_id, status="paused")
+    pool._requests_unknown = True
+    _refusing_to_write(redis, monkeypatch, only=str(refused))
+
+    async def _let_go() -> bool:
+        return other not in pool._active
+
+    await _ticks_until(pool, _let_go)
+    assert list(pool._active) == [refused] and not pool._active[refused].done()
+    assert (await _run(factory, other)).status == TaskStatus.paused
+    # The refused run's row is not left locked: a resume does not wait for it.
+    resp = await asyncio.wait_for(
+        client.post("/api/tasks/resume", json={"task_ids": [str(refused)]}), timeout=5,
+    )
+    assert resp.json()["results"] == {str(refused): "queued"}
+    await pool.cancel_all()
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_run_is_interrupted_though_redis_refuses_its_cancel(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(main_mod, "_DELETED_LOOK_S", 0.0)
+    factory, run_id, pool = await _pool_on_a_step(authed_app, redis, tmp_path, monkeypatch)
+    redis.go_away()
+    with contextlib.suppress(RedisConnectionError):
+        await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+    pool._requests_unknown = True
+    asked = _refusing_to_write(redis, monkeypatch)
+    redis.away = False
+    await _ticks_until(pool, _status_is(factory, run_id, "gone"))
+    assert asked and pool.active_count == 0
+
+
+@pytest.mark.asyncio
+async def test_a_refused_request_is_not_repeated_on_every_tick_and_logged_once(
+    authed_app, client, redis, tmp_path, monkeypatch, caplog,
+):
+    factory, run_id, pool = await _pool_on_a_step(authed_app, redis, tmp_path, monkeypatch)
+    await _set(factory, run_id, status="paused")
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(main_mod.time, "monotonic", lambda: clock["now"])
+    pool._requests_unknown = True
+    with monkeypatch.context() as refusing:
+        asked = _refusing_to_write(redis, refusing)
+        for _ in range(3):
+            await pool.watch_cancels()
+        assert len(asked) == 1
+        clock["now"] += main_mod._REFUSED_PAUSE_S
+        await pool.watch_cancels()
+        assert len(asked) == 2
+    assert caplog.text.count("Redis refuses the pause or cancel") == 1
+    clock["now"] += main_mod._REFUSED_PAUSE_S
+    await pool.watch_cancels()
+    assert _flags(redis, run_id) == {"pause"} and not pool._requests_unknown
+    await pool.cancel_all()
 
 
 @pytest.mark.asyncio

@@ -248,7 +248,8 @@ client never has to assemble one.
 
 Recordings are also addressable as MCP tools: `list_recordings` and
 `get_recording_transcript` (with `structured` and `around_sec`). The
-task-scoped `get_transcript` remains for asking about a run in progress.
+task-scoped `get_transcript` and `get_prompt_result` are deprecated: they stay
+for clients that hold only a task id and stop working once the task is deleted.
 
 **Interactive view (MCP Apps).** In hosts that implement the MCP Apps
 extension (`io.modelcontextprotocol/ui`), `show_recording(recording_id,

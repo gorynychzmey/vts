@@ -111,6 +111,32 @@ async def ask(call: Coroutine[Any, Any, Any], *, always: bool = False) -> Any:
     return answer
 
 
+async def get_message_or_fail(pubsub: Any, *, wait: float) -> Any:
+    """The next message of a subscription, or None after `wait` seconds without
+    one. Raises redis' TimeoutError when Redis is silent, which redis-py does
+    not tell from a quiet channel.
+
+    redis-py sends a PING before a read once it has read nothing for the
+    client's `health_check_interval`, which `wait` must not be shorter than.
+    So the read after a quiet one has an answer: a message, or the PONG, which
+    makes it return None early. Each read has a limit of its own as well: one
+    that connects again first would wait for a silent Redis for good."""
+    loop = asyncio.get_running_loop()
+    for timeout in (wait, _ANSWER_LIMIT_S):
+        began = loop.time()
+        try:
+            async with asyncio.timeout(timeout + _ANSWER_LIMIT_S):
+                message = await pubsub.get_message(
+                    ignore_subscribe_messages=True, timeout=timeout,
+                )
+        except TimeoutError as exc:
+            raise RedisTimeoutError("no answer to a new connection") from exc
+        # Less the clock's resolution, by which a timeout may come early.
+        if message is not None or loop.time() - began < timeout - 0.001:
+            return message
+    raise RedisTimeoutError(f"no answer within {_ANSWER_LIMIT_S:g} s on a subscription")
+
+
 async def wake_on_message(
     redis: Any, channel: str, wakeup: asyncio.Event, *, pubsub: Any = None,
 ) -> None:

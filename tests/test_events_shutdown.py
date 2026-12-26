@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -295,6 +296,111 @@ async def test_a_stream_that_cannot_subscribe_ends(authed_app, monkeypatch, pubs
     frames = await asyncio.wait_for(_read(), timeout=5)
     assert [frame.splitlines()[0] for frame in frames] == ["event: server_version"]
     assert made.closed
+
+
+class _StubRedis:
+    """A server that answers redis-py, until it is told to be silent. It takes
+    connections all the same then, as a stopped process or a lost network path
+    behind a proxy does."""
+
+    def __init__(self) -> None:
+        self.silent = False
+        self.pings = 0
+        self.subscribers: list[asyncio.StreamWriter] = []
+        self._open: list[asyncio.StreamWriter] = []
+
+    async def start(self) -> int:
+        self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
+        return self._server.sockets[0].getsockname()[1]
+
+    async def stop(self) -> None:
+        self._server.close()
+        for writer in self._open:
+            writer.close()
+
+    def drop(self) -> None:
+        for writer in self.subscribers:
+            writer.close()
+
+    def publish(self, data: dict) -> None:
+        body = json.dumps(data).encode()
+        for writer in self.subscribers:
+            writer.write(b"*3\r\n$7\r\nmessage\r\n$1\r\nc\r\n$%d\r\n%s\r\n" % (len(body), body))
+
+    async def _serve(self, reader, writer) -> None:
+        self._open.append(writer)
+        while line := await reader.readline():
+            args = []
+            for _ in range(int(line[1:])):
+                size = int((await reader.readline())[1:])
+                args.append((await reader.readexactly(size + 2))[:-2])
+            if self.silent:
+                continue
+            command = args[0].upper()
+            if command == b"SUBSCRIBE":
+                self.subscribers.append(writer)
+                writer.write(b"*3\r\n$9\r\nsubscribe\r\n$1\r\nc\r\n:1\r\n")
+            elif command == b"PING":
+                self.pings += 1
+                if len(args) > 1:
+                    writer.write(b"*2\r\n$4\r\npong\r\n$%d\r\n%s\r\n" % (len(args[1]), args[1]))
+                else:
+                    writer.write(b"+PONG\r\n")
+            else:
+                writer.write(b"+OK\r\n")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dropped", [False, True])
+@pytest.mark.parametrize("reconnects", [False, True])
+async def test_a_stream_on_a_redis_that_falls_silent_ends(
+    authed_app, monkeypatch, dropped, reconnects,
+):
+    """The subscription stayed open without events, and the page showed what it
+    had until it was reloaded. A channel that is only quiet stays open. With
+    the real client: the check relies on what it sends and answers. One that
+    connects again by itself waits for its new connection without a limit."""
+    from vts.services.redis_client import make_redis
+
+    app, _factory = authed_app
+    monkeypatch.setattr("vts.api.routers.tasks.redis_outage", outage_mod.RedisOutage())
+    monkeypatch.setattr("vts.api.routers.tasks.HEALTH_CHECK_SECONDS", 0.1, raising=False)
+    monkeypatch.setattr("vts.services.redis_client.HEALTH_CHECK_SECONDS", 0.1)
+    monkeypatch.setattr(outage_mod, "_ANSWER_LIMIT_S", 0.3)
+    server = _StubRedis()
+    app.state.redis = redis = make_redis(f"redis://127.0.0.1:{await server.start()}/0")
+    if reconnects:
+        from redis.asyncio.retry import Retry
+        from redis.backoff import NoBackoff
+
+        redis.connection_pool.set_retry(Retry(NoBackoff(), 1))
+        redis.connection_pool.connection_kwargs["retry"] = Retry(NoBackoff(), 1)
+    frames: list[str] = []
+
+    async def _read() -> None:
+        response = await _call_events_endpoint(app)
+        async for frame in response.body_iterator:
+            frames.append(frame.splitlines()[0])
+
+    stream = asyncio.create_task(_read())
+    try:
+        await asyncio.sleep(1.0)
+        assert not stream.done(), "ended on a quiet channel"
+        server.publish({"user_id": "00000000-0000-0000-0000-0000000000a1", "event": "task_status"})
+        await asyncio.sleep(0.05)
+        assert "event: task_status" in frames
+
+        server.silent = True
+        if dropped:
+            server.drop()
+        done, _pending = await asyncio.wait({stream}, timeout=3)
+        assert done, "the stream stays open"
+        await stream
+        assert server.pings >= 3, "the quiet channel was never asked"
+    finally:
+        stream.cancel()
+        await redis.aclose()
+        await server.stop()
 
 
 @pytest.mark.asyncio

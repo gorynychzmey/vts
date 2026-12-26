@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 
 from vts.services.redis_bus import AnnouncedRun, RedisBus
+from vts.services.redis_outage import ask
 
 logger = logging.getLogger("vts.delivery")
 
@@ -32,7 +33,7 @@ async def after_retry(redis, settings, run: AnnouncedRun, reset: int) -> None:
     # Redis is only a hint: the rows are already due, so a dropped message
     # merely delays them to the next timed tick.
     try:
-        await redis.publish(f"{settings.redis_prefix}delivery:notify", "1")
+        await ask(redis.publish(f"{settings.redis_prefix}delivery:notify", "1"))
     except Exception:  # noqa: BLE001 - logged; the retry is committed
         logger.warning("could not wake the delivery consumer for task_id=%s", run.run_id, exc_info=True)
     if reset:

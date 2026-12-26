@@ -472,6 +472,86 @@ def _merge_adjacent_same_speaker(groups: list[dict[str, Any]]) -> list[dict[str,
     return merged
 
 
+# A turn between two of one speaker's is judged by the text up to this length.
+_INSERTED_TURN_SECONDS = 2.0
+# How many words around it may show whether the text is punctuated at all.
+_PUNCTUATION_CONTEXT_WORDS = 40
+
+
+def _ends_sentence(word: dict[str, Any]) -> bool:
+    text = str(word.get("word", "")).rstrip().rstrip("\"'»«›‹”“’)]」』")
+    return text.endswith((".", "?", "!", "…", "。", "？", "！", "؟", "۔", "।"))
+
+
+def _starts_sentence(word: dict[str, Any]) -> bool:
+    """Whether it may be the first word of one: not written small."""
+    letter = next((ch for ch in str(word.get("word", "")) if ch.isalpha()), "")
+    return not letter.islower()
+
+
+def _give_back_sentence_parts(
+    groups: list[dict[str, Any]],
+    min_words: int,
+) -> list[dict[str, Any]]:
+    """Return to a speaker the words a short turn took out of their sentence.
+
+    A "hm" of the listener becomes a short turn that covers the words the
+    speaker says meanwhile: "Ich bin [der Meinung,] es ist ..." (vts-f7xi). The
+    diarization breaks the speaker's own turn around it, so nothing overlaps;
+    the text shows it. In a short turn between two of the same speaker's, the
+    end of a sentence begun before it goes to the turn before, the start of
+    one that goes on goes to the turn after, and whole sentences ("Ja,
+    genau.") stay, also when they interrupt one of the speaker's. Text without
+    punctuation shows nothing and is left alone.
+    """
+    result = [dict(group, words=list(group["words"])) for group in groups]
+    for before, group, after in zip(result, result[1:], result[2:]):
+        if (
+            before["speaker"] is None
+            or before["speaker"] != after["speaker"]
+            or group["speaker"] in (None, before["speaker"])
+            or not before["words"]
+            or group["end"] - group["start"] > _INSERTED_TURN_SECONDS
+        ):
+            continue
+        words = group["words"]
+        nearby = (
+            before["words"][-_PUNCTUATION_CONTEXT_WORDS:]
+            + words
+            + after["words"][:_PUNCTUATION_CONTEXT_WORDS]
+        )
+        if not any(_ends_sentence(word) for word in nearby):
+            continue
+        ends = [i + 1 for i, word in enumerate(words) if _ends_sentence(word)]
+        # Whole sentences in the middle of the speaker's: it goes on after them
+        # in small letters. A capital there says that theirs ended in the turn
+        # ("Das war eine gute [Idee von dir.] Und dann ...").
+        interrupts = (
+            bool(ends)
+            and _starts_sentence(words[0])
+            and not _starts_sentence((words[ends[-1]:] + after["words"])[0])
+        )
+        if interrupts or _ends_sentence(before["words"][-1]):
+            head = 0
+        else:
+            head = ends[0] if ends else len(words)
+        tail = max(head, ends[-1] if ends else 0)
+        if tail - head < min_words:
+            # Too little left for a turn of its own: as `_absorb_small_groups`.
+            head = tail
+        if head:
+            before["words"].extend(words[:head])
+            before["end"] = float(words[head - 1]["end"])
+        if tail < len(words):
+            after["words"] = words[tail:] + after["words"]
+            after["start"] = float(words[tail]["start"])
+        group["words"] = words[head:tail]
+        if group["words"]:
+            group["start"] = float(group["words"][0]["start"])
+            group["end"] = float(group["words"][-1]["end"])
+    return _merge_adjacent_same_speaker([group for group in result if group["words"]])
+
+
 def _group_text(group: dict[str, Any]) -> str:
     return " ".join(str(w.get("word", "")).strip() for w in group["words"] if str(w.get("word", "")).strip())
 
@@ -486,17 +566,21 @@ def split_entry_by_speaker(
     """Split one transcript entry where the speaker genuinely changes.
 
     A group becomes its own entry only when it clears BOTH thresholds; smaller
-    groups are absorbed. When nothing clears them, the entry stays whole and is
-    attributed by maximum overlap.
+    groups are absorbed, and a short turn inside another speaker's sentence
+    gives its words back. When nothing clears them, the entry stays whole and
+    is attributed by maximum overlap.
     """
     if not words:
         speaker = speaker_at(diar_segments, float(entry["start"]), float(entry["end"]))
         return [{**entry, "speaker": speaker}]
 
-    groups = _absorb_small_groups(
-        _group_words_by_speaker(words, diar_segments),
+    groups = _give_back_sentence_parts(
+        _absorb_small_groups(
+            _group_words_by_speaker(words, diar_segments),
+            min_words,
+            min_seconds,
+        ),
         min_words,
-        min_seconds,
     )
     if len(groups) <= 1:
         speaker = groups[0]["speaker"] if groups else None

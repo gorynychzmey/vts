@@ -227,6 +227,36 @@ async def test_donor_lookup_finds_an_older_exact_match(authed_app):
 
 
 @pytest.mark.asyncio
+async def test_donor_lookup_never_takes_another_users_upload(authed_app):
+    """An upload's source_url is its file name: two users' private
+    `recording.mp3` are not the same recording (vts-m7m4)."""
+    from vts.db.models import Task, TaskStatus, User
+    from vts.db.repo import Repo
+
+    _app, factory = authed_app
+    async with factory() as session:
+        owner = User(id=uuid.uuid4(), username="alice")
+        asker = User(id=uuid.uuid4(), username="bob")
+        session.add_all([owner, asker])
+        await session.flush()
+        for url in ("file://recording.mp3", "https://example.com/talk"):
+            session.add(Task(
+                id=uuid.uuid4(), user_id=owner.id, source_url=url,
+                status=TaskStatus.completed, options={"transcript": True},
+                artifact_dir="/tmp/donor",
+            ))
+        await session.commit()
+        found = {
+            url: await Repo(session).find_completed_donor(
+                source_url=url, options={"transcript": True}, exclude_user_id=asker.id,
+            )
+            for url in ("file://recording.mp3", "https://example.com/talk")
+        }
+    assert found["file://recording.mp3"] is None
+    assert found["https://example.com/talk"] is not None
+
+
+@pytest.mark.asyncio
 async def test_donor_lookup_still_returns_nothing_when_options_differ(authed_app):
     """The widened search must not start returning near-misses."""
     import datetime as dt

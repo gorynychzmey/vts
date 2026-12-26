@@ -8,6 +8,10 @@
 // of the walk was then skipped and the run ended green, leaving the marker
 // that cleanup relies on missing too.
 //
+// The step that follows the task says how long it stood in the queue. Behind
+// another recording the worker takes a task and sets it to "waiting": that is
+// queue too, not work (vts-2pp9).
+//
 // The real script runs here, as a child process, exactly as live_check.py
 // starts it: the order on stdin, one JSON event per line on stdout.
 import { spawn } from "node:child_process";
@@ -38,7 +42,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // latencyMs: every /api answer except the event stream is held that long.
 // ticked: does the product tick the vendor prompt by default.
 // dropTags: the server forgets the tags of a new task.
-async function startServer({ latencyMs, ticked = true, dropTags = false }) {
+// timeline: [[status, ms], ...] a new task goes through before it is completed.
+async function startServer({ latencyMs, ticked = true, dropTags = false, timeline = [] }) {
   const live = { posts: [], task: null };
   const resultOf = (prompts) => (prompts.length
     ? [{ ...VENDOR_REF, name: "Summary", path: "results/user.md", status: "completed" }] : []);
@@ -73,10 +78,19 @@ async function startServer({ latencyMs, ticked = true, dropTags = false }) {
   // What a create answers: the task is only queued. The page may draw its row
   // after the event below, and then learns the end by reading the task.
   const created = () => ({ ...live.task, status: "queued", queue_position: 1 });
-  // The server takes the task through to the end at once, and says so.
-  const finish = () => setTimeout(() => stub.push("task_status", {
-    task_id: TASK_ID, data: { status: "completed", recording_id: REC_ID },
-  }), 100);
+  // The server takes the task through to the end at once, or along the
+  // timeline, and says so.
+  const say = (data) => stub.push("task_status", { task_id: TASK_ID, data: { ...data, recording_id: REC_ID } });
+  const finish = async () => {
+    for (const [status, ms] of timeline) {
+      const lane = status === "waiting" ? { queue: "gpu", queue_position: 2 } : { queue: null, queue_position: null };
+      Object.assign(live.task, { status, ...lane });
+      setTimeout(() => say({ status, queue: lane.queue }), 100);
+      await sleep(ms);
+    }
+    live.task.status = "completed";
+    setTimeout(() => say({ status: "completed" }), 100);
+  };
   const stub = await startRecordServer({
     api,
     media: { [`/api/recordings/${REC_ID}/media`]: silentWav(10) },
@@ -122,10 +136,10 @@ async function startServer({ latencyMs, ticked = true, dropTags = false }) {
 }
 
 // Runs the script as live_check.py does and returns what it said.
-function walk(base, { file = null } = {}) {
+function walk(base, { file = null, timeoutMs = 60_000 } = {}) {
   const order = {
     base, token: "test-token", marker: MARKER, label: file ? "UI file" : "UI link",
-    link: file ? null : LINK, file, timeoutMs: 60_000, outputDir: null,
+    link: file ? null : LINK, file, timeoutMs, outputDir: null,
   };
   return new Promise((resolve) => {
     const child = spawn("node", [SCRIPT], { stdio: ["pipe", "pipe", "pipe"] });
@@ -200,6 +214,35 @@ export async function run() {
       if (!one || one.kind !== "broken" || !one.expected.includes("tag")) fail(`the marker is missing: wanted a Broken about the tag, got ${describe(events)}`);
       const made = events.filter((e) => e.type === "created");
       if (made.length !== 1 || made[0].task_id !== TASK_ID) fail(`the marker is missing: the task id was not reported for cleanup: ${JSON.stringify(made)}`);
+    } finally {
+      stub.close();
+    }
+  }
+
+  // Behind another recording for 7 s, then 3 s of work. The script looks every
+  // 3 s, so what it counts is off by up to that.
+  {
+    const { stub, base } = await startServer({ latencyMs: 0, timeline: [["waiting", 7000], ["running", 3000]] });
+    try {
+      const { events } = await walk(base);
+      const followed = events.find((e) => e.type === "ok" && e.name.startsWith("follow it in Processing"));
+      const seconds = Number(/^(\d+)s of it in the queue$/.exec(followed?.detail || "")?.[1] ?? NaN);
+      if (!(seconds >= 6 && seconds <= 10)) fail(`7 s behind another recording: the step says ${JSON.stringify(followed?.detail)} ${describe(events)}`);
+    } finally {
+      stub.close();
+    }
+  }
+
+  // Time is up while it stands there, and while it works after having stood.
+  for (const [label, timeline, says] of [
+    ["still waiting", [["waiting", 60_000]], /^still in the queue behind another recording \(gpu, position 2\); [1-9]\d*s of it in the queue$/],
+    ["running by then", [["waiting", 4000], ["running", 60_000]], /^running: .*; [1-9]\d*s of it in the queue$/s],
+  ]) {
+    const { stub, base } = await startServer({ latencyMs: 0, timeline });
+    try {
+      const { events } = await walk(base, { timeoutMs: 9000 });
+      const one = failed(events);
+      if (!one || one.kind !== "late" || !says.test(one.seen)) fail(`time is up, ${label}: wanted late with ${says}, got ${describe(events)}`);
     } finally {
       stub.close();
     }

@@ -534,11 +534,16 @@ def search_phrase(transcript: str) -> str:
 
 
 def waiting_words(task: Mapping[str, Any]) -> str:
-    """Where a task stands, for a run that gave up on it."""
+    """Where a task stands, for a run that gave up on it. `waiting`: the worker
+    has taken it, and another recording holds the slot it needs, so it still
+    queues."""
     status = task.get("status")
+    place = task.get("queue_position")
     if status == "queued":
-        place = task.get("queue_position")
         return "still in the queue" + (f" at position {place}" if place else "")
+    if status == "waiting":
+        where = ", ".join(filter(None, [task.get("queue"), f"position {place}" if place else ""]))
+        return "still in the queue behind another recording" + (f" ({where})" if where else "")
     running = [s["name"] for s in task.get("steps") or [] if s.get("status") == "running"]
     return f"{status}" + (f", at step {running[0]}" if running else "")
 

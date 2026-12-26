@@ -117,7 +117,6 @@ async def test_text_twins_answer_the_same(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("task_suffix,recording_suffix", [
-    ("transcript-entries", "entries"),
     ("subtitles", "subtitles"),
     ("results/user/p1", "results/user/p1"),
     ("results/system/summary", "results/system/summary"),

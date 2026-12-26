@@ -12,6 +12,7 @@ recording must be whole:
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import uuid
@@ -20,6 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import func, select
 
 from tests.test_process_task_deleted_midflight import _make_processor
@@ -3761,11 +3763,13 @@ async def test_a_delete_goes_on_when_the_cancel_request_cannot_be_sent(
 
 
 @pytest.mark.asyncio
-async def test_a_cancel_request_a_worker_needs_is_not_lost_silently(
+async def test_a_delete_a_worker_could_not_be_told_of_is_accepted_and_finished(
     authed_app, client, tmp_path, monkeypatch,
 ):
-    """A worker holds one of the runs and could not be told: that is an error,
-    but the other run of the batch is deleted all the same."""
+    """A worker holds one of the runs and Redis takes no cancel. The committed
+    mark is enough: the worker finishes the delete with Redis still away, so
+    the page is not shown an error."""
+    import vts.worker.main as main_mod
     from vts.services.redis_bus import RedisBus
 
     _app, factory = authed_app
@@ -3783,11 +3787,38 @@ async def test_a_cancel_request_a_worker_needs_is_not_lost_silently(
         raise ConnectionError("redis is away")
 
     monkeypatch.setattr(RedisBus, "request_cancel", _away)
-    with pytest.raises(ConnectionError):
-        await client.request("DELETE", "/api/tasks", json={
-            "task_ids": [str(run.id) for run in runs.values()],
-        })
-
+    resp = await client.request("DELETE", "/api/tasks", json={
+        "task_ids": [str(run.id) for run in runs.values()],
+    })
+    assert (resp.status_code, resp.json()["results"]) == (200, {
+        str(runs["held"].id): "deleting", str(runs["free"].id): "deleted",
+    })
     assert await _run(factory, runs["free"].id) is None
-    held = await _run(factory, runs["held"].id)
-    assert held.status == TaskStatus.running and held.options["delete_requested"]
+    assert (await _run(factory, runs["held"].id)).options["delete_requested"]
+
+    class _AwayBus:
+        async def _refuse(self, *args, **kwargs):
+            raise RedisConnectionError("redis is away")
+
+        is_cancel_requested = is_pause_requested = _refuse
+        clear_cancel_request = clear_pause_request = publish_event = _refuse
+
+    interrupted = asyncio.Event()
+
+    async def _step(_task_id) -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            interrupted.set()
+
+    pool = main_mod.WorkerPool(
+        session_factory=factory, bus=_AwayBus(), processor=None, max_active=1,
+    )
+    pool._active[runs["held"].id] = asyncio.create_task(_step(runs["held"].id))
+    for _ in range(100):
+        await pool.tick()
+        if not pool.active_count:
+            break
+        await asyncio.sleep(0.01)
+    assert interrupted.is_set()
+    assert await _run(factory, runs["held"].id) is None

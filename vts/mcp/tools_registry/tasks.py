@@ -20,6 +20,7 @@ from vts.api._helpers.recordings import (
     announce_deleted,
     delete_recording_and_files,
     cancel_and_delete_run,
+    request_cancels,
 )
 from vts.db.repo import Repo
 from vts.db.session import get_db_session_factory
@@ -217,8 +218,8 @@ def register(mcp: FastMCP) -> None:
                 bus = RedisBus(redis, settings)
                 recording = await repo.recording_for_task(task.id)
                 if recording is not None:
-                    # "Delete everything": the recording's delete cancels every
-                    # run, writes the audit line, and removes the files only
+                    # "Delete everything": the recording's delete writes the
+                    # audit line, cancels every run, and removes the files only
                     # when no other recording claims the directory.
                     await delete_recording_and_files(
                         session,
@@ -241,20 +242,6 @@ def register(mcp: FastMCP) -> None:
                     user.acting_as,
                     task.id,
                 )
-                # Cancel before deleting: otherwise the rows and the directory
-                # go out from under a worker that is still running the task.
-                # Under the run's lock: the worker settles a run it has
-                # cancelled under it, and must find this one gone.
-                await repo.lock_task(task.id)
-                try:
-                    await bus.request_cancel(task.id)
-                except Exception:  # noqa: BLE001 - cancellation is best-effort
-                    logger.warning(
-                        "task.delete could not cancel task_id=%s before deleting; "
-                        "a worker may still be running it",
-                        task.id,
-                        exc_info=True,
-                    )
                 # The helper decides whether the directory may go BEFORE the
                 # rows do, while the claims are still visible: another
                 # recording may point at this same directory, and the tool
@@ -262,6 +249,7 @@ def register(mcp: FastMCP) -> None:
                 deleted = [AnnouncedRun.of(task)]
                 artifact = await cancel_and_delete_run(session, repo, task, settings=settings)
                 await session.commit()
+                await request_cancels(bus, [task_id])
                 # A list open in a browser tab drops the row.
                 await announce_deleted(bus, deleted)
             finally:
@@ -284,7 +272,12 @@ def register(mcp: FastMCP) -> None:
     async def _get_transcript(
         task_id: uuid.UUID, variant: Literal["raw", "redacted"] = "raw"
     ) -> TranscriptResult:
-        """Fetch the transcript text. variant=raw is the ASR output, variant=redacted is the processed version."""
+        """Fetch the transcript text of a run. variant=raw is the ASR output, variant=redacted is the processed version.
+
+        Deprecated: use `get_recording_transcript`, which also works once the
+        task was deleted and can return only the passage around a moment. Kept
+        for clients that hold nothing but a task id.
+        """
         session_factory = get_db_session_factory()
         async with session_factory() as session:
             user, _settings = await mcp_authenticate(session)
@@ -296,6 +289,9 @@ def register(mcp: FastMCP) -> None:
 
         ref is "summary" (the default: the markdown summary) or a "source:id"
         string for another prompt, e.g. "user:<prompt-uuid>".
+
+        Deprecated: use `get_recording_prompt_result`, which also works once
+        the task was deleted. Kept for clients that hold nothing but a task id.
         """
         session_factory = get_db_session_factory()
         async with session_factory() as session:

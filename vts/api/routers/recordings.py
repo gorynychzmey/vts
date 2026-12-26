@@ -346,7 +346,8 @@ async def reprocess_recording_endpoint(
         repo, user_id, recording, payload.options.model_dump(), run=unfinished,
     )
     if prepared.delivery_error is not None:
-        raise HTTPException(status_code=422, detail=prepared.delivery_error)
+        raise ReprocessRefused(
+            422, prepared.delivery_error, code=prepared.delivery_error_code)
     options = prepared.options
     if unfinished is not None:
         # The dialog edits the run in place, under its lock (Stage 3b).
@@ -409,7 +410,9 @@ async def preview_reprocess_endpoint(
     )
     if prepared.delivery_error is not None:
         # The start refuses a destination first (422, as POST /api/tasks words it).
-        return preview.model_copy(update={"error": prepared.delivery_error})
+        return preview.model_copy(update={
+            "error": prepared.delivery_error, "error_code": prepared.delivery_error_code,
+        })
     return preview
 
 

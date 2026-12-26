@@ -159,25 +159,12 @@ async def test_task_list_does_not_wait_for_a_silent_redis(
     assert silent.calls == ["get"]
 
 
-def test_the_shared_client_can_notice_a_connection_that_died_idle():
-    """A tripwire on the construction, not on behaviour, and deliberately so.
-
-    The reset itself cannot be provoked from a test: it happens in the network
-    path, between two commands, outside the process. What a test CAN hold is
-    that the client is built able to cope — probing an idle connection before
-    reuse and retrying once when a command rides a dead one. Drop those kwargs
-    and this fails instead of the next person's request.
-
-    The tolerance above is what keeps the endpoint up; this only narrows how
-    often it is needed.
-    """
-    from redis.exceptions import ConnectionError as RedisConnectionError
-
+def test_the_shared_client_probes_an_idle_connection():
+    """Only the settings. What the client does when the probe fails, or a
+    command meets a dead connection, is tested in tests/test_redis_client.py."""
     from vts.services.redis_client import make_redis
 
     kwargs = make_redis("redis://unused.example:6379/0").connection_pool.connection_kwargs
 
     assert kwargs.get("health_check_interval") == 30
     assert kwargs.get("socket_keepalive") is True
-    assert RedisConnectionError in (kwargs.get("retry_on_error") or [])
-    assert getattr(kwargs.get("retry"), "_retries", 0) >= 1

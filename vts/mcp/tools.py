@@ -40,6 +40,7 @@ from vts.services.preset_registry import (
     system_preset_keys,
 )
 from vts.services.prompt_registry import list_system_prompts, parse_ref, ref_key, ref_to_dict
+from vts.services.redis_outage import limited
 from vts.services.source_url import InvalidSourceUrl, validate_source_url
 from vts.services.recording_artifacts import (
     RecordingArtifactMissing,
@@ -1218,7 +1219,6 @@ def _event_implies_target(event_name: str, data: dict, until: str) -> bool:
 
 class _PubSubLike(Protocol):
     async def subscribe(self, channel: str) -> None: ...
-    async def unsubscribe(self, channel: str | None = None) -> None: ...
     async def close(self) -> None: ...
     async def get_message(self, ignore_subscribe_messages: bool = True, timeout: float | None = None) -> Any: ...
 
@@ -1256,7 +1256,7 @@ async def wait_for_task(
 
     pubsub = redis.pubsub()
     try:
-        await pubsub.subscribe(events_channel)
+        await limited(pubsub.subscribe(events_channel))
         # subscribe-then-check: any event after `subscribe` is buffered.
         task = await repo.get_task_for_user(uuid.UUID(user.id), task_id)
         if task is None:
@@ -1316,5 +1316,6 @@ async def wait_for_task(
             stage=None, updated_at=task.updated_at,
         )
     finally:
-        await pubsub.unsubscribe(events_channel)
+        # Ends the subscription with its connection. Unsubscribing first would
+        # connect once more where subscribing has failed.
         await pubsub.close()

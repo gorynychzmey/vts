@@ -521,6 +521,9 @@ function connectEvents() {
     state.eventSource.addEventListener(type, listener);
   });
 
+  // After a break the library reads what it missed (vts-vf72).
+  state.eventSource.addEventListener("open", () => scheduleLibraryCatchUp());
+
   state.eventSource.addEventListener("server_version", (event) => {
     const payload = JSON.parse(event.data);
     const serverVersion = String(payload.version || "");
@@ -616,6 +619,7 @@ function connectEvents() {
       state.eventSource.close();
       state.eventSource = null;
     }
+    noteLibraryMissedEvents();
     setTimeout(() => {
       connectEvents();
       void resyncAfterReconnect();
@@ -630,6 +634,7 @@ function connectEvents() {
     }
     state.eventSource.close();
     state.eventSource = null;
+    noteLibraryMissedEvents();
     setTimeout(() => {
       connectEvents();
       void resyncAfterReconnect();

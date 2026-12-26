@@ -433,7 +433,11 @@ def create_app() -> FastAPI:
     async def _reprocess_refused(_request, exc: ReprocessRefused) -> JSONResponse:
         # One answer for every path that starts or re-queues a run, including
         # RunInProgress (409 `run_in_progress`) from a restart or a resume.
-        return JSONResponse(status_code=exc.status_code, content={"detail": exc.reason})
+        # A `detail` that is a sentence comes with its `code`.
+        content = {"detail": exc.reason}
+        if exc.code is not None:
+            content["code"] = exc.code
+        return JSONResponse(status_code=exc.status_code, content=content)
 
     if settings.oauth_enabled:
         app.add_middleware(

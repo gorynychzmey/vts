@@ -10,7 +10,12 @@ from typing import Any
 
 
 class DeliveryValidationError(ValueError):
-    """A submitted delivery list cannot be honoured. Carries a user-facing message."""
+    """A submitted delivery list cannot be honoured. Carries a user-facing
+    message, and the code a page translates when a user can meet it there."""
+
+    def __init__(self, message: str, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def delivery_credential_view(credential: Any, settings: Any, *, used_by: int = 0) -> dict:
@@ -115,19 +120,22 @@ async def validate_delivery_refs(
             target_id = uuid.UUID(str(ref))
         except ValueError as exc:
             raise DeliveryValidationError(
-                f"deliver_to must be a delivery target id (UUID), got {ref!r}"
+                f"deliver_to must be a delivery target id (UUID), got {ref!r}",
+                "unknown_destination",
             ) from exc
 
         target = await repo.get_delivery_target(user_id, target_id)
         if target is None:
-            raise DeliveryValidationError(f"Unknown delivery target: {ref}")
+            raise DeliveryValidationError(
+                f"Unknown delivery target: {ref}", "unknown_destination")
 
         try:
             get_adapter(target.adapter)
         except UnknownAdapter as exc:
             raise DeliveryValidationError(
                 f"Delivery target {target.name!r} uses adapter {target.adapter!r}, "
-                "which is not available right now"
+                "which is not available right now",
+                "destination_unavailable",
             ) from exc
 
         entry: dict = {"deliver_to": str(target_id)}

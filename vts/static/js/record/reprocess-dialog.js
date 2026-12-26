@@ -3,8 +3,8 @@
 // ES module. It uses the classic scripts' globals: ensureFormData,
 // applyPresetOptions, matchPresetToForm, composerSnapshot, restoreComposer,
 // selectedPromptRefs, currentFormOptions, setPromptPopoverOpen,
-// setTaskSettingsOpen, closePresetMenu, statusPred, api, apiStatus, apiErrorDetail, apiErrorText,
-// reprocessRefusalText, showToast and t — all defined by the time a module runs.
+// setTaskSettingsOpen, closePresetMenu, statusPred, api, apiStatus, apiErrorBody, apiErrorDetail,
+// apiErrorText, reprocessRefusalText, showToast and t — all defined by the time a module runs.
 //
 // The settings panel IS the new-task form: #task-form itself moves into the
 // dialog's slot and is marked .reprocess-mode, which hides what belongs to a
@@ -200,7 +200,8 @@ function applyPreview(preview, options) {
     stageSelect.value = "";
   }
   resendRow.hidden = !(Array.isArray(options.delivery) && options.delivery.length);
-  showError(preview.error ? reprocessRefusalText(preview.error) : "");
+  // An error that is a sentence (English, for the API) comes with its code.
+  showError(preview.error ? reprocessRefusalText(preview.error_code || preview.error) : "");
 }
 
 // ---- the preview ----
@@ -287,7 +288,7 @@ async function start() {
   } catch (err) {
     s.starting = false;
     const status = apiStatus(err);
-    const code = status === 409 || status === 422 ? apiErrorDetail(err) : "";
+    const code = status === 409 || status === 422 ? apiErrorBody(err).code || apiErrorDetail(err) : "";
     if (code === "lock_lost") {
       s.lockLost = true;
       stopHeartbeat(s);
