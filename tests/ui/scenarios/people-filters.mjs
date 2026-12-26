@@ -302,6 +302,9 @@ export async function run() {
     if (!carries(page2, [ANNA, BORIS], "any")) failures.push(`the next page must carry the people; sent ${sent(page2)}`);
     await expectCards(page, "#task-list", [tid(5), tid(4), tid(3), tid(2)], "any of Anna and Boris");
 
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    if (wide > 0) failures.push(`at 1200px the task filter bar scrolls the page by ${wide}px`);
+
     // ---- survives a reload ----
     from = requests.length;
     await page.reload({ waitUntil: "domcontentloaded" });
@@ -425,6 +428,13 @@ export async function run() {
         await expectChips(phone, sel, [LONG, "Anna"], `${locale} ${host}`);
         // With the dropdown open, the widest state the field has.
         await phone.click(`${sel} .tag-field-input`);
+        // The chips keep room: the picker is not squeezed by what follows it.
+        const share = await phone.evaluate((s) => {
+          const field = document.querySelector(`${s} .tag-field`);
+          const bar = field.closest(".filter-tags-wrap").parentElement;
+          return field.getBoundingClientRect().width / bar.getBoundingClientRect().width;
+        }, sel);
+        if (share < 0.6) failures.push(`at 375px (${locale}) the ${host} people field has ${share.toFixed(2)} of the bar`);
         const over = await overflow();
         if (over > 0) failures.push(`at 375px (${locale}) the ${host} bar scrolls the page by ${over}px`);
         await phone.keyboard.press("Escape");

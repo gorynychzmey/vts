@@ -94,8 +94,8 @@ function appendPersonParams(params, scope) {
 }
 
 /** Whether a task's recording passes the task list's people filter. The task
- *  payload cannot tell, so the server is asked; only bindings of a recording
- *  with text exist, and those are all in the recordings list. */
+ *  payload cannot tell, so the server is asked, through the recordings list:
+ *  voices are named after the transcript exists, which lists the recording. */
 async function featuresChosenPeople(task) {
   if (!personFilterIds("tasks").length) return true;
   if (!task?.recording_id) return false;
