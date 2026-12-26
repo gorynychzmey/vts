@@ -34,6 +34,7 @@ const slot = document.getElementById("reprocess-form-slot");
 const stageSelect = document.getElementById("reprocess-stage");
 const startBtn = document.getElementById("reprocess-start-btn");
 const hintLine = document.getElementById("reprocess-hint");
+const mediaGoneLine = document.getElementById("reprocess-media-gone");
 const resendRow = document.getElementById("reprocess-resend-row");
 const resendBox = document.getElementById("reprocess-resend");
 const errorLine = document.getElementById("reprocess-error");
@@ -174,6 +175,7 @@ function resetFooter({ resend = true } = {}) {
   resendBox.checked = resend;
   resendRow.hidden = true;
   hintLine.hidden = true;
+  mediaGoneLine.hidden = true;
   showError("");
 }
 
@@ -187,6 +189,8 @@ function applyPreview(preview, options) {
   for (const option of stageSelect.options) {
     if (option.value) option.disabled = !selectable.has(option.value);
   }
+  // Not when no stage is left: the error says that the media is gone.
+  mediaGoneLine.hidden = !(preview.media_gone && preview.error !== "no_media");
   // The user's own pick while it is still allowed; else the stage of the
   // first change; with nothing changed, only the stage a waiting change starts
   // from. The stage a run stands at is NOT offered: Start would run it again.

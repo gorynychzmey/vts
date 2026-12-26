@@ -134,6 +134,11 @@ _NOTHING_CHANGED = "nothing_changed: pass start_stage to recompute unchanged set
 _REFUSALS = {
     "archived": "archived: the recording is archived and cannot be reprocessed.",
     "no_media": "no_media: the recording's media is gone, so there is nothing to process again.",
+    "needs_media": (
+        "needs_media: the recording's media is gone, so download, transcription and "
+        "diarization cannot run again, nor can the settings that need them change; "
+        "speaker_matching and later stages work from the saved text."
+    ),
     "stage_after_change": (
         "stage_after_change: start_stage comes after the first changed setting; "
         "start there or earlier (dry_run=true lists the stages)."
@@ -446,6 +451,9 @@ def register(mcp: FastMCP) -> None:
         prompts, delivery. It defaults to the first stage a changed setting
         reaches, and may not come after it; when nothing changed it is
         required, and that stage is recomputed.
+
+        When the recording's media is gone, only speaker_matching and later
+        stages can be started, from the saved text.
 
         The recording's current results are kept as a version first and come
         back if the run fails, so nothing is lost. A run takes minutes: follow

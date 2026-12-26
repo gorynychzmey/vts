@@ -878,6 +878,37 @@ async def test_edit_queued_run_releases_its_lock_and_wakes_the_worker(
 
 
 @pytest.mark.asyncio
+async def test_a_rerun_without_media_cannot_go_back_to_a_stage_that_needs_it(
+    authed_app, client, redis, tmp_path,
+):
+    """Going back would clear the transcript, and nothing could make it again."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    for path in (root / "media").iterdir():
+        path.unlink()
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
+    token = (await _lock(client, run.id))["token"]
+
+    preview = (await client.post(f"/api/recordings/{rec_id}/reprocess/preview", json={
+        "options": BASE_OPTIONS, "lock_token": token,
+    })).json()
+    assert (preview["error"], preview["media_gone"]) == (None, True)
+    assert [s["stage"] for s in preview["stages"] if s["selectable"]] == [
+        "speaker_matching", "clean_text", "prompts", "delivery",
+    ]
+    for options, start in (
+        (BASE_OPTIONS, "transcription"), ({**BASE_OPTIONS, "language": "de"}, "transcription"),
+    ):
+        resp = await _edit(client, rec_id, token=token, options=options, start_stage=start)
+        assert (resp.status_code, resp.json()["detail"]) == (422, "needs_media")
+    assert (root / "outputs/transcript.json").is_file()
+
+    resp = await _edit(client, rec_id, token=token, options=BASE_OPTIONS, start_stage="clean_text")
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.asyncio
 async def test_in_place_edit_without_lock_is_409(authed_app, client, redis, tmp_path):
     _app, factory = authed_app
     root = tmp_path / "art"

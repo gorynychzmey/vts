@@ -229,6 +229,11 @@ async def _steps(factory, task_id) -> dict[str, tuple[str, str | None]]:
         return {row.name: (row.status.value, row.message) for row in rows}
 
 
+def _drop_media(root: Path) -> None:
+    for path in (root / "media").iterdir():
+        path.unlink()
+
+
 def _versions(root: Path) -> list[Path]:
     base = root / "versions"
     return sorted(p for p in base.iterdir() if (p / "manifest.json").is_file()) if base.is_dir() else []
@@ -355,8 +360,8 @@ async def test_reprocess_refused_for_archived_or_mediumless_recording(
             (await session.get(Recording, rec_id)).archived_at = utcnow()
             await session.commit()
     else:
-        for path in (root / "media").iterdir():
-            path.unlink()
+        _drop_media(root)
+        (root / "outputs/transcript.json").unlink()
 
     resp = await client.post(f"/api/recordings/{rec_id}/reprocess", json={
         "options": BASE_OPTIONS, "start_stage": "prompts",
@@ -364,6 +369,80 @@ async def test_reprocess_refused_for_archived_or_mediumless_recording(
     assert resp.status_code == 409
     assert resp.json()["detail"] == reason
     assert _versions(root) == []
+
+
+TEXT_STAGES = ["speaker_matching", "clean_text", "prompts", "delivery"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start", TEXT_STAGES)
+async def test_without_media_a_run_starts_from_the_saved_text(authed_app, client, tmp_path, start):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first, rec_id = await _seed(factory, root)
+    _drop_media(root)
+
+    resp = await client.post(f"/api/recordings/{rec_id}/reprocess", json={
+        "options": BASE_OPTIONS, "start_stage": start,
+    })
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["id"] != str(first)
+    assert (root / "outputs/transcript.json").is_file()
+    assert (root / "outputs/diarization.json").is_file()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start, change", [
+    ("download", {}), ("transcription", {}), ("diarization", {}),
+    # The change alone needs the media, wherever the run is to start.
+    ("prompts", {"language": "de"}), ("prompts", {"audio_only": True}),
+    ("prompts", {"diarize": False}), ("transcription", {"language": "de"}),
+])
+async def test_without_media_what_needs_it_is_refused(authed_app, client, tmp_path, start, change):
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    _drop_media(root)
+
+    resp = await client.post(f"/api/recordings/{rec_id}/reprocess", json={
+        "options": _options(**change), "start_stage": start,
+    })
+    assert (resp.status_code, resp.json()["detail"]) == (422, "needs_media")
+    assert _versions(root) == []
+    assert (root / "outputs/transcript.json").is_file()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", [
+    "transcript.json", "transcript.txt", "diarization.json", "language",
+])
+async def test_without_media_an_incomplete_text_is_no_media(
+    authed_app, client, tmp_path, missing,
+):
+    """The worker would run the skipped steps again, and they need the audio."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first, rec_id = await _seed(factory, root)
+    _drop_media(root)
+    if missing == "language":
+        (root / "outputs/language_detection.json").unlink()
+        async with factory() as session:
+            (await session.get(Recording, rec_id)).language = None
+            run = await session.get(Task, first)
+            run.options = {k: v for k, v in run.options.items() if k != "detected_language"}
+            await session.commit()
+    else:
+        (root / "outputs" / missing).unlink()
+
+    resp = await client.post(f"/api/recordings/{rec_id}/reprocess", json={
+        "options": BASE_OPTIONS, "start_stage": "prompts",
+    })
+    assert (resp.status_code, resp.json()["detail"]) == (409, "no_media")
+    preview = (await client.post(f"/api/recordings/{rec_id}/reprocess/preview", json={
+        "options": BASE_OPTIONS,
+    })).json()
+    assert preview["error"] == "no_media"
+    assert [s["stage"] for s in preview["stages"] if s["selectable"]] == []
 
 
 @pytest.mark.asyncio
@@ -568,10 +647,10 @@ async def test_clear_from_delivery_removes_nothing(tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "start", ["diarization", "speaker_matching", "clean_text", "prompts", "delivery"],
-)
-async def test_every_kept_step_is_already_done(authed_app, tmp_path, start):
+@pytest.mark.parametrize("start, media", [
+    ("diarization", True), *((start, media) for start in TEXT_STAGES for media in (True, False)),
+])
+async def test_every_kept_step_is_already_done(authed_app, tmp_path, start, media):
     """The worker skips a kept step only when its `already_done` agrees. For a
     finished recording every kept head step must, or the run would redo it."""
     from vts.pipeline.steps.registry import resolve_step
@@ -581,6 +660,8 @@ async def test_every_kept_step_is_already_done(authed_app, tmp_path, start):
     _app, factory = authed_app
     root = tmp_path / "art"
     _first, rec_id = await _seed(factory, root)
+    if not media:
+        _drop_media(root)
     run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage(start))
     kept = [name for name, (status, _m) in (await _steps(factory, run.id)).items()
             if status == "completed" and name in HEAD_STEPS]

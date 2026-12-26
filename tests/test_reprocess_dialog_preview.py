@@ -92,7 +92,10 @@ async def _preview(client, rec_id, options, **extra) -> dict:
     return resp.json()
 
 
-UNTOUCHED = {"first_changed": None, "stages": EVERY_STAGE, "error": None, "error_code": None}
+UNTOUCHED = {
+    "first_changed": None, "stages": EVERY_STAGE, "media_gone": False,
+    "error": None, "error_code": None,
+}
 
 
 # --- an untouched dialog changes nothing ------------------------------------
@@ -241,14 +244,30 @@ async def test_preview_of_an_archived_recording_says_archived(authed_app, client
 
 
 @pytest.mark.asyncio
-async def test_preview_without_media_says_no_media(authed_app, client, tmp_path):
+async def test_preview_without_media_offers_the_stages_that_work_from_the_text(
+    authed_app, client, tmp_path,
+):
     _app, factory = authed_app
     root = tmp_path / "art"
     rec_id = await _seeded(factory, root)
     for name in ("video.mkv", "audio.original.m4a"):
         (root / "media" / name).unlink()
 
-    assert (await _preview(client, rec_id, FORM_SEEDED))["error"] == "no_media"
+    async def shown(options):
+        got = await _preview(client, rec_id, options)
+        stages = [stage["stage"] for stage in got["stages"] if stage["selectable"]]
+        return got["error"], got["media_gone"], stages
+
+    assert await shown(FORM_SEEDED) == (
+        None, True, ["speaker_matching", "clean_text", "prompts", "delivery"],
+    )
+    assert await shown({**FORM_SEEDED, "prompts": []}) == (
+        None, True, ["speaker_matching", "clean_text", "prompts"],
+    )
+    assert await shown({**FORM_SEEDED, "language": "de"}) == ("needs_media", True, [])
+
+    (root / "outputs/transcript.json").unlink()
+    assert await shown(FORM_SEEDED) == ("no_media", True, [])
 
 
 @pytest.mark.asyncio

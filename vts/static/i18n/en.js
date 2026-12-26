@@ -79,6 +79,8 @@ window.__VTS_I18N.en = {
 "reprocess.pending_toast": "Changes will apply after the current step",
 "reprocess.error.archived": "The recording is archived: its media is gone.",
 "reprocess.error.no_media": "The recording's media is gone, so there is nothing to process again.",
+"reprocess.error.needs_media": "The media file is gone, so Language, Audio only, Transcript and Speakers cannot be changed. Set them back to start.",
+"reprocess.media_gone": "The media file is gone, so Download, Transcription and Speakers cannot run again. The later stages work from the saved text.",
 "reprocess.error.unknown_prompt": "One of the prompts no longer exists. Pick the prompts again.",
 "reprocess.error.run_in_progress": "The recording is already being processed.",
 "reprocess.error.being_edited": "This task is being edited in another window.",
