@@ -1793,6 +1793,8 @@
     <!-- First, with a tag of its own although record/actions.js imports it: menus
          and dialogs already open, and this closes them. -->
     <script type="module" src="/static/js/menus-focus.js?v=__VTS_VERSION__"></script>
+    <!-- Early as well: until it runs, a click on the header menu is lost. -->
+    <script type="module" src="/static/js/header-menu.js?v=__VTS_VERSION__"></script>
     <!-- What start.js imports. Without these the browser finds each file only
          after reading the one before, and the first request for the list
          waits for that. The URLs are the map's, or the files load twice. -->
@@ -1801,8 +1803,10 @@
     <link rel="modulepreload" href="/static/js/tokens.js?v=__VTS_VERSION__" />
     <script type="module" src="/static/js/start.js?v=__VTS_VERSION__"></script>
     <script type="module" src="/static/js/prompts-manager.js?v=__VTS_VERSION__"></script>
-    <script type="module" src="/static/js/person-picker.js?v=__VTS_VERSION__"></script>
-    <script type="module" src="/static/js/header-menu.js?v=__VTS_VERSION__"></script>
+    <!-- It imports person-picker.js and is imported by it. This one has the tag
+         because it attaches nothing on load: a browser without import maps runs
+         the tagged file twice. -->
+    <script type="module" src="/static/js/speaker-registry.js?v=__VTS_VERSION__"></script>
     <script type="module" src="/static/js/record.js?v=__VTS_VERSION__"></script>
   </body>
 </html>

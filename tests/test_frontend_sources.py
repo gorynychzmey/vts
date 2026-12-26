@@ -36,17 +36,17 @@ EXPECTED = [
     "task-form-summary",
     "task-filters",
     "menus-focus",
+    "header-menu",
     "start",
     "bootstrap",  # these three imported by start, no tag
     "share-target",
     "tokens",
     "prompts-manager",
-    "person-picker",
-    "speaker-registry",  # imported by person-picker, no tag
-    "header-menu",
+    "speaker-registry",
+    "person-picker",  # imported by speaker-registry, no tag
     "record",
 ]
-UNTAGGED = {"bootstrap", "share-target", "tokens", "speaker-registry"}
+UNTAGGED = {"bootstrap", "share-target", "tokens", "person-picker"}
 
 # Loaded by import from the record.js module, not by a tag of their own.
 MODULE_IMPORTS = [
