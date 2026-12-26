@@ -4788,7 +4788,8 @@ dialog:not([open]) {
 /* Bare inside the shell — the shell owns the frame now. */
 .task-filters .filter-date,
 .library-filters .filter-date {
-  height: 100%;
+  /* The whole height of the shell opens the picker, not the line of text. */
+  height: calc(var(--h-control) - 2px);
   border: 0;
   outline: none;
   background: transparent;
@@ -5615,7 +5616,7 @@ dialog:not([open]) {
   display: flex;
   flex-direction: column;
   gap: var(--sp-4);
-  max-height: 19rem;
+  max-height: 21rem;
   overflow-y: auto;
 }
 
@@ -5805,7 +5806,7 @@ dialog:not([open]) {
   }
 
   .mgr-list {
-    max-height: 9rem;
+    max-height: 10rem;
   }
 
   .mgr-col-form {
