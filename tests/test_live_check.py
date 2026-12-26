@@ -247,6 +247,23 @@ async def test_one_failed_walk_does_not_stop_the_other(server, config, monkeypat
     assert any("position 4" in line for line in lines)
 
 
+@pytest.mark.parametrize("task,words", [
+    ({"status": "queued", "queue_position": 4}, "still in the queue at position 4"),
+    ({"status": "queued"}, "still in the queue"),
+    # Taken by the worker, but another recording holds the slot (vts-2pp9).
+    ({"status": "waiting", "queue": "gpu", "queue_position": 2},
+     "still in the queue behind another recording (gpu, position 2)"),
+    ({"status": "waiting", "queue": "gpu", "queue_position": None},
+     "still in the queue behind another recording (gpu)"),
+    ({"status": "waiting"}, "still in the queue behind another recording"),
+    ({"status": "running", "steps": [
+        {"name": "download", "status": "completed"}, {"name": "asr", "status": "running"}]},
+     "running, at step asr"),
+])
+def test_a_run_that_gave_up_says_where_the_task_stands(task, words):
+    assert live_check.waiting_words(task) == words
+
+
 def test_exit_codes():
     broken, config, late = (
         c("x") for c in (live_check.Broken, live_check.Misconfigured, live_check.NotInTime))

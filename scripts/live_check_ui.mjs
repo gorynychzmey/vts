@@ -24,6 +24,7 @@ import { createRequire } from "module";
 
 const STEP_MS = 30_000; // what a person would call "it does not react"
 const POLL_MS = 3_000;
+const QUEUED = new Set(["queued", "waiting"]);
 const DEAD = new Set(["failed", "canceled", "paused", "awaiting_input", "archived"]);
 
 const say = (event) => process.stdout.write(JSON.stringify(event) + "\n");
@@ -50,6 +51,19 @@ function difference(want, got) {
   while (at < want.length && at < got.length && want[at] === got[at]) at += 1;
   const part = (text) => JSON.stringify(text.slice(Math.max(0, at - 20), at + 40));
   return `${got.length} characters instead of ${want.length}, different from character ${at}: ${part(got)} instead of ${part(want)}`;
+}
+
+// Where a task stands, for a run that gave up on it. "waiting": the worker has
+// taken it, and another recording holds the slot it needs, so it still queues.
+function place(task, line) {
+  if (task.status === "queued") {
+    return `still in the queue${task.queue_position ? ` at position ${task.queue_position}` : ""}`;
+  }
+  if (task.status === "waiting") {
+    const where = [task.queue, task.queue_position && `position ${task.queue_position}`].filter(Boolean).join(", ");
+    return `still in the queue behind another recording${where ? ` (${where})` : ""}`;
+  }
+  return `${task.status}: ${line}`;
 }
 
 async function readStdin() {
@@ -204,12 +218,18 @@ async function walk(order, browser, step, shown) {
   const row = page.locator(`#task-list [data-task-id="${taskId}"]`);
   await step("follow it in Processing until it is done", async () => {
     const began = Date.now();
-    let startedAt = null;
+    // Time the task stood still: from each look that found it queued or
+    // waiting to the next one. It may wait more than once.
+    let queuedMs = 0;
+    let stoodSince = null;
+    const inQueue = () => `${Math.round(queuedMs / 1000)}s of it in the queue`;
     let sawRow = false;
     for (;;) {
       const task = await get(`/api/tasks/${taskId}`);
       if (!sawRow && await row.isVisible()) sawRow = true;
-      if (task.status !== "queued" && startedAt === null) startedAt = Date.now();
+      const now = Date.now();
+      if (stoodSince !== null) queuedMs += now - stoodSince;
+      stoodSince = QUEUED.has(task.status) ? now : null;
       if (task.status === "completed") break;
       if (!sawRow && Date.now() - began > STEP_MS) throw broken("a row for the task in Processing", "none");
       const line = sawRow ? await row.innerText({ timeout: 1000 }).catch(() => "") : "";
@@ -217,16 +237,14 @@ async function walk(order, browser, step, shown) {
         throw broken("the task to be completed", `${task.status}: ${task.error_message || line}`);
       }
       if (Date.now() > until) {
-        const place = task.status !== "queued" ? `${task.status}: ${line}`
-          : `still in the queue${task.queue_position ? ` at position ${task.queue_position}` : ""}`;
-        throw new Failure("late", "the task to finish in time", place);
+        throw new Failure("late", "the task to finish in time", `${place(task, line)}; ${inQueue()}`);
       }
       await new Promise((resolve) => setTimeout(resolve, POLL_MS));
     }
     await row.waitFor({ state: "detached" }).catch(() => {
       throw broken("a finished task to leave Processing", "its row is still there");
     });
-    return `${Math.round((startedAt - began) / 1000)}s of it in the queue`;
+    return inQueue();
   });
 
   const recording = await get(`/api/recordings/by-task/${taskId}`);

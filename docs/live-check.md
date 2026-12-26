@@ -97,8 +97,9 @@ and what was seen, and names its screenshot.
 | 3 | Not finished in time, or interrupted. |
 
 Exit code 3 is not a defect by itself. The step says whether the task was
-"still in the queue at position N" or already running: long recordings of other
-people may simply be ahead of it. Run it again later or raise the timeout. The
+"still in the queue at position N", "still in the queue behind another
+recording", or already running: long recordings of other people may simply be
+ahead of it. Run it again later or raise the timeout. The
 same answer on an idle server means that the worker is not taking tasks.
 
 Every recording of a run carries a tag `vts-live-check-<random>`. If the script
