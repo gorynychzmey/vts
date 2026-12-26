@@ -15,7 +15,25 @@ function tagKey(name) {
   return normalizeTagName(name).toLowerCase();
 }
 
+// In code points, as the server counts (MAX_TAG_NAME_LENGTH).
 const TAG_NAME_MAX = 64;
+
+// Keep `input` to TAG_NAME_MAX characters, as maxlength would. That counts
+// UTF-16 units, in which an emoji is two (vts-1qvg). What does not fit goes
+// from the text just put in, before the caret, not from the end.
+function limitTagInput(input) {
+  const cut = (event) => {
+    if (event.isComposing) return;
+    const over = Array.from(input.value).length - TAG_NAME_MAX;
+    if (over <= 0) return;
+    const caret = input.selectionStart ?? input.value.length;
+    const before = Array.from(input.value.slice(0, caret)).slice(0, -over).join("");
+    input.value = before + input.value.slice(caret);
+    input.setSelectionRange(before.length, before.length);
+  };
+  input.addEventListener("input", cut);
+  input.addEventListener("compositionend", cut);
+}
 
 /** Refresh tagsCache. Suggestions are a convenience, so a failed or odd answer
  *  keeps the previous list instead of reporting anything. */
@@ -149,7 +167,6 @@ function createTagField({
   const input = document.createElement("input");
   input.type = "text";
   input.className = "tag-field-input";
-  input.maxLength = TAG_NAME_MAX;
   input.autocomplete = "off";
   input.setAttribute("data-i18n-placeholder", "tags.placeholder");
   input.placeholder = t("tags.placeholder");
@@ -196,7 +213,7 @@ function createTagField({
 
   function add(raw) {
     const name = normalizeTagName(raw);
-    if (!name || name.length > TAG_NAME_MAX) return false;
+    if (!name || Array.from(name).length > TAG_NAME_MAX) return false;
     const existing = findCachedTag(name);
     if (!existing && !allowCreate) return false;
     // An existing tag is shown under its stored spelling.
@@ -259,6 +276,8 @@ function createTagField({
     }
     openSuggestions();
   });
+  // After the split above: the limit is one name's, not a pasted list's.
+  limitTagInput(input);
 
   input.addEventListener("keydown", (event) => {
     // An IME is still composing: Enter or comma belongs to it, not to us.

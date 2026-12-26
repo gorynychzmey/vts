@@ -37,6 +37,8 @@ function cmp(a, b) {
 //   down than any loaded page.
 // opts.holdList(params): awaited before answering a list request (no
 //   task_id), so a scenario can keep a page in flight.
+// opts.holdAnswer(params): awaited after the answer to a list request was
+//   worked out, as a server that read its rows and was slow to answer.
 export async function startLibraryLiveServer(library, opts = {}) {
   const extra = opts.extra || [];
   const requests = [];
@@ -82,7 +84,9 @@ export async function startLibraryLiveServer(library, opts = {}) {
           }
         }
         const limit = Number(p.get("limit") || 50);
-        res.end(JSON.stringify({ items: items.slice(0, limit), total: library.filter(match).length }));
+        const body = JSON.stringify({ items: items.slice(0, limit), total: library.filter(match).length });
+        if (opts.holdAnswer && !taskIds.length) await opts.holdAnswer(p);
+        res.end(body);
         return;
       }
       res.end(JSON.stringify(url === "/api/tasks" ? [] : {}));

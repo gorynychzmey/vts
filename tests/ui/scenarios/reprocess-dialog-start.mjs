@@ -20,6 +20,9 @@
 //     lock_lost Start stays disabled and a change asks no preview. An
 //     unfinished run is opened under its edit lock (stubbed here), whose
 //     token the preview and the start carry; a running one asks first.
+//     A refusal the server words as an English sentence (a destination, a
+//     setting another one needs) comes with a code and reads in the page's
+//     language, from the preview and from Start (vts-i9ao; in e's locales).
 //  g. A failed load of the form's data shows why and offers no Start; a
 //     settings change asks no preview and keeps the message; it is retried
 //     on the next open.
@@ -64,6 +67,25 @@ const CONFIRM_RUNNING = {
   ru: "Задача уже выполняется; если изменить настройки, она будет перезапущена.",
   de: "Die Aufgabe läuft bereits; wenn Sie die Einstellungen ändern, wird sie neu gestartet.",
 };
+// What the server says (tests/test_reprocess_dialog_preview.py), and what the
+// dialog shows instead.
+const WORDED = [
+  {
+    error: "Delivery target 'out' uses adapter 'rec', which is not available right now",
+    code: "destination_unavailable",
+    en: "The delivery service of one of the destinations is not available right now. Try again later or deselect that destination.",
+    ru: "Сервис доставки одного из назначений сейчас недоступен. Попробуйте позже или уберите это назначение.",
+    de: "Der Zustelldienst eines der Ziele ist gerade nicht verfügbar. Versuchen Sie es später erneut oder wählen Sie dieses Ziel ab.",
+  },
+  {
+    error: "diarize requires transcript",
+    code: "speakers_need_transcript",
+    en: "Speakers need the transcript: turn on Transcript or turn off Speakers.",
+    ru: "Спикеры доступны только вместе с транскриптом: включите «Транскрипт» или выключите «Спикеры».",
+    de: "Sprecher gibt es nur zusammen mit dem Transkript: Schalten Sie „Transkript“ ein oder „Sprecher“ aus.",
+  },
+];
+const OTHER_CODES = ["prompts_need_transcript", "no_stop_needs_speakers", "delivery_needs_prompt", "unknown_destination"];
 const RUN_IN_PROGRESS = "The recording is already being processed.";
 const LOCK_LOST = "The editing session expired. The task may still be paused: resume it on this page or from the Processing list.";
 const FORM_DATA = "Couldn't load your prompts and destinations — close and try again";
@@ -137,7 +159,7 @@ function json(res, body, status = 200) {
 
 // The stub's preview: Speakers off on a diarized recording (or on on an
 // undiarized one) is a change at Diarization; anything else is none.
-function previewFor(recId, options, refusal) {
+function previewFor(recId, options, refusal, code) {
   const stored = { [REC_DANGLING]: true, [REC_NULL]: false, [REC_ITALIAN]: true, [REC_DELIVERED]: true }[recId];
   const first = options.diarize !== stored ? "diarization" : null;
   const limit = first ? STAGES.indexOf(first) : STAGES.length;
@@ -145,6 +167,7 @@ function previewFor(recId, options, refusal) {
     first_changed: first,
     stages: STAGES.map((stage, i) => ({ stage, selectable: i <= limit })),
     error: refusal || null,
+    error_code: code || null,
   };
 }
 
@@ -224,6 +247,7 @@ export async function run() {
   // What the next start answers: [status, body].
   let startAnswer = [201, { id: "run-2" }];
   let previewRefusal = null;
+  let previewCode = null;
   let failPromptsOnce = false;
   let promptLoads = 0;
   // The token the next acquire of the edit lock hands out (an unfinished
@@ -258,7 +282,7 @@ export async function run() {
         const body = await readBody(req);
         if (m[2]) {
           previews.push({ rec: m[1], body });
-          json(res, previewFor(m[1], body.options, previewRefusal));
+          json(res, previewFor(m[1], body.options, previewRefusal, previewCode));
         } else {
           starts.push({ rec: m[1], body });
           json(res, startAnswer[1], startAnswer[0]);
@@ -270,7 +294,7 @@ export async function run() {
   });
   const rec = (id) => routes[`/api/recordings/${id}`];
   const browser = await launch();
-  const expected = (p, s) => (p === "/api/prompts" && s === 500) || (/\/reprocess$/.test(p) && s === 409);
+  const expected = (p, s) => (p === "/api/prompts" && s === 500) || (/\/reprocess$/.test(p) && (s === 409 || s === 422));
   try {
     // ---- a, b, c, d (en) ----
     {
@@ -476,6 +500,7 @@ export async function run() {
     // ---- e: a 202 closes with the toast, en/ru/de ----
     for (const locale of ["en", "ru", "de"]) {
       const { page, errors } = await openRecordPage(browser, `${stub.baseUrl}/r/${REC_DANGLING}`, {
+        allowStatus: expected,
         init: `try { localStorage.setItem("vts_locale", "${locale}"); } catch {}`,
       });
       await page.waitForFunction(() => document.getElementById("record-header")?.hidden === false, null, { timeout: 8000 });
@@ -500,6 +525,27 @@ export async function run() {
       if (!same(copy, COPY[locale])) {
         fail(`e ${locale}: the footer reads ${JSON.stringify(copy)}`);
       }
+      // f: a refusal worded in English reads in the page's language.
+      for (const worded of WORDED) {
+        const want = worded[locale];
+        previewRefusal = worded.error;
+        previewCode = worded.code;
+        await page.click("#diarize-pill");
+        const refused = await settledFooter(page, (s) => s.error === want);
+        if (refused.error !== want) fail(`f ${locale}: the preview's ${worded.code} reads ${JSON.stringify(refused.error)}`);
+        previewRefusal = null;
+        previewCode = null;
+        await page.click("#diarize-pill");
+        await settledFooter(page, (s) => s.error === "" && s.enabled.length === 7);
+        await page.selectOption("#reprocess-stage", "clean_text");
+        startAnswer = [422, { detail: worded.error, code: worded.code }];
+        await page.click("#reprocess-start-btn");
+        const start = await settledFooter(page, (s) => s.error === want);
+        if (start.error !== want) fail(`f ${locale}: Start's ${worded.code} reads ${JSON.stringify(start.error)}`);
+        if (!start.open) fail(`f ${locale}: Start's ${worded.code} closed the dialog`);
+      }
+      const untold = await page.evaluate((codes) => codes.filter((code) => reprocessRefusalText(code) === code), OTHER_CODES);
+      if (untold.length) fail(`f ${locale}: no sentence for ${JSON.stringify(untold)}`);
       await page.selectOption("#reprocess-stage", "clean_text");
       startAnswer = [202, { applied: false, pending: true }];
       await page.click("#reprocess-start-btn");
