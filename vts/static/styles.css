@@ -132,8 +132,14 @@
   --r-pill: 999px;
 
   /* metrics */
-  --h-control: 34px;
-  --h-control-sm: 28px;
+  /* Three heights for everything that is pressed or typed into. --h-control is
+     what a text button, an icon button, a pill, a field and a filter all are;
+     -sm is for controls inside a dense row; --h-field is the one big field of
+     the new-task form, and the size a select or an icon-only tool grows to on
+     a phone. */
+  --h-control-sm: 1.75rem; /* 28 */
+  --h-control: 2.375rem; /* 38 */
+  --h-field: 2.875rem; /* 46 */
 
   /* elevation */
   --sh-card: 0 1px 2px rgba(40, 30, 10, 0.04);
@@ -502,7 +508,6 @@ form {
   gap: var(--sp-12);
 }
 
-
 input,
 select,
 button {
@@ -519,28 +524,32 @@ select {
   background: var(--bg-field);
   color: var(--ink);
   line-height: 1.4;
+  min-height: var(--h-control);
+}
+
+@media (max-width: 40rem) {
+  select {
+    min-height: var(--h-field);
+  }
 }
 
 input[type="url"],
 input[type="file"] {
   box-sizing: border-box;
-  height: 2.85rem;
+  height: var(--h-field);
 }
 
+/* The bare element carries no look of its own: rows, tabs, links and chips are
+   all <button>s, and a filled default had to be undone in each of them. The
+   look is a variant: .primary, .ghost or .danger on .btn-text / .icon-btn. */
 button {
   border: 0;
   border-radius: var(--r-md);
-  padding: var(--sp-10) var(--sp-16);
-  background: var(--accent);
-  /* Not #fff: the dark theme lightens --accent, where white text falls to
-     2.6:1. --ink-on-accent inverts to dark ink there and stays white here. */
-  color: var(--ink-on-accent);
-  font-weight: 700;
+  padding: var(--sp-8) var(--sp-16);
+  background: none;
+  color: inherit;
+  font-weight: 600;
   cursor: pointer;
-}
-
-button:hover {
-  filter: brightness(1.03);
 }
 
 .sr-only {
@@ -654,6 +663,11 @@ input[type="file"] {
   margin: var(--sp-6) 0 0;
 }
 
+#submit-btn {
+  width: var(--h-field);
+  height: var(--h-field);
+}
+
 #submit-btn.is-waiting {
   opacity: 0.6;
   cursor: progress;
@@ -731,7 +745,6 @@ input[type="file"] {
 
 .task-settings-changed .btn-text {
   padding: var(--sp-6) 0;
-  background: none;
   color: var(--accent-ink);
   white-space: normal;
   text-align: left;
@@ -772,6 +785,7 @@ input[type="file"] {
      cell). Allow the pill to be narrower than its text and let the label wrap
      instead of spilling out of the cell (vts-nr4). */
   min-width: 0;
+  min-height: var(--h-control);
 }
 
 .option-pill input {
@@ -794,16 +808,20 @@ input[type="file"] {
   border: 1px solid var(--line);
   border-radius: var(--r-pill);
   background: var(--bg-field);
-  padding: var(--sp-4) var(--sp-4) var(--sp-4) var(--sp-12);
-  font-size: var(--fs-body);
+  padding: 0 0 0 var(--sp-16);
+  font-size: var(--fs-ui);
+  min-height: var(--h-control);
 }
 
 .language-control select {
   min-width: 7.4rem;
   max-width: 8.6rem;
-  padding: var(--sp-6) var(--sp-8);
+  padding: 0 var(--sp-8);
   border-radius: var(--r-pill);
-  font-size: var(--fs-body);
+  font-size: var(--fs-ui);
+  border: 0;
+  background: transparent;
+  min-height: calc(var(--h-control) - 2px);
 }
 
 .preset-field {
@@ -910,10 +928,9 @@ input[type="file"] {
   border-radius: var(--r-pill);
   background: var(--bg-field);
   padding: var(--sp-8) var(--sp-16);
-  font-size: var(--fs-body);
-  color: inherit;
-  cursor: pointer;
+  font-size: var(--fs-ui);
   max-width: 16rem;
+  min-height: var(--h-control);
 }
 
 .prompt-select-toggle:disabled {
@@ -948,7 +965,7 @@ input[type="file"] {
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
   background: var(--bg-card);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  box-shadow: var(--sh-pop);
 }
 
 .prompt-select.open .prompt-select-popover {
@@ -1149,6 +1166,7 @@ input[type="file"] {
   color: var(--ink);
   background: var(--bg-field);
   height: var(--h-control-sm);
+  min-height: 0;
 }
 
 .admin-controls select:focus {
@@ -1156,7 +1174,7 @@ input[type="file"] {
   outline: none;
 }
 
-/* The row's buttons match the field's height, not the 2.25rem toolbar size —
+/* The row's buttons match the field's height, not the toolbar size —
    this is a compact inline control, not a card action. */
 .admin-controls .icon-btn {
   width: var(--h-control-sm);
@@ -1173,10 +1191,11 @@ input[type="file"] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 2.25rem;
-  height: 2.25rem;
+  width: var(--h-control);
+  height: var(--h-control);
   padding: 0;
   border-radius: var(--r-md);
+  flex: 0 0 auto;
 }
 
 .icon-btn svg {
@@ -1189,29 +1208,37 @@ input[type="file"] {
   stroke-linejoin: round;
 }
 
+.btn-text.primary,
 .icon-btn.primary {
   background: var(--accent);
-  /* See the base button rule: white ink fails on the dark theme's lighter
-     accent, --ink-on-accent flips to dark ink there. */
+  /* Not #fff: the dark theme lightens --accent, where white text falls to
+     2.6:1. --ink-on-accent inverts to dark ink there and stays white here. */
   color: var(--ink-on-accent);
 }
 
-/* A hairline outline on every ghost icon button. The fill alone is close to
+.btn-text.primary:hover,
+.icon-btn.primary:hover {
+  filter: brightness(1.03);
+}
+
+/* A hairline outline on every ghost button. The fill alone is close to
    both the card and the page background, so the buttons read as floating
    glyphs; the border gives them an edge without shouting. Enabled and disabled
    differ in BORDER, not just opacity — a flat 0.45 alpha made "greyed out" and
    "just low contrast" look the same (vts-nr4). */
+.btn-text.ghost,
 .icon-btn.ghost {
   background: var(--ghost-bg);
   color: var(--ink);
   border: 1px solid var(--line-strong);
 }
 
+.btn-text.ghost:hover,
 .icon-btn.ghost:hover {
   background: var(--ghost-bg-hover);
-  border-color: var(--line-strong);
 }
 
+.btn-text:disabled,
 .icon-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
@@ -1472,7 +1499,7 @@ input[type="file"] {
   right: 0;
   z-index: 1000;
   min-width: 200px;
-  /* Rows are rounded (var(--r-sm)) and hover-highlighted, so they need a gutter
+  /* Rows are rounded and hover-highlighted, so they need a gutter
      between the highlight and the panel border — without it the first row's
      label sits flush against the top edge and its hover box collides with the
      panel's own corner radius. Same value as .popover, the sibling component. */
@@ -1480,7 +1507,7 @@ input[type="file"] {
   background: var(--bg-card);
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  box-shadow: var(--sh-pop);
   overflow: hidden;
   display: none;
 }
@@ -1492,19 +1519,14 @@ input[type="file"] {
 .btn-menu button {
   display: block;
   width: 100%;
-  /* The panel now carries its own 0.36rem gutter, so rows inset only enough to
+  /* The panel now carries its own gutter, so rows inset only enough to
      keep the label off the hover box's edge — the old 1rem was compensating for
      a panel with no padding at all. */
   padding: var(--sp-8) var(--sp-10);
   border-radius: var(--r-md);
-  background: none;
-  border: none;
   text-align: left;
-  font: inherit;
-  font-size: var(--fs-body);
-  color: var(--ink);
-  cursor: pointer;
   white-space: nowrap;
+  font-weight: 400;
 }
 
 /* Must come after `.btn-menu button` (same specificity, later wins): header
@@ -1579,10 +1601,7 @@ input[type="file"] {
   border-radius: var(--r-lg);
   background: var(--bg-sunk);
   color: var(--accent);
-  font: inherit;
-  font-weight: 600;
-  font-size: var(--fs-body);
-  cursor: pointer;
+  min-height: var(--h-control);
 }
 
 .new-tasks-banner:hover {
@@ -1861,13 +1880,8 @@ input[type="file"] {
   align-items: center;
   gap: var(--sp-6);
   padding: var(--sp-8) var(--sp-12);
-  border: 0;
   border-bottom: 2px solid transparent;
-  background: none;
   color: var(--ink-soft);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
   /* Pull the underline onto the container's border so the two do not stack
      into a 3px line under the active tab. */
   margin-bottom: -1px;
@@ -2413,8 +2427,6 @@ input[type="file"] {
 }
 
 .record-tool-btn {
-  min-height: 2.5rem;
-  min-width: 2.5rem;
   padding: var(--sp-6) var(--sp-12);
 }
 
@@ -2430,7 +2442,10 @@ input[type="file"] {
 }
 
 @media (max-width: 599.98px) {
-  .record-tool-btn {
+  /* Two classes: .btn-text sets its height further down. */
+  .record-tool-btns .record-tool-btn {
+    min-width: var(--h-field);
+    min-height: var(--h-field);
     padding: var(--sp-6);
   }
 
@@ -2693,6 +2708,8 @@ input[type="file"] {
 .record-prose code {
   font-family: var(--font-mono);
   font-size: var(--fs-ui);
+  /* the mono face ships in 400/500: inside bold text, no smeared fake bold */
+  font-synthesis-weight: none;
 }
 
 .record-prose pre {
@@ -2786,8 +2803,9 @@ input[type="file"] {
 }
 
 .library-hit-actions .icon-btn {
-  width: 1.9rem;
-  height: 1.9rem;
+  width: var(--h-control-sm);
+  height: var(--h-control-sm);
+  border-radius: var(--r-sm);
 }
 
 .library-hit-actions .icon-btn svg {
@@ -2798,6 +2816,14 @@ input[type="file"] {
   stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+@media (max-width: 40rem) {
+  .library-hit-actions .icon-btn {
+    width: var(--h-control);
+    height: var(--h-control);
+    border-radius: var(--r-md);
+  }
 }
 
 /* The expander stays lit while its passage is open. */
@@ -2915,17 +2941,14 @@ input[type="file"] {
    vts-nr4 invisible-horizontal-scroll trap. */
 .tab-btn {
   flex: 0 0 auto;
-  background: transparent;
   color: var(--ink-mute);
   font-size: var(--fs-ui);
-  font-weight: 600;
   border-radius: 0;
   padding: var(--sp-8) var(--sp-12) var(--sp-10);
 }
 
 .tab-btn:hover:not(:disabled) {
   color: var(--ink);
-  background: transparent;
 }
 
 .tab-btn:disabled {
@@ -2934,7 +2957,6 @@ input[type="file"] {
 }
 
 .tab-btn.active {
-  background: transparent;
   color: var(--accent-ink);
   font-weight: 700;
   box-shadow: inset 0 -2px 0 0 var(--accent);
@@ -3303,18 +3325,8 @@ dialog:not([open]) {
   color: var(--ink-mute);
 }
 
-/* Destructive, but not the loud primary red: revoking is a normal piece of
-   housekeeping here, and one alarming button per row reads as a warning about
-   the row itself. */
 .tokens-revoke-btn {
   flex: 0 0 auto;
-  color: var(--danger-ink);
-  background: var(--danger-soft);
-  border: 1px solid transparent;
-}
-
-.tokens-revoke-btn:hover {
-  border-color: var(--danger-line);
 }
 
 .tokens-create-form {
@@ -3333,6 +3345,7 @@ dialog:not([open]) {
   background: var(--bg-field);
   font: inherit;
   line-height: 1.4;
+  min-height: var(--h-control);
 }
 
 .prompt-form {
@@ -3357,6 +3370,10 @@ dialog:not([open]) {
   line-height: 1.4;
 }
 
+.prompt-form input:not([type="checkbox"]):not([type="radio"]) {
+  min-height: var(--h-control);
+}
+
 .prompt-form textarea {
   resize: vertical;
 }
@@ -3366,42 +3383,28 @@ dialog:not([open]) {
   gap: var(--sp-8);
 }
 
-/* Text buttons inside the tokens dialog. Unlike .icon-btn (which forces
-   a 2.25rem square), .btn-text sizes to its label. */
+/* Text buttons. Same height as an .icon-btn; the padding matters only when a
+   long label wraps. */
 .btn-text {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: var(--sp-8) var(--sp-16);
-  border-radius: var(--r-md);
+  padding: var(--sp-6) var(--sp-16);
   font-size: var(--fs-body);
-  font-weight: 600;
-  cursor: pointer;
   white-space: nowrap;
-  border: 0;
+  min-height: var(--h-control);
 }
 
-.btn-text.primary {
-  background: var(--accent);
-  color: var(--ink-on-accent);
+/* Destructive, but not the loud primary red: revoking a token or deleting a
+   prompt is ordinary housekeeping here. */
+.btn-text.danger {
+  border: 1px solid transparent;
+  background: var(--danger-soft);
+  color: var(--danger-ink);
 }
 
-.btn-text.primary:hover {
-  filter: brightness(1.03);
-}
-
-.btn-text.ghost {
-  background: var(--ghost-bg);
-  color: var(--ink);
-}
-
-.btn-text.ghost:hover {
-  background: var(--ghost-bg-hover);
-}
-
-.btn-text:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+.btn-text.danger:hover {
+  border-color: var(--danger-line);
 }
 
 /* .btn-text sets display:inline-flex and is declared AFTER the global
@@ -3499,6 +3502,7 @@ dialog:not([open]) {
   border-radius: var(--r-md);
   background: var(--bg-field);
   font: inherit;
+  min-height: var(--h-control);
 }
 
 .speaker-sample-source-link {
@@ -3612,6 +3616,7 @@ dialog:not([open]) {
   border-radius: var(--r-md);
   background: var(--bg-field);
   font: inherit;
+  min-height: var(--h-control);
 }
 
 .voice-new-name {
@@ -3621,6 +3626,7 @@ dialog:not([open]) {
   border-radius: var(--r-md);
   background: var(--bg-field);
   font: inherit;
+  min-height: var(--h-control);
 }
 
 /* :not(.hidden) so the global `.hidden { display: none }` (declared earlier,
@@ -3938,6 +3944,7 @@ dialog:not([open]) {
   gap: var(--sp-8);
   margin-bottom: var(--sp-8);
   flex: 0 0 auto;
+  flex-wrap: wrap;
 }
 
 .speaker-picker-sort .btn-text.active {
@@ -4101,13 +4108,15 @@ dialog:not([open]) {
 
 /* The two date inputs and their dash wrap as ONE unit: splitting "from — to"
    across a line break would lose the very cue that marks it as a range. */
-.task-filters .filter-range {
+.task-filters .filter-range,
+.library-filters .filter-range {
   display: inline-flex;
   align-items: center;
   min-width: 0;
 }
 
-.task-filters .filter-range-dash {
+.task-filters .filter-range-dash,
+.library-filters .filter-range-dash {
   opacity: 0.6;
 }
 
@@ -4349,7 +4358,7 @@ dialog:not([open]) {
   display: flex;
   align-items: center;
   gap: var(--sp-12);
-  min-height: 2.25rem;
+  min-height: var(--h-control);
 }
 
 .file-drop-empty > svg {
@@ -4446,10 +4455,9 @@ dialog:not([open]) {
 /* The row buttons are smaller than the global .icon-btn: five controls plus a
    filename have to fit one row on a phone. */
 .file-row .icon-btn {
-  flex: 0 0 auto;
-  width: 1.5rem;
-  height: 1.5rem;
-  padding: 0;
+  width: var(--h-control-sm);
+  height: var(--h-control-sm);
+  border-radius: var(--r-sm);
 }
 
 .file-row .icon-btn svg {
@@ -4707,6 +4715,7 @@ dialog:not([open]) {
   border-radius: var(--r-pill);
   padding: var(--sp-4);
   flex: 0 0 auto;
+  min-height: var(--h-control);
 }
 
 .segmented.square {
@@ -4716,18 +4725,15 @@ dialog:not([open]) {
 }
 
 .segmented > button {
-  padding: var(--sp-4) var(--sp-12);
+  padding: 0 var(--sp-12);
   border-radius: var(--r-pill);
-  background: transparent;
   font-size: var(--fs-ui);
-  font-weight: 600;
   color: var(--ink-mute);
   white-space: nowrap;
 }
 
 .segmented.square > button {
   border-radius: var(--r-sm);
-  padding: var(--sp-4) var(--sp-12);
 }
 
 .segmented > button:hover {
@@ -4744,7 +4750,8 @@ dialog:not([open]) {
 
 /* Date range as one shell: the calendar glyph labels the pair, so neither input
    needs its own visible label. */
-.task-filters .filter-range {
+.task-filters .filter-range,
+.library-filters .filter-range {
   gap: var(--sp-4);
   padding: 0 var(--sp-8);
   height: var(--h-control);
@@ -4779,7 +4786,9 @@ dialog:not([open]) {
 }
 
 /* Bare inside the shell — the shell owns the frame now. */
-.task-filters .filter-date {
+.task-filters .filter-date,
+.library-filters .filter-date {
+  height: 100%;
   border: 0;
   outline: none;
   background: transparent;
@@ -4795,14 +4804,13 @@ dialog:not([open]) {
    differently — which is why its icon sat ~5px left of the others. */
 .btn-menu .menu-item,
 .popover .menu-item {
+  color: var(--ink);
   display: flex;
   align-items: center;
   gap: var(--sp-10);
   width: 100%;
   padding: var(--sp-8) var(--sp-10);
   border-radius: var(--r-md);
-  background: transparent;
-  color: var(--ink);
   font-size: var(--fs-ui);
   font-weight: 400;
   text-align: left;
@@ -4931,9 +4939,7 @@ dialog:not([open]) {
    speakers panel first came out. */
 .btn-link {
   padding: 0;
-  border: 0;
   border-radius: 0;
-  background: none;
   color: var(--accent-ink);
   font-size: var(--fs-meta);
   font-weight: 700;
@@ -4951,8 +4957,8 @@ dialog:not([open]) {
 .voice-play-btn {
   flex: 0 0 auto;
   align-self: start;
-  width: 1.75rem;
-  height: 1.75rem;
+  width: var(--h-control-sm);
+  height: var(--h-control-sm);
   padding: 0;
   display: inline-flex;
   align-items: center;
@@ -5022,6 +5028,7 @@ dialog:not([open]) {
   color: var(--ink);
   font-size: var(--fs-meta);
   font-weight: 600;
+  min-height: var(--h-control-sm);
 }
 
 .speaker-chip:hover {
@@ -5239,8 +5246,8 @@ dialog:not([open]) {
 }
 
 .sample-row-delete {
-  width: 1.5rem;
-  height: 1.5rem;
+  width: var(--h-control-sm);
+  height: var(--h-control-sm);
   border-radius: var(--r-sm);
 }
 
@@ -5255,8 +5262,8 @@ dialog:not([open]) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 1.6rem;
-  height: 1.6rem;
+  width: var(--h-control-sm);
+  height: var(--h-control-sm);
   padding: 0;
   border-radius: 50%;
   background: var(--accent-soft);
@@ -5303,7 +5310,7 @@ dialog:not([open]) {
   min-width: 9rem;
   border: 1px solid var(--line-strong);
   border-radius: var(--r-md);
-  padding: var(--sp-4) var(--sp-8);
+  padding: var(--sp-6) var(--sp-8);
   font-size: var(--fs-ui);
   background: var(--bg-field);
   color: var(--ink);
@@ -5348,9 +5355,7 @@ dialog:not([open]) {
   background: var(--bg-chip);
   border-color: var(--line-strong);
   color: var(--ink);
-  font-weight: 700;
   max-width: 17rem;
-  cursor: pointer;
 }
 
 .preset-pill:hover {
@@ -5438,7 +5443,6 @@ dialog:not([open]) {
   width: 100%;
   padding: var(--sp-8) var(--sp-8);
   border-radius: var(--r-md);
-  background: transparent;
   text-align: left;
 }
 
@@ -5492,8 +5496,6 @@ dialog:not([open]) {
    summary line said "2 selected", which told the user less than the pill plus
    the list does. */
 .delivery-pill {
-  cursor: pointer;
-  font-weight: 600;
 }
 
 .delivery-pill > svg {
@@ -5634,11 +5636,11 @@ dialog:not([open]) {
   align-items: flex-start;
   gap: var(--sp-8);
   min-width: 0;
-  padding: var(--sp-8) var(--sp-10);
+  padding: var(--sp-10);
   border-radius: var(--r-md);
   text-align: left;
-  background: transparent;
   border: 1px solid transparent;
+  flex: 0 0 auto;
 }
 
 .mgr-item:hover {
@@ -5708,10 +5710,10 @@ dialog:not([open]) {
   padding: var(--sp-8) var(--sp-10);
   border-radius: var(--r-md);
   border: 1px dashed var(--line-dashed);
-  background: transparent;
   color: var(--accent-ink);
   font-size: var(--fs-ui);
   font-weight: 700;
+  min-height: var(--h-control);
 }
 
 .btn-dashed:hover {
@@ -5739,6 +5741,7 @@ dialog:not([open]) {
   background: var(--bg-field);
   color: var(--ink);
   outline: none;
+  min-height: var(--h-control);
 }
 
 .text-input:focus {
@@ -5788,12 +5791,6 @@ dialog:not([open]) {
 /* Destructive action to the far left, away from the primary one. */
 .prompt-form-actions .btn-text.danger {
   margin-right: auto;
-  background: var(--danger-soft);
-  color: var(--danger-ink);
-}
-
-.prompt-form-actions .btn-text.danger:hover {
-  background: color-mix(in oklab, var(--danger-soft) 82%, var(--danger) 12%);
 }
 
 @media (max-width: 40rem) {
@@ -5970,10 +5967,11 @@ dialog:not([open]) {
 /* `.option-pill > span` carries min-width:0 (so a long German label can wrap on
    a phone, vts-nr4). In this pill that let the span shrink to 0px and wrap the
    label to ONE CHARACTER per line — a 391px-tall column of letters. The pill is
-   sized by its container above, so the label can simply keep its own width. */
+   sized by its container above, so the label takes what the checkbox leaves and
+   wraps by words on a phone. */
 .preset-default-pill > span {
-  flex: 0 1 auto;
-  min-width: max-content;
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 /* The checkbox took 597px of a 627px pill, shoving the label out past the
@@ -6043,6 +6041,7 @@ dialog:not([open]) {
   border-radius: var(--r-md);
   background: var(--bg-field);
   cursor: text;
+  min-height: var(--h-control);
 }
 
 .tag-field:focus-within {
@@ -6102,13 +6101,10 @@ dialog:not([open]) {
 
 .tag-chip-remove {
   flex: 0 0 auto;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
   padding: 0 var(--sp-2);
-  font: inherit;
   line-height: 1;
+  font-weight: 400;
+  font-size: var(--fs-ui);
 }
 
 .tag-chip-remove:hover {
@@ -6345,11 +6341,9 @@ dialog:not([open]) {
   border-radius: var(--r-pill);
   background: var(--bg-card);
   color: var(--ink);
-  font: inherit;
   font-size: var(--fs-ui);
-  font-weight: 600;
   white-space: nowrap;
-  cursor: pointer;
+  min-height: var(--h-control-sm);
 }
 
 .list-row-action[hidden] {
