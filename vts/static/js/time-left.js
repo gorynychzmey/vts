@@ -45,6 +45,8 @@ function measuredStepSeconds(runtime, stepName) {
   // Not asked for: the step is empty.
   if (stepName === "diarize" && !runtime.diarizeEnabled) return 0;
   if (!serverStepTimings) return null;
+  // An uploaded file is there already; only links were measured.
+  if (stepName === "download" && runtime.sourceUrl.startsWith("file://")) return 0;
   const name = stepName.startsWith("finalize:") ? "summarize_final" : stepName;
   const perSecond = serverStepTimings.perAudioSecond[name];
   if (Number.isFinite(perSecond)) {

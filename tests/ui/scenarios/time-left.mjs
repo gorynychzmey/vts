@@ -132,6 +132,8 @@ export async function run() {
       // The voices are asked for, and are 6 minutes more.
       task(10, "running", { done: HEAD, running: "transcribe_segments", diarize: true, transcribe: [0, 12] }),
       task(11, "running", { done: HEAD, running: "transcribe_segments", transcribe: [0, 12] }),
+      // As run 8, of an uploaded file.
+      task(12, "running", { done: HEAD, running: "transcribe_segments", length: 60, transcribe: [0, 1], source_url: "file://memo.m4a" }),
     ];
     const stub = await start(rows);
     const { page, errors } = await openList(browser, stub.baseUrl);
@@ -168,6 +170,8 @@ export async function run() {
     // ---- 3. the bar ----
     // A minute: 58 s of steps done, of 58 + 12 + 30 + 36 + 12; ten hours: 58 of 36088.
     eq("the bar of a minute's recording", await percentOf(page, 8), "39%");
+    // There is nothing to download: 8 of 98.
+    eq("the bar of an uploaded minute", await percentOf(page, 12), "8%");
     eq("the bar of ten hours", await percentOf(page, 9), "0%");
 
     // ---- 2. it follows events ----
