@@ -21,7 +21,7 @@ from vts.db.repo import Repo
 from vts.services.redis_bus import RedisBus, task_status_data
 from vts.services.redis_outage import ask
 from vts.services.tags import MAX_TAGS_PER_REQUEST, TagNameError, dedupe_names
-from vts.services.task_progress import summary_progress_for_task
+from vts.services.task_progress import asr_progress_for_tasks, summary_progress_for_task
 
 logger = logging.getLogger(__name__)
 
@@ -185,7 +185,7 @@ async def _enqueue_uploaded_task(task, repo, redis, settings) -> "TaskOut":
     set_committed_value(task, "steps", [])
     queue_positions = await _get_cached_queue_positions(redis, repo, settings.redis_prefix)
     lane_positions = await _get_lane_positions(redis, settings.redis_prefix)
-    asr_progress = await repo.get_asr_progress_for_tasks([task.id])
+    asr_progress = await asr_progress_for_tasks(repo, [task])
     summary_progress = {task.id: summary_progress_for_task(task)}
     recording = await repo.recording_for_task(task.id)
     return serialize_task(

@@ -163,7 +163,7 @@ class ProgressWeightsOut(BaseModel):
     # below cannot say.
     weights: dict[str, float]
     final_summary_fallback: float
-    # This server's medians over every user's recent runs (vts-jc0q), by step;
+    # This server's averages over every user's recent runs (vts-jc0q), by step;
     # all prompt steps count as `summarize_final`. A step without enough runs
     # is in neither map. Long steps, per second of the recording:
     step_seconds_per_audio_second: dict[str, float] = Field(default_factory=dict)

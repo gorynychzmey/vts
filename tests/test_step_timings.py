@@ -2,6 +2,7 @@
 measurement, how it is aggregated, and what the API gives out."""
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -21,23 +22,23 @@ HOUR = 3600.0
 
 # ---- aggregation ----
 
-def test_long_steps_are_seconds_per_second_of_audio():
+def test_long_steps_are_the_mean_seconds_per_second_of_audio():
     samples = [
         StepSample("transcribe_segments", 360.0, HOUR),
         StepSample("transcribe_segments", 1440.0, 2 * HOUR),
-        StepSample("transcribe_segments", 540.0, HOUR / 2),
+        StepSample("transcribe_segments", 1080.0, HOUR / 2),
     ]
     timings = aggregate_step_timings(samples, min_samples=3)
-    # rates 0.1, 0.2, 0.3
-    assert timings.per_audio_second == {"transcribe_segments": 0.2}
+    # rates 0.1, 0.2, 0.6: the median would be 0.2
+    assert timings.per_audio_second == {"transcribe_segments": 0.3}
     assert timings.seconds == {}
 
 
-def test_other_steps_are_their_usual_time_whatever_the_length():
+def test_other_steps_are_their_median_whatever_the_length():
     samples = [
         StepSample("download", 40.0, HOUR),
         StepSample("download", 55.0, 5 * HOUR),
-        StepSample("download", 90.0, None),
+        StepSample("download", 9000.0, None),
     ]
     timings = aggregate_step_timings(samples, min_samples=3)
     assert timings.seconds == {"download": 55.0}
@@ -189,7 +190,7 @@ async def test_the_endpoint_gives_the_servers_timings_to_everybody(factory, clie
     async with factory() as session:
         await _five_runs(session)
     body = (await client.get("/api/progress-weights")).json()
-    # Medians by step name and nothing else: no user, no prompt id, no counts.
+    # Figures by step name and nothing else: no user, no prompt id, no counts.
     assert body["step_seconds"] == {"download": 55.0}
     assert body["step_seconds_per_audio_second"] == {"summarize_final": 0.2}
     assert set(body) == {
@@ -226,14 +227,29 @@ async def test_timings_refresh_by_themselves(factory):
         first = await cache.get(Repo(session), min_samples=5)
         assert first.per_audio_second == {"summarize_final": 0.2}
         user = await _user(session, "b@example.com")
-        for day in range(10, 40):
+        for day in range(10, 20):
             await _run(session, user, [("summarize_final", 360)], day=day)
         await session.commit()
         now[0] = 599.0
         assert await cache.get(Repo(session), min_samples=5) is first
         now[0] = 600.0
-        # The 30 newest runs decide; the five old ones no longer count.
+        # The ten newest runs decide; the five old ones no longer count.
         assert (await cache.get(Repo(session), min_samples=5)).per_audio_second == {"summarize_final": 0.1}
+
+
+async def test_requests_at_the_same_time_measure_once():
+    class SlowRepo:
+        reads = 0
+
+        async def recent_step_samples(self, *, limit_per_step):
+            self.reads += 1
+            await asyncio.sleep(0.01)
+            return [StepSample("download", 50.0, None)] * 5
+
+    repo, cache = SlowRepo(), StepTimingsCache()
+    answers = await asyncio.gather(*(cache.get(repo, min_samples=5) for _ in range(5)))
+    assert repo.reads == 1
+    assert [a.seconds for a in answers] == [{"download": 50.0}] * 5
 
 
 # ---- the length an estimate goes by ----

@@ -11,6 +11,7 @@ from vts.api._helpers.artifact_store import ARCHIVED_LOG_MESSAGE, archive_artifa
 from vts.api._helpers.serialization import serialize_task
 
 from vts.api._helpers.task_input import _get_lane_positions
+from vts.services.task_progress import asr_progress_for_tasks
 from vts.services.task_progress import summary_progress_for_task as _summary_progress_for_task
 from vts.db.models import StepStatus, TaskStatus
 
@@ -380,3 +381,55 @@ def test_capabilities_compact_serializer_matches_full(tmp_path: Path) -> None:
     compact = serialize_task_compact(task)
 
     assert compact.capabilities == serialize_task(task).capabilities
+
+
+# ---- the segments of a run under way (vts-jc0q) ----
+
+class _Rows:
+    """The repo's count of the rows a run wrote: (done, written)."""
+
+    def __init__(self, rows) -> None:
+        self.rows = rows
+
+    async def get_asr_progress_for_tasks(self, task_ids):
+        return {i: self.rows[i] for i in task_ids if i in self.rows}
+
+
+def _cut(tmp_path: Path, segments: int) -> None:
+    (tmp_path / "outputs").mkdir(exist_ok=True)
+    (tmp_path / "outputs" / "segments_manifest.json").write_text(
+        json.dumps({"segments": [{"segment_index": i} for i in range(segments)]})
+    )
+
+
+async def _asr_progress(tmp_path: Path, rows, *, status=TaskStatus.running, step=StepStatus.running):
+    task = _task(tmp_path, steps=[_step("transcribe_segments", step)] if step else [])
+    task.status = status
+    return (await asr_progress_for_tasks(_Rows({task.id: rows} if rows else {}), [task])).get(task.id)
+
+
+async def test_a_run_under_way_counts_against_the_cut_not_its_rows(tmp_path: Path) -> None:
+    _cut(tmp_path, 12)
+    # A rerun that keeps the cut writes its rows one by one.
+    assert await _asr_progress(tmp_path, (3, 3)) == (3, 12)
+    assert await _asr_progress(tmp_path, (3, 3), status=TaskStatus.waiting) == (3, 12)
+    # A first run has a row for every segment before it starts.
+    assert await _asr_progress(tmp_path, (3, 12)) == (3, 12)
+    assert await _asr_progress(tmp_path, None, status=TaskStatus.queued, step=None) == (0, 12)
+
+
+async def test_without_a_readable_cut_the_total_is_unknown(tmp_path: Path) -> None:
+    assert await _asr_progress(tmp_path, (3, 3)) == (0, 0)
+    (tmp_path / "outputs").mkdir()
+    for content in ("{", "[]", "{}"):
+        (tmp_path / "outputs" / "segments_manifest.json").write_text(content)
+        assert await _asr_progress(tmp_path, (3, 3)) == (0, 0)
+
+
+async def test_transcription_that_is_over_reads_its_rows(tmp_path: Path) -> None:
+    _cut(tmp_path, 12)
+    done = StepStatus.completed
+    assert await _asr_progress(tmp_path, (11, 11), step=done) == (11, 11)
+    # Kept from an earlier run: this one wrote none.
+    assert await _asr_progress(tmp_path, None, step=done) is None
+    assert await _asr_progress(tmp_path, (11, 11), status=TaskStatus.completed, step=None) == (11, 11)
