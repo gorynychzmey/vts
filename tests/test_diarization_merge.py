@@ -637,6 +637,26 @@ def _spoken(*turns: tuple[str, str]) -> tuple[dict, list[dict], list[dict]]:
             id="a-whole-sentence-stays",
         ),
         pytest.param(
+            [("A", "Ich habe das dann gestern"), ("B", "Ja, das stimmt."), ("A", "mit dem Chef besprochen.")],
+            [("A", "Ich habe das dann gestern"), ("B", "Ja, das stimmt."), ("A", "mit dem Chef besprochen.")],
+            id="a-whole-sentence-that-interrupts-stays",
+        ),
+        pytest.param(
+            [("A", "Я потом вчера это"), ("B", "Да, я помню."), ("A", "обсудил с начальником.")],
+            [("A", "Я потом вчера это"), ("B", "Да, я помню."), ("A", "обсудил с начальником.")],
+            id="a-whole-russian-sentence-stays",
+        ),
+        pytest.param(
+            [("A", "قال لي ذلك."), ("B", "هل هذا صحيح؟"), ("A", "نعم هذا صحيح.")],
+            [("A", "قال لي ذلك."), ("B", "هل هذا صحيح؟"), ("A", "نعم هذا صحيح.")],
+            id="an-arabic-question-stays",
+        ),
+        pytest.param(
+            [("A", "Das weiß ich wohl."), ("B", "Er sagte »nein, nie.«"), ("A", "Gut, dann weiter.")],
+            [("A", "Das weiß ich wohl."), ("B", "Er sagte »nein, nie.«"), ("A", "Gut, dann weiter.")],
+            id="a-closing-quote-ends-a-sentence",
+        ),
+        pytest.param(
             [("A", "ich mache das weiter"), ("B", "ja genau so"), ("A", "und dann sehen wir")],
             [("A", "ich mache das weiter"), ("B", "ja genau so"), ("A", "und dann sehen wir")],
             id="without-punctuation-nothing-is-known",

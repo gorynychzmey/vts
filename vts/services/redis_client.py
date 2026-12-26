@@ -34,6 +34,7 @@ from redis.asyncio import Redis
 from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import ResponseError
 
 # Shorter than the 300s keepalive the server sends, so a flow dropped between
 # two of its probes is still caught on our side before a command rides it.
@@ -56,14 +57,29 @@ class _FailAtOnce(Retry):
 
 
 class _Replaced:
-    """A connection that connects again when its health check fails."""
+    """A connection that connects again when its health check fails.
+
+    A Redis that cannot save to its disk refuses PING (`MISCONF`) like a write,
+    but still answers reads: a refused PING is an answer, not a failure."""
 
     async def check_health(self) -> None:
         try:
             await super().check_health()  # type: ignore[misc]
+        except ResponseError:
+            return
         except RedisConnectionError:
             await self.disconnect(nowait=True)  # type: ignore[attr-defined]
             await self.connect_check_health(check_health=False)  # type: ignore[attr-defined]
+
+    async def read_response(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return await super().read_response(*args, **kwargs)  # type: ignore[misc]
+        except ResponseError as exc:
+            # `push_request`: a subscription reads. The one thing it sends that
+            # can be refused so is its own PING; None is what it makes of a PONG.
+            if kwargs.get("push_request") and str(exc).startswith("MISCONF"):
+                return None
+            raise
 
 
 def make_redis(url: str, *, decode_responses: bool = False) -> Redis:
@@ -76,6 +92,11 @@ def make_redis(url: str, *, decode_responses: bool = False) -> Redis:
     )
     # The URL decides the class (TCP, TLS, a Unix socket), so extend that one.
     pool = redis.connection_pool
+    # Options of the URL win over the arguments above, but the readers of
+    # subscriptions count on this interval (`get_message_or_fail`).
+    pool.connection_kwargs["health_check_interval"] = HEALTH_CHECK_SECONDS
+    if "path" in pool.connection_kwargs:  # a Unix socket has no keepalive
+        pool.connection_kwargs.pop("socket_keepalive", None)
     pool.connection_class = type(
         "ReplacedConnection", (_Replaced, pool.connection_class), {}
     )

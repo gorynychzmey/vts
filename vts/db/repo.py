@@ -1280,7 +1280,12 @@ class Repo:
         current run, with no run of it unfinished (a rerun under way is
         replacing its files). A legacy task without a recording passes here
         and is refused by the clone.
+
+        Never for an upload: its `source_url` is only the file's name, which
+        another user's private recording may share (vts-m7m4).
         """
+        if source_url.startswith("file://"):
+            return None
         other_run = aliased(Task)
         stmt = (
             select(Task)

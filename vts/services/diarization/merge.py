@@ -479,8 +479,14 @@ _PUNCTUATION_CONTEXT_WORDS = 40
 
 
 def _ends_sentence(word: dict[str, Any]) -> bool:
-    text = str(word.get("word", "")).rstrip().rstrip("\"'»”“’)")
-    return text.endswith((".", "?", "!", "…"))
+    text = str(word.get("word", "")).rstrip().rstrip("\"'»«›‹”“’)]」』")
+    return text.endswith((".", "?", "!", "…", "。", "？", "！", "؟", "۔", "।"))
+
+
+def _starts_sentence(word: dict[str, Any]) -> bool:
+    """Whether it may be the first word of one: not written small."""
+    letter = next((ch for ch in str(word.get("word", "")) if ch.isalpha()), "")
+    return not letter.islower()
 
 
 def _give_back_sentence_parts(
@@ -495,7 +501,8 @@ def _give_back_sentence_parts(
     the text shows it. In a short turn between two of the same speaker's, the
     end of a sentence begun before it goes to the turn before, the start of
     one that goes on goes to the turn after, and whole sentences ("Ja,
-    genau.") stay. Text without punctuation shows nothing and is left alone.
+    genau.") stay, also when they interrupt one of the speaker's. Text without
+    punctuation shows nothing and is left alone.
     """
     result = [dict(group, words=list(group["words"])) for group in groups]
     for before, group, after in zip(result, result[1:], result[2:]):
@@ -516,7 +523,10 @@ def _give_back_sentence_parts(
         if not any(_ends_sentence(word) for word in nearby):
             continue
         ends = [i + 1 for i, word in enumerate(words) if _ends_sentence(word)]
-        head = 0 if _ends_sentence(before["words"][-1]) else (ends[0] if ends else len(words))
+        if _ends_sentence(before["words"][-1]) or (ends and _starts_sentence(words[0])):
+            head = 0
+        else:
+            head = ends[0] if ends else len(words)
         tail = max(head, ends[-1] if ends else 0)
         if tail - head < min_words:
             # Too little left for a turn of its own: as `_absorb_small_groups`.

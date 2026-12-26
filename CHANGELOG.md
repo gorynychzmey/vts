@@ -29,8 +29,8 @@ All notable changes to this project are documented in this file.
   (vts-rqsw)
 - A listener's "hm" no longer takes words out of the speaker's sentence. Applies
   to transcripts made from now on. (vts-f7xi)
-- A new task finds a finished one for the same source and settings again and
-  reuses its files, also when that one detected its language. (vts-m7m4)
+- With `features_donor_clone` (off by default), a finished upload of another
+  user is never reused: uploads were compared by file name only. (vts-m7m4)
 - A shared browser no longer keeps the media of a recording or the voice samples
   after the user has signed out. (vts-o8u0)
 - The Processing list and the library no longer lose recordings that arrive

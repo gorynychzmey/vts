@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from collections.abc import AsyncIterator
 
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import ResponseError
 
 from vts.services.redis_client import make_redis
 
@@ -17,6 +19,7 @@ class _Server:
         self.connections = 0
         self.commands: list[str] = []
         self.drop_on = ""
+        self.disk_full = False
         self._writers: list[asyncio.StreamWriter] = []
 
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -35,6 +38,8 @@ class _Server:
             if name == "SUBSCRIBE":
                 channel = words[1]
                 writer.write(f"*3\r\n$9\r\nsubscribe\r\n${len(channel)}\r\n{channel}\r\n:1\r\n".encode())
+            elif name in ("PING", "SET") and self.disk_full:
+                writer.write(b"-MISCONF Redis is configured to save RDB snapshots\r\n")
             elif name == "PING":
                 writer.write(b"+PONG\r\n")
             else:
@@ -112,3 +117,57 @@ async def test_an_idle_connection_that_died_is_replaced_before_the_command(serve
         assert stub.connections == 2
     finally:
         await redis.aclose()
+
+
+async def test_a_redis_that_refuses_the_ping_still_answers_reads(server) -> None:
+    """A Redis that cannot save to disk refuses PING like a write. redis-py
+    sends one first on every new connection, so a plain read failed too."""
+    stub, url = server
+    stub.disk_full = True
+    redis = make_redis(url)
+    try:
+        async with asyncio.timeout(5):
+            assert await redis.execute_command("EXISTS", "k")
+            with pytest.raises(ResponseError):
+                await redis.set("k", "v")
+        assert "PING" in stub.commands
+        assert stub.connections == 1
+    finally:
+        await redis.aclose()
+
+
+async def test_a_subscription_outlives_a_refused_ping(server) -> None:
+    stub, url = server
+    redis = make_redis(url)
+    pubsub = redis.pubsub()
+    try:
+        async with asyncio.timeout(5):
+            await pubsub.subscribe("events")
+            await pubsub.get_message(ignore_subscribe_messages=True, timeout=1)
+            stub.disk_full = True
+            stub.commands.clear()
+            pubsub.connection.next_health_check = 0
+            assert await pubsub.get_message(ignore_subscribe_messages=True, timeout=1) is None
+        assert stub.commands == ["PING"]
+        assert stub.connections == 1
+    finally:
+        await pubsub.aclose()
+        await redis.aclose()
+
+
+async def test_the_url_does_not_switch_the_health_check_off(server) -> None:
+    _stub, url = server
+    redis = make_redis(f"{url}?health_check_interval=0")
+    assert redis.connection_pool.make_connection().health_check_interval == 30
+
+
+async def test_a_unix_socket_url_works(tmp_path: Path) -> None:
+    stub = _Server()
+    listener = await asyncio.start_unix_server(stub.serve, str(tmp_path / "s"))
+    redis = make_redis(f"unix://{tmp_path / 's'}")
+    try:
+        async with asyncio.timeout(5):
+            assert await redis.set("k", "v")
+    finally:
+        await redis.aclose()
+        listener.close()
