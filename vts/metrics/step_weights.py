@@ -113,15 +113,27 @@ SCALED_STEPS: tuple[str, ...] = (
 )
 
 
+_OUTLIER = 3
+
+
+def _capped_mean(values: list[float]) -> float:
+    most = _OUTLIER * median(values)
+    return fmean(min(value, most) for value in values)
+
+
 def aggregate_step_timings(samples: list[StepSample], *, min_samples: int) -> StepTimings:
-    """Per step: the mean seconds per second of audio for `SCALED_STEPS`, the
-    median seconds for the rest. A step with fewer than `min_samples` is left
+    """Per step: the mean seconds per second of audio for `SCALED_STEPS`, each
+    sample counted as at most `_OUTLIER` times their median, and the median
+    seconds for the rest. A step with fewer than `min_samples` is left
     out: the client then shows no time left rather than a guess.
 
     The long steps are added up, and means add up where medians of skewed
-    values fall short: over 61 finished runs the medians came to 0.73 of the
-    real time, the means of the newest ten to 1.00. The rest is seconds beside
-    them, and one stuck download must not become everybody's."""
+    values fall short. Over 130 finished runs, each estimated from the ten
+    samples per step before it, the estimate came to 0.99 of the real time
+    with the mean, capped or not (84% within 1.5 times), and to 0.97 with the
+    median (82%). The cap is for the run that waited all night for the GPU.
+    The other steps are seconds beside them, and one stuck download must not
+    become everybody's."""
     buckets: dict[str, list[float]] = {}
     for sample in samples:
         value = sample.duration_sec
@@ -132,6 +144,6 @@ def aggregate_step_timings(samples: list[StepSample], *, min_samples: int) -> St
         buckets.setdefault(sample.name, []).append(value)
     known = {n: v for n, v in buckets.items() if len(v) >= max(min_samples, 1)}
     return StepTimings(
-        per_audio_second={n: round(fmean(v), 4) for n, v in known.items() if n in SCALED_STEPS},
+        per_audio_second={n: round(_capped_mean(v), 4) for n, v in known.items() if n in SCALED_STEPS},
         seconds={n: round(median(v), 2) for n, v in known.items() if n not in SCALED_STEPS},
     )

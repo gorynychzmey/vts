@@ -34,6 +34,13 @@ def test_long_steps_are_the_mean_seconds_per_second_of_audio():
     assert timings.seconds == {}
 
 
+def test_one_run_that_waited_all_night_counts_as_three_usual_ones():
+    rates = [0.2] * 9 + [8.2]
+    samples = [StepSample("transcribe_segments", rate * HOUR, HOUR) for rate in rates]
+    timings = aggregate_step_timings(samples, min_samples=5)
+    assert timings.per_audio_second == {"transcribe_segments": 0.24}
+
+
 def test_other_steps_are_their_median_whatever_the_length():
     samples = [
         StepSample("download", 40.0, HOUR),
