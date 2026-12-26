@@ -1081,12 +1081,16 @@ async def test_an_old_pause_redis_refuses_to_drop_does_not_pause_the_named_run(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["up", "expired"])
 async def test_an_old_pause_beside_a_leftover_cancel_does_not_stop_the_named_run(
-    authed_app, client, redis, tmp_path, monkeypatch,
+    authed_app, client, redis, tmp_path, monkeypatch, flag,
 ):
+    """The mark goes too, though the pause is not looked for beside a cancel."""
     factory, run_id, pool, _finished, _second, go_on = await _named_during_the_outage(
         authed_app, client, redis, tmp_path, monkeypatch)
     go_on.set()
+    if flag == "expired":
+        redis.store.clear()
     redis.away = False
     await _redis_bus(redis).request_cancel(run_id)
     await _ticks_until(pool, _status_is(factory, run_id, "completed", "paused"))
@@ -1130,7 +1134,13 @@ async def test_a_pause_stands_when_an_edit_queues_the_run_instead_of_the_label_w
     )
     pool = _pool(factory, _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)), redis)
     await pool.tick()
-    await _ticks_until(pool, _status_is(factory, run_id, "queued"))
+
+    # Reaped as well: a reap with Redis there would withdraw the flag.
+    async def _queued_and_reaped() -> bool:
+        run = await _run(factory, run_id)
+        return run.status == TaskStatus.queued and pool.active_count == 0
+
+    await _ticks_until(pool, _queued_and_reaped)
     assert _flags(redis, run_id) == {"pause"}
     redis.away = False
     await _ticks_until(pool, _status_is(factory, run_id, "completed", "paused"))
