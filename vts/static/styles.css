@@ -18,7 +18,6 @@
   /* surfaces */
   --bg: #efeae0;
   --bg-tint-a: rgba(197, 83, 42, 0.10);
-  --bg-tint-b: rgba(47, 143, 115, 0.10);
   --bg-card: #fffdf8;
   --bg-sunk: #fdfbf5;
   --bg-inset: #fffdf7;
@@ -96,44 +95,57 @@
   /* type */
   --font-sans: "Manrope", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, monospace;
-  --fs-hero: 15px;
-  --fs-body: 13.5px;
-  --fs-ui: 12.5px;
-  --fs-meta: 11.5px;
-  --fs-micro: 10.5px;
-  --fs-title: 14.5px;
-  --fs-field: 14.5px;
+  /* The whole type scale. rem, not px, so it follows the browser's own text
+     size; the px in the comment is the size at the default 16px. Weights are
+     400 / 600 / 700 for Manrope and 400 / 500 for Plex Mono: fonts.css ships
+     Mono in those two only, and anything heavier is drawn synthetically. */
+  --fs-micro: 0.65625rem; /* 10.5: badges, overline labels */
+  --fs-meta: 0.71875rem; /* 11.5: metadata, chips, statuses */
+  --fs-ui: 0.78125rem; /* 12.5: controls, tabs, monospaced text */
+  --fs-body: 0.84375rem; /* 13.5: text; what body sets */
+  --fs-title: 0.9375rem; /* 15: section, card and recording titles */
+  --fs-h: 1.125rem; /* 18: dialog headings */
+
+  /* spacing: every padding, margin and gap. The number is the px at the
+     default text size. */
+  --sp-2: 0.125rem;
+  --sp-4: 0.25rem;
+  --sp-6: 0.375rem;
+  --sp-8: 0.5rem;
+  --sp-10: 0.625rem;
+  --sp-12: 0.75rem;
+  --sp-16: 1rem;
+  --sp-20: 1.25rem;
+  --sp-24: 1.5rem;
+  --sp-32: 2rem;
+
+  /* status dots: named because the text under a dotted line is indented by
+     the dot plus the gap after it */
+  --dot: 0.5625rem;
+  --dot-sm: 0.4375rem;
 
   /* radii */
-  --r-xs: 5px;
-  --r-sm: 8px;
-  --r-md: 9px;
-  --r-lg: 10px;
-  --r-xl: 13px;
-  --r-2xl: 15px;
-  --r-3xl: 18px;
+  --r-sm: 6px; /* badges, text highlights, small (28px) controls */
+  --r-md: 10px; /* buttons, fields, menu rows, notes */
+  --r-lg: 14px; /* cards, rows, menus and popovers */
+  --r-xl: 18px; /* dialogs */
   --r-pill: 999px;
 
   /* metrics */
-  --h-control: 34px;
-  --h-control-sm: 28px;
-  --h-field: 50px;
-  --h-topbar: 60px;
-  --page: 880px;
-  --gutter: 16px;
+  /* Three heights for everything that is pressed or typed into. --h-control is
+     what a text button, an icon button, a pill, a field and a filter all are;
+     -sm is for controls inside a dense row; --h-field is the one big field of
+     the new-task form, and the size a select or an icon-only tool grows to on
+     a phone. */
+  --h-control-sm: 1.75rem; /* 28 */
+  --h-control: 2.375rem; /* 38 */
+  --h-field: 2.875rem; /* 46 */
 
   /* elevation */
   --sh-card: 0 1px 2px rgba(40, 30, 10, 0.04);
-  --sh-raise: 0 1px 2px rgba(40, 30, 10, 0.04), 0 20px 40px -34px rgba(40, 30, 10, 0.4);
   --sh-pop: 0 12px 32px -10px rgba(40, 30, 10, 0.32);
   --sh-modal: 0 30px 70px -24px rgba(20, 15, 5, 0.5);
-  --sh-accent: 0 8px 18px -8px rgba(197, 83, 42, 0.7);
-  --sh-accent-sm: 0 6px 14px -8px rgba(197, 83, 42, 0.8);
   --focus-ring: 0 0 0 3px rgba(197, 83, 42, 0.22);
-
-  /* pwa manifest, light: theme_color / background_color */
-  --pwa-theme: #c5532a;
-  --pwa-bg: #efeae0;
 
   /* One colour per speaker on the recording page (record/side.js): the
      speakers list, the transcript labels and the player. A speaker takes
@@ -156,7 +168,6 @@
 :root[data-theme="dark"] {
   --bg: #191512;
   --bg-tint-a: rgba(224, 122, 75, 0.14);
-  --bg-tint-b: rgba(47, 159, 125, 0.12);
   --bg-card: #221d18;
   --bg-sunk: #1e1a16;
   --bg-inset: #26201a;
@@ -217,15 +228,9 @@
   --neutral-bg-hover: #352d24;
 
   --sh-card: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --sh-raise: 0 1px 2px rgba(0, 0, 0, 0.4), 0 24px 48px -34px rgba(0, 0, 0, 0.8);
   --sh-pop: 0 14px 34px -10px rgba(0, 0, 0, 0.7);
   --sh-modal: 0 34px 80px -26px rgba(0, 0, 0, 0.85);
-  --sh-accent: 0 8px 18px -10px rgba(239, 131, 84, 0.6);
-  --sh-accent-sm: 0 6px 14px -9px rgba(239, 131, 84, 0.6);
   --focus-ring: 0 0 0 3px rgba(239, 131, 84, 0.3);
-
-  --pwa-theme: #191512;
-  --pwa-bg: #191512;
 
   --speaker-1: #82b1ee;
   --speaker-2: #ef9277;
@@ -244,7 +249,6 @@
   :root:not([data-theme="light"]) {
     --bg: #191512;
     --bg-tint-a: rgba(224, 122, 75, 0.14);
-    --bg-tint-b: rgba(47, 159, 125, 0.12);
     --bg-card: #221d18;
     --bg-sunk: #1e1a16;
     --bg-inset: #26201a;
@@ -295,14 +299,9 @@
     --neutral-bg: #2a241d;
     --neutral-bg-hover: #352d24;
     --sh-card: 0 1px 2px rgba(0, 0, 0, 0.4);
-    --sh-raise: 0 1px 2px rgba(0, 0, 0, 0.4), 0 24px 48px -34px rgba(0, 0, 0, 0.8);
     --sh-pop: 0 14px 34px -10px rgba(0, 0, 0, 0.7);
     --sh-modal: 0 34px 80px -26px rgba(0, 0, 0, 0.85);
-    --sh-accent: 0 8px 18px -10px rgba(239, 131, 84, 0.6);
-    --sh-accent-sm: 0 6px 14px -9px rgba(239, 131, 84, 0.6);
     --focus-ring: 0 0 0 3px rgba(239, 131, 84, 0.3);
-    --pwa-theme: #191512;
-    --pwa-bg: #191512;
     --speaker-1: #82b1ee;
     --speaker-2: #ef9277;
     --speaker-3: #72cfa0;
@@ -315,15 +314,6 @@
     color-scheme: dark;
   }
 }
-
-/* Back-compat aliases: names used by rules written before the token set was
-   expanded. --accent-2 is the old name for the success/running colour, which
-   now lives in the semantic --ok group. Keeping the alias means the existing
-   var() call sites keep working and get themed for free. */
-:root {
-  --accent-2: var(--ok);
-}
-
 
 * {
   box-sizing: border-box;
@@ -358,7 +348,7 @@ body {
 
 .layout {
   width: min(1100px, 100% - 2rem);
-  margin: 2rem auto 4rem;
+  margin: var(--sp-20) auto calc(2 * var(--sp-32));
 }
 
 /* Compact header bar (redesign v2). The title/subtitle block used to be
@@ -389,20 +379,14 @@ body {
   margin: 0 auto;
   display: flex;
   align-items: center;
-  gap: 0.9rem;
-  padding: 0.6rem 0;
-}
-
-/* The page used to start below a static header inside .layout; with the header
-   lifted out, .layout's own top margin is the only gap left. */
-.layout {
-  margin-top: 1.25rem;
+  gap: var(--sp-16);
+  padding: var(--sp-10) 0;
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 0.7rem;
+  gap: var(--sp-12);
   margin-right: auto;
   min-width: 0;
 }
@@ -411,7 +395,7 @@ body {
   width: 2.125rem;
   height: 2.125rem;
   flex: 0 0 auto;
-  border-radius: var(--r-lg);
+  border-radius: var(--r-md);
   background: linear-gradient(150deg, var(--accent), var(--accent-ink));
   color: var(--ink-on-accent);
   display: flex;
@@ -438,8 +422,8 @@ body {
 
 .brand-title {
   margin: 0;
-  font-size: 1rem;
-  font-weight: 800;
+  font-size: var(--fs-title);
+  font-weight: 700;
   letter-spacing: -0.01em;
   /* One line, always: the German title is the longest and wrapped to three
      lines at 320px, which made the compact bar taller than the block it
@@ -451,8 +435,8 @@ body {
 
 .brand-sub {
   margin: 0;
-  font-size: 0.72rem;
-  font-weight: 500;
+  font-size: var(--fs-meta);
+  font-weight: 400;
   color: var(--ink-soft);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -473,7 +457,7 @@ body {
   }
 
   header {
-    gap: 0.5rem;
+    gap: var(--sp-8);
   }
 }
 
@@ -483,7 +467,7 @@ body {
      full-width title that the bar replaced. */
   margin: 0;
   display: flex;
-  gap: 0.45rem;
+  gap: var(--sp-8);
   align-items: center;
   flex: 0 0 auto;
   /* Version label plus a row of icon buttons: on a 320px screen these do not
@@ -514,18 +498,14 @@ body {
 .card {
   background: var(--bg-card);
   border: 1px solid var(--line);
-  border-radius: 14px;
-  padding: 1rem;
-  margin-bottom: 1rem;
+  border-radius: var(--r-lg);
+  padding: var(--sp-16);
+  margin-bottom: var(--sp-16);
 }
 
 form {
   display: grid;
-  gap: 0.7rem;
-}
-
-label {
-  font-size: 0.9rem;
+  gap: var(--sp-12);
 }
 
 input,
@@ -537,41 +517,47 @@ button {
 input[type="url"],
 select {
   border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 0.65rem 0.75rem;
+  border-radius: var(--r-md);
+  padding: var(--sp-10) var(--sp-12);
   /* Both are needed: a themed background without a themed colour leaves the
      inherited ink on it, which is invisible in the dark theme. */
   background: var(--bg-field);
   color: var(--ink);
   line-height: 1.4;
+  min-height: var(--h-control);
+}
+
+@media (max-width: 40rem) {
+  select {
+    min-height: var(--h-field);
+  }
 }
 
 input[type="url"],
 input[type="file"] {
   box-sizing: border-box;
-  height: 2.85rem;
+  height: var(--h-field);
 }
 
+/* The bare element carries no look of its own: rows, tabs, links and chips are
+   all <button>s, and a filled default had to be undone in each of them. The
+   look is a variant: .primary, .ghost or .danger on .btn-text / .icon-btn. */
 button {
   border: 0;
-  border-radius: 10px;
-  padding: 0.6rem 0.9rem;
-  background: var(--accent);
-  /* Not #fff: the dark theme lightens --accent, where white text falls to
-     2.6:1. --ink-on-accent inverts to dark ink there and stays white here. */
-  color: var(--ink-on-accent);
-  font-weight: 700;
+  border-radius: var(--r-md);
+  padding: var(--sp-8) var(--sp-16);
+  background: none;
+  color: inherit;
+  font-weight: 600;
   cursor: pointer;
-}
-
-button:hover {
-  filter: brightness(1.03);
 }
 
 .sr-only {
   position: absolute;
   width: 1px;
   height: 1px;
+  /* The `select` min-height would otherwise win over the height. */
+  min-height: 0;
   margin: -1px;
   padding: 0;
   overflow: hidden;
@@ -582,8 +568,8 @@ button:hover {
 .new-task-header {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  margin-bottom: 0.75rem;
+  gap: var(--sp-12);
+  margin-bottom: var(--sp-12);
 }
 
 /* Right-aligned (redesign v2): the heading names the card, the switch is a
@@ -599,38 +585,37 @@ button:hover {
 .new-task-header h2,
 .title-row h2 {
   margin: 0;
-  font-size: var(--fs-hero);
-  font-weight: 800;
+  font-size: var(--fs-title);
+  font-weight: 700;
   letter-spacing: -0.01em;
 }
 
-
 input[type="file"] {
   border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 0.65rem 0.75rem;
+  border-radius: var(--r-md);
+  padding: var(--sp-10) var(--sp-12);
   background: var(--bg-field);
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
   line-height: 1.4;
   cursor: pointer;
 }
 
 .source-type-radio-group {
   display: flex;
-  gap: 0.2rem;
+  gap: var(--sp-4);
   background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 999px;
-  padding: 0.2rem;
+  border-radius: var(--r-pill);
+  padding: var(--sp-4);
 }
 
 .source-type-radio-group label {
   display: flex;
   align-items: center;
-  gap: 0.3rem;
-  padding: 0.2rem 0.65rem;
-  border-radius: 999px;
-  font-size: 0.8rem;
+  gap: var(--sp-4);
+  padding: var(--sp-4) var(--sp-10);
+  border-radius: var(--r-pill);
+  font-size: var(--fs-ui);
   cursor: pointer;
   user-select: none;
   transition: background 0.15s;
@@ -656,7 +641,7 @@ input[type="file"] {
      (~298px), which is wider than a phone's form. That pushed the whole card
      past the screen as soon as the File tab was picked (vts-nr4). */
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 0.55rem;
+  gap: var(--sp-8);
   align-items: stretch;
 }
 
@@ -669,15 +654,20 @@ input[type="file"] {
 
 .form-error {
   color: var(--danger);
-  font-size: 0.85rem;
-  margin: 0.35rem 0 0;
+  font-size: var(--fs-body);
+  margin: var(--sp-6) 0 0;
 }
 
 /* "Create task" was pressed before the form's data arrived (vts-kmkv). */
 .form-status {
   color: var(--ink-mute);
-  font-size: 0.85rem;
-  margin: 0.35rem 0 0;
+  font-size: var(--fs-body);
+  margin: var(--sp-6) 0 0;
+}
+
+#submit-btn {
+  width: var(--h-field);
+  height: var(--h-field);
 }
 
 #submit-btn.is-waiting {
@@ -687,7 +677,7 @@ input[type="file"] {
 
 .options-row {
   display: flex;
-  gap: 0.55rem;
+  gap: var(--sp-8);
   flex-wrap: wrap;
   align-items: center;
 }
@@ -697,7 +687,7 @@ input[type="file"] {
      an ellipsis. */
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.55rem;
+  gap: var(--sp-8);
   min-width: 0;
 }
 
@@ -713,7 +703,7 @@ input[type="file"] {
 
 .task-settings-toggle {
   flex: 0 0 auto;
-  gap: 0.3rem;
+  gap: var(--sp-4);
   margin-left: auto;
 }
 
@@ -733,7 +723,7 @@ input[type="file"] {
 
 .task-settings-summary {
   margin: 0;
-  font-size: 0.82rem;
+  font-size: var(--fs-body);
   color: var(--ink-soft);
   /* A prompt or destination name may be one long word. */
   overflow-wrap: anywhere;
@@ -743,21 +733,20 @@ input[type="file"] {
 .task-settings {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 0.7rem;
+  gap: var(--sp-12);
 }
 
 .task-settings-changed {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.4rem;
-  font-size: 0.82rem;
+  gap: var(--sp-6);
+  font-size: var(--fs-body);
   color: var(--ink-soft);
 }
 
 .task-settings-changed .btn-text {
-  padding: 0.35rem 0;
-  background: none;
+  padding: var(--sp-6) 0;
   color: var(--accent-ink);
   white-space: normal;
   text-align: left;
@@ -766,16 +755,16 @@ input[type="file"] {
 /* Room for the German preset name and the button on one line of a phone. */
 @media (max-width: 40rem) {
   .preset-row {
-    gap: 0.4rem;
+    gap: var(--sp-6);
   }
 
   .preset-row .preset-pill {
-    padding-inline: 0.7rem;
-    gap: 0.35rem;
+    padding-inline: var(--sp-8);
+    gap: var(--sp-4);
   }
 
   .task-settings-toggle {
-    padding-inline: 0.5rem;
+    padding-inline: var(--sp-8);
   }
 }
 
@@ -787,17 +776,18 @@ input[type="file"] {
 .option-pill {
   display: inline-flex;
   align-items: center;
-  gap: 0.45rem;
+  gap: var(--sp-8);
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--bg-field);
-  padding: 0.55rem 0.9rem;
+  padding: var(--sp-8) var(--sp-16);
   font-size: var(--fs-ui);
   /* Translated labels are much longer than the English ones (de:
      "Nicht für Nachbearbeitung anhalten" needs ~274px against a ~151px grid
      cell). Allow the pill to be narrower than its text and let the label wrap
      instead of spilling out of the cell (vts-nr4). */
   min-width: 0;
+  min-height: var(--h-control);
 }
 
 .option-pill input {
@@ -816,74 +806,34 @@ input[type="file"] {
 .language-control {
   display: inline-flex;
   align-items: center;
-  gap: 0.45rem;
+  gap: var(--sp-8);
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--bg-field);
-  padding: 0.2rem 0.2rem 0.2rem 0.7rem;
-  font-size: 0.85rem;
+  padding: 0 0 0 var(--sp-16);
+  font-size: var(--fs-ui);
+  min-height: var(--h-control);
 }
 
 .language-control select {
   min-width: 7.4rem;
   max-width: 8.6rem;
-  padding: 0.35rem 0.5rem;
-  border-radius: 999px;
-  font-size: 0.84rem;
+  padding: 0 var(--sp-8);
+  border-radius: var(--r-pill);
+  font-size: var(--fs-ui);
+  border: 0;
+  background: transparent;
+  min-height: calc(var(--h-control) - 2px);
 }
 
 .preset-field {
   display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: var(--sp-8);
   flex-wrap: wrap;
 }
 
-/* Small "?" affordance next to the preset label: the term needs explaining
-   (Diana's feedback), and a hover-only title is invisible on touch — the
-   marker is focusable so the tooltip is reachable by keyboard too. */
-.preset-hint {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.05rem;
-  height: 1.05rem;
-  border: 1px solid var(--line);
-  border-radius: 50%;
-  font-size: 0.7rem;
-  line-height: 1;
-  color: var(--ink-soft);
-  cursor: help;
-  user-select: none;
-}
-
-.preset-hint:hover,
-.preset-hint:focus-visible {
-  color: var(--ink);
-  border-color: var(--ink-soft);
-}
-
-/* The marker sits ~85px into the form, so the globally right-anchored bubble
-   would start ~174px off the left of a phone screen, clipped mid-word. Note the
-   scroll probe cannot see that: overflow to the LEFT never adds scrollWidth.
-   Left-anchor it, as the preset dialog's pills already do. */
-.preset-hint[data-tooltip]::after {
-  left: 0;
-  right: auto;
-  text-align: left;
-  /* Anchoring alone only moves the spill to the right, where it DOES add
-     sideways scroll — the width is the real constraint. Not `100%`: a
-     percentage here resolves against the 15px trigger, not the row, giving an
-     unreadable one-word-per-line column. The 132px is measured as the widest
-     value with no overflow across both source modes and all three locales
-     (File mode lays out narrower than URL; ru wraps wider than de at equal
-     width). Keeps a readable 188x86 bubble at 320px. */
-  max-width: min(16rem, calc(100vw - 132px));
-}
-
-/* The pill carries the vts-lbgg explanation now that the "?" marker beside it
-   is gone, so it inherits the marker's problem: the globally centred bubble is
+/* The pill carries the vts-lbgg explanation. The globally anchored bubble is
    256px wide on a control near the form's left edge, so it started ~85px off
    the left of a phone screen and was clipped mid-word. The scroll probe cannot
    see that — overflow to the LEFT never adds scrollWidth — which is why the UI
@@ -899,9 +849,8 @@ input[type="file"] {
      viewport edge — the bubble is anchored to the pill, not to the page, so a
      bare gutter is not enough. The spill is INVISIBLE (an ::after adds
      scrollWidth without painting past the edge), so it shows up only as a stray
-     sideways scroll — vts-nr4, and the reason the neighbouring .preset-hint rule
-     carries a measured constant too.
-     132px is that same measured value: it is the widest cap with no overflow
+     sideways scroll (vts-nr4).
+     132px is measured: it is the widest cap with no overflow
      across BOTH source modes and all three locales (FILE mode lays the form out
      narrower than URL mode, so a cap tuned on URL alone overflows by ~5px the
      moment the user switches to a file upload). */
@@ -934,9 +883,9 @@ input[type="file"] {
 .preset-dangling-hint {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  margin-top: 0.4rem;
-  font-size: 0.82rem;
+  gap: var(--sp-8);
+  margin-top: var(--sp-6);
+  font-size: var(--fs-body);
   color: var(--ink-soft);
 }
 
@@ -947,7 +896,7 @@ input[type="file"] {
 .prompt-select-field {
   display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: var(--sp-8);
   flex-wrap: wrap;
 }
 
@@ -976,15 +925,14 @@ input[type="file"] {
 .prompt-select-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 0.45rem;
+  gap: var(--sp-8);
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--bg-field);
-  padding: 0.55rem 0.9rem;
-  font-size: 0.85rem;
-  color: inherit;
-  cursor: pointer;
+  padding: var(--sp-8) var(--sp-16);
+  font-size: var(--fs-ui);
   max-width: 16rem;
+  min-height: var(--h-control);
 }
 
 .prompt-select-toggle:disabled {
@@ -998,13 +946,13 @@ input[type="file"] {
 }
 
 .prompt-select-caret {
-  font-size: 0.7rem;
+  font-size: var(--fs-meta);
   color: var(--ink-soft);
 }
 
 .prompt-select-popover {
   position: absolute;
-  top: calc(100% + 0.35rem);
+  top: calc(100% + var(--sp-6));
   left: 0;
   z-index: 30;
   min-width: 100%;
@@ -1014,12 +962,12 @@ input[type="file"] {
   overscroll-behavior: contain;
   display: none;
   flex-direction: column;
-  gap: 0.2rem;
-  padding: 0.4rem;
+  gap: var(--sp-4);
+  padding: var(--sp-6);
   border: 1px solid var(--line);
-  border-radius: 0.6rem;
+  border-radius: var(--r-lg);
   background: var(--bg-card);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  box-shadow: var(--sh-pop);
 }
 
 .prompt-select.open .prompt-select-popover {
@@ -1029,10 +977,10 @@ input[type="file"] {
 .prompt-row {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.35rem 0.5rem;
-  border-radius: 0.45rem;
-  font-size: 0.85rem;
+  gap: var(--sp-8);
+  padding: var(--sp-6) var(--sp-8);
+  border-radius: var(--r-md);
+  font-size: var(--fs-body);
   cursor: pointer;
   white-space: nowrap;
 }
@@ -1059,11 +1007,11 @@ input[type="file"] {
 }
 
 .prompt-badge {
-  font-size: 0.68rem;
+  font-size: var(--fs-micro);
   text-transform: uppercase;
   letter-spacing: 0.03em;
-  border-radius: 999px;
-  padding: 0.1rem 0.45rem;
+  border-radius: var(--r-pill);
+  padding: var(--sp-2) var(--sp-8);
   border: 1px solid var(--line);
   color: var(--ink-soft);
   background: var(--bg-chip);
@@ -1105,7 +1053,7 @@ input[type="file"] {
   justify-content: center;
   min-width: 1.35rem;
   height: 1.35rem;
-  padding: 0 0.4rem;
+  padding: 0 var(--sp-6);
   border-radius: var(--r-pill);
   background: var(--accent-soft);
   border: 1px solid var(--accent-line);
@@ -1118,7 +1066,7 @@ input[type="file"] {
 /* The heading and its count belong together; the refresh button stays pushed to
    the far edge by .title-row's space-between. */
 .title-row h2 {
-  margin-right: 0.5rem;
+  margin-right: var(--sp-8);
 }
 
 .title-row .tasks-count {
@@ -1130,19 +1078,19 @@ input[type="file"] {
 .user-context {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
+  gap: var(--sp-10);
   flex-wrap: wrap;
-  padding: 0.125rem;
+  padding: var(--sp-2);
   /* .layout sets no gap between its children and neither box carries a margin,
      so this strip sat flush against the new-task card below it (measured: 0px)
      — the two read as one block. */
-  margin-bottom: 1rem;
+  margin-bottom: var(--sp-16);
 }
 
 .context-line {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: var(--sp-8);
   min-width: 0;
 }
 
@@ -1154,8 +1102,8 @@ input[type="file"] {
 
 .dot-online {
   flex: 0 0 auto;
-  width: 0.44rem;
-  height: 0.44rem;
+  width: var(--dot-sm);
+  height: var(--dot-sm);
   border-radius: 50%;
   background: var(--ok);
 }
@@ -1177,8 +1125,8 @@ input[type="file"] {
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  border-radius: var(--r-xs);
-  padding: 0.06rem 0.36rem;
+  border-radius: var(--r-sm);
+  padding: var(--sp-2) var(--sp-6);
 }
 
 .badge.admin {
@@ -1189,7 +1137,7 @@ input[type="file"] {
 
 .context-line {
   display: flex;
-  gap: 0.5rem;
+  gap: var(--sp-8);
   align-items: center;
   flex-wrap: wrap;
 }
@@ -1215,11 +1163,12 @@ input[type="file"] {
   max-width: min(18rem, 100%);
   border: 1px solid var(--line-strong);
   border-radius: var(--r-sm);
-  padding: 0.3rem 0.55rem;
+  padding: var(--sp-4) var(--sp-8);
   font-size: var(--fs-ui);
   color: var(--ink);
   background: var(--bg-field);
   height: var(--h-control-sm);
+  min-height: 0;
 }
 
 .admin-controls select:focus {
@@ -1227,7 +1176,7 @@ input[type="file"] {
   outline: none;
 }
 
-/* The row's buttons match the field's height, not the 2.25rem toolbar size —
+/* The row's buttons match the field's height, not the toolbar size —
    this is a compact inline control, not a card action. */
 .admin-controls .icon-btn {
   width: var(--h-control-sm);
@@ -1244,10 +1193,11 @@ input[type="file"] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 2.25rem;
-  height: 2.25rem;
+  width: var(--h-control);
+  height: var(--h-control);
   padding: 0;
-  border-radius: 10px;
+  border-radius: var(--r-md);
+  flex: 0 0 auto;
 }
 
 .icon-btn svg {
@@ -1260,29 +1210,37 @@ input[type="file"] {
   stroke-linejoin: round;
 }
 
+.btn-text.primary,
 .icon-btn.primary {
   background: var(--accent);
-  /* See the base button rule: white ink fails on the dark theme's lighter
-     accent, --ink-on-accent flips to dark ink there. */
+  /* Not #fff: the dark theme lightens --accent, where white text falls to
+     2.6:1. --ink-on-accent inverts to dark ink there and stays white here. */
   color: var(--ink-on-accent);
 }
 
-/* A hairline outline on every ghost icon button. The fill alone is close to
+.btn-text.primary:hover,
+.icon-btn.primary:hover {
+  filter: brightness(1.03);
+}
+
+/* A hairline outline on every ghost button. The fill alone is close to
    both the card and the page background, so the buttons read as floating
    glyphs; the border gives them an edge without shouting. Enabled and disabled
    differ in BORDER, not just opacity — a flat 0.45 alpha made "greyed out" and
    "just low contrast" look the same (vts-nr4). */
+.btn-text.ghost,
 .icon-btn.ghost {
   background: var(--ghost-bg);
   color: var(--ink);
   border: 1px solid var(--line-strong);
 }
 
+.btn-text.ghost:hover,
 .icon-btn.ghost:hover {
   background: var(--ghost-bg-hover);
-  border-color: var(--line-strong);
 }
 
+.btn-text:disabled,
 .icon-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
@@ -1334,7 +1292,7 @@ input[type="file"] {
 [data-tooltip]::after {
   content: attr(data-tooltip);
   position: absolute;
-  bottom: calc(100% + 0.35rem);
+  bottom: calc(100% + var(--sp-6));
   /* Anchored to the trigger's right edge rather than centred on it. A centred
      bubble (`left: 50%` + `translateX(-50%)`) is laid out as a max-content box
      starting half-way across the trigger: on a narrow control that box sticks
@@ -1366,7 +1324,7 @@ input[type="file"] {
      differs between tooltips" was: the surfaces underneath differed, not the
      bubble itself. Reusing the popover shadow keeps one overlay language. */
   box-shadow: var(--sh-pop);
-  font-size: 0.72rem;
+  font-size: var(--fs-meta);
   line-height: 1.25;
   /* Pin the WHOLE typography, not just the size. A ::after inherits from its
      host, and the hosts differ: the preset pill is 700, the delivery pill 600,
@@ -1379,8 +1337,8 @@ input[type="file"] {
   font-style: normal;
   letter-spacing: normal;
   text-transform: none;
-  padding: 0.3rem 0.5rem;
-  border-radius: 6px;
+  padding: var(--sp-4) var(--sp-8);
+  border-radius: var(--r-sm);
   opacity: 0;
   /* `opacity: 0` alone still leaves the bubble participating in layout, so an
      always-present tooltip kept widening the scrollable area of its ancestors
@@ -1462,10 +1420,6 @@ input[type="file"] {
   flex-basis: auto;
 }
 
-[data-tooltip-below]::after {
-  bottom: auto;
-  top: calc(100% + 0.35rem);
-}
 /* Tooltips on the buttons in a dialog header (the ✕ close button, help toggles)
    sit at the very top of a max-height flex dialog: an upward bubble spills past
    the dialog's top edge and is clipped by its overflow. Anchor these downward,
@@ -1473,7 +1427,7 @@ input[type="file"] {
    button in one place — no need to tag each button in the HTML. */
 .tokens-dialog-header [data-tooltip]::after {
   bottom: auto;
-  top: calc(100% + 0.35rem);
+  top: calc(100% + var(--sp-6));
 }
 /* :focus (not only :focus-visible) is deliberate — on touch there is no hover,
    so a tap focuses the button and that is the only way to reveal its tooltip.
@@ -1538,25 +1492,24 @@ input[type="file"] {
   max-width: min(20rem, calc(100vw - 1rem));
 }
 
-
 .btn-menu {
   /* Absolute, not fixed: a fixed panel stays put while the page scrolls, so the
      menu floated over unrelated cards. The card deliberately does NOT clip (see
      the tooltip note on .task), so anchoring inside the wrapper is safe. */
   position: absolute;
-  top: calc(100% + 0.25rem);
+  top: calc(100% + var(--sp-4));
   right: 0;
   z-index: 1000;
   min-width: 200px;
-  /* Rows are rounded (var(--r-sm)) and hover-highlighted, so they need a gutter
+  /* Rows are rounded and hover-highlighted, so they need a gutter
      between the highlight and the panel border — without it the first row's
      label sits flush against the top edge and its hover box collides with the
      panel's own corner radius. Same value as .popover, the sibling component. */
-  padding: 0.36rem;
+  padding: var(--sp-6);
   background: var(--bg-card);
   border: 1px solid var(--line);
-  border-radius: 10px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  border-radius: var(--r-lg);
+  box-shadow: var(--sh-pop);
   overflow: hidden;
   display: none;
 }
@@ -1568,19 +1521,14 @@ input[type="file"] {
 .btn-menu button {
   display: block;
   width: 100%;
-  /* The panel now carries its own 0.36rem gutter, so rows inset only enough to
+  /* The panel now carries its own gutter, so rows inset only enough to
      keep the label off the hover box's edge — the old 1rem was compensating for
      a panel with no padding at all. */
-  padding: 0.5rem 0.65rem;
-  border-radius: var(--r-sm);
-  background: none;
-  border: none;
+  padding: var(--sp-8) var(--sp-10);
+  border-radius: var(--r-md);
   text-align: left;
-  font: inherit;
-  font-size: 0.875rem;
-  color: var(--ink);
-  cursor: pointer;
   white-space: nowrap;
+  font-weight: 400;
 }
 
 /* Must come after `.btn-menu button` (same specificity, later wins): header
@@ -1594,7 +1542,7 @@ input[type="file"] {
      middle of a two-line row. */
   display: flex;
   align-items: flex-start;
-  gap: 0.6rem;
+  gap: var(--sp-10);
 }
 
 .header-menu button > svg {
@@ -1602,7 +1550,7 @@ input[type="file"] {
   flex: 0 0 auto;
   width: 1.05rem;
   height: 1.05rem;
-  margin-top: 0.05rem;
+  margin-top: var(--sp-2);
   fill: none;
   stroke: currentColor;
   stroke-width: 2;
@@ -1640,25 +1588,22 @@ input[type="file"] {
      not the container, was the floor. minmax(0, 1fr) caps it at the container
      so the cards can actually shrink (vts-nr4). */
   grid-template-columns: minmax(0, 1fr);
-  gap: 0.7rem;
+  gap: var(--sp-12);
 }
 
 .new-tasks-banner {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 0.4rem;
+  gap: var(--sp-6);
   width: 100%;
-  margin-bottom: 0.7rem;
-  padding: 0.5rem 0.8rem;
+  margin-bottom: var(--sp-12);
+  padding: var(--sp-8) var(--sp-12);
   border: 1px solid var(--accent);
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   background: var(--bg-sunk);
   color: var(--accent);
-  font: inherit;
-  font-weight: 600;
-  font-size: 0.875rem;
-  cursor: pointer;
+  min-height: var(--h-control);
 }
 
 .new-tasks-banner:hover {
@@ -1679,28 +1624,20 @@ input[type="file"] {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 0.5rem;
-  padding: 0.8rem 0;
+  gap: var(--sp-8);
+  padding: var(--sp-12) 0;
   color: var(--ink-soft);
-  font-size: 0.82rem;
+  font-size: var(--fs-body);
 }
 
-/* `:not([hidden])` here only limits when THESE declarations apply — it does
-   not stop `.btn-text { display: inline-flex }` from applying, so it never
-   hid anything. Hiding is done by `.btn-text[hidden]` further down, and this
-   comment used to claim otherwise, which is why the button stood visible for
-   months while the place looked guarded (vts-ak6z). The guard is kept anyway:
-   it keeps the dashed border and the accent colour off a hidden button, and
-   documents that this button has two states. */
-.task-load-more:not([hidden]) {
-  display: inline-flex;
-  border: 1px dashed var(--line-strong);
-  color: var(--accent-ink);
-  background: transparent;
+/* The fill and the text colour come from `.btn-text.ghost`; this only dashes
+   its outline. Hiding is done by `.btn-text[hidden]` further down, not here
+   (vts-ak6z). */
+.btn-text.task-load-more {
+  border-style: dashed;
 }
 
-.task-load-more:hover {
-  background: var(--bg-chip);
+.btn-text.task-load-more:hover {
   border-style: solid;
 }
 
@@ -1727,7 +1664,7 @@ input[type="file"] {
 
 .task {
   border: 1px solid var(--line);
-  border-radius: var(--r-2xl);
+  border-radius: var(--r-lg);
   box-shadow: var(--sh-card);
   /* Deliberately NOT `overflow: hidden`. The card is full of tooltip triggers
      (every task action button: data-i18n-title becomes an absolutely-positioned
@@ -1742,19 +1679,19 @@ input[type="file"] {
 /* Same reasoning for the bottom edge: whichever block ends the card must not
    paint square corners over the parent's rounded border. */
 .task > :last-child {
-  border-bottom-left-radius: var(--r-2xl);
-  border-bottom-right-radius: var(--r-2xl);
+  border-bottom-left-radius: var(--r-lg);
+  border-bottom-right-radius: var(--r-lg);
 }
 
 .task-status {
   display: inline-flex;
   align-items: center;
-  gap: 0.36rem;
-  border-radius: 999px;
-  padding: 0.24rem 0.58rem;
+  gap: var(--sp-6);
+  border-radius: var(--r-pill);
+  padding: var(--sp-4) var(--sp-10);
   border: 1px solid var(--line);
   background: var(--bg-chip);
-  font-family: "IBM Plex Mono", monospace;
+  font-family: var(--font-mono);
   font-size: var(--fs-meta);
   text-transform: lowercase;
 }
@@ -1834,7 +1771,7 @@ input[type="file"] {
 .step-progress {
   position: relative;
   height: 1.25rem;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--bg-bar);
   overflow: hidden;
 }
@@ -1879,14 +1816,14 @@ input[type="file"] {
   color: var(--ink);
   font-family: var(--font-mono);
   font-size: var(--fs-meta);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .tabs-bar {
-  margin-top: 0.85rem;
+  margin-top: var(--sp-12);
   display: flex;
   align-items: center;
-  gap: 0.6rem;
+  gap: var(--sp-10);
   /* The active tab's underline needs a baseline to sit on, otherwise it floats. */
   border-bottom: 1px solid var(--line);
 }
@@ -1894,7 +1831,7 @@ input[type="file"] {
 .tabs {
   display: flex;
   min-width: 0;
-  gap: 0.19rem;
+  gap: var(--sp-4);
   flex-wrap: nowrap;
   overflow-x: auto;
   scrollbar-width: thin;
@@ -1927,23 +1864,18 @@ input[type="file"] {
    New Task panel, because that panel belongs to the Tasks view. */
 .main-tabs {
   display: flex;
-  gap: 0.25rem;
-  margin: 0 0 0.75rem;
+  gap: var(--sp-4);
+  margin: 0 0 var(--sp-12);
   border-bottom: 1px solid var(--line);
 }
 
 .main-tab {
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
-  padding: 0.5rem 0.85rem;
-  border: 0;
+  gap: var(--sp-6);
+  padding: var(--sp-8) var(--sp-12);
   border-bottom: 2px solid transparent;
-  background: none;
   color: var(--ink-soft);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
   /* Pull the underline onto the container's border so the two do not stack
      into a 3px line under the active tab. */
   margin-bottom: -1px;
@@ -1987,8 +1919,8 @@ input[type="file"] {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
-  margin: 0 0 0.75rem;
+  gap: var(--sp-12);
+  margin: 0 0 var(--sp-12);
 }
 
 .record-back {
@@ -2004,7 +1936,7 @@ input[type="file"] {
 .record-close svg {
   width: 1rem;
   height: 1rem;
-  margin-right: 0.35rem;
+  margin-right: var(--sp-6);
   fill: none;
   stroke: currentColor;
   stroke-width: 2;
@@ -2020,7 +1952,7 @@ input[type="file"] {
 .record-title-row {
   display: flex;
   align-items: flex-start;
-  gap: 0.75rem;
+  gap: var(--sp-12);
 }
 
 .record-title-row .record-title {
@@ -2033,9 +1965,9 @@ input[type="file"] {
 }
 
 .record-title {
-  margin: 0 0 0.4rem;
-  font-size: var(--fs-hero);
-  font-weight: 800;
+  margin: 0 0 var(--sp-6);
+  font-size: var(--fs-title);
+  font-weight: 700;
   letter-spacing: -0.01em;
   /* An untrusted title may be one long word (a file name, a URL). */
   overflow-wrap: anywhere;
@@ -2045,7 +1977,7 @@ input[type="file"] {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.35rem 0.6rem;
+  gap: var(--sp-6) var(--sp-10);
   color: var(--ink-soft);
   font-size: var(--fs-meta);
 }
@@ -2061,8 +1993,8 @@ input[type="file"] {
 .record-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 1rem;
-  margin-top: 1rem;
+  gap: var(--sp-16);
+  margin-top: var(--sp-16);
 }
 
 @media (min-width: 900px) {
@@ -2089,11 +2021,11 @@ input[type="file"] {
    phone or without diarization; the tab then names the section, so the
    heading goes. */
 .record-side-section + .record-side-section {
-  margin-top: 1.25rem;
+  margin-top: var(--sp-20);
 }
 
 .record-side-heading {
-  margin: 0 0 0.5rem;
+  margin: 0 0 var(--sp-8);
   color: var(--ink-soft);
   font-size: var(--fs-meta);
   font-weight: 700;
@@ -2110,13 +2042,13 @@ input[type="file"] {
 .record-actions {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: var(--sp-6);
 }
 
 .record-share-btn svg {
   width: 1rem;
   height: 1rem;
-  margin-right: 0.35rem;
+  margin-right: var(--sp-6);
   fill: none;
   stroke: currentColor;
   stroke-width: 2;
@@ -2133,7 +2065,7 @@ input[type="file"] {
 
 .record-menu.opens-up {
   top: auto;
-  bottom: calc(100% + 0.25rem);
+  bottom: calc(100% + var(--sp-4));
 }
 
 /* Rename in place of the title, and the tag field under the meta line. */
@@ -2141,12 +2073,12 @@ input[type="file"] {
   flex: 1 1 auto;
   display: flex;
   align-items: center;
-  gap: 0.25rem;
+  gap: var(--sp-4);
   min-width: 0;
 }
 
 .record-name-error {
-  margin: 0 0 0.4rem;
+  margin: 0 0 var(--sp-6);
   color: var(--danger-ink);
   font-size: var(--fs-meta);
 }
@@ -2164,7 +2096,7 @@ input[type="file"] {
    under the title. */
 .record-deleted,
 .record-archived {
-  margin: 0 0 0.4rem;
+  margin: 0 0 var(--sp-6);
   color: var(--ink-soft);
   font-size: var(--fs-meta);
 }
@@ -2174,9 +2106,9 @@ input[type="file"] {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem 0.75rem;
-  margin-top: 0.6rem;
-  padding: 0.6rem 0.75rem;
+  gap: var(--sp-8) var(--sp-12);
+  margin-top: var(--sp-10);
+  padding: var(--sp-10) var(--sp-12);
   border: 1px solid var(--warn-line);
   border-radius: var(--r-md);
   background: var(--warn-soft);
@@ -2217,7 +2149,7 @@ input[type="file"] {
   display: block;
   width: 1rem;
   height: 1rem;
-  margin-right: 0.35rem;
+  margin-right: var(--sp-6);
   fill: none;
   stroke: currentColor;
   stroke-width: 2;
@@ -2233,13 +2165,13 @@ input[type="file"] {
   flex: 1 1 auto;
   min-width: 0;
   font: inherit;
-  font-size: 1.1rem;
+  font-size: var(--fs-title);
   font-weight: 700;
 }
 
 .record-tags-edit {
   min-width: 0;
-  margin-top: 0.4rem;
+  margin-top: var(--sp-6);
 }
 
 /* The actions slot is empty until something mounts into it. */
@@ -2269,8 +2201,8 @@ input[type="file"] {
 .record-speaker-row {
   display: flex;
   align-items: baseline;
-  gap: 0.5rem;
-  padding: 0.3rem 0;
+  gap: var(--sp-8);
+  padding: var(--sp-4) 0;
   font-size: var(--fs-ui);
 }
 
@@ -2315,8 +2247,8 @@ input[type="file"] {
 .record-about .about-row {
   display: grid;
   grid-template-columns: minmax(0, 7rem) minmax(0, 1fr);
-  gap: 0.6rem;
-  padding: 0.25rem 0;
+  gap: var(--sp-10);
+  padding: var(--sp-4) 0;
   font-size: var(--fs-ui);
 }
 
@@ -2334,11 +2266,11 @@ input[type="file"] {
 }
 
 .record-not-found {
-  margin-top: 1rem;
+  margin-top: var(--sp-16);
 }
 
 .record-not-found-title {
-  margin: 0 0 0.3rem;
+  margin: 0 0 var(--sp-4);
   font-weight: 700;
 }
 
@@ -2366,7 +2298,7 @@ input[type="file"] {
 
 .record-media video {
   max-height: 60vh;
-  border-radius: var(--r-sm);
+  border-radius: var(--r-md);
 }
 
 /* The mini-player, once the media's place has scrolled away: at the top on a
@@ -2377,7 +2309,7 @@ input[type="file"] {
   left: 0;
   right: 0;
   top: 0;
-  padding: 0.35rem 16px;
+  padding: var(--sp-6) var(--sp-16);
   background: var(--bg-bar);
   border-bottom: 1px solid var(--line);
   box-shadow: var(--sh-pop);
@@ -2399,7 +2331,7 @@ input[type="file"] {
     bottom: 12px;
     width: min(960px, calc(100% - 32px));
     transform: translateX(-50%);
-    padding: 0.35rem 0.6rem;
+    padding: var(--sp-6) var(--sp-10);
     background: var(--bg-bar);
     border: 1px solid var(--line);
     border-radius: var(--r-md);
@@ -2421,12 +2353,12 @@ input[type="file"] {
 }
 
 .record-media-unavailable {
-  margin: 0 0 0.75rem;
+  margin: 0 0 var(--sp-12);
   color: var(--ink-soft);
 }
 
 .record-transcript-error {
-  margin: 0 0 0.5rem;
+  margin: 0 0 var(--sp-8);
   color: var(--danger-ink);
   font-size: var(--fs-meta);
 }
@@ -2434,17 +2366,17 @@ input[type="file"] {
 /* The running task's progress above the media (record/live.js): the card's
    overall bar (.step-progress) under a "Step N of M" line. */
 .record-progress {
-  margin: 0 0 0.75rem;
+  margin: 0 0 var(--sp-12);
 }
 
 .record-progress-step {
-  margin: 0 0 0.3rem;
+  margin: 0 0 var(--sp-4);
   color: var(--ink-soft);
   font-size: var(--fs-meta);
 }
 
 .record-resolve-voices {
-  margin: 0 0 0.75rem;
+  margin: 0 0 var(--sp-12);
 }
 
 .record-progress[hidden],
@@ -2455,8 +2387,8 @@ input[type="file"] {
 .record-autoscroll {
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
-  margin: 0.75rem 0 0.4rem;
+  gap: var(--sp-6);
+  margin: var(--sp-12) 0 var(--sp-6);
   color: var(--ink-soft);
   font-size: var(--fs-ui);
   cursor: pointer;
@@ -2469,8 +2401,8 @@ input[type="file"] {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
-  margin-top: 0.5rem;
+  gap: var(--sp-8);
+  margin-top: var(--sp-8);
 }
 
 .record-tab-tools[hidden],
@@ -2484,20 +2416,18 @@ input[type="file"] {
 
 .record-tool-btns {
   display: flex;
-  gap: 0.4rem;
+  gap: var(--sp-6);
   margin-left: auto;
 }
 
 .record-tool-btn {
-  min-height: 2.5rem;
-  min-width: 2.5rem;
-  padding: 0.4rem 0.8rem;
+  padding: var(--sp-6) var(--sp-12);
 }
 
 .record-tool-btn svg {
   width: 1rem;
   height: 1rem;
-  margin-right: 0.35rem;
+  margin-right: var(--sp-6);
   fill: none;
   stroke: currentColor;
   stroke-width: 2;
@@ -2506,8 +2436,11 @@ input[type="file"] {
 }
 
 @media (max-width: 599.98px) {
-  .record-tool-btn {
-    padding: 0.4rem;
+  /* Two classes: .btn-text sets its height further down. */
+  .record-tool-btns .record-tool-btn {
+    min-width: var(--h-field);
+    min-height: var(--h-field);
+    padding: var(--sp-6);
   }
 
   .record-tool-btn svg {
@@ -2521,8 +2454,8 @@ input[type="file"] {
 
 .record-panel-transcript .transcript {
   list-style: none;
-  margin: 0.4rem 0 0;
-  padding: 0 0.25rem 0 0;
+  margin: var(--sp-6) 0 0;
+  padding: 0 var(--sp-4) 0 0;
   max-height: 70vh;
   overflow-y: auto;
   font-size: var(--fs-body);
@@ -2539,11 +2472,11 @@ input[type="file"] {
 }
 
 .record-panel-transcript .block {
-  margin: 0 0 0.8rem;
+  margin: 0 0 var(--sp-12);
 }
 
 .record-panel-transcript .block-label {
-  margin: 0 0 0.15rem;
+  margin: 0 0 var(--sp-2);
   color: var(--spk, var(--accent-ink));
   font-size: var(--fs-meta);
   font-weight: 700;
@@ -2557,8 +2490,8 @@ input[type="file"] {
 
 /* Sentences are inline, clickable, and seek to their own start. */
 .record-panel-transcript .cue {
-  padding: 0 0.1rem;
-  border-radius: 3px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-sm);
   cursor: pointer;
 }
 
@@ -2592,12 +2525,12 @@ input[type="file"] {
 }
 
 .record-tabs {
-  margin-top: 0.75rem;
+  margin-top: var(--sp-12);
   border-bottom: 1px solid var(--line);
 }
 
 .record-panels {
-  margin-top: 0.75rem;
+  margin-top: var(--sp-12);
 }
 
 .record-prose,
@@ -2625,12 +2558,12 @@ input[type="file"] {
 .record-runs {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: var(--sp-8);
 }
 
 .record-run {
   border: 1px solid var(--line);
-  border-radius: var(--r-xl);
+  border-radius: var(--r-lg);
   background: var(--bg-card);
   min-width: 0;
 }
@@ -2642,8 +2575,8 @@ input[type="file"] {
      its own. */
   flex-wrap: nowrap;
   align-items: center;
-  gap: 0.35rem 0.75rem;
-  padding: 0.6rem 0.85rem;
+  gap: var(--sp-6) var(--sp-12);
+  padding: var(--sp-10) var(--sp-12);
   cursor: pointer;
   font-size: var(--fs-ui);
 }
@@ -2660,7 +2593,7 @@ input[type="file"] {
 .record-run-summary:focus-visible {
   outline: 2px solid var(--accent-ink);
   outline-offset: 2px;
-  border-radius: var(--r-xl);
+  border-radius: var(--r-lg);
 }
 
 .record-run-chevron {
@@ -2703,19 +2636,19 @@ input[type="file"] {
 }
 
 .record-run-body {
-  padding: 0 0.85rem 0.85rem;
+  padding: 0 var(--sp-12) var(--sp-12);
   min-width: 0;
 }
 
 .run-about {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: var(--sp-8);
   min-width: 0;
 }
 
 .record-run-log {
-  margin-top: 1rem;
+  margin-top: var(--sp-16);
 }
 
 .record-run-log[hidden] {
@@ -2728,21 +2661,21 @@ input[type="file"] {
 
 /* VtsMarkdown renders "#" as <h2>: the page's title is the one above it. */
 .record-prose h2 {
-  margin: 1.2em 0 0.5em;
-  font-size: var(--fs-hero);
-  font-weight: 800;
+  margin: var(--sp-16) 0 var(--sp-6);
+  font-size: var(--fs-title);
+  font-weight: 700;
 }
 
 .record-prose h3 {
-  margin: 1.1em 0 0.4em;
+  margin: var(--sp-16) 0 var(--sp-6);
   font-size: var(--fs-title);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .record-prose h4,
 .record-prose h5,
 .record-prose h6 {
-  margin: 1em 0 0.3em;
+  margin: var(--sp-12) 0 var(--sp-4);
   font-size: var(--fs-body);
   font-weight: 700;
 }
@@ -2752,16 +2685,16 @@ input[type="file"] {
 .record-prose ol,
 .record-prose blockquote,
 .record-prose pre {
-  margin: 0 0 0.8em;
+  margin: 0 0 var(--sp-10);
 }
 
 .record-prose ul,
 .record-prose ol {
-  padding-left: 1.4em;
+  padding-left: var(--sp-20);
 }
 
 .record-prose blockquote {
-  padding-left: 0.8em;
+  padding-left: var(--sp-10);
   border-left: 3px solid var(--line);
   color: var(--ink-soft);
 }
@@ -2769,11 +2702,13 @@ input[type="file"] {
 .record-prose code {
   font-family: var(--font-mono);
   font-size: var(--fs-ui);
+  /* the mono face ships in 400/500: inside bold text, no smeared fake bold */
+  font-synthesis-weight: none;
 }
 
 .record-prose pre {
-  padding: 0.6rem 0.75rem;
-  border-radius: var(--r-sm);
+  padding: var(--sp-10) var(--sp-12);
+  border-radius: var(--r-md);
   background: var(--bg-sunk);
   white-space: pre-wrap;
 }
@@ -2781,31 +2716,25 @@ input[type="file"] {
 .record-prose hr {
   border: 0;
   border-top: 1px solid var(--line);
-  margin: 1em 0;
+  margin: var(--sp-12) 0;
 }
 
 .record-appears-after,
 .record-panel-error {
-  margin: 0.5rem 0;
+  margin: var(--sp-8) 0;
   color: var(--ink-soft);
-}
-
-.library-meta {
-  color: var(--ink-soft);
-  font-size: 0.85rem;
-  white-space: nowrap;
 }
 
 .library-filters {
-  margin: 0 0 0.6rem;
+  margin: 0 0 var(--sp-10);
 }
 
 /* Passages found by content search, above the list they came from. */
 .library-hits {
-  margin: 0 0 0.8rem;
-  padding: 0.6rem 0.7rem;
+  margin: 0 0 var(--sp-12);
+  padding: var(--sp-10) var(--sp-12);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   background: var(--bg-chip);
 }
 
@@ -2817,34 +2746,34 @@ input[type="file"] {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
-  margin-bottom: 0.4rem;
+  gap: var(--sp-8);
+  margin-bottom: var(--sp-6);
 }
 
 .library-hits-summary {
   color: var(--ink-soft);
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
 }
 
 .library-hits-list {
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
+  gap: var(--sp-8);
   max-height: 22rem;
   overflow-y: auto;
 }
 
 .library-hit {
-  padding: 0.45rem 0.55rem;
-  border-radius: 10px;
+  padding: var(--sp-8) var(--sp-8);
+  border-radius: var(--r-md);
   background: var(--bg-field);
 }
 
 .library-hit-head {
   display: flex;
   justify-content: space-between;
-  gap: 0.5rem;
-  font-size: 0.82rem;
+  gap: var(--sp-8);
+  font-size: var(--fs-body);
   color: var(--ink-soft);
 }
 
@@ -2855,21 +2784,22 @@ input[type="file"] {
 }
 
 .library-hit-text {
-  margin: 0.2rem 0 0;
-  font-size: 0.9rem;
+  margin: var(--sp-4) 0 0;
+  font-size: var(--fs-body);
 }
 
 /* Two ways to follow one hit, so they read as a pair of equals rather than as
    two differently-shaped links. */
 .library-hit-actions {
   display: flex;
-  gap: 0.25rem;
-  margin-top: 0.3rem;
+  gap: var(--sp-4);
+  margin-top: var(--sp-4);
 }
 
 .library-hit-actions .icon-btn {
-  width: 1.9rem;
-  height: 1.9rem;
+  width: var(--h-control-sm);
+  height: var(--h-control-sm);
+  border-radius: var(--r-sm);
 }
 
 .library-hit-actions .icon-btn svg {
@@ -2880,6 +2810,14 @@ input[type="file"] {
   stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+@media (max-width: 40rem) {
+  .library-hit-actions .icon-btn {
+    width: var(--h-control);
+    height: var(--h-control);
+    border-radius: var(--r-md);
+  }
 }
 
 /* The expander stays lit while its passage is open. */
@@ -2893,15 +2831,15 @@ input[type="file"] {
 .library-filters {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: var(--sp-6);
   flex-wrap: wrap;
 }
 
 /* The passage around a hit, read from the RECORDING — so it opens whether or
    not the task that produced it still exists. */
 .library-hit-context {
-  margin-top: 0.35rem;
-  padding-left: 0.6rem;
+  margin-top: var(--sp-6);
+  padding-left: var(--sp-10);
   border-left: 2px solid var(--line-strong);
   max-height: 16rem;
   overflow-y: auto;
@@ -2912,23 +2850,23 @@ input[type="file"] {
 }
 
 .library-context-line {
-  margin: 0 0 0.25rem;
-  font-size: 0.86rem;
+  margin: 0 0 var(--sp-4);
+  font-size: var(--fs-body);
   line-height: 1.45;
 }
 
 /* The quoted line itself, so the reader does not have to hunt for it. */
 .library-context-line.is-hit {
   background: var(--accent-soft);
-  border-radius: 4px;
-  padding: 0.1rem 0.25rem;
+  border-radius: var(--r-sm);
+  padding: var(--sp-2) var(--sp-4);
 }
 
 .library-context-time,
 .library-context-speaker {
-  margin-right: 0.4rem;
+  margin-right: var(--sp-6);
   color: var(--ink-soft);
-  font-size: 0.78rem;
+  font-size: var(--fs-ui);
 }
 
 /* Knowledge library (vts-8w1r): a list of recordings, each a title with a
@@ -2936,79 +2874,37 @@ input[type="file"] {
 .library-list {
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
+  gap: var(--sp-6);
   max-height: 60vh;
   overflow-y: auto;
 }
 
-.library-row {
-  padding: 0.55rem 0.6rem;
-  border: 1px solid var(--line-soft);
-  border-radius: 10px;
-}
-
-.library-row-title {
-  font-weight: 600;
-  /* A source title can be a whole sentence; one line keeps the rows scannable
-     and the full text stays available on the task itself. */
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.library-row-meta {
-  margin-top: 0.15rem;
-  color: var(--ink-soft);
-  font-size: 0.85rem;
-}
-
-.library-row-flags {
-  margin-top: 0.3rem;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem;
-}
-
-.library-flag {
-  padding: 0.1rem 0.4rem;
-  border-radius: 999px;
-  background: var(--bg-chip);
-  color: var(--ink-soft);
-  font-size: 0.75rem;
-}
-
 .library-empty {
-  margin: 0.6rem 0 0;
+  margin: var(--sp-10) 0 0;
   color: var(--ink-soft);
-  font-size: 0.85rem;
-}
-
-/* Same `[hidden]` trap as the other additions in this file: a later `display`
-   at equal specificity would beat the attribute. */
-.library-dialog .library-empty[hidden] {
-  display: none;
+  font-size: var(--fs-body);
 }
 
 /* Share dialog (vts-qv6l): one list of radio choices — which artifact — and a
    note about the download fallback. */
 .share-dialog .share-hint {
-  margin: 0 0 0.6rem;
+  margin: 0 0 var(--sp-10);
   color: var(--ink-soft);
-  font-size: 0.9rem;
+  font-size: var(--fs-body);
 }
 
 .share-options {
   display: flex;
   flex-direction: column;
-  gap: 0.15rem;
+  gap: var(--sp-2);
 }
 
 .share-option {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.45rem 0.5rem;
-  border-radius: 8px;
+  gap: var(--sp-8);
+  padding: var(--sp-8) var(--sp-8);
+  border-radius: var(--r-md);
   cursor: pointer;
 }
 
@@ -3018,9 +2914,9 @@ input[type="file"] {
 
 .share-empty,
 .share-note {
-  margin: 0.6rem 0 0;
+  margin: var(--sp-10) 0 0;
   color: var(--ink-soft);
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
 }
 
 /* Same `[hidden]` trap as the subtitles toggle: a later `display` at equal
@@ -3039,17 +2935,14 @@ input[type="file"] {
    vts-nr4 invisible-horizontal-scroll trap. */
 .tab-btn {
   flex: 0 0 auto;
-  background: transparent;
   color: var(--ink-mute);
   font-size: var(--fs-ui);
-  font-weight: 600;
   border-radius: 0;
-  padding: 0.5rem 0.75rem 0.65rem;
+  padding: var(--sp-8) var(--sp-12) var(--sp-10);
 }
 
 .tab-btn:hover:not(:disabled) {
   color: var(--ink);
-  background: transparent;
 }
 
 .tab-btn:disabled {
@@ -3058,7 +2951,6 @@ input[type="file"] {
 }
 
 .tab-btn.active {
-  background: transparent;
   color: var(--accent-ink);
   font-weight: 700;
   box-shadow: inset 0 -2px 0 0 var(--accent);
@@ -3066,9 +2958,9 @@ input[type="file"] {
 
 .tab-content {
   display: none;
-  margin: 0.8rem 0 0;
-  padding: 0.75rem;
-  border-radius: 8px;
+  margin: var(--sp-12) 0 0;
+  padding: var(--sp-12);
+  border-radius: var(--r-md);
   border: 1px solid var(--line);
   /* Transcripts and results are prose, read like prose (vts-p4s0): monospace
      bought nothing and wrapped to 3-4 words a line on a phone. Line breaks
@@ -3102,7 +2994,7 @@ input[type="file"] {
 @media (max-width: 760px) {
   .layout {
     width: calc(100% - 1rem);
-    margin-top: 1rem;
+    margin-top: var(--sp-16);
   }
 
   /* Mirror the narrower phone gutter, or the bar's contents sit 8px right of
@@ -3147,7 +3039,7 @@ input[type="file"] {
   .task-dot {
     order: -2;
     align-self: flex-start;
-    margin-top: 0.65rem;
+    margin-top: var(--sp-10);
   }
 
   .url-row {
@@ -3157,7 +3049,7 @@ input[type="file"] {
   .options-row {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 0.5rem;
+    gap: var(--sp-8);
     align-items: stretch;
   }
 
@@ -3270,8 +3162,8 @@ input[type="file"] {
    so a change here is a change to all of them. */
 .tokens-dialog {
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-3xl);
-  padding: 1.25rem 1.5rem;
+  border-radius: var(--r-xl);
+  padding: var(--sp-20) var(--sp-24);
   max-width: 640px;
   width: calc(100% - 2rem);
   /* --bg-card, not --bg: a dialog floats above the page and should read as a
@@ -3316,11 +3208,11 @@ dialog:not([open]) {
   /* Override the inline-flex `align-items: center` inherited from the base
      .prompt-select rule so rows pin to the left instead of centering. */
   align-items: flex-start;
-  gap: 0.2rem;
+  gap: var(--sp-4);
   overflow-y: auto;
   flex: 1 1 auto;
   min-height: 0;
-  margin-bottom: 1rem;
+  margin-bottom: var(--sp-16);
 }
 
 /* A dialog's close button keeps its size however long the heading beside it. */
@@ -3332,12 +3224,12 @@ dialog:not([open]) {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 0.5rem;
+  margin-bottom: var(--sp-8);
 }
 
 .tokens-dialog-header h2 {
   margin: 0;
-  font-size: 1.1rem;
+  font-size: var(--fs-h);
 }
 
 /* The new-task form inside the reprocess dialog (record/reprocess-dialog.js
@@ -3368,15 +3260,15 @@ dialog:not([open]) {
 
 .tokens-help {
   color: var(--ink-soft);
-  font-size: 0.85rem;
-  margin: 0 0 1rem;
+  font-size: var(--fs-body);
+  margin: 0 0 var(--sp-16);
 }
 
 .tokens-list {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
-  margin-bottom: 1rem;
+  gap: var(--sp-8);
+  margin-bottom: var(--sp-16);
 }
 
 .tokens-empty {
@@ -3392,8 +3284,8 @@ dialog:not([open]) {
 .tokens-row {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  padding: 0.6rem 0.75rem;
+  gap: var(--sp-12);
+  padding: var(--sp-10) var(--sp-12);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   background: var(--bg-field);
@@ -3403,7 +3295,7 @@ dialog:not([open]) {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
-  gap: 0.1rem;
+  gap: var(--sp-2);
   min-width: 0;
 }
 
@@ -3427,69 +3319,27 @@ dialog:not([open]) {
   color: var(--ink-mute);
 }
 
-/* Destructive, but not the loud primary red: revoking is a normal piece of
-   housekeeping here, and one alarming button per row reads as a warning about
-   the row itself. */
 .tokens-revoke-btn {
   flex: 0 0 auto;
-  color: var(--danger-ink);
-  background: var(--danger-soft);
-  border: 1px solid transparent;
-}
-
-.tokens-revoke-btn:hover {
-  border-color: var(--danger-line);
 }
 
 .tokens-create-form {
   display: flex;
-  gap: 0.5rem;
-  margin-bottom: 1rem;
+  gap: var(--sp-8);
+  margin-bottom: var(--sp-16);
   align-items: stretch;
 }
 
 .tokens-create-form input {
   flex: 1 1 auto;
   min-width: 0;
-  padding: 0.5rem 0.75rem;
+  padding: var(--sp-8) var(--sp-12);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   background: var(--bg-field);
   font: inherit;
   line-height: 1.4;
-}
-
-/* Manage-prompts dialog (mirrors the tokens dialog). */
-.prompts-row {
-  align-items: center;
-}
-
-.prompts-meta {
-  flex-wrap: wrap;
-}
-
-.prompts-actions {
-  display: flex;
-  gap: 0.3rem;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-.prompts-actions .icon-btn {
-  width: 2rem;
-  height: 2rem;
-}
-
-.prompts-actions .icon-btn svg {
-  width: 1.05rem;
-  height: 1.05rem;
-}
-
-.prompts-readonly {
-  color: var(--ink-soft);
-  font-size: 0.75rem;
-  font-style: italic;
-  align-self: center;
+  min-height: var(--h-control);
 }
 
 .prompt-form {
@@ -3506,12 +3356,16 @@ dialog:not([open]) {
 .prompt-form textarea {
   width: 100%;
   min-width: 0;
-  padding: 0.5rem 0.75rem;
+  padding: var(--sp-8) var(--sp-12);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   background: var(--bg-field);
   font: inherit;
   line-height: 1.4;
+}
+
+.prompt-form input:not([type="checkbox"]):not([type="radio"]) {
+  min-height: var(--h-control);
 }
 
 .prompt-form textarea {
@@ -3520,45 +3374,31 @@ dialog:not([open]) {
 
 .prompt-form-actions {
   display: flex;
-  gap: 0.5rem;
+  gap: var(--sp-8);
 }
 
-/* Text buttons inside the tokens dialog. Unlike .icon-btn (which forces
-   a 2.25rem square), .btn-text sizes to its label. */
+/* Text buttons. Same height as an .icon-btn; the padding matters only when a
+   long label wraps. */
 .btn-text {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 0.5rem 0.9rem;
-  border-radius: 10px;
-  font-size: 0.85rem;
-  font-weight: 600;
-  cursor: pointer;
+  padding: var(--sp-6) var(--sp-16);
+  font-size: var(--fs-body);
   white-space: nowrap;
-  border: 0;
+  min-height: var(--h-control);
 }
 
-.btn-text.primary {
-  background: var(--accent);
-  color: var(--ink-on-accent);
+/* Destructive, but not the loud primary red: revoking a token or deleting a
+   prompt is ordinary housekeeping here. */
+.btn-text.danger {
+  border: 1px solid transparent;
+  background: var(--danger-soft);
+  color: var(--danger-ink);
 }
 
-.btn-text.primary:hover {
-  filter: brightness(1.03);
-}
-
-.btn-text.ghost {
-  background: var(--ghost-bg);
-  color: var(--ink);
-}
-
-.btn-text.ghost:hover {
-  background: var(--ghost-bg-hover);
-}
-
-.btn-text:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+.btn-text.danger:hover {
+  border-color: var(--danger-line);
 }
 
 /* .btn-text sets display:inline-flex and is declared AFTER the global
@@ -3584,12 +3424,12 @@ dialog:not([open]) {
 .tokens-created {
   border: 2px solid var(--accent-ink);
   background: var(--accent-soft);
-  border-radius: 6px;
-  padding: 0.75rem 1rem;
+  border-radius: var(--r-md);
+  padding: var(--sp-12) var(--sp-16);
 }
 
 .tokens-created p {
-  margin: 0 0 0.5rem;
+  margin: 0 0 var(--sp-8);
   font-weight: 600;
   color: var(--accent-ink);
 }
@@ -3597,18 +3437,18 @@ dialog:not([open]) {
 .tokens-raw-row {
   display: flex;
   align-items: stretch;
-  gap: 0.5rem;
+  gap: var(--sp-8);
 }
 
 .tokens-raw-row code {
   flex: 1 1 auto;
   overflow-x: auto;
   white-space: nowrap;
-  padding: 0.4rem 0.6rem;
+  padding: var(--sp-6) var(--sp-10);
   background: var(--bg-field);
   border: 1px solid var(--ink-soft);
-  border-radius: 4px;
-  font-size: 0.85rem;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-body);
 }
 
 /* Voice registry dialog: two columns (speakers | fragments of the selected
@@ -3624,27 +3464,6 @@ dialog:not([open]) {
   flex-direction: column;
 }
 
-.speaker-registry-columns {
-  display: grid;
-  grid-template-columns: minmax(14rem, 1fr) minmax(18rem, 1.4fr);
-  gap: 1.25rem;
-  min-height: 0;
-  flex: 1 1 auto;
-  overflow: hidden;
-}
-
-.speaker-registry-col {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  min-width: 0;
-}
-
-.speaker-registry-col-speakers {
-  border-right: 1px solid var(--ink-soft);
-  padding-right: 1.25rem;
-}
-
 .speaker-list,
 .speaker-samples-list {
   overflow-y: auto;
@@ -3653,7 +3472,6 @@ dialog:not([open]) {
 }
 
 .speaker-row {
-  grid-template-columns: 1fr auto;
   cursor: pointer;
 }
 
@@ -3673,48 +3491,12 @@ dialog:not([open]) {
 .speaker-name-input {
   width: 100%;
   min-width: 0;
-  padding: 0.3rem 0.5rem;
+  padding: var(--sp-4) var(--sp-8);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--r-md);
   background: var(--bg-field);
   font: inherit;
-}
-
-.speaker-actions {
-  display: flex;
-  gap: 0.3rem;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-.speaker-actions .icon-btn {
-  width: 2rem;
-  height: 2rem;
-}
-
-.speaker-actions .icon-btn svg {
-  width: 1.05rem;
-  height: 1.05rem;
-}
-
-.speaker-sample-row {
-  grid-template-columns: 1fr auto;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.speaker-sample-row audio {
-  grid-column: 1 / -1;
-  width: 100%;
-  height: 2.25rem;
-}
-
-.speaker-sample-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.3rem 0.75rem;
-  font-size: 0.8rem;
-  color: var(--ink-soft);
+  min-height: var(--h-control);
 }
 
 .speaker-sample-source-link {
@@ -3752,16 +3534,16 @@ dialog:not([open]) {
 .voice-row {
   display: flex;
   align-items: flex-start;
-  gap: 0.6rem;
+  gap: var(--sp-10);
 }
 
 /* Outcome as a coloured dot (auto / grey / miss), matching the task card's
    status vocabulary. */
 .voice-glyph {
   flex: 0 0 auto;
-  width: 0.56rem;
-  height: 0.56rem;
-  margin-top: 0.6rem;
+  width: var(--dot);
+  height: var(--dot);
+  margin-top: var(--sp-10);
   border-radius: 50%;
   background: var(--mute);
 }
@@ -3790,23 +3572,12 @@ dialog:not([open]) {
 .voice-row-body {
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
+  gap: var(--sp-6);
   min-width: 0;
 }
 
 .voice-row-label {
   font-weight: 600;
-}
-
-.voice-preview-audio {
-  width: 100%;
-  height: 2.25rem;
-}
-
-.voice-preview-unavailable {
-  font-size: 0.75rem;
-  color: var(--ink-soft);
-  font-style: italic;
 }
 
 /* Noise flag (vts-552): a row marked as noise is dimmed; share + auto-hint
@@ -3818,36 +3589,38 @@ dialog:not([open]) {
 .voice-row-noise-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  font-size: 0.8rem;
+  gap: var(--sp-6);
+  font-size: var(--fs-ui);
 }
 
 .voice-row-noise-hint {
-  font-size: 0.72rem;
+  font-size: var(--fs-meta);
   color: var(--ink-soft);
 }
 
 .voice-row-share {
-  font-size: 0.72rem;
+  font-size: var(--fs-meta);
   color: var(--ink-soft);
 }
 
 .voice-select {
   width: 100%;
-  padding: 0.4rem 0.5rem;
+  padding: var(--sp-6) var(--sp-8);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--r-md);
   background: var(--bg-field);
   font: inherit;
+  min-height: var(--h-control);
 }
 
 .voice-new-name {
   width: 100%;
-  padding: 0.4rem 0.5rem;
+  padding: var(--sp-6) var(--sp-8);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--r-md);
   background: var(--bg-field);
   font: inherit;
+  min-height: var(--h-control);
 }
 
 /* :not(.hidden) so the global `.hidden { display: none }` (declared earlier,
@@ -3856,8 +3629,8 @@ dialog:not([open]) {
 .voice-add-fragment:not(.hidden) {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
-  font-size: 0.85rem;
+  gap: var(--sp-6);
+  font-size: var(--fs-body);
   color: var(--ink-soft);
   cursor: pointer;
 }
@@ -3869,8 +3642,8 @@ dialog:not([open]) {
      reaches it. */
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 0.5rem;
-  margin-top: 0.75rem;
+  gap: var(--sp-8);
+  margin-top: var(--sp-12);
 }
 
 /* :not(.hidden) because `.hidden` is declared far earlier and loses to a later
@@ -3880,18 +3653,18 @@ dialog:not([open]) {
 .run-about section:not(.hidden) {
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
+  gap: var(--sp-4);
 }
 
 .run-about h3 {
-  margin: 0.25rem 0;
-  font-size: 0.9rem;
+  margin: var(--sp-4) 0;
+  font-size: var(--fs-body);
   color: var(--ink-soft);
 }
 
 .run-about .about-source-url {
   word-break: break-all;
-  font-size: 0.8rem;
+  font-size: var(--fs-ui);
 }
 
 /* Label/value pairs share ONE grid per section so the value column lines up
@@ -3903,7 +3676,7 @@ dialog:not([open]) {
 .run-about .about-grid {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
-  gap: 0.25rem 1rem;
+  gap: var(--sp-4) var(--sp-16);
   align-items: baseline;
 }
 
@@ -3920,7 +3693,7 @@ dialog:not([open]) {
 
 .run-about .about-label {
   color: var(--ink-soft);
-  font-size: 0.8rem;
+  font-size: var(--fs-ui);
 }
 
 .run-about .about-value {
@@ -3952,18 +3725,18 @@ dialog:not([open]) {
 }
 
 .run-about .about-facts > .about-row > * {
-  padding: 0.42rem 0;
+  padding: var(--sp-6) 0;
   border-bottom: 1px solid var(--line-soft);
 }
 
 /* The gap given up above, restored as padding INSIDE the value cell so it sits
    under the rule rather than breaking it. */
 .run-about .about-facts > .about-row > .about-value {
-  padding-left: 1rem;
+  padding-left: var(--sp-16);
 }
 
 :is(.run-about, .record-run-log) .about-section-title {
-  margin: 0.9rem 0 0.35rem;
+  margin: var(--sp-16) 0 var(--sp-6);
   font-size: var(--fs-micro);
   font-weight: 700;
   letter-spacing: 0.05em;
@@ -3981,15 +3754,15 @@ dialog:not([open]) {
 .about-step-row {
   display: flex;
   align-items: baseline;
-  gap: 0.55rem;
-  padding: 0.32rem 0;
+  gap: var(--sp-8);
+  padding: var(--sp-6) 0;
 }
 
 .about-step-dot {
   flex: 0 0 auto;
   align-self: center;
-  width: 0.44rem;
-  height: 0.44rem;
+  width: var(--dot-sm);
+  height: var(--dot-sm);
   border-radius: 50%;
   background: var(--mute);
 }
@@ -4035,7 +3808,6 @@ dialog:not([open]) {
   font-size: var(--fs-meta);
 }
 
-
 /* One entry per delivery of a run: dot, destination, state; under them the
    reason, the link and "Retry" (record/deliveries.js). */
 .about-deliveries {
@@ -4048,22 +3820,22 @@ dialog:not([open]) {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 0.2rem;
-  padding: 0.32rem 0;
+  gap: var(--sp-4);
+  padding: var(--sp-6) 0;
 }
 
 .about-delivery-head {
   display: flex;
   align-items: baseline;
-  gap: 0.55rem;
+  gap: var(--sp-8);
   align-self: stretch;
 }
 
 .about-delivery-dot {
   flex: 0 0 auto;
   align-self: center;
-  width: 0.44rem;
-  height: 0.44rem;
+  width: var(--dot-sm);
+  height: var(--dot-sm);
   border-radius: 50%;
   background: var(--accent);
 }
@@ -4102,7 +3874,7 @@ dialog:not([open]) {
 }
 
 .about-delivery > :not(.about-delivery-head) {
-  margin: 0 0 0 0.99rem;
+  margin: 0 0 0 calc(var(--dot-sm) + var(--sp-8));
   font-size: var(--fs-meta);
 }
 
@@ -4139,14 +3911,14 @@ dialog:not([open]) {
 
 .about-timings {
   border-collapse: collapse;
-  margin-top: 0.25rem;
+  margin-top: var(--sp-4);
 }
 
 .about-timings th,
 .about-timings td {
   text-align: left;
-  padding: 0.15rem 0.75rem 0.15rem 0;
-  font-size: 0.85rem;
+  padding: var(--sp-2) var(--sp-12) var(--sp-2) 0;
+  font-size: var(--fs-body);
 }
 
 /* Person picker (move fragment / merge persons): a single-column list of
@@ -4163,9 +3935,10 @@ dialog:not([open]) {
 
 .speaker-picker-sort {
   display: flex;
-  gap: 0.5rem;
-  margin-bottom: 0.5rem;
+  gap: var(--sp-8);
+  margin-bottom: var(--sp-8);
   flex: 0 0 auto;
+  flex-wrap: wrap;
 }
 
 .speaker-picker-sort .btn-text.active {
@@ -4180,7 +3953,6 @@ dialog:not([open]) {
 }
 
 .speaker-picker-row {
-  grid-template-columns: 1fr;
   cursor: pointer;
 }
 
@@ -4188,7 +3960,7 @@ dialog:not([open]) {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: var(--sp-12);
 }
 
 /* "Create new person" is an action, not a candidate — set it apart from the
@@ -4199,7 +3971,7 @@ dialog:not([open]) {
 
 .speaker-picker-distance {
   font-variant-numeric: tabular-nums;
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
   opacity: 0.7;
 }
 
@@ -4212,43 +3984,38 @@ dialog:not([open]) {
 .delivery-sections {
   display: flex;
   flex-direction: column;
-  gap: 1.5rem;
+  gap: var(--sp-24);
 }
 
 .delivery-section h3 {
-  margin: 0 0 0.25rem;
-  font-size: 0.95rem;
+  margin: 0 0 var(--sp-4);
+  font-size: var(--fs-title);
 }
 
 .delivery-section-hint,
 .delivery-empty-hint {
-  margin: 0 0 0.5rem;
-  font-size: 0.8rem;
-  opacity: 0.7;
-}
-
-.delivery-meta {
-  font-size: 0.8rem;
+  margin: 0 0 var(--sp-8);
+  font-size: var(--fs-ui);
   opacity: 0.7;
 }
 
 .delivery-unavailable {
-  font-size: 0.75rem;
+  font-size: var(--fs-meta);
   color: var(--danger);
 }
 
 .delivery-fields {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: var(--sp-8);
 }
 
 .delivery-field,
 .delivery-adapter-label {
   display: flex;
   flex-direction: column;
-  gap: 0.2rem;
-  font-size: 0.85rem;
+  gap: var(--sp-4);
+  font-size: var(--fs-body);
 }
 
 .delivery-field-label {
@@ -4266,7 +4033,7 @@ dialog:not([open]) {
 .delivery-row {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: var(--sp-8);
   max-width: 100%;
   /* Only the "plugin not installed" note may take a second line — it is a
      sentence, not a column (see .delivery-unavailable below). The other three
@@ -4291,11 +4058,6 @@ dialog:not([open]) {
   flex: 1 1 100%;
 }
 
-.delivery-row .delivery-variant {
-  margin-left: auto;
-  font-size: 0.75rem;
-}
-
 /* Wide content must scroll inside its own box rather than widening the page
    (vts-nr4: horizontal overflow on mobile). */
 .delivery-sections {
@@ -4318,8 +4080,8 @@ dialog:not([open]) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
-  margin-bottom: 0.75rem;
+  gap: var(--sp-8);
+  margin-bottom: var(--sp-12);
 }
 
 .task-filters .filter-search,
@@ -4335,25 +4097,26 @@ dialog:not([open]) {
 .library-filters .filter-date {
   flex: 0 1 auto;
   min-width: 0;
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
 }
 
 /* The two date inputs and their dash wrap as ONE unit: splitting "from — to"
    across a line break would lose the very cue that marks it as a range. */
-.task-filters .filter-range {
+.task-filters .filter-range,
+.library-filters .filter-range {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
   min-width: 0;
 }
 
-.task-filters .filter-range-dash {
+.task-filters .filter-range-dash,
+.library-filters .filter-range-dash {
   opacity: 0.6;
 }
 
 .task-empty {
-  margin: 0.5rem 0;
-  font-size: 0.9rem;
+  margin: var(--sp-8) 0;
+  font-size: var(--fs-body);
   opacity: 0.7;
   text-align: center;
 }
@@ -4367,7 +4130,7 @@ dialog:not([open]) {
    dialog (vts-6fya). */
 .delivery-row-variant {
   margin-left: auto;
-  font-size: 0.75rem;
+  font-size: var(--fs-meta);
   opacity: 0.7;
   white-space: nowrap;
 }
@@ -4390,7 +4153,7 @@ dialog:not([open]) {
    in one panel, so reaching the destination form meant scrolling past the
    whole connections list and its form. */
 .delivery-tabs-bar {
-  margin-bottom: 0.75rem;
+  margin-bottom: var(--sp-12);
 }
 
 /* `.delivery-section` sets `display: flex`, which has the same specificity as
@@ -4412,7 +4175,7 @@ dialog:not([open]) {
 .check-btn {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: var(--sp-6);
 }
 
 .check-btn svg {
@@ -4453,7 +4216,7 @@ dialog:not([open]) {
 .delivery-field-with-check {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: var(--sp-6);
 }
 
 .delivery-field-with-check > input,
@@ -4470,8 +4233,8 @@ dialog:not([open]) {
    the form they are still filling in. Also carries the "list unavailable"
    notice for enumerable fields, which is why it is not check-specific. */
 .delivery-check-message {
-  margin: 0.4rem 0 0;
-  font-size: 0.8rem;
+  margin: var(--sp-6) 0 0;
+  font-size: var(--fs-ui);
   opacity: 0.85;
 }
 
@@ -4487,7 +4250,6 @@ dialog:not([open]) {
   display: none;
 }
 
-
 /* Upload progress toast (Diana): uploading gave almost no feedback — a thin
    ring around the submit button, which said nothing about WHICH file of how
    many was in flight. Fixed to the corner so it survives the page scrolling
@@ -4501,10 +4263,10 @@ dialog:not([open]) {
   width: min(22rem, calc(100vw - 2rem));
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
-  padding: 0.75rem 0.85rem;
+  gap: var(--sp-6);
+  padding: var(--sp-12) var(--sp-12);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   background: var(--bg-sunk);
   box-shadow: 0 6px 20px rgb(21 32 24 / 0.18);
 }
@@ -4517,23 +4279,23 @@ dialog:not([open]) {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 0.5rem;
+  gap: var(--sp-8);
 }
 
 .upload-toast-title {
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
   font-weight: 600;
 }
 
 .upload-toast-count {
-  font-size: 0.78rem;
+  font-size: var(--fs-ui);
   color: var(--ink-soft);
   flex: 0 0 auto;
 }
 
 /* The filename is the one unbounded string here; never let it widen the toast. */
 .upload-toast-file {
-  font-size: 0.76rem;
+  font-size: var(--fs-ui);
   color: var(--ink-soft);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4545,7 +4307,7 @@ dialog:not([open]) {
 }
 
 .upload-toast-bar .step-progress-text {
-  font-size: 0.68rem;
+  font-size: var(--fs-micro);
 }
 
 /* One file has no "N of M" to report, so the FILES bar goes away entirely
@@ -4572,11 +4334,11 @@ dialog:not([open]) {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: var(--sp-8);
   background: var(--bg-field);
   border: 1px dashed var(--line-dashed);
-  border-radius: var(--r-xl);
-  padding: 0.44rem 0.44rem 0.44rem 0.75rem;
+  border-radius: var(--r-lg);
+  padding: var(--sp-8) var(--sp-8) var(--sp-8) var(--sp-12);
 }
 
 /* Drop affordance: the empty state invites a drop, so the zone has to look
@@ -4589,8 +4351,8 @@ dialog:not([open]) {
 .file-drop-empty:not(.hidden) {
   display: flex;
   align-items: center;
-  gap: 0.7rem;
-  min-height: 2.25rem;
+  gap: var(--sp-12);
+  min-height: var(--h-control);
 }
 
 .file-drop-empty > svg {
@@ -4609,17 +4371,17 @@ dialog:not([open]) {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.125rem;
+  gap: var(--sp-2);
 }
 
 .file-drop-hint b {
-  font-size: 0.84rem;
-  font-weight: 500;
+  font-size: var(--fs-body);
+  font-weight: 600;
   color: var(--ink-soft);
 }
 
 .file-drop-hint > span {
-  font-size: 0.69rem;
+  font-size: var(--fs-meta);
   color: var(--ink-mute);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4629,18 +4391,18 @@ dialog:not([open]) {
 .file-list:not(.hidden) {
   display: flex;
   flex-direction: column;
-  gap: 0.3rem;
+  gap: var(--sp-4);
 }
 
 .file-row {
   display: flex;
   align-items: center;
-  gap: 0.55rem;
+  gap: var(--sp-8);
   min-width: 0;
   background: var(--bg-sunk);
   border: 1px solid var(--line-soft);
   border-radius: var(--r-md);
-  padding: 0.36rem 0.44rem 0.36rem 0.6rem;
+  padding: var(--sp-6) var(--sp-8) var(--sp-6) var(--sp-10);
   cursor: grab;
 }
 
@@ -4651,7 +4413,7 @@ dialog:not([open]) {
 
 .file-row-num {
   flex: 0 0 auto;
-  font-size: 0.66rem;
+  font-size: var(--fs-micro);
   color: var(--ink-soft);
   min-width: 1ch;
 }
@@ -4670,7 +4432,7 @@ dialog:not([open]) {
 .file-row-name {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 0.78rem;
+  font-size: var(--fs-ui);
   font-weight: 600;
   color: var(--ink);
   overflow: hidden;
@@ -4680,17 +4442,16 @@ dialog:not([open]) {
 
 .file-row-size {
   flex: 0 0 auto;
-  font-size: 0.69rem;
+  font-size: var(--fs-meta);
   color: var(--ink-soft);
 }
 
 /* The row buttons are smaller than the global .icon-btn: five controls plus a
    filename have to fit one row on a phone. */
 .file-row .icon-btn {
-  flex: 0 0 auto;
-  width: 1.5rem;
-  height: 1.5rem;
-  padding: 0;
+  width: var(--h-control-sm);
+  height: var(--h-control-sm);
+  border-radius: var(--r-sm);
 }
 
 .file-row .icon-btn svg {
@@ -4706,12 +4467,12 @@ dialog:not([open]) {
 .file-foot:not(.hidden) {
   display: flex;
   align-items: center;
-  gap: 0.55rem;
-  padding: 0.06rem 0.125rem 0;
+  gap: var(--sp-8);
+  padding: var(--sp-2) var(--sp-2) 0;
 }
 
 .file-foot-text {
-  font-size: 0.72rem;
+  font-size: var(--fs-meta);
   color: var(--ink-soft);
 }
 
@@ -4722,8 +4483,8 @@ dialog:not([open]) {
 /* Duplicate notice: a skipped file is reported rather than silently dropped,
    because silence reads as "the file was lost". */
 .file-warning:not(.hidden) {
-  margin: 0.125rem 0 0;
-  font-size: 0.72rem;
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fs-meta);
   color: var(--warn-ink);
 }
 
@@ -4739,7 +4500,6 @@ dialog:not([open]) {
     order: -1;
   }
 }
-
 
 /* ---------- Task status at a glance (redesign v2) ----------
    Colour on the card edge and a dot in the header row, so scanning a long list
@@ -4781,8 +4541,8 @@ dialog:not([open]) {
 .task-dot {
   flex: 0 0 auto;
   align-self: center;
-  width: 0.56rem;
-  height: 0.56rem;
+  width: var(--dot);
+  height: var(--dot);
   border-radius: 50%;
   background: var(--mute);
   box-shadow: 0 0 0 0.25rem transparent;
@@ -4808,13 +4568,11 @@ dialog:not([open]) {
 .status-waiting .task-dot {
   background: var(--warn);
   box-shadow: 0 0 0 0.25rem color-mix(in oklab, var(--warn) 16%, transparent);
-  box-shadow: 0 0 0 0.25rem color-mix(in oklab, var(--warn) 16%, transparent);
 }
 
 .status-paused .task-dot,
 .status-canceled .task-dot {
   background: var(--mute);
-  box-shadow: 0 0 0 0.25rem color-mix(in oklab, var(--mute) 16%, transparent);
   box-shadow: 0 0 0 0.25rem color-mix(in oklab, var(--mute) 16%, transparent);
 }
 
@@ -4860,7 +4618,6 @@ dialog:not([open]) {
   }
 }
 
-
 /* ---------- Filter row type (redesign v2) ----------
    The search field and the date inputs inherited the body's 16px, a full step
    above the pills and selects they sit next to. */
@@ -4870,7 +4627,6 @@ dialog:not([open]) {
   font-size: var(--fs-ui);
 }
 
-
 /* ---------- Task section (redesign v2) ----------
    The list sits on the page background; the cards in it provide the surface.
    Keeps the card's horizontal rhythm so the heading and filters still line up
@@ -4878,11 +4634,11 @@ dialog:not([open]) {
 .task-section {
   display: flex;
   flex-direction: column;
-  gap: 0.7rem;
+  gap: var(--sp-12);
 }
 
 .task-section .title-row {
-  padding: 0 0.125rem;
+  padding: 0 var(--sp-2);
 }
 
 /* Each task keeps its own card surface, which is now what separates it from the
@@ -4890,7 +4646,6 @@ dialog:not([open]) {
 .task-section .task {
   box-shadow: var(--sh-card);
 }
-
 
 /* ---------- Filter row (redesign v2) ----------
    Three shells instead of five bare controls: search with its magnifier, the
@@ -4908,12 +4663,12 @@ dialog:not([open]) {
 .library-filters .filter-search {
   display: flex;
   align-items: center;
-  gap: 0.44rem;
-  padding: 0 0.6rem;
+  gap: var(--sp-8);
+  padding: 0 var(--sp-10);
   height: var(--h-control);
   background: var(--bg-field);
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-md);
 }
 
 .task-filters .filter-search:focus-within,
@@ -4948,33 +4703,31 @@ dialog:not([open]) {
    user actually operates; the select still holds the value. */
 .segmented {
   display: flex;
-  gap: 0.19rem;
+  gap: var(--sp-4);
   background: var(--bg-rail);
   border: 1px solid var(--line);
   border-radius: var(--r-pill);
-  padding: 0.19rem;
+  padding: var(--sp-4);
   flex: 0 0 auto;
+  min-height: var(--h-control);
 }
 
 .segmented.square {
-  border-radius: var(--r-lg);
-  padding: 0.125rem;
-  gap: 0.125rem;
+  border-radius: var(--r-md);
+  padding: var(--sp-2);
+  gap: var(--sp-2);
 }
 
 .segmented > button {
-  padding: 0.3rem 0.8rem;
+  padding: 0 var(--sp-12);
   border-radius: var(--r-pill);
-  background: transparent;
   font-size: var(--fs-ui);
-  font-weight: 600;
   color: var(--ink-mute);
   white-space: nowrap;
 }
 
 .segmented.square > button {
   border-radius: var(--r-sm);
-  padding: 0.3rem 0.75rem;
 }
 
 .segmented > button:hover {
@@ -4991,18 +4744,20 @@ dialog:not([open]) {
 
 /* Date range as one shell: the calendar glyph labels the pair, so neither input
    needs its own visible label. */
-.task-filters .filter-range {
-  gap: 0.3rem;
-  padding: 0 0.5rem;
+.task-filters .filter-range,
+.library-filters .filter-range {
+  gap: var(--sp-4);
+  padding: 0 var(--sp-8);
   height: var(--h-control);
   background: var(--bg-field);
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-md);
 }
 
 .task-filters .filter-range:focus-within,
 .library-filters .filter-range:focus-within {
   border-color: var(--accent);
+  box-shadow: var(--focus-ring);
 }
 
 .task-filters .filter-range > svg {
@@ -5026,7 +4781,10 @@ dialog:not([open]) {
 }
 
 /* Bare inside the shell — the shell owns the frame now. */
-.task-filters .filter-date {
+.task-filters .filter-date,
+.library-filters .filter-date {
+  /* The whole height of the shell opens the picker, not the line of text. */
+  height: calc(var(--h-control) - 2px);
   border: 0;
   outline: none;
   background: transparent;
@@ -5042,16 +4800,15 @@ dialog:not([open]) {
    differently — which is why its icon sat ~5px left of the others. */
 .btn-menu .menu-item,
 .popover .menu-item {
+  color: var(--ink);
   display: flex;
   align-items: center;
-  gap: 0.6rem;
+  gap: var(--sp-10);
   width: 100%;
-  padding: 0.5rem 0.65rem;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--ink);
+  padding: var(--sp-8) var(--sp-10);
+  border-radius: var(--r-md);
   font-size: var(--fs-ui);
-  font-weight: 500;
+  font-weight: 400;
   text-align: left;
   white-space: nowrap;
 }
@@ -5148,7 +4905,7 @@ dialog:not([open]) {
 .btn-menu .menu-item:first-child[data-tooltip]::after,
 .popover .menu-item:first-child[data-tooltip]::after {
   bottom: auto;
-  top: calc(100% + 0.35rem);
+  top: calc(100% + var(--sp-6));
 }
 
 .btn-menu .menu-item[data-tooltip]::after,
@@ -5169,7 +4926,7 @@ dialog:not([open]) {
   height: 1px;
   /* Horizontal margin is 0: the panel's own padding already insets it. Adding
      more made the rule visibly narrower than the rows it separates. */
-  margin: 0.3rem 0;
+  margin: var(--sp-4) 0;
   background: var(--line);
 }
 
@@ -5178,9 +4935,7 @@ dialog:not([open]) {
    speakers panel first came out. */
 .btn-link {
   padding: 0;
-  border: 0;
   border-radius: 0;
-  background: none;
   color: var(--accent-ink);
   font-size: var(--fs-meta);
   font-weight: 700;
@@ -5191,31 +4946,6 @@ dialog:not([open]) {
   text-decoration: underline;
 }
 
-
-/* The avatar doubles as the play button: the initials are the identity and the
-   click is "let me hear it", which is the same question in one control. */
-.avatar-play {
-  cursor: pointer;
-  border: 1px solid transparent;
-}
-
-.avatar-play:hover {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-}
-
-.avatar-play.playing {
-  background: var(--accent);
-  color: var(--ink-on-accent);
-}
-
-/* No clip for this voice — say so on hover instead of leaving a dead control. */
-.avatar-play.no-preview {
-  opacity: 0.55;
-  cursor: default;
-}
-
 /* ---------- Speaker row: play control ---------- */
 
 /* Play/stop the preview. Stop rather than pause — the clips are seconds long,
@@ -5223,8 +4953,8 @@ dialog:not([open]) {
 .voice-play-btn {
   flex: 0 0 auto;
   align-self: start;
-  width: 1.75rem;
-  height: 1.75rem;
+  width: var(--h-control-sm);
+  height: var(--h-control-sm);
   padding: 0;
   display: inline-flex;
   align-items: center;
@@ -5260,7 +4990,7 @@ dialog:not([open]) {
 .voice-row-head {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
+  gap: var(--sp-10);
   flex-wrap: wrap;
   min-width: 0;
 }
@@ -5270,9 +5000,9 @@ dialog:not([open]) {
   flex: 1 1 100%;
   display: flex;
   align-items: center;
-  gap: 0.36rem;
+  gap: var(--sp-6);
   flex-wrap: wrap;
-  margin-top: 0.25rem;
+  margin-top: var(--sp-4);
 }
 
 .voice-row-hints-label {
@@ -5280,21 +5010,21 @@ dialog:not([open]) {
   color: var(--ink-soft);
 }
 
-
 /* Similarity chip: a candidate one click from being bound. Needs its own rule —
    the global `button` style would otherwise render it as a filled accent
    button, which is how it first came out. */
 .speaker-chip {
   display: inline-flex;
   align-items: center;
-  gap: 0.36rem;
-  padding: 0.22rem 0.5rem;
+  gap: var(--sp-6);
+  padding: var(--sp-4) var(--sp-8);
   border: 1px solid var(--line-strong);
   border-radius: var(--r-pill);
   background: var(--bg-card);
   color: var(--ink);
   font-size: var(--fs-meta);
   font-weight: 600;
+  min-height: var(--h-control-sm);
 }
 
 .speaker-chip:hover {
@@ -5308,7 +5038,6 @@ dialog:not([open]) {
   color: var(--accent-ink);
   font-weight: 700;
 }
-
 
 /* ---------- Active option pills (redesign v2) ----------
    A checked pill was indistinguishable from an unchecked one apart from the
@@ -5337,7 +5066,6 @@ dialog:not([open]) {
   color: var(--ink);
 }
 
-
 /* ---------- Voice registry, single list (redesign v2) ----------
    The two-column layout put a person's fragments on the far side of the dialog
    from the person, and the right column sat empty until something was picked.
@@ -5345,10 +5073,10 @@ dialog:not([open]) {
 .speaker-registry-list {
   display: flex;
   flex-direction: column;
-  gap: 0.36rem;
+  gap: var(--sp-6);
   max-height: 22rem;
   overflow-y: auto;
-  margin-bottom: 0.85rem;
+  margin-bottom: var(--sp-12);
 }
 
 .person-block {
@@ -5359,12 +5087,12 @@ dialog:not([open]) {
 .person-row {
   display: flex;
   align-items: center;
-  gap: 0.65rem;
+  gap: var(--sp-10);
   min-width: 0;
-  padding: 0.6rem 0.65rem;
+  padding: var(--sp-10) var(--sp-10);
   border: 1px solid var(--line);
   background: var(--bg-field);
-  border-radius: var(--r-xl);
+  border-radius: var(--r-lg);
   cursor: pointer;
 }
 
@@ -5390,7 +5118,7 @@ dialog:not([open]) {
   background: var(--bg-chip);
   color: var(--ink-mute);
   font-size: var(--fs-micro);
-  font-weight: 800;
+  font-weight: 700;
 }
 
 .avatar.lg {
@@ -5404,7 +5132,7 @@ dialog:not([open]) {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.1rem;
+  gap: var(--sp-2);
 }
 
 .person-row-body .speaker-name {
@@ -5421,9 +5149,9 @@ dialog:not([open]) {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: 0.36rem;
+  gap: var(--sp-6);
   height: var(--h-control-sm);
-  padding: 0 0.6rem;
+  padding: 0 var(--sp-10);
   border-radius: var(--r-sm);
   background: var(--neutral-bg);
   color: var(--ink-soft);
@@ -5451,8 +5179,10 @@ dialog:not([open]) {
 
 .speaker-actions {
   display: flex;
-  gap: 0.2rem;
+  gap: var(--sp-4);
   flex: 0 0 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .speaker-actions .icon-btn {
@@ -5470,21 +5200,21 @@ dialog:not([open]) {
 .speaker-samples-list {
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
-  margin: -0.3rem 0 0.25rem;
-  padding: 0.7rem 0.7rem 0.6rem;
+  gap: var(--sp-4);
+  margin: calc(-1 * var(--sp-4)) 0 var(--sp-4);
+  padding: var(--sp-12) var(--sp-12) var(--sp-10);
   border: 1px solid var(--line-soft);
   border-top: 0;
   background: var(--bg-inset);
-  border-radius: 0 0 var(--r-xl) var(--r-xl);
+  border-radius: 0 0 var(--r-lg) var(--r-lg);
 }
 
 .sample-row {
   display: flex;
   align-items: center;
-  gap: 0.55rem;
+  gap: var(--sp-8);
   min-width: 0;
-  padding: 0.3rem 0.25rem;
+  padding: var(--sp-4) var(--sp-4);
 }
 
 .sample-row-name {
@@ -5492,11 +5222,24 @@ dialog:not([open]) {
   min-width: 0;
   display: flex;
   align-items: baseline;
-  gap: 0.5rem;
+  gap: var(--sp-8);
   font-size: var(--fs-ui);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A phone has no room for the name beside the controls: it takes the line
+   after the play button, and duration and delete go below. */
+@media (max-width: 40rem) {
+  .sample-row {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .sample-row-name {
+    flex-basis: calc(100% - var(--h-control-sm) - var(--sp-8));
+  }
 }
 
 .sample-row-date {
@@ -5512,8 +5255,8 @@ dialog:not([open]) {
 }
 
 .sample-row-delete {
-  width: 1.5rem;
-  height: 1.5rem;
+  width: var(--h-control-sm);
+  height: var(--h-control-sm);
   border-radius: var(--r-sm);
 }
 
@@ -5528,8 +5271,8 @@ dialog:not([open]) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 1.6rem;
-  height: 1.6rem;
+  width: var(--h-control-sm);
+  height: var(--h-control-sm);
   padding: 0;
   border-radius: 50%;
   background: var(--accent-soft);
@@ -5552,7 +5295,7 @@ dialog:not([open]) {
 .speaker-samples-empty {
   font-size: var(--fs-ui);
   color: var(--ink-mute);
-  padding: 0.2rem 0.25rem;
+  padding: var(--sp-4) var(--sp-4);
 }
 
 /* Merge belongs to the open person: it names the target inline rather than
@@ -5560,10 +5303,10 @@ dialog:not([open]) {
 .merge-row {
   display: flex;
   align-items: center;
-  gap: 0.55rem;
+  gap: var(--sp-8);
   border-top: 1px solid var(--line-soft);
-  margin-top: 0.3rem;
-  padding-top: 0.5rem;
+  margin-top: var(--sp-4);
+  padding-top: var(--sp-8);
 }
 
 .merge-row span {
@@ -5575,8 +5318,8 @@ dialog:not([open]) {
   margin-left: auto;
   min-width: 9rem;
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-sm);
-  padding: 0.25rem 0.5rem;
+  border-radius: var(--r-md);
+  padding: var(--sp-6) var(--sp-8);
   font-size: var(--fs-ui);
   background: var(--bg-field);
   color: var(--ink);
@@ -5585,14 +5328,14 @@ dialog:not([open]) {
 .speaker-create-form {
   display: flex;
   flex-direction: column;
-  gap: 0.55rem;
+  gap: var(--sp-8);
   border-top: 1px solid var(--line-soft);
-  padding-top: 0.85rem;
+  padding-top: var(--sp-12);
 }
 
 .speaker-create-row {
   display: flex;
-  gap: 0.5rem;
+  gap: var(--sp-8);
   flex-wrap: wrap;
 }
 
@@ -5609,7 +5352,6 @@ dialog:not([open]) {
   color: var(--ink-mute);
 }
 
-
 /* ---------- Preset pill and its menu (redesign v2) ----------
    Choosing a preset and saving one are the same subject, so they share one
    control. The separate "Save as preset" button is gone; the only sign the
@@ -5622,9 +5364,7 @@ dialog:not([open]) {
   background: var(--bg-chip);
   border-color: var(--line-strong);
   color: var(--ink);
-  font-weight: 700;
   max-width: 17rem;
-  cursor: pointer;
 }
 
 .preset-pill:hover {
@@ -5667,20 +5407,20 @@ dialog:not([open]) {
 }
 
 .badge.sm {
-  font-size: 0.56rem;
+  font-size: var(--fs-micro);
 }
 
 /* Popover shared by the preset menu; positioned against .pop-wrap. */
 .popover {
   position: absolute;
-  top: calc(100% + 0.3rem);
+  top: calc(100% + var(--sp-4));
   left: 0;
   z-index: 40;
   min-width: 15rem;
-  padding: 0.36rem;
+  padding: var(--sp-6);
   background: var(--bg-card);
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-xl);
+  border-radius: var(--r-lg);
   box-shadow: var(--sh-pop);
 }
 
@@ -5689,7 +5429,7 @@ dialog:not([open]) {
 }
 
 .popover-title {
-  padding: 0.36rem 0.5rem 0.3rem;
+  padding: var(--sp-6) var(--sp-8) var(--sp-4);
   font-size: var(--fs-micro);
   font-weight: 700;
   letter-spacing: 0.05em;
@@ -5699,7 +5439,7 @@ dialog:not([open]) {
 
 .popover-sep {
   height: 1px;
-  margin: 0.3rem 0.4rem;
+  margin: var(--sp-4) var(--sp-6);
   background: var(--line);
 }
 
@@ -5708,11 +5448,10 @@ dialog:not([open]) {
 .pick-row {
   display: flex;
   align-items: flex-start;
-  gap: 0.5rem;
+  gap: var(--sp-8);
   width: 100%;
-  padding: 0.44rem 0.5rem;
-  border-radius: var(--r-sm);
-  background: transparent;
+  padding: var(--sp-8) var(--sp-8);
+  border-radius: var(--r-md);
   text-align: left;
 }
 
@@ -5728,7 +5467,7 @@ dialog:not([open]) {
   flex: 0 0 auto;
   width: 0.88rem;
   height: 0.88rem;
-  margin-top: 0.15rem;
+  margin-top: var(--sp-2);
   fill: none;
   stroke: var(--accent);
   stroke-width: 2.6;
@@ -5744,7 +5483,7 @@ dialog:not([open]) {
 .pick-body {
   display: flex;
   flex-direction: column;
-  gap: 0.1rem;
+  gap: var(--sp-2);
   min-width: 0;
 }
 
@@ -5761,14 +5500,11 @@ dialog:not([open]) {
   text-overflow: ellipsis;
 }
 
-
 /* ---------- Delivery pill and picker (redesign v2) ----------
    Same shape as the preset control: a pill that opens a popover. The old
    summary line said "2 selected", which told the user less than the pill plus
    the list does. */
 .delivery-pill {
-  cursor: pointer;
-  font-weight: 600;
 }
 
 .delivery-pill > svg {
@@ -5796,7 +5532,7 @@ dialog:not([open]) {
   justify-content: center;
   min-width: 1.05rem;
   height: 1.05rem;
-  padding: 0 0.3rem;
+  padding: 0 var(--sp-4);
   border-radius: var(--r-pill);
   background: var(--accent);
   color: var(--ink-on-accent);
@@ -5808,19 +5544,19 @@ dialog:not([open]) {
    in the same row do not look like different species. */
 .delivery-select-field .prompt-select-popover {
   min-width: 17rem;
-  padding: 0.36rem;
+  padding: var(--sp-6);
   background: var(--bg-card);
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-xl);
+  border-radius: var(--r-lg);
   box-shadow: var(--sh-pop);
 }
 
 .delivery-select-field .delivery-row {
   display: flex;
   align-items: flex-start;
-  gap: 0.5rem;
-  padding: 0.44rem 0.5rem;
-  border-radius: var(--r-sm);
+  gap: var(--sp-8);
+  padding: var(--sp-8) var(--sp-8);
+  border-radius: var(--r-md);
   cursor: pointer;
 }
 
@@ -5829,7 +5565,7 @@ dialog:not([open]) {
 }
 
 .delivery-select-field .delivery-row input {
-  margin-top: 0.15rem;
+  margin-top: var(--sp-2);
   flex: 0 0 auto;
 }
 
@@ -5860,13 +5596,11 @@ dialog:not([open]) {
   color: var(--accent);
 }
 
-
 /* The player row is an <a> (it opens a real URL) among <button> rows; without
    this the UA underlines it and it reads as a different kind of thing. */
 .menu-item {
   text-decoration: none;
 }
-
 
 /* ---------- Manager dialogs: list + editor (redesign v2) ----------
    Shared by the prompts and presets managers. The list used to sit ABOVE the
@@ -5874,7 +5608,7 @@ dialog:not([open]) {
    meant scrolling back up. */
 .mgr-columns {
   display: flex;
-  gap: 1rem;
+  gap: var(--sp-16);
   align-items: stretch;
 }
 
@@ -5883,14 +5617,14 @@ dialog:not([open]) {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.36rem;
+  gap: var(--sp-6);
 }
 
 .mgr-list {
   display: flex;
   flex-direction: column;
-  gap: 0.2rem;
-  max-height: 19rem;
+  gap: var(--sp-4);
+  max-height: 21rem;
   overflow-y: auto;
 }
 
@@ -5899,9 +5633,9 @@ dialog:not([open]) {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.44rem;
+  gap: var(--sp-8);
   border-left: 1px solid var(--line-soft);
-  padding-left: 1rem;
+  padding-left: var(--sp-16);
 }
 
 /* A row identifies its item and is picked; the editor beside it holds the
@@ -5909,13 +5643,13 @@ dialog:not([open]) {
 .mgr-item {
   display: flex;
   align-items: flex-start;
-  gap: 0.55rem;
+  gap: var(--sp-8);
   min-width: 0;
-  padding: 0.55rem 0.65rem;
+  padding: var(--sp-10);
   border-radius: var(--r-md);
   text-align: left;
-  background: transparent;
   border: 1px solid transparent;
+  flex: 0 0 auto;
 }
 
 .mgr-item:hover {
@@ -5931,7 +5665,7 @@ dialog:not([open]) {
   flex: 0 0 auto;
   width: 0.88rem;
   height: 0.88rem;
-  margin-top: 0.18rem;
+  margin-top: var(--sp-2);
   fill: none;
   stroke: currentColor;
   stroke-width: 2;
@@ -5948,7 +5682,7 @@ dialog:not([open]) {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.18rem;
+  gap: var(--sp-2);
   align-items: flex-start;
 }
 
@@ -5981,14 +5715,14 @@ dialog:not([open]) {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 0.44rem;
-  padding: 0.55rem 0.65rem;
+  gap: var(--sp-8);
+  padding: var(--sp-8) var(--sp-10);
   border-radius: var(--r-md);
   border: 1px dashed var(--line-dashed);
-  background: transparent;
   color: var(--accent-ink);
   font-size: var(--fs-ui);
   font-weight: 700;
+  min-height: var(--h-control);
 }
 
 .btn-dashed:hover {
@@ -5999,7 +5733,7 @@ dialog:not([open]) {
 .field-head {
   display: flex;
   align-items: baseline;
-  gap: 0.55rem;
+  gap: var(--sp-8);
 }
 
 .field-meta {
@@ -6010,12 +5744,13 @@ dialog:not([open]) {
 
 .text-input {
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-lg);
-  padding: 0.55rem 0.75rem;
+  border-radius: var(--r-md);
+  padding: var(--sp-8) var(--sp-12);
   font-size: var(--fs-body);
   background: var(--bg-field);
   color: var(--ink);
   outline: none;
+  min-height: var(--h-control);
 }
 
 .text-input:focus {
@@ -6028,8 +5763,8 @@ dialog:not([open]) {
   min-height: 16rem;
   resize: vertical;
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-lg);
-  padding: 0.7rem 0.8rem;
+  border-radius: var(--r-md);
+  padding: var(--sp-12) var(--sp-12);
   font-family: var(--font-mono);
   font-size: var(--fs-ui);
   line-height: 1.55;
@@ -6053,8 +5788,8 @@ dialog:not([open]) {
 .prompt-form-actions {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  margin-top: 0.2rem;
+  gap: var(--sp-8);
+  margin-top: var(--sp-4);
   /* Four buttons with translated labels do not fit a phone on one line — on a
      360px screen two of them ran past the right edge, unreachable (reported
      from a real device). Wrapping is the honest answer: shrinking the buttons
@@ -6065,12 +5800,6 @@ dialog:not([open]) {
 /* Destructive action to the far left, away from the primary one. */
 .prompt-form-actions .btn-text.danger {
   margin-right: auto;
-  background: var(--danger-soft);
-  color: var(--danger-ink);
-}
-
-.prompt-form-actions .btn-text.danger:hover {
-  background: color-mix(in oklab, var(--danger-soft) 82%, var(--danger) 12%);
 }
 
 @media (max-width: 40rem) {
@@ -6085,17 +5814,16 @@ dialog:not([open]) {
   }
 
   .mgr-list {
-    max-height: 9rem;
+    max-height: 10rem;
   }
 
   .mgr-col-form {
     border-left: 0;
     border-top: 1px solid var(--line-soft);
     padding-left: 0;
-    padding-top: 0.7rem;
+    padding-top: var(--sp-12);
   }
 }
-
 
 /* The manager dialogs are two columns now, so the shared 640px cap clipped the
    editor's actions. Wider, but still bounded by the viewport. */
@@ -6117,7 +5845,6 @@ dialog:not([open]) {
   overflow-x: hidden;
 }
 
-
 /* ---------- Preset editor (redesign v2) ----------
    The presets manager moved to the same list+editor shape as the prompts one.
    Its editor has more fields than the prompt editor, so the pieces below give
@@ -6130,8 +5857,8 @@ dialog:not([open]) {
 .preset-language-row {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
-  margin-top: 0.7rem;
+  gap: var(--sp-10);
+  margin-top: var(--sp-12);
 }
 
 .preset-language-row select {
@@ -6242,17 +5969,18 @@ dialog:not([open]) {
   align-self: stretch;
   width: 100%;
   min-width: 0;
-  margin-top: 0.7rem;
+  margin-top: var(--sp-12);
   justify-content: flex-start;
 }
 
 /* `.option-pill > span` carries min-width:0 (so a long German label can wrap on
    a phone, vts-nr4). In this pill that let the span shrink to 0px and wrap the
    label to ONE CHARACTER per line — a 391px-tall column of letters. The pill is
-   sized by its container above, so the label can simply keep its own width. */
+   sized by its container above, so the label takes what the checkbox leaves and
+   wraps by words on a phone. */
 .preset-default-pill > span {
-  flex: 0 1 auto;
-  min-width: max-content;
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 /* The checkbox took 597px of a 627px pill, shoving the label out past the
@@ -6279,31 +6007,13 @@ dialog:not([open]) {
    editor column, and .prompt-form-actions does not wrap by default — Reset was
    pushed past the dialog edge. */
 .presets-dialog .prompt-form-actions {
-  margin-top: 0.9rem;
+  margin-top: var(--sp-16);
   flex-wrap: wrap;
   align-items: center;
 }
 
 .presets-dialog .prompt-form-actions #preset-delete-btn {
   margin-right: auto;
-}
-
-/* Two-line rows: the action and what it costs. */
-.menu-item.stacked {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.12rem;
-}
-
-.menu-item.stacked b {
-  font-size: var(--fs-ui);
-  font-weight: 600;
-}
-
-.menu-item.stacked span {
-  font-size: var(--fs-meta);
-  color: var(--ink-soft);
-  font-weight: 400;
 }
 
 /* ---------- Tags (vts-qwcj) ----------
@@ -6313,7 +6023,7 @@ dialog:not([open]) {
    mark, so the difference reads without relying on colour alone. */
 .tags-row {
   align-items: center;
-  gap: 0.55rem;
+  gap: var(--sp-8);
   min-width: 0;
 }
 
@@ -6333,13 +6043,14 @@ dialog:not([open]) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.3rem;
+  gap: var(--sp-4);
   min-width: 0;
-  padding: 0.3rem 0.5rem;
+  padding: var(--sp-4) var(--sp-8);
   border: 1px solid var(--line);
-  border-radius: var(--r-lg);
+  border-radius: var(--r-md);
   background: var(--bg-field);
   cursor: text;
+  min-height: var(--h-control);
 }
 
 .tag-field:focus-within {
@@ -6360,19 +6071,19 @@ dialog:not([open]) {
   color: var(--ink);
   font: inherit;
   font-size: var(--fs-ui);
-  padding: 0.25rem 0.1rem;
+  padding: var(--sp-4) var(--sp-2);
 }
 
 .tag-chip {
   display: inline-flex;
   align-items: center;
-  gap: 0.25rem;
+  gap: var(--sp-4);
   /* A 64-character name must wrap inside the chip, not widen the page. */
   max-width: 100%;
   min-width: 0;
-  padding: 0.12rem 0.5rem;
+  padding: var(--sp-2) var(--sp-8);
   border: 1px solid var(--info-line);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--info-soft);
   color: var(--info-ink);
   font-size: var(--fs-meta);
@@ -6399,14 +6110,10 @@ dialog:not([open]) {
 
 .tag-chip-remove {
   flex: 0 0 auto;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  padding: 0 0.1rem;
-  font: inherit;
-  font-size: 1.05em;
+  padding: 0 var(--sp-2);
   line-height: 1;
+  font-weight: 400;
+  font-size: var(--fs-ui);
 }
 
 .tag-chip-remove:hover {
@@ -6417,23 +6124,23 @@ dialog:not([open]) {
    min-width, which would stick out of a narrow field on a phone. */
 .tag-suggestions {
   position: absolute;
-  top: calc(100% + 0.25rem);
+  top: calc(100% + var(--sp-4));
   left: 0;
   right: 0;
   z-index: 40;
   max-height: 14rem;
   overflow-y: auto;
   margin: 0;
-  padding: 0.3rem;
+  padding: var(--sp-4);
   list-style: none;
   background: var(--bg-card);
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-xl);
+  border-radius: var(--r-lg);
   box-shadow: var(--sh-pop);
 }
 
 .tag-suggestion {
-  padding: 0.38rem 0.6rem;
+  padding: var(--sp-6) var(--sp-10);
   border-radius: var(--r-md);
   cursor: pointer;
   font-size: var(--fs-ui);
@@ -6449,9 +6156,9 @@ dialog:not([open]) {
 .task-tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.25rem;
+  gap: var(--sp-4);
   min-width: 0;
-  margin-top: 0.3rem;
+  margin-top: var(--sp-4);
 }
 
 /* .hidden is a plain display:none declared earlier, which the display:flex
@@ -6465,7 +6172,7 @@ dialog:not([open]) {
 #preset-tags-block {
   display: flex;
   flex-direction: column;
-  gap: 0.44rem;
+  gap: var(--sp-8);
   min-width: 0;
 }
 
@@ -6478,7 +6185,7 @@ dialog:not([open]) {
 .filter-tags-wrap {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: var(--sp-6);
   flex: 1 1 14rem;
   min-width: 0;
 }
@@ -6496,9 +6203,9 @@ dialog:not([open]) {
 /* Manage tags dialog. */
 .tag-create-form {
   display: flex;
-  gap: 0.5rem;
+  gap: var(--sp-8);
   min-width: 0;
-  margin: 0 0 0.4rem;
+  margin: 0 0 var(--sp-6);
 }
 
 .tag-create-form .text-input {
@@ -6508,7 +6215,7 @@ dialog:not([open]) {
 
 .tags-list {
   list-style: none;
-  margin: 0.4rem 0 0;
+  margin: var(--sp-6) 0 0;
   padding: 0;
   max-height: 60vh;
   overflow-y: auto;
@@ -6518,8 +6225,8 @@ dialog:not([open]) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.3rem;
-  padding: 0.25rem 0.2rem;
+  gap: var(--sp-4);
+  padding: var(--sp-4) var(--sp-4);
   border-bottom: 1px solid var(--line);
   min-width: 0;
 }
@@ -6533,7 +6240,7 @@ dialog:not([open]) {
 .tag-row-main {
   display: inline-flex;
   align-items: baseline;
-  gap: 0.4rem;
+  gap: var(--sp-6);
 }
 
 .tag-row-main.hidden,
@@ -6564,7 +6271,7 @@ dialog:not([open]) {
 }
 
 .tag-row-input {
-  padding: 0.3rem 0.5rem;
+  padding: var(--sp-4) var(--sp-8);
 }
 
 .tag-row-error {
@@ -6575,7 +6282,7 @@ dialog:not([open]) {
 }
 
 #tag-create-error {
-  margin: 0 0 0.4rem;
+  margin: 0 0 var(--sp-6);
 }
 
 /* ---- Processing rows (vts-6ybt) -------------------------------------------
@@ -6588,10 +6295,10 @@ dialog:not([open]) {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 0.2rem;
+  gap: var(--sp-4);
   min-width: 0;
-  padding: 0.55rem 0.8rem 0.6rem;
-  border-radius: var(--r-xl, 12px);
+  padding: var(--sp-8) var(--sp-12) var(--sp-10);
+  border-radius: var(--r-lg);
   box-shadow: none;
 }
 
@@ -6602,7 +6309,7 @@ dialog:not([open]) {
 .list-row-line {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
+  gap: var(--sp-10);
   min-width: 0;
 }
 
@@ -6637,17 +6344,15 @@ dialog:not([open]) {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  padding: 0.25rem 0.65rem;
+  gap: var(--sp-6);
+  padding: var(--sp-4) var(--sp-10);
   border: 1px solid var(--line-strong);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--bg-card);
   color: var(--ink);
-  font: inherit;
-  font-size: 0.8rem;
-  font-weight: 600;
+  font-size: var(--fs-ui);
   white-space: nowrap;
-  cursor: pointer;
+  min-height: var(--h-control-sm);
 }
 
 .list-row-action[hidden] {
@@ -6681,7 +6386,6 @@ dialog:not([open]) {
   stroke-linejoin: round;
 }
 
-
 .list-row-action[data-kind="voices"] {
   border-color: var(--accent);
   color: var(--accent-ink);
@@ -6689,8 +6393,8 @@ dialog:not([open]) {
 
 .list-row-sub {
   /* Under the title, past the dot. */
-  padding-left: calc(0.56rem + 0.6rem);
-  font-size: 0.8rem;
+  padding-left: calc(var(--dot) + var(--sp-10));
+  font-size: var(--fs-ui);
   color: var(--ink-soft);
 }
 
@@ -6710,7 +6414,7 @@ dialog:not([open]) {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: var(--sp-6);
 }
 
 .list-row-progress[hidden] {
@@ -6721,7 +6425,7 @@ dialog:not([open]) {
   display: block;
   width: 5rem;
   height: 0.25rem;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--line);
   overflow: hidden;
 }
@@ -6770,9 +6474,9 @@ dialog:not([open]) {
 
 .list-row-new {
   flex: 0 0 auto;
-  padding: 0.05rem 0.5rem;
+  padding: var(--sp-2) var(--sp-8);
   border: 1px solid var(--accent);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--accent-soft);
   color: var(--accent-ink);
   font-size: var(--fs-meta);
@@ -6812,9 +6516,9 @@ dialog:not([open]) {
 .filter-only-new {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: var(--sp-6);
   flex: 0 0 auto;
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
   color: var(--ink-soft);
   white-space: nowrap;
   cursor: pointer;
@@ -6836,8 +6540,6 @@ dialog:not([open]) {
   max-width: none;
 }
 
-
-
 /* The reprocess dialog's footer (record/reprocess-dialog.js): why Start is
    off on the left, "Start from" attached to Start on the right. Wraps on a
    phone rather than pushing Start past the edge. */
@@ -6846,8 +6548,8 @@ dialog:not([open]) {
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: 0.5rem 0.75rem;
-  margin-top: 0.75rem;
+  gap: var(--sp-8) var(--sp-12);
+  margin-top: var(--sp-12);
 }
 
 .reprocess-footer[hidden],
@@ -6868,12 +6570,12 @@ dialog:not([open]) {
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: 0.5rem;
+  gap: var(--sp-8);
   min-width: 0;
 }
 
 .reprocess-start > label {
-  font-size: 0.9rem;
+  font-size: var(--fs-body);
 }
 
 .reprocess-stage {
@@ -6882,9 +6584,9 @@ dialog:not([open]) {
 }
 
 .reprocess-error {
-  margin: 0.5rem 0 0;
+  margin: var(--sp-8) 0 0;
   color: var(--danger-ink);
-  font-size: 0.9rem;
+  font-size: var(--fs-body);
 }
 
 .reprocess-error[hidden] {
@@ -6903,13 +6605,13 @@ dialog:not([open]) {
   width: max-content;
   max-width: calc(100vw - 2rem);
   margin: 0;
-  padding: 0.65rem 1rem;
+  padding: var(--sp-10) var(--sp-16);
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-xl);
+  border-radius: var(--r-lg);
   background: var(--bg-card);
   color: var(--ink);
   box-shadow: var(--sh-modal);
-  font-size: 0.9rem;
+  font-size: var(--fs-body);
 }
 
 .app-toast[hidden] {
@@ -6930,7 +6632,7 @@ dialog:not([open]) {
 }
 
 .app-toast-line + .app-toast-line {
-  margin-top: 0.4rem;
+  margin-top: var(--sp-6);
 }
 
 /* A viewport too short for the dialog (a phone in landscape, a small window):
@@ -6950,6 +6652,6 @@ dialog:not([open]) {
   #reprocess-dialog .preset-pill[data-tooltip]::after,
   #reprocess-dialog .options-row > .option-pill[data-tooltip]::after {
     bottom: auto;
-    top: calc(100% + 0.35rem);
+    top: calc(100% + var(--sp-6));
   }
 }

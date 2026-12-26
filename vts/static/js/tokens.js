@@ -55,7 +55,7 @@ function renderTokensList(tokens) {
 
     const revokeBtn = document.createElement("button");
     revokeBtn.type = "button";
-    revokeBtn.className = "btn-text tokens-revoke-btn";
+    revokeBtn.className = "btn-text danger tokens-revoke-btn";
     revokeBtn.textContent = t("tokens.revoke");
     revokeBtn.addEventListener("click", async () => {
       if (!window.confirm(t("tokens.revoke_confirm"))) return;
