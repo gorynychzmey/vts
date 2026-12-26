@@ -16,6 +16,7 @@ from vts.frontend_sources import STATIC, frontend_js_source, frontend_script_pat
 EXPECTED = [
     "core",
     "task-tabs",
+    "time-left",
     "task-runtime",
     "task-cards",
     "list-rows",
