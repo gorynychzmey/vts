@@ -647,6 +647,16 @@ def _spoken(*turns: tuple[str, str]) -> tuple[dict, list[dict], list[dict]]:
             id="a-whole-russian-sentence-stays",
         ),
         pytest.param(
+            [("A", "Das war eine gute"), ("B", "Idee von dir."), ("A", "Und dann ging es weiter.")],
+            [("A", "Das war eine gute Idee von dir. Und dann ging es weiter.")],
+            id="a-noun-does-not-start-a-sentence",
+        ),
+        pytest.param(
+            [("A", "Das kostet uns ungefähr"), ("B", "2000 Euro netto."), ("A", "Und dann die Steuer.")],
+            [("A", "Das kostet uns ungefähr 2000 Euro netto. Und dann die Steuer.")],
+            id="nor-does-a-number",
+        ),
+        pytest.param(
             [("A", "قال لي ذلك."), ("B", "هل هذا صحيح؟"), ("A", "نعم هذا صحيح.")],
             [("A", "قال لي ذلك."), ("B", "هل هذا صحيح؟"), ("A", "نعم هذا صحيح.")],
             id="an-arabic-question-stays",

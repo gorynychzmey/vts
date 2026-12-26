@@ -523,7 +523,15 @@ def _give_back_sentence_parts(
         if not any(_ends_sentence(word) for word in nearby):
             continue
         ends = [i + 1 for i, word in enumerate(words) if _ends_sentence(word)]
-        if _ends_sentence(before["words"][-1]) or (ends and _starts_sentence(words[0])):
+        # Whole sentences in the middle of the speaker's: it goes on after them
+        # in small letters. A capital there says that theirs ended in the turn
+        # ("Das war eine gute [Idee von dir.] Und dann ...").
+        interrupts = (
+            bool(ends)
+            and _starts_sentence(words[0])
+            and not _starts_sentence((words[ends[-1]:] + after["words"])[0])
+        )
+        if interrupts or _ends_sentence(before["words"][-1]):
             head = 0
         else:
             head = ends[0] if ends else len(words)

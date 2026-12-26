@@ -24,11 +24,12 @@ All notable changes to this project are documented in this file.
 - An open page notices within about half a minute that Redis has stopped
   answering, connects again and shows what it missed. It stayed without updates
   until it was reloaded. (vts-h2xu)
-- A connection to Redis that broke while it was idle is replaced before the next
-  command. The command failed, and Redis counted as unavailable for a moment.
+- A connection to Redis that broke while it was idle for more than 30 seconds is
+  replaced before the next command. The command failed, and Redis counted as unavailable for a moment.
   (vts-rqsw)
-- A listener's "hm" no longer takes words out of the speaker's sentence. Applies
-  to transcripts made from now on. (vts-f7xi)
+- A listener's "hm" takes far fewer words out of the speaker's sentence: the
+  punctuation of the text shows whose they are. Applies to transcripts made from
+  now on. (vts-f7xi)
 - With `features_donor_clone` (off by default), a finished upload of another
   user is never reused: uploads were compared by file name only. (vts-m7m4)
 - A shared browser no longer keeps the media of a recording or the voice samples
