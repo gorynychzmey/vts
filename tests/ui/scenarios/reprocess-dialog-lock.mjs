@@ -15,7 +15,7 @@
 //     controls delivers it to the server (sw.js sends keepalive requests
 //     itself), and so does closing the tab.
 //  e. The menu: "Process again…" for a finished recording, disabled with
-//     "No media (archived)" / "No media" as its title; "Change settings…"
+//     "No media (archived)" / "No media" (and no transcript) as its title; "Change settings…"
 //     for a queued run; no "Restart summary" and no "Apply a prompt…". The
 //     labels and the reason in ru and de too.
 //  f. A heartbeat answered lock_lost: "The editing session expired", Start
@@ -76,7 +76,7 @@ function api() {
   const routes = recordApi([
     recording(REC_DONE, { ...seen, source_task_id: TASK_DONE }),
     recording(REC_ARCH, { ...seen, has_media: false, archived_at: "2026-12-14T10:00:00Z" }),
-    recording(REC_NOMEDIA, { ...seen, has_media: false }),
+    recording(REC_NOMEDIA, { ...seen, has_media: false, has_transcript: false }),
     recording(REC_QUEUED, { ...seen, state: "processing" }),
     recording(REC_RUNNING, { ...seen, state: "processing" }),
     recording(REC_EDITED, { ...seen, state: "processing" }),

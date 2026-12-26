@@ -282,8 +282,9 @@ result is computed again. With a changed set only the added prompts are
 computed, the results of removed prompts go to the history (a version) and
 the others stay; the panel words which of the two applies before it runs.
 Refusals are shown in the user's language. The button is offered when the
-recording has media, is not archived and has no unfinished run; otherwise the
-view's `regenerate.reason` is `no_media`, `archived` or `run_in_progress`.
+recording has its media or its saved transcript, is not archived and has no
+unfinished run; otherwise the view's `regenerate.reason` is `no_media`,
+`archived` or `run_in_progress`.
 
 `reprocess_recording(recording_id, start_stage?, options?, resend?, dry_run?)`
 processes a finished recording again as a new run, the same as "Reprocess…" in
@@ -298,9 +299,14 @@ and may not come after it; when nothing changed it is required. The result is
 nothing: it returns `{first_changed, stages, error, would_start, dropped_delivery}`. Refusals are
 errors whose message starts with the code: `run_in_progress` (the message names
 the unfinished run, so a client can `wait_for_task` on it and retry),
-`archived`, `no_media`, `stage_after_change`, `language_unknown`,
+`archived`, `no_media`, `needs_media`, `stage_after_change`, `language_unknown`,
 `nothing_changed`. The recording's own state (`archived`, `no_media`) is judged
-before `nothing_changed`. Delivery targets named in the call are validated as
+before `nothing_changed`. A recording whose media is gone can still be processed
+from its saved text: `clean_text` and the later stages can be started, and
+`speaker_matching` when the speakers were told apart, while an earlier stage, or a
+change of `language`, `audio_only`, `transcript` or `diarize`, is refused as
+`needs_media` (`no_media` means that what was saved is not enough to work from
+either). Delivery targets named in the call are validated as
 the web API does and refused when missing; inherited ones that no longer exist
 are left out of the run and named in `dropped_delivery` (the result and the
 dry run). `regenerate_summary` no longer exists.

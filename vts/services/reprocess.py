@@ -81,6 +81,7 @@ from vts.services.speaker_registry import AUTOMATIC_OUTCOMES
 from vts.services.reprocess_stages import (
     Stage,
     changed_prompt_refs,
+    diarizes,
     first_changed_stage,
     selectable_stages,
     stage_of_step,
@@ -204,9 +205,54 @@ def _language_limit(recording: Any, options: dict, base_options: dict) -> Stage 
     return Stage.transcription
 
 
+def _media_gone(recording: Any) -> bool:
+    return _find_media_file(recording.artifact_dir) is None
+
+
+def _has_saved_text(recording: Any) -> bool:
+    """Whether a run may start after the stages that need media: everything
+    they make is on disk, so the worker skips their steps."""
+    outputs = Path(recording.artifact_dir or "") / "outputs"
+    needed = ["transcript.json", "transcript.txt"]
+    if diarizes(recording.options):
+        needed.append("diarization.json")
+    return bool(recording.artifact_dir) and all((outputs / name).is_file() for name in needed)
+
+
+def _first_stage_from_text(recording: Any, order: Any) -> Stage:
+    """The first stage that needs no media. Matching reads the voice prints
+    diarization kept; a run that has none would only drop the automatic
+    bindings, and nothing could match them again."""
+    prints = Path(recording.artifact_dir or "") / "outputs" / "diarization.json"
+    return Stage.speaker_matching if diarizes(order) and prints.is_file() else Stage.clean_text
+
+
+def _text_limit(recording: Any, run: Task | None = None) -> Stage | None:
+    """The earliest stage of a new run, or of an edit of `run`, when the media
+    is gone; None while there is media.
+
+    An edit is limited once there is a transcript to lose. Before that a first
+    run without media has only not downloaded it yet."""
+    if not _media_gone(recording):
+        return None
+    if run is None:
+        return _first_stage_from_text(recording, recording.options)
+    transcript = Path(recording.artifact_dir or "") / "outputs" / "transcript.json"
+    if not (run.options or {}).get("start_stage") and not transcript.is_file():
+        return None
+    return _first_stage_from_text(recording, run.options)
+
+
+def _check_text_limit(limit: Stage | None, first: Stage | None, start_stage: Stage) -> None:
+    """Refuse what needs the media of a recording that has none left."""
+    if limit is not None and min(first or start_stage, start_stage) < limit:
+        raise ReprocessRefused(422, "needs_media")
+
+
 def preview_reprocess(
     recording: Any, options: dict, base_options: dict | None = None,
     order_options: dict | None = None, *, in_place: bool | None = None,
+    text_limit: Stage | None = None,
 ) -> ReprocessPreview:
     """What "Start from…" offers for `options` against the recording's order,
     or against `order_options` when given.
@@ -214,7 +260,8 @@ def preview_reprocess(
     `in_place` marks an edit of an unfinished run (`order_options` are then
     the run's own options); by default, any `order_options` mean one.
     `base_options` are the options of the run the recording's results came
-    from (`base_run_options`).
+    from (`base_run_options`). With `text_limit` (`_text_limit`) the
+    media is gone, and only that stage and the later ones are offered.
     """
     if in_place is None:
         in_place = order_options is not None
@@ -229,10 +276,15 @@ def preview_reprocess(
     )
     if limit is not None:
         selectable = {stage for stage in selectable if stage <= limit}
+    if text_limit is not None:
+        selectable = {s for s in selectable if s >= text_limit}
+        if not in_place and not _has_saved_text(recording):
+            selectable = set()
     refusal = _dependency_refusal(options)
     return ReprocessPreview(
         first_changed=first,
         stages=[ReprocessStageOut(stage=s, selectable=s in selectable) for s in Stage],
+        media_gone=text_limit is not None,
         error=refusal.text if refusal is not None else None,
         error_code=refusal.code if refusal is not None else None,
     )
@@ -248,7 +300,7 @@ async def preview_new_run(
         recording, await comparable_order(repo, user_id, options),
         await base_run_options(repo, recording),
         order_options=await comparable_order(repo, user_id, recording.options),
-        in_place=False,
+        in_place=False, text_limit=_text_limit(recording),
     )
 
 
@@ -258,7 +310,7 @@ async def preview_for_dialog(
 ) -> ReprocessPreview:
     """The reprocess dialog's preview: what "Start from…" offers, and in
     `error` the first refusal a start with these settings would meet, as the
-    start's own code (`archived`, `no_media`, `unknown_prompt`,
+    start's own code (`archived`, `no_media`, `needs_media`, `unknown_prompt`,
     `lock_required`, `lock_lost`, `being_deleted`, `not_editable`, or a
     broken setting dependency as POST /api/tasks words it, whose code is in
     `error_code`).
@@ -267,8 +319,9 @@ async def preview_for_dialog(
     (compared with the options it will have, `expected_options`); without one
     the dialog starts a new run.
     `options` are aligned with the order already (`align_options`). Checked
-    as a start from the first stage would be, so no stage limit refuses; the
-    stages a language limit keeps out are shown unselectable instead. A
+    as a start from the first stage would be (without media, the first one
+    that works from the text), so no stage limit refuses; the stages a limit
+    keeps out are shown unselectable instead. A
     pending pause (409 `pausing`) is not reported: it lifts on its own,
     within seconds, and the preview is not asked again until the form
     changes.
@@ -281,8 +334,9 @@ async def preview_for_dialog(
             # The dialog thought it was editing a run that has finished.
             refusal = "not_editable"
         else:
+            earliest = _text_limit(recording) or Stage.download
             try:
-                await check_start(repo, recording, user_id, options, Stage.download)
+                await check_start(repo, recording, user_id, options, earliest)
             except ReprocessRefused as exc:
                 refusal, code = exc.reason, exc.code
     else:
@@ -291,7 +345,7 @@ async def preview_for_dialog(
         preview = preview_reprocess(
             recording, await comparable_order(repo, user_id, options),
             order_options=await comparable_order(repo, user_id, expected_options(run)),
-            in_place=True,
+            in_place=True, text_limit=_text_limit(recording, run),
         )
         if lock_token is None:
             refusal = "lock_required"
@@ -302,9 +356,10 @@ async def preview_for_dialog(
         elif run.edit_lock_token is None or run.edit_lock_token != lock_token:
             refusal = "lock_lost"
         else:
+            earliest = _text_limit(recording, run) or Stage.download
             try:
                 await check_edit(
-                    repo, recording, run, user_id, options, Stage.download,
+                    repo, recording, run, user_id, options, earliest,
                     base=expected_options(run),
                 )
             except ReprocessRefused as exc:
@@ -697,10 +752,10 @@ async def clear_results_from_stage(
 
 def check_recording_state(recording: Any) -> None:
     """Refuse a recording that cannot be reprocessed whatever the settings:
-    archived, or without media."""
+    archived, or without media and without the text to work from."""
     if recording.archived_at is not None:
         raise ReprocessRefused(409, "archived")
-    if _find_media_file(recording.artifact_dir) is None:
+    if _media_gone(recording) and not _has_saved_text(recording):
         raise ReprocessRefused(409, "no_media")
 
 
@@ -721,6 +776,8 @@ async def check_start(
         await comparable_order(repo, user_id, recording.options),
         await comparable_order(repo, user_id, options),
     )
+    text_limit = _text_limit(recording)
+    _check_text_limit(text_limit, first, start_stage)
     if first is not None and start_stage > first:
         raise ReprocessRefused(422, "stage_after_change")
     unknown = await unknown_prompt_error(repo, user_id, selected_prompt_refs(options))
@@ -729,6 +786,9 @@ async def check_start(
     base_options = await base_run_options(repo, recording)
     limit = _language_limit(recording, options, base_options)
     if limit is not None and start_stage > limit:
+        # The language could only come from the media.
+        if text_limit is not None:
+            raise ReprocessRefused(409, "no_media")
         raise ReprocessRefused(422, "language_unknown")
     return first, base_options
 
@@ -747,8 +807,8 @@ async def start_reprocess(
 
     `options` are the run's settings as they will be stored
     (`prepare_options`). Raises ReprocessRefused: 404 for another user's recording, 409
-    `archived` / `no_media`, 422 for a broken stage dependency or a start
-    after the first changed stage, and RunInProgress (409) while the recording
+    `archived` / `no_media`, 422 for a broken stage dependency, a start
+    after the first changed stage or one that needs media that is gone, and RunInProgress (409) while the recording
     has an unfinished run.
 
     Order: the run row goes in first, so the unique index decides between two
@@ -801,6 +861,7 @@ async def start_reprocess(
     try:
         # Checked again on the locked row, inside the try so the run goes.
         check_recording_state(recording)
+        _check_text_limit(_text_limit(recording), first, start_stage)
         try:
             # The version must hold the recording's own transcript.
             await settle_transcript(session, recording.artifact_dir)
@@ -1898,8 +1959,8 @@ async def check_edit(
     against `base`: what the dialog shows while an earlier edit waits
     (`expected_options`).
 
-    Unlike a new run, media is not required: a queued first run has not
-    downloaded yet."""
+    Missing media does not refuse the edit; it keeps the run from going back
+    to a stage that needs it (`_text_limit`)."""
     if recording.archived_at is not None:
         raise ReprocessRefused(409, "archived")
     broken = _dependency_refusal(options)
@@ -1909,6 +1970,7 @@ async def check_edit(
         await comparable_order(repo, user_id, run.options if base is None else base),
         await comparable_order(repo, user_id, options),
     )
+    _check_text_limit(_text_limit(recording, run), first, start_stage)
     if first is not None and start_stage > first:
         raise ReprocessRefused(422, "stage_after_change")
     unknown = await unknown_prompt_error(repo, user_id, selected_prompt_refs(options))

@@ -356,7 +356,7 @@ export async function run() {
     // --- Every refusal reads in the user's language; the model's text stays as it is ---
     for (const [code, text, locale, want] of [
       ["archived: the recording is archived and cannot be reprocessed.", null, "en", "The recording is archived and cannot be processed again."],
-      ["no_media: the recording's media is gone, so there is nothing to process again.", null, "en", "The recording's media is gone, so there is nothing to process again."],
+      ["no_media: the recording's media is gone, and what was saved is not enough to process it again.", null, "en", "The recording's media is gone, and what was saved is not enough to process it again."],
       ["stage_after_change: start_stage comes after the first changed setting.", null, "en", "Settings changed at an earlier stage, so this run cannot start from the prompts."],
       ["language_unknown: the recording's language is not known.", null, "en", "The recording's language is not known, so the prompts cannot be computed from the kept transcript."],
       ["unknown prompt: user:x", null, "en", "One of the chosen prompts no longer exists."],

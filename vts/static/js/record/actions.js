@@ -133,7 +133,8 @@ export function reprocessEntry(ctx) {
   }
   let disabled = "";
   if (ctx.recording.archived_at) disabled = "record.reprocess_off.archived";
-  else if (!ctx.recording.has_media) disabled = "record.reprocess_off.no_media";
+  // Without media the saved text can still be worked on (the dialog says so).
+  else if (!ctx.recording.has_media && !ctx.recording.has_transcript) disabled = "record.reprocess_off.no_media";
   else if (deletingRun(ctx)) disabled = "record.deleting";
   return { run: null, label: "record.action.process_again", disabled };
 }

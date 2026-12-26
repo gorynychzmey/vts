@@ -424,7 +424,13 @@ class TranscribeSegmentsStep(Step):
             missing.append(spec)
         if not missing:
             return True
-        return False
+        # An old recording can have its transcript without the rows it was
+        # merged from: they went with its deleted task. There is nothing left
+        # to transcribe from, and a run that transcribes again clears the
+        # transcript first.
+        return all(
+            (st.dirs["outputs"] / name).exists() for name in ("transcript.json", "transcript.txt")
+        )
 
     async def run(self, ctx: "PipelineContext", st: StepState) -> bool:
         """Transcribe every segment listed in the manifest, resuming as needed.

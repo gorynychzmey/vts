@@ -292,6 +292,7 @@ async def test_reprocess_tool_refuses_archived_and_mediumless(factory, client, t
             await s.commit()
     else:
         shutil.rmtree(root / "media")
+        (root / "outputs/transcript.json").unlink()
 
     for dry_run in (False, True):
         result = await _call(client, {
@@ -304,6 +305,22 @@ async def test_reprocess_tool_refuses_archived_and_mediumless(factory, client, t
         else:
             assert result.is_error and what in result.content[0].text
     assert len(await _runs(factory, rec_id)) == 1
+
+
+async def test_without_media_the_tool_starts_from_the_text_only(factory, client, tmp_path):
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    shutil.rmtree(root / "media")
+
+    for args in ({"start_stage": "transcription"}, {"options": {"language": "de"}}):
+        dry = (await _call(client, {
+            "recording_id": str(rec_id), "dry_run": True, **args,
+        })).structured_content
+        assert dry["would_start"] is None and dry["error"].startswith("needs_media: ")
+        real = await _call(client, {"recording_id": str(rec_id), **args}, raise_on_error=False)
+        assert real.is_error and "needs_media: " in real.content[0].text
+    started = await _call(client, {"recording_id": str(rec_id), "start_stage": "prompts"})
+    assert started.structured_content["start_stage"] == "prompts"
 
 
 async def test_reprocess_tool_refuses_a_foreign_recording(factory, client, tmp_path):
@@ -330,6 +347,7 @@ async def test_the_recordings_state_is_judged_before_nothing_changed(factory, cl
             await s.commit()
     else:
         shutil.rmtree(root / "media")
+        (root / "outputs/transcript.json").unlink()
 
     real = await _call(client, {"recording_id": str(rec_id)}, raise_on_error=False)
     assert real.is_error and what in real.content[0].text
@@ -576,6 +594,9 @@ async def test_summary_view_regenerate_state_from_recording(factory, client, tmp
             (await s.get(Task, run.id)).status = TaskStatus.completed
         await s.commit()
     shutil.rmtree(root / "media")
+    # The saved text is enough for the prompts.
+    assert (await _regenerate(client, rec_id))["available"] is True
+    (root / "outputs/transcript.json").unlink()
     state = await _regenerate(client, rec_id)
     assert (state["available"], state["reason"]) == (False, "no_media")
 
