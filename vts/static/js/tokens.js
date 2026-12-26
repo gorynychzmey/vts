@@ -1,5 +1,7 @@
-// tokens.js — API tokens dialog.
-// Classic script: shares the global scope with the files index.html loads before it.
+// tokens.js — API tokens dialog, the language and theme switches.
+// ES module: bootstrap.js imports it. It uses the classic scripts' globals (t,
+// state, buildPath, loadLocaleScript, applyI18nToPage, the pickers' and the
+// lists' render functions), which all exist by the time a module runs.
 
 // ---------- API tokens ----------
 
@@ -94,7 +96,7 @@ function resetTokensDialog() {
 const LOCALE_CYCLE = ["en", "ru", "de"];
 const LOCALE_ENDONYM = { en: "English", ru: "Русский", de: "Deutsch" };
 
-function syncLocaleControl() {
+export function syncLocaleControl() {
   const label = document.getElementById("locale-toggle-label");
   if (label) label.textContent = LOCALE_ENDONYM[state.locale] || LOCALE_ENDONYM.en;
 }
@@ -292,4 +294,3 @@ document.getElementById("tokens-copy-btn")?.addEventListener("click", async () =
     sel.addRange(range);
   }
 });
-

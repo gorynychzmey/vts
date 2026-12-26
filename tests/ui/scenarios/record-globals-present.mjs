@@ -46,7 +46,7 @@ const KEEP = [
   "tagFilterNames",
   // API and boot
   "api", "apiStatus", "apiErrorText", "apiErrorDetail", "buildPath", "recordPageId",
-  "bootstrapCommon", "loadUserContext",
+  "loadUserContext",
   // the list: rows, paging, row actions
   "pauseTask", "resumeTask", "findTaskEl", "cursorOf", "isNewerThan", "loadTasks",
   "updateHeadTail", "updateSentinel", "refreshTasksCount", "updateQueueWatcherFromDom",

@@ -11,9 +11,8 @@ from __future__ import annotations
 from vts.frontend_sources import STATIC, frontend_js_source, frontend_script_paths
 
 
-# The load order of the split app (vts-r07q). start.js calls bootstrap() and
-# must stay the last classic script; the other classic scripts keep the order
-# they had inside app.js. The modules follow them.
+# The load order of the split app (vts-r07q). The classic scripts keep the order
+# they had inside app.js. The modules follow them, start.js first.
 EXPECTED = [
     "core",
     "task-tabs",
@@ -29,24 +28,24 @@ EXPECTED = [
     "live-updates",
     "session",
     "file-staging",
-    "tokens",
     "voice-resolution",
     "presets-manager",
     "library",
     "push",
-    "share-target",
-    "bootstrap",
     "delivery",
     "task-form-summary",
     "task-filters",
     "start",
+    "bootstrap",  # these three imported by start, no tag
+    "share-target",
+    "tokens",
     "prompts-manager",
     "person-picker",
     "speaker-registry",  # imported by person-picker, no tag
     "header-menu",
     "record",
 ]
-UNTAGGED = {"speaker-registry"}
+UNTAGGED = {"bootstrap", "share-target", "tokens", "speaker-registry"}
 
 # Loaded by import from the record.js module, not by a tag of their own.
 MODULE_IMPORTS = [
@@ -93,13 +92,13 @@ def test_any_script_tag_form_is_seen() -> None:
         '<script src="/static/status-predicates.js?v=1"></script>\n'
         '<script src="/static/js/core.js?v=1"></script>\n'
         '<!-- <script src="/static/js/old.js"></script> -->\n'
-        '<script type="module" src="/static/js/start.js?v=1"></script>\n'
+        '<script type="module" src="/static/js/header-menu.js?v=1"></script>\n'
         '<script defer src="/static/js/share.js"></script>\n'
         '<script src="/static/webmcp.js?v=1"></script>\n'
     )
     paths = frontend_script_paths(html)
     assert [p.relative_to(STATIC).as_posix() for p in paths] == [
-        "js/core.js", "js/start.js", "js/share.js",
+        "js/core.js", "js/header-menu.js", "js/share.js",
     ]
 
 

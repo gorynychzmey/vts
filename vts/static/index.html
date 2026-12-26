@@ -1725,7 +1725,7 @@
     <script src="/static/shared/markdown.js?v=__VTS_VERSION__"></script>
     <!-- The app, split by responsibility (vts-r07q). Classic scripts sharing one
          global scope: ORDER MATTERS — a file may use at load time only what files
-         above it declare, and start.js must stay the last of them. -->
+         above it declare. The modules below run after all of them. -->
     <script src="/static/js/core.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/task-tabs.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/task-runtime.js?v=__VTS_VERSION__"></script>
@@ -1740,17 +1740,16 @@
     <script src="/static/js/live-updates.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/session.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/file-staging.js?v=__VTS_VERSION__"></script>
-    <script src="/static/js/tokens.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/voice-resolution.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/presets-manager.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/library.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/push.js?v=__VTS_VERSION__"></script>
-    <script src="/static/js/share-target.js?v=__VTS_VERSION__"></script>
-    <script src="/static/js/bootstrap.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/delivery.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/task-form-summary.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/task-filters.js?v=__VTS_VERSION__"></script>
-    <script src="/static/js/start.js?v=__VTS_VERSION__"></script>
+    <!-- Above the modules: they wait until the page is read to its end, and so
+         for this file, wherever it stands. -->
+    <script src="/static/webmcp.js?v=__VTS_VERSION__"></script>
     <!-- The ES modules (vts-0n03). They run after every classic script above.
          Static files are cached as immutable, so every module needs a versioned
          URL — and an import inside a module cannot carry the version, which
@@ -1765,6 +1764,9 @@
     <script type="importmap">
       {
         "imports": {
+          "/static/js/bootstrap.js": "/static/js/bootstrap.js?v=__VTS_VERSION__",
+          "/static/js/share-target.js": "/static/js/share-target.js?v=__VTS_VERSION__",
+          "/static/js/tokens.js": "/static/js/tokens.js?v=__VTS_VERSION__",
           "/static/js/share.js": "/static/js/share.js?v=__VTS_VERSION__",
           "/static/js/menus-focus.js": "/static/js/menus-focus.js?v=__VTS_VERSION__",
           "/static/js/person-picker.js": "/static/js/person-picker.js?v=__VTS_VERSION__",
@@ -1786,10 +1788,16 @@
         }
       }
     </script>
+    <!-- What start.js imports. Without these the browser finds each file only
+         after reading the one before, and the first request for the list
+         waits for that. The URLs are the map's, or the files load twice. -->
+    <link rel="modulepreload" href="/static/js/bootstrap.js?v=__VTS_VERSION__" />
+    <link rel="modulepreload" href="/static/js/share-target.js?v=__VTS_VERSION__" />
+    <link rel="modulepreload" href="/static/js/tokens.js?v=__VTS_VERSION__" />
+    <script type="module" src="/static/js/start.js?v=__VTS_VERSION__"></script>
     <script type="module" src="/static/js/prompts-manager.js?v=__VTS_VERSION__"></script>
     <script type="module" src="/static/js/person-picker.js?v=__VTS_VERSION__"></script>
     <script type="module" src="/static/js/header-menu.js?v=__VTS_VERSION__"></script>
     <script type="module" src="/static/js/record.js?v=__VTS_VERSION__"></script>
-    <script src="/static/webmcp.js?v=__VTS_VERSION__"></script>
   </body>
 </html>

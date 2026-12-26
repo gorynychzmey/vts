@@ -194,8 +194,8 @@ def _target(importer: str, spec: str) -> str:
 
 
 def test_the_split_sees_both_kinds() -> None:
-    assert {"js/record.js", "js/share.js", "js/person-picker.js"} <= set(MODULES)
-    assert {"js/core.js", "js/start.js", "webmcp.js"} <= set(CLASSIC)
+    assert {"js/record.js", "js/share.js", "js/start.js"} <= set(MODULES)
+    assert {"js/core.js", "js/library.js", "webmcp.js"} <= set(CLASSIC)
 
 
 def test_a_classic_script_has_no_module_syntax() -> None:
@@ -233,6 +233,23 @@ def test_every_module_has_one_versioned_url() -> None:
     assert _HTML.index('type="importmap"') < _HTML.index('type="module"'), (
         "the import map must come before the first module"
     )
+
+
+def test_the_start_up_modules_are_preloaded() -> None:
+    """Everything start.js reaches by import, under the import map's URLs.
+
+    The first request for the list waits for all of them, and without a link
+    each level of imports is found only after the one before has arrived.
+    """
+    reached: set[str] = set()
+    todo = ["js/start.js"]
+    while todo:
+        path = todo.pop()
+        new = {_target(path, spec) for spec, _ in imports_of(MODULES[path])} - reached
+        reached |= new
+        todo += new
+    links = re.findall(r'<link rel="modulepreload" href="([^"]+)"', _HTML)
+    assert sorted(links) == sorted(f"/static/{p}{_VERSION}" for p in reached)
 
 
 def test_no_file_uses_a_module_name_without_importing_it() -> None:
