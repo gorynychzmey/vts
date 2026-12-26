@@ -18,6 +18,9 @@ All notable changes to this project are documented in this file.
 - Deleting a reprocessing that is being worked on no longer reports an error
   when only the request to the worker is lost: the worker finishes the deletion
   within seconds all the same. (vts-h2xu)
+- A paused reprocessing whose deletion fails is shown as failed and can be
+  deleted again. It stayed paused, and the worker tried again every five
+  seconds for up to an hour. (vts-rqc5)
 
 ## 1.15.9 — A command that says what does not work
 

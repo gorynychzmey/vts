@@ -551,6 +551,65 @@ async def test_an_orphaned_pause_flag_is_withdrawn_and_the_run_stays_paused(
 
 
 @pytest.mark.asyncio
+async def test_a_failing_delete_of_a_paused_run_is_tried_once_and_left_to_the_user(
+    authed_app, client, redis, tmp_path, monkeypatch, caplog,
+):
+    """Nobody holds the paused run, but its pause flag is still up, so its
+    delete is left to the worker. It fails: every sweep tried and logged it
+    again, until the flag expired. The run is failed, as after any other
+    failed delete, and the user's next delete goes through at once."""
+    monkeypatch.setattr(main_mod, "_UNHELD_SWEEP_S", 0.0)
+    _app, factory = authed_app
+    _rec_id, run_id = await _rerun(factory, tmp_path / "art")
+    await _set(factory, run_id, status="paused")
+    await _redis_bus(redis).request_pause(run_id)
+
+    async def _delete() -> str:
+        resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+        return resp.json()["results"][str(run_id)]
+
+    assert await _delete() == "deleting"
+    tries = []
+
+    async def _broken(session, task_id, **kwargs):
+        tries.append(task_id)
+        raise OSError("disk full")
+
+    pool = _pool(factory, _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)), redis)
+    with monkeypatch.context() as broken:
+        broken.setattr(main_mod, "finish_requested_delete", _broken)
+        for _ in range(4):
+            await pool.tick()
+
+    assert tries == [run_id]
+    assert len([r for r in caplog.records if r.exc_info and "deleting rerun" in r.message]) == 1
+    stored = await _run(factory, run_id)
+    assert stored.status == TaskStatus.failed and stored.options["delete_requested"]
+    assert [e["status"] for e in _status_events(redis, run_id)] == ["failed"]
+    assert await _delete() == "deleted"
+    assert await _run(factory, run_id) is None
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_delete_was_withdrawn_is_not_failed_for_it(
+    authed_app, redis, tmp_path, monkeypatch,
+):
+    _app, factory = authed_app
+    _rec_id, run_id = await _rerun(factory, tmp_path / "art")
+    options = (await _run(factory, run_id)).options
+    await _set(factory, run_id, status="paused", options={**options, "delete_requested": True})
+
+    async def _withdrawn_meanwhile(session, task_id, **kwargs):
+        await _set(factory, run_id, options=options)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(main_mod, "finish_requested_delete", _withdrawn_meanwhile)
+    pool = _pool(factory, _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)), redis)
+    assert await pool._delete_if_requested(run_id) is True
+    assert (await _run(factory, run_id)).status == TaskStatus.paused
+
+
+@pytest.mark.asyncio
 async def test_a_redis_outage_skips_the_sweep_and_the_loop_goes_on(
     authed_app, client, redis, tmp_path, monkeypatch,
 ):

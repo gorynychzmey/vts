@@ -82,8 +82,12 @@ _DELETED_LOOK_S = 5.0
 _REFUSED_PAUSE_S = 5.0
 
 # A rerun whose requested delete failed is set failed from these statuses
-# only: held by a worker, or stopped by the delete's own cancel (vts-6ybt).
-_FAILABLE_UNDELETED = frozenset((*WORKER_HELD_STATUSES, TaskStatus.canceled))
+# only: held by a worker, stopped by the delete's own cancel (vts-6ybt), or
+# paused. Left paused with its pause flag up, every sweep would try again, and
+# the user's next delete would only be left to the worker once more (vts-rqc5).
+_FAILABLE_UNDELETED = frozenset(
+    (*WORKER_HELD_STATUSES, TaskStatus.canceled, TaskStatus.paused)
+)
 
 # How long each start-up recovery sweep may take before the worker gives up
 # on it, logs, and starts anyway: a sweep that hangs (a lock never granted)
@@ -875,14 +879,18 @@ class WorkerPool:
 
         Only a run the worker held or stopped is failed: one that completed
         before the cancel landed keeps its status (failing it would turn its
-        recording incomplete). The row is locked, so the check and the write
-        see the same status."""
+        recording incomplete), and so does one whose delete was withdrawn
+        meanwhile. The row is locked, so the check and the write see the same
+        status."""
         failed: AnnouncedRun | None = None
         try:
             async with self._session_factory() as session:
                 repo = Repo(session)
                 locked = await repo.lock_task(task_id)
-                if locked is not None and TaskStatus(locked.status) in _FAILABLE_UNDELETED:
+                if (
+                    locked is not None and is_being_deleted(locked)
+                    and TaskStatus(locked.status) in _FAILABLE_UNDELETED
+                ):
                     await repo.set_task_status_by_id(task_id, TaskStatus.failed)
                     failed = AnnouncedRun.of(locked)
                 await session.commit()
