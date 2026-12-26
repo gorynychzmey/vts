@@ -1,3 +1,5 @@
+import pytest
+
 from vts.pipeline.steps.transcription import trim_repetitive_edges
 from vts.services.diarization.merge import (
     auto_noise_labels,
@@ -585,3 +587,76 @@ def test_auto_noise_no_embedding_never_noise():
     shares = {"A": 0.95, "B": 0.05}
     emb = {"A": [1.0, 0.0]}  # B has no embedding
     assert auto_noise_labels(shares, emb, min_share=0.10, max_distance=0.25) == set()
+
+
+# --- a listener's "hm" inside the speaker's sentence (vts-f7xi) ----------------
+
+
+def _spoken(*turns: tuple[str, str]) -> tuple[dict, list[dict], list[dict]]:
+    """An entry, its words (0.3 s each) and turns that cover them exactly.
+
+    A turn under three words is below `min_seconds` and absorbed beforehand."""
+    words: list[dict] = []
+    diar: list[dict] = []
+    for speaker, text in turns:
+        start = len(words) * 0.3
+        for token in text.split():
+            at = len(words) * 0.3
+            words.append({"word": token, "start": at, "end": at + 0.3})
+        diar.append({"start": start, "end": len(words) * 0.3, "speaker": speaker})
+    entry = {"start": 0.0, "end": len(words) * 0.3, "text": " ".join(t for _, t in turns)}
+    return entry, words, diar
+
+
+@pytest.mark.parametrize(
+    "turns, expected",
+    [
+        pytest.param(
+            [("A", "Das habe ich gelesen. Ich bin"), ("B", "sehr der Meinung,"), ("A", "es ist eindeutig.")],
+            [("A", "Das habe ich gelesen. Ich bin sehr der Meinung, es ist eindeutig.")],
+            id="middle-of-a-sentence",
+        ),
+        pytest.param(
+            [("A", "Er kann sich beraten."), ("B", "Außer man geht"), ("A", "von etwas Falschem aus.")],
+            [("A", "Er kann sich beraten. Außer man geht von etwas Falschem aus.")],
+            id="start-of-a-sentence",
+        ),
+        pytest.param(
+            [("A", "Du hast Fragen, gell?"), ("B", "Ja, genau. Wegen dem"), ("A", "Vertrag also hier.")],
+            [("A", "Du hast Fragen, gell?"), ("B", "Ja, genau."), ("A", "Wegen dem Vertrag also hier.")],
+            id="an-answer-keeps-its-sentence",
+        ),
+        pytest.param(
+            [("A", "Das mag ich"), ("B", "gar nicht. Tausend Euro"), ("A", "mehr im Monat.")],
+            [("A", "Das mag ich gar nicht. Tausend Euro mehr im Monat.")],
+            id="end-of-one-and-start-of-the-next",
+        ),
+        pytest.param(
+            [("A", "So ist das gedacht."), ("B", "Das habe ich verstanden."), ("A", "Gut, dann weiter.")],
+            [("A", "So ist das gedacht."), ("B", "Das habe ich verstanden."), ("A", "Gut, dann weiter.")],
+            id="a-whole-sentence-stays",
+        ),
+        pytest.param(
+            [("A", "ich mache das weiter"), ("B", "ja genau so"), ("A", "und dann sehen wir")],
+            [("A", "ich mache das weiter"), ("B", "ja genau so"), ("A", "und dann sehen wir")],
+            id="without-punctuation-nothing-is-known",
+        ),
+        pytest.param(
+            [("A", "Das ist so. Ich bin"), ("B", "der Meinung, dass wir das ganz anders machen"), ("A", "sollten wir auch.")],
+            [("A", "Das ist so. Ich bin"), ("B", "der Meinung, dass wir das ganz anders machen"), ("A", "sollten wir auch.")],
+            id="a-long-turn-is-a-turn",
+        ),
+        pytest.param(
+            [("A", "Das ist so. Ich bin"), ("B", "sehr der Meinung,"), ("C", "es ist eindeutig.")],
+            [("A", "Das ist so. Ich bin"), ("B", "sehr der Meinung,"), ("C", "es ist eindeutig.")],
+            id="only-between-one-speakers-turns",
+        ),
+    ],
+)
+def test_a_short_turn_does_not_take_words_out_of_a_sentence(turns, expected) -> None:
+    entry, words, diar = _spoken(*turns)
+    result = split_entry_by_speaker(entry, words, diar, min_words=2, min_seconds=0.8)
+    assert [(e["speaker"], e["text"]) for e in result] == expected
+    assert result[0]["start"] == 0.0
+    assert result[-1]["end"] == pytest.approx(entry["end"])
+    assert all(a["end"] <= b["start"] + 1e-6 for a, b in zip(result, result[1:]))

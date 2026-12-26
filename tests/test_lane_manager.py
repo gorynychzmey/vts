@@ -44,15 +44,18 @@ async def test_fifo_within_lane():
 async def test_gpu_asr_beats_llm():
     mgr = LaneManager(_settings())
     order = []
+    staged = asyncio.Event()
     async def use(cls, tag):
         async with mgr.slot("gpu", uuid.uuid4(), cls):
             order.append(tag)
-            await asyncio.sleep(0.01)
+            await staged.wait()
     first = asyncio.create_task(use("llm", "llm-holder"))
     await asyncio.sleep(0.001)  # holder occupies the slot
     q_llm = asyncio.create_task(use("llm", "llm-2"))
     await asyncio.sleep(0.001)
     q_asr = asyncio.create_task(use("asr", "asr-1"))  # enqueued after llm-2, must be granted first
+    await asyncio.sleep(0.001)
+    staged.set()
     await asyncio.gather(first, q_llm, q_asr)
     assert order == ["llm-holder", "asr-1", "llm-2"]
 
@@ -61,14 +64,17 @@ async def test_gpu_asr_beats_llm():
 async def test_asr_burst_yields_to_llm():
     mgr = LaneManager(_settings(gpu_asr_burst=2))
     order = []
+    staged = asyncio.Event()
     async def use(cls, tag):
         async with mgr.slot("gpu", uuid.uuid4(), cls):
             order.append(tag)
-            await asyncio.sleep(0.005)
+            await staged.wait()
     holder = asyncio.create_task(use("llm", "h"))
     await asyncio.sleep(0.001)
     llm_w = asyncio.create_task(use("llm", "llm-w"))
     asr = [asyncio.create_task(use("asr", f"a{i}")) for i in range(3)]
+    await asyncio.sleep(0.001)
+    staged.set()
     await asyncio.gather(holder, llm_w, *asr)
     # 2 asr grants, then forced llm, then remaining asr
     assert order == ["h", "a0", "a1", "llm-w", "a2"]
@@ -138,11 +144,13 @@ async def test_streak_resets_after_forced_llm_grant():
     # change the grant order.
     mgr = LaneManager(_settings(gpu_asr_burst=2))
     order = []
-    async def use(cls, tag, delay=0.005):
+    staged = asyncio.Event()
+    async def use(cls, tag):
         async with mgr.slot("gpu", uuid.uuid4(), cls):
             order.append(tag)
-            await asyncio.sleep(delay)
-    # holder occupies the single gpu slot while we stage the queues.
+            await staged.wait()
+    # The holder keeps the single gpu slot until the queues are staged: with a
+    # timed hold a slow machine freed it too early (vts-97bv).
     holder = asyncio.create_task(use("llm", "h"))
     await asyncio.sleep(0.001)
     # Two llm waiters and four asr waiters, asr enqueued after the first llm.
@@ -153,6 +161,8 @@ async def test_streak_resets_after_forced_llm_grant():
         asr.append(asyncio.create_task(use("asr", f"a{i}")))
         await asyncio.sleep(0.001)
     llm2 = asyncio.create_task(use("llm", "llm2"))
+    await asyncio.sleep(0.001)
+    staged.set()
     await asyncio.gather(holder, llm1, llm2, *asr)
     # h releases -> a0, a1 (streak hits burst=2) -> llm1 forced (streak reset
     # to 0) -> a2, a3 (streak hits 2 again) -> llm2 forced.
