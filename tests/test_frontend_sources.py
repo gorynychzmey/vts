@@ -28,7 +28,6 @@ EXPECTED = [
     "recording-actions",
     "live-updates",
     "session",
-    "menus-focus",
     "file-staging",
     "tokens",
     "voice-resolution",
@@ -53,7 +52,7 @@ UNTAGGED = {"speaker-registry"}
 MODULE_IMPORTS = [
     "record/load", "record/task-state", "record/header", "record/media", "record/deeplink", "record/side",
     "record/tabs", "record/runs", "record/deliveries",
-    "record/actions", "record/reprocess-dialog", "share", "record/tools", "record/live", "record/notice",
+    "record/actions", "menus-focus", "record/reprocess-dialog", "share", "record/tools", "record/live", "record/notice",
 ]
 
 

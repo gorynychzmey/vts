@@ -1,11 +1,12 @@
 // menus-focus.js — closing menus, Escape, focus return, tooltip focus handling.
-// Classic script: shares the global scope with the files index.html loads before it.
+// ES module: record/actions.js imports it. It uses one global of the classic
+// scripts, setPromptPopoverOpen.
 
 // Entries that change state in place instead of opening a dialog: clicking one
 // must NOT close the menu, or cycling the theme through its three states means
 // reopening the menu twice. Everything else closes it, including a click on the
 // page background.
-function closeAllMenus() {
+export function closeAllMenus() {
   document.querySelectorAll(".btn-menu.open").forEach((m) => m.classList.remove("open"));
 }
 
@@ -164,7 +165,3 @@ document.addEventListener("focusin", (event) => {
   if (performance.now() > dialogFocusGuardUntil) return;
   blurIfProgrammaticTooltipFocus(event.target);
 });
-
-refreshBtn.addEventListener("click", loadTasks);
-form.addEventListener("submit", createTask);
-// ---------------------------------------------------------------------------

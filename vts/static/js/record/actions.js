@@ -5,7 +5,7 @@
 // (renameRecording, saveRecordingTags, downloadMediaFrom,
 // archiveRecordingConfirmed, deleteRecordingConfirmed, cancelRunConfirmed),
 // the voice dialog (openVoiceDialog), the
-// tag field (createTagField, showCardTagsError, loadTags), closeAllMenus,
+// tag field (createTagField, showCardTagsError, loadTags),
 // onServerEvent, statusPred, displayNameFor, api, apiErrorText, apiErrorDetail,
 // actionErrorText and t — all defined by the time a module runs.
 //
@@ -35,6 +35,8 @@
 // "deleting"): "Deleting…" shows and what acts on runs is disabled until the
 // run's `deleted` event, a re-read without it, or a re-read that finds it
 // finished (the delete failed: the run stays and can be deleted again).
+// First: its "close" listeners on the dialogs run before reprocess-dialog.js's.
+import { closeAllMenus } from "../menus-focus.js";
 import { closeTab, recordingName, renderHeader } from "./header.js";
 import { mediaAvailable } from "./media.js";
 import { openReprocessDialog } from "./reprocess-dialog.js";

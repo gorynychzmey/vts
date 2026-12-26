@@ -41,7 +41,7 @@ const KEEP = [
   "archiveRecordingConfirmed",
   "deleteRecordingConfirmed", "cancelRunConfirmed", "markRecordingSeen",
   // tags, menus and About
-  "createTagField", "showCardTagsError", "loadTags", "closeAllMenus", "aboutRow", "isHttpUrl",
+  "createTagField", "showCardTagsError", "loadTags", "aboutRow", "isHttpUrl",
   "renderRunAbout", "renderAboutSteps", "runWorkSeconds", "renderTaskTags", "appendTagParams", "setTagFilter",
   "tagFilterNames",
   // API and boot
