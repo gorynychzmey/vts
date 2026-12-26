@@ -1,6 +1,6 @@
 // menus-focus.js — closing menus, Escape, focus return, tooltip focus handling.
-// ES module: record/actions.js imports it. It uses one global of the classic
-// scripts, setPromptPopoverOpen.
+// ES module, the first tag of them in index.html; record/actions.js imports it
+// too. It uses one global of the classic scripts, setPromptPopoverOpen.
 
 // Entries that change state in place instead of opening a dialog: clicking one
 // must NOT close the menu, or cycling the theme through its three states means

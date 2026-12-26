@@ -44,7 +44,8 @@ No `window` bridges: a file that would need one is not ready yet.
    file that owns it, or export a setter (`setSelectedSpeakerId`).
 4. In index.html remove the classic tag. Add an import-map entry if any module
    imports the file. Add a `type="module"` tag, before record.js, only if
-   nobody but its own cycle imports it. The tag and the map carry the same
+   nobody but its own cycle imports it, or if it must run before its importer
+   (menus-focus). The tag and the map carry the same
    `?v=__VTS_VERSION__` URL; two URLs would run the module twice.
 5. In a cycle of imports, no file may use the other's names while loading.
 6. A UI scenario reaches the module with `await import("/static/js/x.js")`.
@@ -59,7 +60,9 @@ are strict code and run after all classic scripts. A `typeof name ===
 1. **Done:** header-menu, prompts-manager, share, speaker-registry +
    person-picker.
 2. **Done:** menus-focus. Its `submit` and Refresh listeners moved to the
-   classic files that define the handlers.
+   classic files that define the handlers. It has the first module tag: found
+   only through record.js, it ran 130 to 850 ms after the classic scripts, and
+   until then a click elsewhere or Escape closed no menu. Now it is 10 to 150.
 3. **Done:** start, bootstrap, share-target, tokens. See "Start-up time".
 4. **Done, still classic:** core uses no later file; assignments across files
    are setter calls.
@@ -81,9 +84,9 @@ data, in ms. "Normal" is 40 ms latency and 20 Mbit/s, "slow" 150 ms and
 | + `modulepreload` | 589 / 683 | 3192 / 3514 | 802 / 897 | 3552 / 3875 |
 | + webmcp.js above the modules (as shipped) | 578 / 672 | 3191 / 3514 | 717 / 811 | 3252 / 3574 |
 
-A module waits until the page is parsed to its end, so a classic script below
-the module tags delays the start; and without a preload link each level of
-imports costs a round trip. Keep both in mind for every later step.
+Without a preload link each level of imports costs a round trip. A classic
+script below the module tags delayed the start over HTTP/1.1, where few files
+load at a time; over HTTP/2 it made no difference. Measure every later step.
 
 ## The knot: what one switch takes
 
@@ -104,10 +107,11 @@ removes.
   no file reads an uninitialised name of another in either order.
 - Of the 177 UI scenarios 170 passed with the modules' names put back on the
   page for the test. Six could not run in the copy (it lacked the Python
-  package and `scripts/`). One failed for a real reason, below.
+  package and `scripts/`). The early-submit one failed; see point 1 below.
 - Without those names 33 scenarios fail, because they call page globals. The
   harness needs that helper, or the scenarios need imports.
-- Start-up time does not change (586 / 680 against 585 / 681, HTTP/2 normal).
+- Start-up time on a cold cache does not change (586 / 680 against 585 / 681,
+  HTTP/2 normal). With a warm cache the runs scattered too much to tell.
 
 **What still has to be solved.**
 
@@ -128,7 +132,8 @@ removes.
 4. **Tests** that name the classic files: `tests/test_frontend_modules.py` and
    `tests/test_frontend_sources.py`.
 
-**Risk: medium.** The edit is mechanical and mistakes in links show at load.
+**Risk: medium.** The edit is mechanical and mistakes in links show at load;
+strict mode turns an undeclared assignment into an error only where it runs.
 What remains is timing (points 1 to 3), which tests see only where a scenario
 holds a file back. It also conflicts with every branch that touches these
 files, so it needs a quiet moment, and a rollback is all or nothing.

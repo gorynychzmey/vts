@@ -305,7 +305,7 @@ const CASES = {
 
   // The modules run after all classic scripts, however long they take to come.
   async "a press before the page's modules have run does not reload it"(browser, stub, state, fail) {
-    const release = state.hold("/static/js/record.js");
+    const release = state.hold("/static/js/menus-focus.js", "/static/js/start.js", "/static/js/record.js");
     const page = await browser.newPage();
     const errors = [];
     let loads = 0;

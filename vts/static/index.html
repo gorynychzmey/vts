@@ -1747,8 +1747,8 @@
     <script src="/static/js/delivery.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/task-form-summary.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/task-filters.js?v=__VTS_VERSION__"></script>
-    <!-- Above the modules: they wait until the page is read to its end, and so
-         for this file, wherever it stands. -->
+    <!-- Above the modules: below them it held up their start, by about 90 ms on
+         a cold cache over HTTP/1.1 (measured). -->
     <script src="/static/webmcp.js?v=__VTS_VERSION__"></script>
     <!-- The ES modules (vts-0n03). They run after every classic script above.
          Static files are cached as immutable, so every module needs a versioned
@@ -1758,7 +1758,7 @@
          with the tag's URL: under two URLs it would run twice. The map must
          stay above the first module tag. A module gets a tag only when it does
          something on load and no module imports it (a module of its own import
-         cycle aside).
+         cycle aside), or when it must run before its importer.
          tests/test_frontend_modules.py checks all of this; how to convert the
          next file: docs/superpowers/plans/2026-12-26-es-modules.md. -->
     <script type="importmap">
@@ -1788,6 +1788,9 @@
         }
       }
     </script>
+    <!-- First, with a tag of its own although record/actions.js imports it: menus
+         and dialogs already open, and this closes them. -->
+    <script type="module" src="/static/js/menus-focus.js?v=__VTS_VERSION__"></script>
     <!-- What start.js imports. Without these the browser finds each file only
          after reading the one before, and the first request for the list
          waits for that. The URLs are the map's, or the files load twice. -->

@@ -35,14 +35,13 @@
 // "deleting"): "Deleting…" shows and what acts on runs is disabled until the
 // run's `deleted` event, a re-read without it, or a re-read that finds it
 // finished (the delete failed: the run stays and can be deleted again).
-// First: its "close" listeners on the dialogs run before reprocess-dialog.js's.
-import { closeAllMenus } from "../menus-focus.js";
 import { closeTab, recordingName, renderHeader } from "./header.js";
 import { mediaAvailable } from "./media.js";
 import { openReprocessDialog } from "./reprocess-dialog.js";
 import { resultTabs } from "./tabs.js";
 import { followsContentRun } from "./task-state.js";
 import { reread } from "./load.js";
+import { closeAllMenus } from "../menus-focus.js";
 import { openShareDialog } from "../share.js";
 
 function shareLabel(tab) {

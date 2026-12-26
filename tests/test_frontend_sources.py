@@ -12,7 +12,7 @@ from vts.frontend_sources import STATIC, frontend_js_source, frontend_script_pat
 
 
 # The load order of the split app (vts-r07q). The classic scripts keep the order
-# they had inside app.js. The modules follow them, start.js first.
+# they had inside app.js. The modules follow them.
 EXPECTED = [
     "core",
     "task-tabs",
@@ -35,6 +35,7 @@ EXPECTED = [
     "delivery",
     "task-form-summary",
     "task-filters",
+    "menus-focus",
     "start",
     "bootstrap",  # these three imported by start, no tag
     "share-target",
@@ -51,7 +52,7 @@ UNTAGGED = {"bootstrap", "share-target", "tokens", "speaker-registry"}
 MODULE_IMPORTS = [
     "record/load", "record/task-state", "record/header", "record/media", "record/deeplink", "record/side",
     "record/tabs", "record/runs", "record/deliveries",
-    "record/actions", "menus-focus", "record/reprocess-dialog", "share", "record/tools", "record/live", "record/notice",
+    "record/actions", "record/reprocess-dialog", "share", "record/tools", "record/live", "record/notice",
 ]
 
 
