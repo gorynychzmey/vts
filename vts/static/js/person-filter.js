@@ -38,6 +38,12 @@ async function loadPeople() {
   }
 }
 
+// For the user context: chosen ids need their names, and a check that they are
+// still in this user's registry.
+async function loadChosenPeople() {
+  if (personFilterIds("tasks").length || personFilterIds("library").length) await loadPeople();
+}
+
 const personEntry = (person) => ({ value: person.id, label: person.name });
 
 const PEOPLE_VOCAB = {

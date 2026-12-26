@@ -147,7 +147,7 @@ async function loadUserContext() {
   tagsLoadedOk = false;
   peopleCache = [];
   peopleLoadedOk = false;
-  await Promise.all([loadTags(), loadPeople()]);
+  await loadTags();
   // Prompts, delivery and presets are PER-USER, and refreshAll() is what runs on
   // an impersonation change — so they have to reload here. They used to be
   // bootstrap-only: switching user (or dropping impersonation) reloaded the task
@@ -170,6 +170,9 @@ async function refreshAll() {
     // The list filters keep only tags this user has (and are saved); list
     // state, so not part of the shared context.
     pruneTagFilters();
+    // The registry is read only if a filter names someone (else on focus).
+    await loadChosenPeople();
+    if (gate !== composerGate) return;
     prunePersonFilters();
     // Variants come with the adapters, and they are PER-USER too: the list
     // includes this user's own prompts. Loading only the entities left

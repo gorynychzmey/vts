@@ -183,6 +183,10 @@ const carries = (r, people, match) =>
 async function pick(page, host, text) {
   await page.click(`${host} .tag-field-input`);
   await page.fill(`${host} .tag-field-input`, text);
+  // The registry is read when the field is first entered.
+  if (host.endsWith("-people")) {
+    await page.waitForSelector(`${host} .tag-suggestion`, { timeout: 2000 }).catch(() => {});
+  }
   await page.keyboard.press("Enter");
 }
 
@@ -251,8 +255,12 @@ export async function run() {
       return failures;
     }
 
-    // ---- the dropdown lists the registry ----
+    // ---- the dropdown lists the registry, read when it is first needed ----
+    if (requests.some((r) => r.path === "/api/speakers")) {
+      failures.push("with nobody chosen the boot must not read the voice registry");
+    }
     await page.click("#filter-people .tag-field-input");
+    await page.waitForSelector("#filter-people .tag-suggestion", { timeout: 4000 }).catch(() => {});
     const options = await page.evaluate(() =>
       [...document.querySelectorAll("#filter-people .tag-suggestion")].map((e) => e.textContent));
     if (JSON.stringify(options) !== JSON.stringify(["Anna", "Boris", LONG])) {
