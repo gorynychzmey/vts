@@ -24,6 +24,32 @@ All notable changes to this project are documented in this file.
 - An open page notices within about half a minute that Redis has stopped
   answering, connects again and shows what it missed. It stayed without updates
   until it was reloaded. (vts-h2xu)
+- A connection to Redis that broke while it was idle is replaced before the next
+  command. The command failed, and Redis counted as unavailable for a moment.
+  (vts-rqsw)
+- A listener's "hm" no longer takes words out of the speaker's sentence. Applies
+  to transcripts made from now on. (vts-f7xi)
+- A new task finds a finished one for the same source and settings again and
+  reuses its files, also when that one detected its language. (vts-m7m4)
+- A shared browser no longer keeps the media of a recording or the voice samples
+  after the user has signed out. (vts-o8u0)
+- The Processing list and the library no longer lose recordings that arrive
+  while the new ones are being loaded, the Processing list also none that
+  arrive while the connection is interrupted. (vts-li5u)
+- The banner for new tasks counts only those that match the filters of the list,
+  also for a date outside UTC. (vts-i340)
+- "Process again" says in the language of the interface why a destination or a
+  combination of settings is refused. The API adds a `code` (`error_code` in the
+  preview) to the unchanged English text. (vts-i9ao)
+- A tag name with emoji can use all 64 characters. (vts-1qvg)
+- The live check counts waiting behind another recording as time in the queue.
+  (vts-2pp9)
+- `GET /api/tasks/{id}/transcript-entries`, an undocumented address that nothing
+  used, is gone: use `/api/recordings/{id}/entries`. The MCP tools
+  `get_transcript` and `get_prompt_result` are deprecated in favour of their
+  recording versions. (vts-rp8g, vts-xm9y)
+- The documentation no longer describes `trusted_proxy.cidrs`, a setting that
+  does not exist. (vts-4g94)
 
 ## 1.15.9 — A command that says what does not work
 
