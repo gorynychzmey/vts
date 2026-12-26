@@ -8,7 +8,9 @@ uses it is called. These checks read the sources instead:
 - an imported name is exported by the file it is imported from;
 - every import has a versioned URL in index.html's import map, and only one;
 - no file uses a name that has moved into a module without importing it;
-- nothing assigns an imported name (a TypeError at run time).
+- nothing assigns an imported name (a TypeError at run time), and no classic
+  script assigns another file's variable, so that it can become a module;
+- core.js, which every other file uses, uses none of them.
 
 They read the source with regular expressions, not a parser: a name a file
 declares anywhere in itself counts as its own everywhere in it.
@@ -257,16 +259,56 @@ def test_no_file_uses_a_module_name_without_importing_it() -> None:
     assert not problems, "\n".join(problems)
 
 
+def assigns(code: str, name: str) -> bool:
+    if name not in code:
+        return False
+    n = rf"(?<![\w$.]){re.escape(name)}"
+    return bool(re.search(rf"{n}\s*(?:[-+*/%&|^?]{{0,3}}=(?![=>])|\+\+|--)|(?:\+\+|--){n}\b", code))
+
+
 def test_imported_names_are_not_assigned() -> None:
     """An import is read-only for the importer: the owner exports a setter."""
     problems = []
     for path, src in MODULES.items():
         code = code_only(src)
         for _, names in imports_of(src):
-            for _, name in names:
-                n = rf"(?<![\w$.]){re.escape(name)}"
-                if re.search(rf"{n}\s*(?:[-+*/%&|^?]{{0,3}}=(?![=>])|\+\+|--)|(?:\+\+|--){n}\b", code):
-                    problems.append(f"{path} assigns {name}, which it imports")
+            problems += [f"{path} assigns {name}, which it imports" for _, name in names if assigns(code, name)]
+    assert not problems, "\n".join(problems)
+
+
+def foreign_assignments(files: dict[str, str], classic: dict[str, str]) -> list[str]:
+    """Assignments in `files` to a top-level name of another file of `classic`."""
+    owners = {name: path for path, src in classic.items() for name in top_level_names(src)}
+    problems = []
+    for path, src in files.items():
+        code = code_only(src)
+        own = declared_names(code)
+        problems += [
+            f"{path} assigns {name}, a variable of {owner}: call a setter there"
+            for name, owner in owners.items()
+            if owner != path and name not in own and assigns(code, name)
+        ]
+    return problems
+
+
+def test_no_file_assigns_a_variable_of_another() -> None:
+    """The classic scripts could, but as modules they cannot (vts-0n03)."""
+    problems = foreign_assignments({**CLASSIC, **MODULES}, CLASSIC)
+    assert not problems, "\n".join(problems)
+
+
+def test_core_uses_no_other_file() -> None:
+    """Every file uses core.js. While it uses none back, it runs before them
+    all, as a script and as a module."""
+    code = code_only(CLASSIC["js/core.js"])
+    own = declared_names(code)
+    problems = [
+        f"js/core.js uses {name} of {path}"
+        for path, src in {**CLASSIC, **MODULES}.items()
+        if path != "js/core.js"
+        for name in top_level_names(src)
+        if name not in own and uses(code, name)
+    ]
     assert not problems, "\n".join(problems)
 
 
@@ -305,6 +347,15 @@ def test_a_missing_link_is_found(user: str) -> None:
 )
 def test_what_is_not_a_link_is_not_reported(user: str) -> None:
     assert not unlinked_names({"lib.js": _LIB}, {"user.js": user})
+
+
+def test_an_assignment_across_files_is_found() -> None:
+    lib = "let hidden = 1;\nfunction setHidden(v) { hidden = v; }\n"
+    for user in ("function f() { hidden = 2; }", "hidden += 1;", "hidden++;"):
+        assert foreign_assignments({"user.js": user}, {"lib.js": lib})
+    for user in ("setHidden(2);", "x.hidden = 2;", "if (hidden === 2) f();", "let hidden; hidden = 2;"):
+        assert not foreign_assignments({"user.js": user}, {"lib.js": lib})
+    assert not foreign_assignments({"lib.js": lib}, {"lib.js": lib})
 
 
 def test_an_import_is_a_link() -> None:

@@ -463,3 +463,10 @@ function renderRecordingRow(recording) {
   paintRecordingRow(root, recording);
   return root;
 }
+
+// Library rows compose line 2 from translated words; repaint them in place.
+onPageI18n(() => {
+  document.querySelectorAll(".recording-row").forEach((row) => {
+    if (row._recording) paintRecordingRow(row, row._recording);
+  });
+});
