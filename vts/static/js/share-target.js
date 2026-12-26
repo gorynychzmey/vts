@@ -1,9 +1,10 @@
 // share-target.js — share target and notification clicks from the service worker.
-// Classic script: shares the global scope with the files index.html loads before it.
+// ES module: bootstrap.js imports it. It uses the classic scripts' globals
+// addStagedFiles and syncSourceType.
 
 // ---------- Share target: pending file handoff from service worker ----------
 
-async function applyPendingSharedFileIfAny() {
+export async function applyPendingSharedFileIfAny() {
   const params = new URLSearchParams(window.location.search);
   if (params.get("share_pending") !== "file") return;
   // Drop the marker immediately so a reload doesn't retry.
@@ -67,7 +68,7 @@ function extractUrlFromSharePayload() {
   return null;
 }
 
-function applySharedUrlIfAny() {
+export function applySharedUrlIfAny() {
   const shared = extractUrlFromSharePayload();
   if (!shared) return;
   const urlInput = document.getElementById("url");
@@ -84,4 +85,3 @@ function applySharedUrlIfAny() {
   const clean = window.location.pathname + window.location.hash;
   window.history.replaceState({}, "", clean);
 }
-

@@ -303,6 +303,28 @@ const CASES = {
     return errors;
   },
 
+  // The modules run after all classic scripts, however long they take to come.
+  async "a press before the page's modules have run does not reload it"(browser, stub, state, fail) {
+    const release = state.hold("/static/js/menus-focus.js", "/static/js/start.js", "/static/js/record.js");
+    const page = await browser.newPage();
+    const errors = [];
+    let loads = 0;
+    page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
+    page.on("request", (r) => { if (r.isNavigationRequest()) loads += 1; });
+    await page.goto(stub.baseUrl + "/", { waitUntil: "commit" });
+    // The last of the classic scripts has run.
+    await page.waitForFunction(() => typeof taskMatchesFilters === "function", null, { timeout: 5000 });
+    await page.fill("#url", "https://example.com/before-modules");
+    await page.locator("#submit-btn").click();
+    await page.waitForTimeout(300);
+    release();
+    await waitUntil(() => orders(state).length > 0, 5000);
+    const urls = orders(state).map((p) => JSON.parse(p.body).url);
+    if (loads !== 1) fail(`the page was loaded ${loads} times`);
+    if (JSON.stringify(urls) !== JSON.stringify(["https://example.com/before-modules"])) fail(`ordered ${JSON.stringify(urls)}`);
+    return errors;
+  },
+
   async "a preset that arrives late keeps the settings changed meanwhile"(browser, stub, state, fail) {
     const release = state.hold("/api/presets");
     const { page, errors } = await open(browser, stub);

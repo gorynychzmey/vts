@@ -1,5 +1,7 @@
 // share.js — share dialog.
-// Classic script: shares the global scope with the files index.html loads before it.
+// ES module, imported by record/actions.js. It uses the classic scripts' globals
+// (t, shareOptionKey, canShareFiles, copyTextToClipboard, shareTabArtifact),
+// which all exist by the time a module runs.
 
 // ---------- Share dialog ----------
 //
@@ -69,7 +71,7 @@ function renderShareOptions(options) {
   }
 }
 
-function openShareDialog(source) {
+export function openShareDialog(source) {
   if (!shareDialog || !source) return;
   shareSource = source;
   shareChoices = Array.isArray(source.options) ? source.options : [];

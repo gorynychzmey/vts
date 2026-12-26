@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
+from starlette.datastructures import QueryParams
 from starlette.middleware.sessions import SessionMiddleware
 
 from fastapi import FastAPI
@@ -143,15 +144,23 @@ class _ImmutableStaticFiles(StaticFiles):
     vts/api/routers/pages.py), and fonts change name when they change content.
     A release therefore produces new URLs rather than stale hits.
 
+    A script or stylesheet asked for WITHOUT a version is revalidated instead:
+    a browser that ignores the import map (Safari before 16.4) requests the
+    imported modules that way, and would keep the old release's copy.
+
     Without this the assets still cache, but only via ETag revalidation — the
     browser pays a conditional request per asset per load just to be told 304.
     index.html itself is NOT served from here; it is rendered by the pages
     router with no-store, which is what lets a new version be picked up at all.
     """
 
-    def file_response(self, *args, **kwargs) -> Response:
-        response = super().file_response(*args, **kwargs)
-        response.headers.setdefault("Cache-Control", _IMMUTABLE_CACHE_CONTROL)
+    def file_response(self, full_path, stat_result, scope, status_code=200) -> Response:
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        is_code = str(full_path).endswith((".js", ".css"))
+        versioned = bool(QueryParams(scope["query_string"]).get("v"))
+        response.headers.setdefault(
+            "Cache-Control", _IMMUTABLE_CACHE_CONTROL if versioned or not is_code else "no-cache"
+        )
         return response
 
 

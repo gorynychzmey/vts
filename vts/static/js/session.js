@@ -143,8 +143,8 @@ async function loadUserContext() {
   // Tags are per-user (vts-qwcj). Start from nothing, so a failed load for a
   // new user never leaves the previous user's list looking loaded; and load
   // them before the lists, whose tag filters are checked against them.
-  tagsCache = [];
-  tagsLoadedOk = false;
+  setTagsCache([]);
+  setTagsLoadedOk(false);
   await loadTags();
   // Prompts, delivery and presets are PER-USER, and refreshAll() is what runs on
   // an impersonation change — so they have to reload here. They used to be

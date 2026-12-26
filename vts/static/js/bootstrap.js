@@ -1,16 +1,22 @@
 // bootstrap.js — bootstrap(): the start-up sequence (called from start.js).
-// Classic script: shares the global scope with the files index.html loads before it.
+// ES module: record.js imports it too. It uses the classic scripts' globals
+// (ensureI18nLoaded, applyI18nToPage, setVersionLabel, BUILD_VERSION,
+// renderFilterTypeSegments, restoreFilters, syncSummaryToggle, syncSourceType,
+// refreshAll, loadNextPage, loadLibraryPage, loadPushConfig,
+// loadProgressWeights), which all exist by the time a module runs.
+import { applyPendingSharedFileIfAny, applySharedUrlIfAny } from "./share-target.js";
+import { syncLocaleControl } from "./tokens.js";
 
 // The start-up steps every view of the page shares: the task list here, and
 // the recording page's module, which calls it too.
-async function bootstrapCommon() {
+export async function bootstrapCommon() {
   await ensureI18nLoaded();
   applyI18nToPage();
   syncLocaleControl();
   setVersionLabel(BUILD_VERSION);
 }
 
-async function bootstrap() {
+export async function bootstrap() {
   await bootstrapCommon();
   renderFilterTypeSegments();
   syncSummaryToggle();
@@ -59,4 +65,3 @@ async function bootstrap() {
   await loadPushConfig();
   await loadProgressWeights();
 }
-

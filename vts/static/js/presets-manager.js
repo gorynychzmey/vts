@@ -338,35 +338,6 @@ const tagCreateError = document.getElementById("tag-create-error");
 const TAG_RENAME_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z" /><path d="M13.5 6.5l4 4" /></svg>';
 const TAG_DELETE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14" /><path d="M10 7V4.5h4V7" /><path d="M7 7l1 13h8l1-13" /></svg>';
 
-function apiStatus(err) {
-  const match = String((err && err.message) || "").match(/^(\d{3}):/);
-  return match ? Number(match[1]) : 0;
-}
-
-// The parsed JSON body of an API error, {} when it is not JSON.
-function apiErrorBody(err) {
-  const text = String((err && err.message) || "").replace(/^\d{3}:\s*/, "");
-  try {
-    const body = JSON.parse(text);
-    return body && typeof body === "object" ? body : {};
-  } catch {
-    return {};
-  }
-}
-
-// The server's `detail` for an error shown as it is (a 422 on a bad name).
-function apiErrorDetail(err) {
-  const text = String((err && err.message) || "").replace(/^\d{3}:\s*/, "");
-  try {
-    const detail = JSON.parse(text).detail;
-    if (typeof detail === "string") return detail;
-    if (Array.isArray(detail) && detail[0] && typeof detail[0].msg === "string") return detail[0].msg;
-  } catch {
-    // not JSON: show the text
-  }
-  return text;
-}
-
 function showInlineError(el, text) {
   if (!el) return;
   el.textContent = text || "";
@@ -386,15 +357,15 @@ function applyTagChange(id, oldName, newName) {
     const tags = card._runtime ? card._runtime.tags : card._recording && tagList(card._recording.tags);
     if (Array.isArray(tags) && tags.some(sameId)) setCardTags(card, patch(tags));
   });
-  libraryItems = libraryItems.map((item) => {
+  setLibraryItems(libraryItems.map((item) => {
     const tags = tagList(item.tags);
     return tags.some(sameId) ? { ...item, tags: patch(tags) } : item;
-  });
+  }));
   if (formTagField) formTagField.replaceName(oldName, newName);
   refreshTaskSettingsSummary();
-  presetTagContribution = presetTagContribution
+  setPresetTagContribution(presetTagContribution
     .map((name) => (tagKey(name) === tagKey(oldName) ? newName : name))
-    .filter((name) => name !== null);
+    .filter((name) => name !== null));
   for (const scope of ["tasks", "library"]) {
     const field = tagFilters[scope].field;
     if (!field || !field.replaceName(oldName, newName)) continue;
@@ -519,7 +490,7 @@ function startTagRename(row, tag) {
     const newName = (renamed && typeof renamed.name === "string" && renamed.name) || name;
     // Patch the cache first: a chip repainted before the re-read must not
     // read the new name as a tag that does not exist.
-    tagsCache = tagsCache.map((item) => (String(item.id) === String(tag.id) ? { ...item, name: newName } : item));
+    setTagsCache(tagsCache.map((item) => (String(item.id) === String(tag.id) ? { ...item, name: newName } : item)));
     applyTagChange(tag.id, tag.name, newName);
     await reloadTagsManager();
   });
@@ -543,7 +514,7 @@ async function deleteTagClicked(tag) {
       return;
     }
   }
-  tagsCache = tagsCache.filter((item) => String(item.id) !== String(tag.id));
+  setTagsCache(tagsCache.filter((item) => String(item.id) !== String(tag.id)));
   applyTagChange(tag.id, tag.name, null);
   await reloadTagsManager();
 }

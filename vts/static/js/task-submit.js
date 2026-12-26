@@ -292,6 +292,10 @@ async function sendTask(gate) {
   }
 }
 
+// Here, in a classic script, so that it is there as early as the form can be
+// used: without it a submit reloads the page.
+form.addEventListener("submit", createTask);
+
 function syncSummaryToggle() {
   const disabled = !form.transcript.checked;
   // Language only feeds the transcription/summarization steps, which do not run

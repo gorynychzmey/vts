@@ -165,6 +165,12 @@ export async function run() {
     if (JSON.stringify(modules) !== JSON.stringify(expectedModules)) {
       failures.push(`module URLs: expected ${JSON.stringify(expectedModules)}, got ${JSON.stringify(modules)}`);
     }
+    // Every script of the page has one URL, the versioned one: a module
+    // reached under two URLs would run twice (vts-0n03).
+    const scripts = stub.requests.filter((u) => /^\/static\/.*\.js/.test(u) && !u.startsWith("/static/i18n/"));
+    const oddScripts = scripts.filter((u, i) => !u.endsWith("?v=verify") || scripts.indexOf(u) !== i);
+    if (oddScripts.length) failures.push(`scripts without a version or loaded twice: ${JSON.stringify(oddScripts)}`);
+    if (!scripts.includes("/static/js/share.js?v=verify")) failures.push("share.js was not loaded");
     if (!stub.requests.some((u) => pathOf(u) === `/api/tasks/${TASK_ID}`)) {
       failures.push(`the task was not read: ${JSON.stringify(stub.requests)}`);
     }

@@ -31,10 +31,10 @@ def client(monkeypatch) -> TestClient:
 @pytest.mark.parametrize(
     "path",
     [
-        "/static/js/core.js",
-        "/static/styles.css",
-        "/static/status-predicates.js",
-        "/static/webmcp.js",
+        "/static/js/core.js?v=1.2.3",
+        "/static/styles.css?v=1.2.3",
+        "/static/status-predicates.js?v=1.2.3",
+        "/static/webmcp.js?v=1.2.3",
         "/static/icons/icon-192.png",
     ],
 )
@@ -42,6 +42,24 @@ def test_static_assets_are_immutable(client: TestClient, path: str) -> None:
     response = client.get(path)
     assert response.status_code == 200
     assert response.headers.get("cache-control") == IMMUTABLE
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/static/js/bootstrap.js", "/static/js/record/load.js", "/static/styles.css", "/static/js/tokens.js?v="],
+)
+def test_code_without_a_version_is_revalidated(client: TestClient, path: str) -> None:
+    """A browser without import maps asks for imported modules without `?v=`.
+
+    Marked immutable, such a file would outlive the next release by up to a
+    year and run next to that release's other scripts.
+    """
+    response = client.get(path)
+    assert response.status_code == 200
+    assert response.headers.get("cache-control") == "no-cache"
+    revalidated = client.get(path, headers={"If-None-Match": response.headers["etag"]})
+    assert revalidated.status_code == 304
+    assert revalidated.headers.get("cache-control") == "no-cache"
 
 
 def test_index_is_never_cached(client: TestClient) -> None:
