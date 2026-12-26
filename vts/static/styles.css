@@ -556,6 +556,8 @@ button {
   position: absolute;
   width: 1px;
   height: 1px;
+  /* The `select` min-height would otherwise win over the height. */
+  min-height: 0;
   margin: -1px;
   padding: 0;
   overflow: hidden;
@@ -757,8 +759,8 @@ input[type="file"] {
   }
 
   .preset-row .preset-pill {
-    padding-inline: var(--sp-12);
-    gap: var(--sp-6);
+    padding-inline: var(--sp-8);
+    gap: var(--sp-4);
   }
 
   .task-settings-toggle {
@@ -1628,22 +1630,14 @@ input[type="file"] {
   font-size: var(--fs-body);
 }
 
-/* `:not([hidden])` here only limits when THESE declarations apply — it does
-   not stop `.btn-text { display: inline-flex }` from applying, so it never
-   hid anything. Hiding is done by `.btn-text[hidden]` further down, and this
-   comment used to claim otherwise, which is why the button stood visible for
-   months while the place looked guarded (vts-ak6z). The guard is kept anyway:
-   it keeps the dashed border and the accent colour off a hidden button, and
-   documents that this button has two states. */
-.task-load-more:not([hidden]) {
-  display: inline-flex;
-  border: 1px dashed var(--line-strong);
-  color: var(--accent-ink);
-  background: transparent;
+/* The fill and the text colour come from `.btn-text.ghost`; this only dashes
+   its outline. Hiding is done by `.btn-text[hidden]` further down, not here
+   (vts-ak6z). */
+.btn-text.task-load-more {
+  border-style: dashed;
 }
 
-.task-load-more:hover {
-  background: var(--bg-chip);
+.btn-text.task-load-more:hover {
   border-style: solid;
 }
 
@@ -4763,6 +4757,7 @@ dialog:not([open]) {
 .task-filters .filter-range:focus-within,
 .library-filters .filter-range:focus-within {
   border-color: var(--accent);
+  box-shadow: var(--focus-ring);
 }
 
 .task-filters .filter-range > svg {
@@ -5232,6 +5227,19 @@ dialog:not([open]) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A phone has no room for the name beside the controls: it takes the line
+   after the play button, and duration and delete go below. */
+@media (max-width: 40rem) {
+  .sample-row {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .sample-row-name {
+    flex-basis: calc(100% - var(--h-control-sm) - var(--sp-8));
+  }
 }
 
 .sample-row-date {

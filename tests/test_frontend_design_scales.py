@@ -20,18 +20,24 @@ ALLOWED = {
     (".sr-only", "margin", "-1px"): "the visually-hidden recipe, not spacing",
     ("#preset-select.sr-only", "margin", "-1px"): "the visually-hidden recipe, not spacing",
     (".main-tab", "margin-bottom", "-1px"): "laps the tab's underline over the bar's 1px border",
+    (".layout", "margin", "var(--sp-20) auto calc(2 * var(--sp-32))"): "the page's bottom room, double the largest step",
     (".record-view.record-has-mini", "padding-bottom", "5rem"): "clears the fixed mini-player, whose height it follows",
 }
 
 SPACING = re.compile(r"(padding|margin|gap|row-gap|column-gap)(-|$)")
 RADIUS = re.compile(r"border(-\w+)*-radius$")
-HEIGHT = re.compile(r"(min-|max-)?height$")
+HEIGHT = re.compile(r"(min-|max-)?(height|block-size)$")
 # The last part of a selector is a pressed thing: .icon-btn, .option-pill, button …
 PRESSED = re.compile(r"(btn|button|pill|-toggle)(\b|_)[^\s>+~]*$")
 
 
 def _strip_comments(css: str) -> str:
     return re.sub(r"/\*.*?\*/", " ", css, flags=re.S)
+
+
+def _selectors(selector: str) -> list[str]:
+    """The selectors of a comma list; commas inside :is(…) and the like stay."""
+    return [s.strip() for s in re.split(r",(?![^()]*\))", selector)]
 
 
 def _rules(css: str) -> list[tuple[str, list[tuple[str, str]]]]:
@@ -43,6 +49,7 @@ def _rules(css: str) -> list[tuple[str, list[tuple[str, str]]]]:
         for decl in match.group(2).split(";"):
             prop, colon, value = decl.partition(":")
             if colon:
+                value = re.sub(r"!\s*important\s*$", "", value)
                 decls.append((prop.strip(), " ".join(value.split())))
         out.append((selector, decls))
     return out
@@ -55,10 +62,13 @@ def _only(value: str, tokens: str, words: str = "") -> bool:
     the raw size inside it is what the page shows when the name is mistyped.
     """
     rest = re.sub(rf"var\(--({tokens})\)", " ", value)
-    rest = re.sub(r"\bcalc\(", "(", rest)
+    # The device's own inset (notch, home bar); with a fallback it is not bare.
+    rest = re.sub(r"env\(safe-area-inset-(top|right|bottom|left)\)", " ", rest)
+    rest = re.sub(r"\b(calc|max)\(", "(", rest)
     rest = re.sub(rf"(?<![\w.-])({words or 'inherit'}|inherit|0)(?![\w.%-])", " ", rest)
-    rest = re.sub(r"-?\d+ \*|\* -?\d+", " ", rest)  # calc's plain multipliers
-    return not re.sub(r"[()\s+*/-]", "", rest)
+    # Negation only: any other multiplier makes up a step the scale lacks.
+    rest = re.sub(r"(?<![\w.-])-1 \*|\* -1(?![\w.])", " ", rest)
+    return not re.sub(r"[()\s+*/,-]", "", rest)
 
 
 def scale_violations(css: str) -> list[tuple[str, str, str]]:
@@ -74,7 +84,7 @@ def scale_violations(css: str) -> list[tuple[str, str, str]]:
             elif SPACING.match(prop):
                 ok = _only(value, r"sp-\d+|dot(?:-sm)?", "auto")
             elif HEIGHT.match(prop) and any(
-                "::" not in s and PRESSED.search(s.strip()) for s in selector.split(",")
+                "::" not in s and PRESSED.search(s) for s in _selectors(selector)
             ):
                 # `- 2px`: a control inside a 1px outline of the full height.
                 ok = _only(value.replace(" - 2px", ""), r"h-[\w-]+", "auto|none")
@@ -83,6 +93,22 @@ def scale_violations(css: str) -> list[tuple[str, str, str]]:
             if not ok:
                 bad.append((selector, prop, value))
     return bad
+
+
+# `button`, alone or wrapped in :is()/:where(), with no class, state or ancestor.
+BARE_BUTTON = re.compile(r"button|:(is|where)\(([^()]*,)?\s*button\s*(,[^()]*)?\)")
+
+
+def bare_button_looks(css: str) -> list[tuple[str, str, str]]:
+    """Fill or text colour given to every <button> by any rule."""
+    return [
+        (selector, prop, value)
+        for selector, decls in _rules(css)
+        if any(BARE_BUTTON.fullmatch(s) for s in _selectors(selector))
+        for prop, value in decls
+        if (prop.startswith("background") and value not in ("none", "transparent"))
+        or (prop == "color" and value != "inherit")
+    ]
 
 
 def _styles() -> str:
@@ -116,6 +142,15 @@ def test_allow_list_has_no_stale_entries() -> None:
     ".x .icon-btn { height: 1.9rem; }",
     ".y, .x-pill { min-height: 33px; }",
     ".x { color: red; /* note; */ padding: 7px; }",
+    ".x { padding: 7px !important; }",
+    ".x { padding-bottom: max(12px, env(safe-area-inset-bottom)); }",
+    ".x { padding-bottom: env(safe-area-inset-bottom, 12px); }",
+    ".x { margin: env(keyboard-inset-height); }",
+    ".x-btn { block-size: 33px; }",
+    ".x-btn { min-block-size: 2rem !important; }",
+    ".x { margin-top: calc(7 * var(--sp-2)); }",
+    ".x { gap: calc(var(--sp-4) * 3); }",
+    ".x { padding: calc(-1.5 * var(--sp-4)); }",
 ])
 def test_a_raw_size_is_caught(css: str) -> None:
     assert scale_violations(css), css
@@ -132,6 +167,13 @@ def test_a_raw_size_is_caught(css: str) -> None:
     ".x-btn svg { height: 1rem; }",
     ".x-btn::after { height: 1rem; }",
     ".x { height: 1rem; width: 3px; /* padding: 7px; */ }",
+    ".x { padding: var(--sp-8) !important; font: inherit !important; }",
+    ".x { padding-bottom: env(safe-area-inset-bottom); }",
+    ".x { padding-bottom: max(var(--sp-12), env(safe-area-inset-bottom)); }",
+    ".x { margin: 0 0 calc(var(--sp-8) + env(safe-area-inset-bottom)); }",
+    ".x { margin: calc(var(--sp-4) * -1); }",
+    ".x-btn { block-size: var(--h-control); }",
+    ".x { line-height: 1.4; }",
 ])
 def test_a_scaled_size_passes(css: str) -> None:
     assert not scale_violations(css), css
@@ -150,10 +192,36 @@ def test_every_token_is_defined_and_used() -> None:
 def test_the_bare_button_has_no_look() -> None:
     """The filled look is a variant (.primary). As the element's default it had
     to be undone in every row, tab, chip and link that is a <button>."""
+    assert not bare_button_looks(_styles())
+    # And the user agent's own look is switched off.
     base = [dict(d) for s, d in _rules(_styles()) if s == "button"]
     assert len(base) == 1
     assert base[0]["background"] == "none"
     assert base[0]["color"] == "inherit"
+
+
+@pytest.mark.parametrize("css", [
+    "button { background: var(--accent); }",
+    "button { color: white !important; }",
+    "input, button { background-color: red; }",
+    "button, .x { color: var(--ink); }",
+    ":where(button) { background: red; }",
+    ":is(a, button) { color: red; }",
+    "@media (max-width: 40rem) { button { background: red; } }",
+])
+def test_a_look_on_the_bare_button_is_caught(css: str) -> None:
+    assert bare_button_looks(css), css
+
+
+@pytest.mark.parametrize("css", [
+    "input, select, button { font: inherit; }",
+    "button { background: none !important; color: inherit; }",
+    ".x button { background: red; }",
+    "button.primary, button:hover { color: red; }",
+    ":is(.x-button) { background: red; }",
+])
+def test_a_look_on_a_variant_passes(css: str) -> None:
+    assert not bare_button_looks(css), css
 
 
 def test_mono_text_is_not_synthetically_bold() -> None:
