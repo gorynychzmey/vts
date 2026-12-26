@@ -350,7 +350,8 @@ class ExtractAudioStep(Step):
                             len(parts), exc,
                         )
                         pending_combined = work / "pending.audio.combined.wav"
-                        shutil.copyfile(pending_audio, pending_combined)
+                        # A cancel waits for it, so `work` goes only afterwards.
+                        await run_in_thread(shutil.copyfile, pending_audio, pending_combined)
                         combined_name = "audio.combined.wav"
                     os.replace(pending_combined, st.dirs["media"] / combined_name)
 

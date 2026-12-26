@@ -378,6 +378,65 @@ async def test_audio_set_falls_back_when_codecs_differ(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_copying_the_fallback_audio_leaves_the_loop_free(tmp_path, monkeypatch, cancelled):
+    """The other runs go on while a long file is copied. A cancel meanwhile
+    leaves neither a half-written file nor the step's completion marker."""
+    import asyncio
+    import shutil
+    import threading
+
+    import vts.pipeline.steps.media as media_module
+
+    dirs = ensure_task_dirs(tmp_path)
+    for index in (0, 1):
+        (dirs["media"] / f"audio.original.00{index}.mp3").write_bytes(b"x")
+
+    def _concat(parts, output, *args, **kwargs):
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(b"the whole set")
+        return [2.0, 2.0]
+
+    def _differ(*args, **kwargs):
+        raise ValueError("codecs differ")
+
+    copying, go_on = threading.Event(), threading.Event()
+
+    def _slow_copy(source, target):
+        target.write_bytes(b"the wh")
+        copying.set()
+        # On the loop, nobody would set it.
+        go_on.wait(timeout=3)
+        target.write_bytes(source.read_bytes())
+
+    monkeypatch.setattr(media_module, "concat_to_audio_16k_mono", _concat)
+    monkeypatch.setattr(media_module, "concat_audio_stream_copy", _differ)
+    monkeypatch.setattr(shutil, "copyfile", _slow_copy)
+    st = _State(dirs, {
+        "source_files_kind": "audio",
+        "source_files": [{"name": "a.mp3"}, {"name": "b.mp3"}],
+    })
+    step = asyncio.create_task(media_module.ExtractAudioStep().run(_Ctx(), st))
+    while not copying.is_set():
+        await asyncio.sleep(0.01)
+    assert not step.done(), "the loop stood still for the copy"
+    if cancelled:
+        step.cancel()
+        await asyncio.sleep(0.05)
+        assert not step.done(), "the thread still writes"
+    go_on.set()
+    if cancelled:
+        with pytest.raises(asyncio.CancelledError):
+            await step
+    else:
+        assert await step is True
+    kept = {p.name: p.read_bytes() for p in dirs["media"].iterdir() if "original" not in p.name}
+    assert kept == ({} if cancelled else {
+        "audio.combined.wav": b"the whole set", "audio_16k.wav": b"the whole set",
+    })
+
+
+@pytest.mark.asyncio
 async def test_audio_set_stream_copies_when_codecs_match(tmp_path):
     """The point of the feature: same-codec parts keep their own encoding."""
     import subprocess

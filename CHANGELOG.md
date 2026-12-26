@@ -10,6 +10,8 @@ All notable changes to this project are documented in this file.
   again. (vts-cjpm)
 - Retrying a delivery, and waiting for a run through MCP, no longer hang while
   Redis takes the connection and never answers. (vts-h2xu)
+- Joining uploaded files of different audio formats no longer holds up the
+  other runs. (vts-h2xu)
 
 ## 1.15.9 — A command that says what does not work
 
