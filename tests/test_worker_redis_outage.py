@@ -1136,9 +1136,10 @@ async def test_a_pause_stands_when_an_edit_queues_the_run_instead_of_the_label_w
     await pool.tick()
 
     # Reaped as well: a reap with Redis there would withdraw the flag.
+    # `running` if the pool looked before the coroutine had ended (`hold_active`).
     async def _queued_and_reaped() -> bool:
         run = await _run(factory, run_id)
-        return run.status == TaskStatus.queued and pool.active_count == 0
+        return run.status in (TaskStatus.queued, TaskStatus.running) and pool.active_count == 0
 
     await _ticks_until(pool, _queued_and_reaped)
     assert _flags(redis, run_id) == {"pause"}
