@@ -4,7 +4,7 @@
 
 Every user-facing capability in VTS: what it acts on, what you can do, which states it moves through, which endpoint serves it, and where it lives in the interface. Rows are derived from the FastAPI route table, `vts/static/index.html`, the app scripts in `vts/static/js/`, `vts/static/i18n/en.js`, the `StrEnum`s in `vts/db/models.py`, and the Alembic migrations — nothing here is written from memory.
 
-**Counts:** 65 capabilities · 131 routes (100 in the OpenAPI schema, 31 hidden) · 43 MCP tools · 540 English UI strings.
+**Counts:** 65 capabilities · 130 routes (100 in the OpenAPI schema, 30 hidden) · 43 MCP tools · 540 English UI strings.
 
 ## Capabilities by entity
 
@@ -282,7 +282,6 @@ Routes not claimed by any capability above (each is a documentation gap):
 - `DELETE /api/tasks/{task_id}/edit-lock`
 - `POST /api/tasks/{task_id}/edit-lock`
 - `PUT /api/tasks/{task_id}/edit-lock`
-- `GET /api/tasks/{task_id}/transcript-entries`
 
 Frontend call sites with no matching route (would be a bug):
 

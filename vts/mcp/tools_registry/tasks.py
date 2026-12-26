@@ -284,7 +284,12 @@ def register(mcp: FastMCP) -> None:
     async def _get_transcript(
         task_id: uuid.UUID, variant: Literal["raw", "redacted"] = "raw"
     ) -> TranscriptResult:
-        """Fetch the transcript text. variant=raw is the ASR output, variant=redacted is the processed version."""
+        """Fetch the transcript text of a run. variant=raw is the ASR output, variant=redacted is the processed version.
+
+        Deprecated: use `get_recording_transcript`, which also works once the
+        task was deleted and can return only the passage around a moment. Kept
+        for clients that hold nothing but a task id.
+        """
         session_factory = get_db_session_factory()
         async with session_factory() as session:
             user, _settings = await mcp_authenticate(session)
@@ -296,6 +301,9 @@ def register(mcp: FastMCP) -> None:
 
         ref is "summary" (the default: the markdown summary) or a "source:id"
         string for another prompt, e.g. "user:<prompt-uuid>".
+
+        Deprecated: use `get_recording_prompt_result`, which also works once
+        the task was deleted. Kept for clients that hold nothing but a task id.
         """
         session_factory = get_db_session_factory()
         async with session_factory() as session:
