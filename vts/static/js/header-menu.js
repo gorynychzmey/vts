@@ -1,5 +1,5 @@
 // header-menu.js — header burger menu.
-// Classic script: shares the global scope with the files index.html loads before it.
+// ES module; its own <script type="module"> tag in index.html loads it.
 
 // ---------- Header burger menu ----------
 

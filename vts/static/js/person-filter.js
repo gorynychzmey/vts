@@ -26,6 +26,12 @@ function setPeopleCache(list) {
   return true;
 }
 
+// A new user context starts from nothing.
+function resetPeople() {
+  peopleCache = [];
+  peopleLoadedOk = false;
+}
+
 /** Refresh peopleCache; a failed or odd answer keeps the previous one. */
 async function loadPeople() {
   // An answer that was asked for another user is dropped (vts-kmkv).

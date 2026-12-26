@@ -1,7 +1,39 @@
 // person-picker.js — person picker (move fragment / merge persons).
-// Classic script: shares the global scope with the files index.html loads before it.
+// ES module; its own <script type="module"> tag in index.html loads it, and with
+// it speaker-registry.js. It uses the classic scripts' globals (t, api), which
+// exist by the time a module runs.
+import {
+  renderSamples,
+  renderSpeakers,
+  selectSpeaker,
+  selectedSpeakerId,
+  setSelectedSpeakerId,
+  speakerListEl,
+  speakerRegistryCache,
+} from "./speaker-registry.js";
 
 // ---------- Person picker (move fragment / merge persons) ----------
+
+const speakerRegistryDialog = document.getElementById("speaker-registry-dialog");
+const speakerCreateForm = document.getElementById("speaker-create-form");
+const speakerCreateNameInput = document.getElementById("speaker-create-name");
+
+const speakerPickerDialog = document.getElementById("speaker-picker-dialog");
+const speakerPickerTitleEl = document.getElementById("speaker-picker-title");
+const speakerPickerListEl = document.getElementById("speaker-picker-list");
+const speakerPickerEmptyEl = document.getElementById("speaker-picker-empty");
+const speakerPickerSortEl = document.getElementById("speaker-picker-sort");
+const speakerPickerSortDistanceBtn = document.getElementById("speaker-picker-sort-distance");
+const speakerPickerSortAlphaBtn = document.getElementById("speaker-picker-sort-alpha");
+const speakerPickerCloseBtn = document.getElementById("speaker-picker-close-btn");
+const speakerPickerCancelBtn = document.getElementById("speaker-picker-cancel");
+
+// Picker state: candidates as loaded, how they are currently ordered, and what
+// to do once one is chosen. Shared by "move fragment" and "merge persons".
+let speakerPickerCandidates = [];
+let speakerPickerSort = "distance";
+let speakerPickerOnPick = null;
+let speakerPickerAllowNew = false;
 
 function closeSpeakerPicker() {
   speakerPickerOnPick = null;
@@ -106,7 +138,7 @@ speakerPickerSortAlphaBtn?.addEventListener("click", () => {
 speakerPickerCloseBtn?.addEventListener("click", closeSpeakerPicker);
 speakerPickerCancelBtn?.addEventListener("click", closeSpeakerPicker);
 
-async function moveSample(sample) {
+export async function moveSample(sample) {
   let candidates = [];
   try {
     candidates = await api(
@@ -167,7 +199,7 @@ async function moveSample(sample) {
 // The inline <select> already names the target, so this is the merge without
 // the picker step. mergeSpeaker() (picker-based) stays for any caller that has
 // no target in hand.
-async function mergeSpeakerInto(source, target) {
+export async function mergeSpeakerInto(source, target) {
   const confirmed = window.confirm(
     t("speakers.registry.merge_confirm", { source: source.name, target: target.name })
   );
@@ -185,7 +217,7 @@ async function mergeSpeakerInto(source, target) {
   onPeopleMerged(source.id, target.id);
   // The source is gone; follow the data to the target so the panel stays open
   // on the person the fragments now belong to.
-  if (selectedSpeakerId === source.id) selectedSpeakerId = target.id;
+  if (selectedSpeakerId === source.id) setSelectedSpeakerId(target.id);
   await refreshSpeakerRegistry();
   if (selectedSpeakerId) await refreshSpeakerSamples(selectedSpeakerId);
 }
@@ -218,7 +250,7 @@ async function mergeSpeaker(source) {
       closeSpeakerPicker();
       // The source is gone; if it was selected, follow the data to the target.
       if (selectedSpeakerId === source.id) {
-        selectedSpeakerId = item.id;
+        setSelectedSpeakerId(item.id);
       }
       await refreshSpeakerRegistry();
       if (selectedSpeakerId) await refreshSpeakerSamples(selectedSpeakerId);
@@ -226,7 +258,7 @@ async function mergeSpeaker(source) {
   });
 }
 
-async function refreshSpeakerSamples(speakerId) {
+export async function refreshSpeakerSamples(speakerId) {
   if (!speakerId) {
     renderSamples([]);
     return;
@@ -240,14 +272,14 @@ async function refreshSpeakerSamples(speakerId) {
   }
 }
 
-async function refreshSpeakerRegistry(options = {}) {
+export async function refreshSpeakerRegistry(options = {}) {
   if (!speakerListEl) return;
   try {
     const speakers = await api("/api/speakers");
     renderSpeakers(speakers);
     onPeopleListed(speakers);
     if (selectedSpeakerId && !speakers.some((s) => s.id === selectedSpeakerId)) {
-      selectedSpeakerId = "";
+      setSelectedSpeakerId("");
       renderSamples([]);
     } else if (selectedSpeakerId && !options.keepSamples) {
       await refreshSpeakerSamples(selectedSpeakerId);
@@ -259,7 +291,7 @@ async function refreshSpeakerRegistry(options = {}) {
 
 async function openSpeakerRegistry() {
   if (!speakerRegistryDialog) return;
-  selectedSpeakerId = "";
+  setSelectedSpeakerId("");
   if (speakerCreateNameInput) speakerCreateNameInput.value = "";
   renderSamples([]);
   await refreshSpeakerRegistry();

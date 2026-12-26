@@ -166,6 +166,11 @@ def _normalised(key: str, options: dict | None) -> Any:
     return bool(value)
 
 
+def diarizes(options: dict | None) -> bool:
+    """Whether a run with these options tells the speakers apart."""
+    return _normalised("diarize", options)
+
+
 def first_changed_stage(old: dict | None, new: dict | None) -> Stage | None:
     """The earliest stage an ordered option changed between two orders.
 

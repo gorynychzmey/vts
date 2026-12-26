@@ -6573,6 +6573,16 @@ dialog:not([open]) {
   font-size: var(--fs-meta);
 }
 
+.reprocess-note {
+  margin: var(--sp-8) 0 0;
+  color: var(--ink-soft);
+  font-size: var(--fs-meta);
+}
+
+.reprocess-note[hidden] {
+  display: none;
+}
+
 .reprocess-start {
   display: flex;
   flex-wrap: wrap;

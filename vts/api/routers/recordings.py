@@ -328,7 +328,7 @@ async def reprocess_recording_endpoint(
     """Process a recording again from `start_stage`: a new run (201), or with
     `lock_token` an edit of its unfinished run (200 applied, 202 pending the
     running step). 409 `lock_required`, `lock_lost`, `archived`, `no_media`;
-    422 for a start after the first change.
+    422 for a stage the change or missing media rules out.
     """
     # vts-6ybt. The docstring is the OpenAPI description, capped at 300
     # characters for ChatGPT Actions.

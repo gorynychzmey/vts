@@ -91,10 +91,8 @@ async function loadProgressWeights() {
   try {
     const data = await api("/api/progress-weights");
     if (data && data.weights && typeof data.weights === "object") {
-      serverStepWeights = data.weights;
-      serverFinalFallback = Number.isFinite(Number(data.final_summary_fallback))
-        ? Number(data.final_summary_fallback)
-        : null;
+      const fallback = Number(data.final_summary_fallback);
+      setServerWeights(data.weights, Number.isFinite(fallback) ? fallback : null);
     }
   } catch {
     // keep nulls -> getStepWeight falls back to hardcoded STEP_WEIGHT_SECONDS
@@ -107,9 +105,9 @@ let uploadConfigLoad = null;
 function loadUploadConfig() {
   uploadConfigLoad = (async () => {
     try {
-      uploadConfig = await api("/api/uploads/config");
+      setUploadConfig(await api("/api/uploads/config"));
     } catch {
-      uploadConfig = null; // fall back to single-shot for all sizes
+      setUploadConfig(null); // fall back to single-shot for all sizes
     }
   })();
   return uploadConfigLoad;

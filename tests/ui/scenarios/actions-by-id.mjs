@@ -54,8 +54,8 @@ export async function run() {
 
     // ---- 1. share by source, with a page link ----
     const opened = await page
-      .evaluate((pageUrl) => {
-        if (typeof openShareDialog !== "function") return "openShareDialog is not defined";
+      .evaluate(async (pageUrl) => {
+        const { openShareDialog } = await import("/static/js/share.js");
         openShareDialog({
           key: "x",
           options: [{ tab: "summary", label: "Summary" }],
@@ -101,16 +101,15 @@ export async function run() {
     }
 
     // ---- 2. a source without pageUrl (every card) hides the button ----
-    await page.evaluate(() => {
+    await page.evaluate(async () => {
       document.getElementById("share-dialog")?.close();
-      if (typeof openShareDialog === "function") {
-        openShareDialog({
-          key: "y",
-          options: [{ tab: "summary", label: "Summary" }],
-          loadText: async () => "hello",
-          fileBase: "y",
-        });
-      }
+      const { openShareDialog } = await import("/static/js/share.js");
+      openShareDialog({
+        key: "y",
+        options: [{ tab: "summary", label: "Summary" }],
+        loadText: async () => "hello",
+        fileBase: "y",
+      });
     }).catch(() => {});
     const noLink = await page.evaluate(() => {
       const btn = document.getElementById("share-copy-link-btn");

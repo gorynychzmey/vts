@@ -339,17 +339,24 @@ export async function run() {
 
     // ---- merged and deleted in the registry ----
     from = requests.length;
-    await page.evaluate(([a, b]) => mergeSpeakerInto({ id: b, name: "Boris" }, { id: a, name: "Anna" }), [ANNA, BORIS]);
+    await page.evaluate(async ([a, b]) => {
+      const { mergeSpeakerInto } = await import("/static/js/person-picker.js");
+      await mergeSpeakerInto({ id: b, name: "Boris" }, { id: a, name: "Anna" });
+    }, [ANNA, BORIS]);
     hit = await waitRequest(requests, from, (r) => isList(r) && peopleOf(r.params).length === 1);
     if (!hit || peopleOf(hit.params)[0] !== ANNA) failures.push(`merging Boris into Anna should filter by Anna; sent ${sent(hit)}`);
     await expectChips(page, "#filter-people", ["Anna"], "after the merge");
 
     registry.people[0] = { ...registry.people[0], name: "Anne" };
-    await page.evaluate(() => refreshSpeakerRegistry());
+    await page.evaluate(async () => (await import("/static/js/person-picker.js")).refreshSpeakerRegistry());
     await expectChips(page, "#filter-people", ["Anne"], "after a rename");
 
     from = requests.length;
-    await page.evaluate((a) => deleteSpeaker({ id: a, name: "Anne" }), ANNA);
+    await page.click("#header-menu-btn");
+    await page.click("#speaker-registry-btn");
+    await page.locator("#speaker-list .speaker-name", { hasText: "Anne" }).locator("xpath=../..")
+      .locator("button.danger").click({ timeout: 4000 });
+    await page.click("#speaker-registry-close-btn");
     hit = await waitRequest(requests, from, isList);
     if (!hit || peopleOf(hit.params).length) failures.push(`deleting the chosen person should drop the filter; sent ${sent(hit)}`);
     await expectChips(page, "#filter-people", [], "after the delete");

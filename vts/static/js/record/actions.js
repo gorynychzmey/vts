@@ -4,8 +4,8 @@
 // ES module. It uses the classic scripts' globals: the by-id actions
 // (renameRecording, saveRecordingTags, downloadMediaFrom,
 // archiveRecordingConfirmed, deleteRecordingConfirmed, cancelRunConfirmed),
-// the voice dialog (openVoiceDialog), the share dialog (openShareDialog), the
-// tag field (createTagField, showCardTagsError, loadTags), closeAllMenus,
+// the voice dialog (openVoiceDialog), the
+// tag field (createTagField, showCardTagsError, loadTags),
 // onServerEvent, statusPred, displayNameFor, api, apiErrorText, apiErrorDetail,
 // actionErrorText and t — all defined by the time a module runs.
 //
@@ -41,6 +41,8 @@ import { openReprocessDialog } from "./reprocess-dialog.js";
 import { resultTabs } from "./tabs.js";
 import { followsContentRun } from "./task-state.js";
 import { reread } from "./load.js";
+import { closeAllMenus } from "../menus-focus.js";
+import { openShareDialog } from "../share.js";
 
 function shareLabel(tab) {
   if (tab.kind === "prompt") return tab.label;
@@ -131,7 +133,8 @@ export function reprocessEntry(ctx) {
   }
   let disabled = "";
   if (ctx.recording.archived_at) disabled = "record.reprocess_off.archived";
-  else if (!ctx.recording.has_media) disabled = "record.reprocess_off.no_media";
+  // Without media the saved text can still be worked on (the dialog says so).
+  else if (!ctx.recording.has_media && !ctx.recording.has_transcript) disabled = "record.reprocess_off.no_media";
   else if (deletingRun(ctx)) disabled = "record.deleting";
   return { run: null, label: "record.action.process_again", disabled };
 }

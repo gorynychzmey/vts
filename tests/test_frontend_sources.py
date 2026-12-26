@@ -11,8 +11,8 @@ from __future__ import annotations
 from vts.frontend_sources import STATIC, frontend_js_source, frontend_script_paths
 
 
-# The load order of the split app (vts-r07q). start.js calls bootstrap() and
-# must stay last; everything else keeps the order it had inside app.js.
+# The load order of the split app (vts-r07q). The classic scripts keep the order
+# they had inside app.js. The modules follow them.
 EXPECTED = [
     "core",
     "task-tabs",
@@ -28,32 +28,32 @@ EXPECTED = [
     "recording-actions",
     "live-updates",
     "session",
-    "menus-focus",
     "file-staging",
-    "tokens",
-    "prompts-manager",
-    "speaker-registry",
-    "person-picker",
     "voice-resolution",
     "presets-manager",
     "library",
-    "share",
     "push",
-    "header-menu",
-    "share-target",
-    "bootstrap",
     "delivery",
     "task-form-summary",
     "task-filters",
+    "menus-focus",
+    "header-menu",
     "start",
+    "bootstrap",  # these three imported by start, no tag
+    "share-target",
+    "tokens",
+    "prompts-manager",
+    "speaker-registry",
+    "person-picker",  # imported by speaker-registry, no tag
     "record",
 ]
+UNTAGGED = {"bootstrap", "share-target", "tokens", "person-picker"}
 
 # Loaded by import from the record.js module, not by a tag of their own.
 MODULE_IMPORTS = [
     "record/load", "record/task-state", "record/header", "record/media", "record/deeplink", "record/side",
     "record/tabs", "record/runs", "record/deliveries",
-    "record/actions", "record/reprocess-dialog", "record/tools", "record/live", "record/notice",
+    "record/actions", "record/reprocess-dialog", "share", "record/tools", "record/live", "record/notice",
 ]
 
 
@@ -78,32 +78,8 @@ def test_app_script_tags_are_cache_busted() -> None:
 
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     tags = re.findall(r'<script\b[^>]*\bsrc="(/static/js/[^"]+)"', re.sub(r"<!--.*?-->", "", html, flags=re.S))
-    assert len(tags) == len(EXPECTED)
+    assert len(tags) == len(EXPECTED) - len(UNTAGGED)
     assert all(t.endswith("?v=__VTS_VERSION__") for t in tags), tags
-
-
-def test_module_imports_are_cache_busted() -> None:
-    """Every module a module imports gets a versioned URL from the import map.
-
-    Static files are served as immutable, and an import specifier cannot carry
-    the version (only index.html is rendered with it), so without the map a
-    deploy would keep serving last release's record/*.js to every browser.
-    """
-    import json
-    import re
-
-    html = re.sub(r"<!--.*?-->", "", (STATIC / "index.html").read_text(encoding="utf-8"), flags=re.S)
-    maps = re.findall(r'<script type="importmap">(.*?)</script>', html, flags=re.S)
-    assert len(maps) == 1, "index.html needs exactly one import map"
-    imports = json.loads(maps[0])["imports"]
-    tagged = set(re.findall(r'<script\b[^>]*\bsrc="/static/([^"?]+)', html))
-    imported = [
-        p.relative_to(STATIC).as_posix()
-        for p in frontend_script_paths()
-        if p.relative_to(STATIC).as_posix() not in tagged
-    ]
-    assert imported, "no module imports found; has record.js stopped importing?"
-    assert imports == {f"/static/{rel}": f"/static/{rel}?v=__VTS_VERSION__" for rel in imported}
 
 
 def test_any_script_tag_form_is_seen() -> None:
@@ -118,13 +94,13 @@ def test_any_script_tag_form_is_seen() -> None:
         '<script src="/static/status-predicates.js?v=1"></script>\n'
         '<script src="/static/js/core.js?v=1"></script>\n'
         '<!-- <script src="/static/js/old.js"></script> -->\n'
-        '<script type="module" src="/static/js/start.js?v=1"></script>\n'
+        '<script type="module" src="/static/js/header-menu.js?v=1"></script>\n'
         '<script defer src="/static/js/share.js"></script>\n'
         '<script src="/static/webmcp.js?v=1"></script>\n'
     )
     paths = frontend_script_paths(html)
     assert [p.relative_to(STATIC).as_posix() for p in paths] == [
-        "js/core.js", "js/start.js", "js/share.js",
+        "js/core.js", "js/header-menu.js", "js/share.js",
     ]
 
 

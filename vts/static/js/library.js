@@ -34,6 +34,9 @@ let libraryLoaded = false;
 // boot that merely caught up with a load already under way.
 let libraryScope = null;
 let libraryItems = [];
+function setLibraryItems(items) {
+  libraryItems = items;
+}
 // Paged like the task list. Loading everything at once truncated at the
 // server's 200-row cap without saying so, and got slower with every recording.
 const libraryPaging = {

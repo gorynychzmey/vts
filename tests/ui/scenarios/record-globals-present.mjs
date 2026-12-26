@@ -38,15 +38,15 @@ const KEEP = [
   "bindTabsScrollHints", "updateTabsScrollHints",
   // recording actions
   "renameRecording", "saveRecordingTags", "downloadMediaFrom",
-  "openShareDialog", "archiveRecordingConfirmed",
+  "archiveRecordingConfirmed",
   "deleteRecordingConfirmed", "cancelRunConfirmed", "markRecordingSeen",
   // tags, menus and About
-  "createTagField", "showCardTagsError", "loadTags", "closeAllMenus", "aboutRow", "isHttpUrl",
+  "createTagField", "showCardTagsError", "loadTags", "aboutRow", "isHttpUrl",
   "renderRunAbout", "renderAboutSteps", "runWorkSeconds", "renderTaskTags", "appendTagParams", "setTagFilter",
   "tagFilterNames",
   // API and boot
   "api", "apiStatus", "apiErrorText", "apiErrorDetail", "buildPath", "recordPageId",
-  "bootstrapCommon", "loadUserContext",
+  "loadUserContext",
   // the list: rows, paging, row actions
   "pauseTask", "resumeTask", "findTaskEl", "cursorOf", "isNewerThan", "loadTasks",
   "updateHeadTail", "updateSentinel", "refreshTasksCount", "updateQueueWatcherFromDom",
