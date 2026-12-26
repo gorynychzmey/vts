@@ -1,6 +1,6 @@
 // A stub server for the live-library scenarios (vts-lzad): it orders and pages
 // /api/recordings like the endpoint (newest first by (listed_at, id), cursors,
-// `task_id` lookups, the `q` name filter, `only_new`) and holds the SSE stream open so a
+// `task_id` and `recording_id` lookups, the `q` name filter, `only_new`) and holds the SSE stream open so a
 // scenario can push task events into it. A stub answering /api/events with
 // JSON makes the page reconnect and reload lists on its own, which hides a
 // missing live update.
@@ -36,13 +36,17 @@ function cmp(a, b) {
 // opts.extra: recordings only a task_id lookup finds — listed, but further
 //   down than any loaded page.
 // opts.holdList(params): awaited before answering a list request (no
-//   task_id), so a scenario can keep a page in flight.
+//   lookup), so a scenario can keep a page in flight.
 // opts.holdAnswer(params): awaited after the answer to a list request was
 //   worked out, as a server that read its rows and was slow to answer.
+// opts.libraryOf(asUser): the recordings of an impersonated user.
+// opts.answers: path -> JSON for any other endpoint.
 export async function startLibraryLiveServer(library, opts = {}) {
   const extra = opts.extra || [];
   const requests = [];
   let sseRes = null;
+  let connections = 0;
+  let refusing = false;
   const emit = (event, payload) => {
     if (!sseRes) return false;
     sseRes.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
@@ -50,9 +54,13 @@ export async function startLibraryLiveServer(library, opts = {}) {
   };
   const server = http.createServer(async (req, res) => {
     const [url, qs] = req.url.split("?");
+    const asUser = new URLSearchParams(qs || "").get("as_user") || "";
+    const own = asUser && opts.libraryOf ? opts.libraryOf(asUser) : library;
     if (url === "/api/events") {
+      connections += 1;
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
       res.write(": connected\n\n");
+      if (refusing) { res.end(); return; }
       sseRes = res;
       req.on("close", () => { if (sseRes === res) sseRes = null; });
       return;
@@ -66,15 +74,22 @@ export async function startLibraryLiveServer(library, opts = {}) {
         const onlyNew = p.get("only_new") === "true";
         const match = (r) => (!q || (r.title || "").toLowerCase().includes(q)) && (!onlyNew || !r.seen_at);
         const taskIds = p.getAll("task_id");
+        const recordingIds = p.getAll("recording_id");
         let items;
-        if (taskIds.length) {
-          items = library.concat(extra).filter((r) => taskIds.includes(r.source_task_id) && match(r));
+        if (recordingIds.length) {
+          items = own.concat(extra).filter((r) => recordingIds.includes(r.id) && match(r));
+        } else if (taskIds.length) {
+          items = own.concat(extra).filter((r) => taskIds.includes(r.source_task_id) && match(r));
         } else {
           if (opts.holdList) await opts.holdList(p);
-          const listed = library.filter(match).sort(cmp);
+          const listed = own.filter(match).sort(cmp);
           if (p.get("after_ts")) {
             const after = { listed_at: p.get("after_ts"), id: p.get("after_id") };
             items = listed.filter((r) => cmp(r, after) > 0);
+            if (p.get("before_ts")) {
+              const before = { listed_at: p.get("before_ts"), id: p.get("before_id") };
+              items = items.filter((r) => cmp(r, before) < 0);
+            }
             if (p.get("order") !== "asc") items.reverse();
           } else if (p.get("before_ts")) {
             const before = { listed_at: p.get("before_ts"), id: p.get("before_id") };
@@ -84,11 +99,19 @@ export async function startLibraryLiveServer(library, opts = {}) {
           }
         }
         const limit = Number(p.get("limit") || 50);
-        const body = JSON.stringify({ items: items.slice(0, limit), total: library.filter(match).length });
-        if (opts.holdAnswer && !taskIds.length) await opts.holdAnswer(p);
+        const body = JSON.stringify({ items: items.slice(0, limit), total: own.filter(match).length });
+        if (opts.holdAnswer && !taskIds.length && !recordingIds.length) await opts.holdAnswer(p);
         res.end(body);
         return;
       }
+      const one = url.match(/^\/api\/recordings\/([^/]+)$/);
+      if (one) {
+        const found = own.concat(extra).find((r) => r.id === decodeURIComponent(one[1]));
+        if (!found) res.statusCode = 404;
+        res.end(JSON.stringify(found || { detail: "Recording not found" }));
+        return;
+      }
+      if (opts.answers && url in opts.answers) { res.end(JSON.stringify(opts.answers[url])); return; }
       res.end(JSON.stringify(url === "/api/tasks" ? [] : {}));
       return;
     }
@@ -105,15 +128,18 @@ export async function startLibraryLiveServer(library, opts = {}) {
     server, requests, emit,
     baseUrl: `http://localhost:${server.address().port}`,
     connected: () => Boolean(sseRes),
+    eventConnections: () => connections,
+    // The stream breaks; with `refuse`, every new one is ended at once too.
+    dropEvents: (refuse = false) => { refusing = refuse; sseRes?.end(); sseRes = null; },
   };
 }
 
 export const lookupsFor = (requests, taskId) =>
   requests.filter((p) => p.getAll("task_id").includes(taskId));
 
-// A request for the list itself: no cursor and no task lookup.
+// A request for the list itself: no cursor and no lookup.
 export const fullLoads = (requests) =>
-  requests.filter((p) => !p.get("task_id") && !p.get("after_ts") && !p.get("before_ts"));
+  requests.filter((p) => !p.get("task_id") && !p.get("recording_id") && !p.get("after_ts") && !p.get("before_ts"));
 
 // Polls a condition on the stub side (requests seen, stream open).
 export async function waitUntil(cond, ms) {

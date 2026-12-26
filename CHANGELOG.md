@@ -36,6 +36,9 @@ All notable changes to this project are documented in this file.
 - The Processing list and the library no longer lose recordings that arrive
   while the new ones are being loaded, the Processing list also none that
   arrive while the connection is interrupted. (vts-li5u)
+- The library shows what it missed while the connection was interrupted: new
+  recordings are announced, changed and deleted ones are updated in place. It
+  stayed as it was until the page was reloaded. (vts-vf72)
 - The banner for new tasks counts only those that match the filters of the list,
   also for a date outside UTC. (vts-i340)
 - "Process again" says in the language of the interface why a destination or a
