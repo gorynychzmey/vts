@@ -123,8 +123,11 @@ export async function run() {
         await page.waitForFunction(([s, l, b]) => document.documentElement.lang === l && document.querySelector(`${s} .list-row-state`).textContent !== b, [sel, locale, before]);
         // As it stands and as a fresh fit makes it: the same choice. The
         // language may bring a font file of its own, which moves the widths.
-        await page.waitForTimeout(50);
-        await page.evaluate(() => document.fonts.ready.then(() => null));
+        await page.waitForFunction((q) => {
+          const el = document.querySelector(`${q} .list-row-state`);
+          const { fontSize, fontFamily } = getComputedStyle(el);
+          return document.fonts.check(`${fontSize} ${fontFamily}`, el.textContent);
+        }, sel);
         await frames(page);
         const got = await readTags(page, sel);
         await page.evaluate((s) => fitRowTags(document.querySelector(`${s} .task-tags`)), sel);
