@@ -12,7 +12,12 @@
 //  5. A browser clock hours off the server's changes nothing.
 //  6. en, de, ru at 1100 and 375 px: the longest figure is wholly on screen
 //     and nothing scrolls sideways.
-//  7. The recording page's strip: the figure, and it runs on without events.
+//  7. The recording page's strip: the figure, and it runs on without events;
+//     the page does not wait for the measurements.
+//  8. A page that joins late or misses events: a wait it was loaded in, a step
+//     long under way, a total it had wrong, a status that overtakes the read
+//     after the download, an edit that starts the run from an earlier stage,
+//     and a reconnect. The phone row keeps its height while the run waits.
 import { launch } from "../harness.mjs";
 import { startRecordServer, openRecordPage } from "../record-stub.mjs";
 import { recording, recordApi, answerLookup } from "../record-media-fixture.mjs";
@@ -279,15 +284,104 @@ export async function run() {
     ]);
     await ru.page.close();
 
+    // ---- 8. joining late, missing events ----
+    const TO_TEXT = [...HEAD, "transcribe_segments", "merge_transcript", "prepare_llama_model", "prepare_summary_chunks"];
+    const late = [
+      // Three hours in the queue for the GPU, before the page was opened.
+      task(0, "waiting", { done: TO_FINAL, running: "summarize_final", started: 3 * HOUR, queue: "gpu" }),
+      // Half of the windows, the last one an unknown while ago: a part at most.
+      task(1, "running", { ...windows, started: 5 * HOUR, summary: [2, 5] }),
+      task(2, "running", { running: "download", length: null }),
+      task(3, "running", { done: TO_FINAL, running: "summarize_final" }),
+      task(4, "running", { done: HEAD, running: "transcribe_segments", transcribe: [0, 12] }),
+      task(5, "running", { ...windows, started: 1080, updated: 0, summary: [2, 5] }),
+    ];
+    let held = null; // answers to the read of run 2, while the test holds them
+    const lateStub = await start(late, {
+      onRequest: async (req, res, { path }) => {
+        if (path === `/api/tasks/${id(2)}` && held) await new Promise((go) => held.push(go));
+        return false;
+      },
+    });
+    const { page: phone, errors: lateErrors } = await openList(browser, lateStub.baseUrl, { width: 375 });
+    if (!(await until(() => lateStub.eventConnections() >= 1, 5000))) failures.push("late: no event stream");
+    const shows = async (what, n, want) => {
+      if (!(await until(async () => (await leftOf(phone, n)) === want, 4000))) {
+        failures.push(`${what}: "${await leftOf(phone, n)}", expected "${want}"`);
+      }
+    };
+    const status = (n, value, extra = {}) => lateStub.push("task_status", { task_id: id(n), data: { status: value, recording_id: `rec-${n}`, ...extra } });
+
+    // The pace of five hours counts double at most: 27 min of windows less one, and 12.
+    eq("a step long under way", await leftOf(phone, 1), "about 30 min left");
+    eq("loaded while it waits", await leftOf(phone, 0), "");
+    status(0, "running");
+    await shows("the wait it was loaded in is no work", 0, "about 10 min left");
+
+    const height = (n) => phone.evaluate((taskId) => Math.round(findTaskEl(taskId).getBoundingClientRect().height), id(n));
+    const before = await height(0);
+    status(0, "waiting", { queue: "gpu" });
+    await shows("waiting again", 0, "");
+    eq("the row keeps its height while the run waits", await height(0), before);
+
+    // A total that was too small: three of three, then four of twelve.
+    eq("a wrong total and the right one", await phone.evaluate((taskId) => {
+      const runtime = findTaskEl(taskId)._runtime;
+      const memory = { key: "", progress: 0, at: 0 };
+      const now = Date.now();
+      return [[3, 3], [4, 12], [6, 12]].map(([current, total]) => {
+        runtime.transcribe = { current, total };
+        rememberActiveStep(memory, runtime, "transcribe_segments", 0, now);
+        return Math.round(memory.progress * 100);
+      });
+    }, id(4)), [100, 33, 50]);
+
+    // The run waits for a slot while the read after the download is under way.
+    held = [];
+    late[2] = task(2, "queued", { done: ["download"] });
+    lateStub.push("step", { task_id: id(2), data: { name: "download", status: "completed" } });
+    if (!(await until(() => held.length === 1, 4000))) failures.push("no read after the download");
+    status(2, "waiting", { queue: "ffmpeg" });
+    status(2, "running");
+    lateStub.push("step", { task_id: id(2), data: { name: "extract_audio", status: "running" } });
+    await until(() => phone.evaluate((taskId) => findTaskEl(taskId)._runtime.currentStepName === "extract_audio", id(2)), 4000);
+    const releases = held;
+    held = null;
+    releases.forEach((go) => go());
+    await shows("the length from a read a status overtook", 2, "about 1 h left");
+    eq("and the step stays the event's", await phone.evaluate((taskId) => {
+      const runtime = findTaskEl(taskId)._runtime;
+      return [runtime.baseStatus, runtime.currentStepName, runtime.stepStatusByName.extract_audio];
+    }, id(2)), ["running", "extract_audio", "running"]);
+
+    // An edit elsewhere: the run is queued, and starts from the transcription.
+    late[3] = task(3, "queued", { done: HEAD });
+    status(3, "queued");
+    status(3, "running");
+    lateStub.push("step", { task_id: id(3), data: { name: "transcribe_segments", status: "running" } });
+    await shows("an edit that starts from an earlier stage", 3, "about 1 h left");
+
+    // Asleep while the run went on to its summary, and another was edited.
+    late[5] = task(5, "running", { done: TO_FINAL, running: "summarize_final" });
+    late[4] = task(4, "waiting", { done: TO_TEXT, queue: "gpu", running: "summarize_windows", summary: [1, 5] });
+    await phone.evaluate(() => resyncAfterReconnect());
+    eq("after a reconnect", [await leftOf(phone, 5), await leftOf(phone, 4)], ["about 10 min left", ""]);
+    // 98 s of steps, 720 of transcription and a quarter of 2160, of 3688 s.
+    eq("and the bar", await percentOf(phone, 4), await phone.evaluate(() => `${Math.round((50 + 2 + 1 + 1 + 4 + 720 + 30 + 540) / (58 + 720 + 30 + 2160 + 720) * 100)}%`));
+    if (lateErrors.length) failures.push("late: " + lateErrors.join("; "));
+    await phone.close();
+
     // ---- 7. the recording page ----
     const rec = recording("0f0f0f0f-7777-4222-8333-000000000001", {
       source_task_id: final.id, state: "processing", has_transcript: false, has_media: false,
     });
     const api = recordApi([rec]);
     delete api[`/api/recordings/${rec.id}`];
+    let measured = null; // releases the answer with the measurements
     const own = await start([{ ...final, recording_id: rec.id }], {
       api,
-      onRequest: (req, res, { path }) => {
+      onRequest: async (req, res, { path }) => {
+        if (path === "/api/progress-weights") await new Promise((go) => { measured = go; });
         const json = (body) => { res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(body)); return true; };
         if (req.method !== "GET") return false;
         if (path === `/api/recordings/${rec.id}` || path === `/api/recordings/by-task/${final.id}`) return json(rec);
@@ -300,6 +394,9 @@ export async function run() {
       });
       await record.setViewportSize({ width, height: 800 });
       const stripText = () => record.evaluate(() => document.querySelector("#record-progress .record-progress-time-left").textContent);
+      const drawn = await until(() => record.evaluate(() => !document.querySelector("#record-progress").hidden), 5000);
+      eq(`record at ${width}: drawn before the measurements, without a figure`, [drawn, await stripText()], [true, ""]);
+      measured();
       if (!(await until(async () => (await stripText()) !== "", 5000))) failures.push(`record at ${width}: no time left`);
       eq(`record at ${width}`, await stripText(), "about 6 min left");
       eq(`record at ${width}: sideways`, await record.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);

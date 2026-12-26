@@ -1,7 +1,7 @@
 // time-left.js — how long a step takes on this server, and the time a running run has left.
 // Classic script: shares the global scope with the files index.html loads before it.
 //
-// The server measures (GET /api/progress-weights: medians over recent runs,
+// The server measures (GET /api/progress-weights: averages over recent runs,
 // per second of the recording for the long steps); this file is the only place
 // that turns them into an estimate. The bar's shares (getStepWeight) use the
 // same numbers.
@@ -134,7 +134,8 @@ function rememberActiveStep(memory, runtime, step, partMs, now) {
   const { value } = computeActiveStepLocalProgress(runtime, step);
   const running = runtime.currentStepName === step && runtime.stepStatusByName[step] === "running";
   const startedAt = running ? runtime.currentStepStartedAt : null;
-  if (memory.key !== key) {
+  // The same attempt with a later start: an edit ran the step anew.
+  if (memory.key !== key || (startedAt !== null && startedAt > memory.at)) {
     memory.key = key;
     memory.progress = value;
     memory.at = now;
@@ -145,7 +146,8 @@ function rememberActiveStep(memory, runtime, step, partMs, now) {
       const known = Math.max(startedAt, runtime.updatedAt || 0, value > 0 ? now - partMs : 0);
       memory.at = Math.min(now, known);
     }
-  } else if (value > memory.progress) {
+  } else if (value !== memory.progress) {
+    // Back, too: a total that became known makes it less.
     memory.progress = value;
     memory.at = now;
   }
