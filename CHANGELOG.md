@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+- A Redis that is back after an interruption but refuses to write, for example
+  because its disk is full, no longer restarts the worker and interrupts the
+  runs in progress. A pause asked for before takes effect once Redis writes
+  again. (vts-cjpm)
+
 ## 1.15.9 — A command that says what does not work
 
 - `python -m vts.status`, run in a container of the installation, prints one

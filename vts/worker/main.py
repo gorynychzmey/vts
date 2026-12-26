@@ -10,6 +10,7 @@ import uuid
 from typing import Any
 
 from redis.asyncio import Redis
+from redis.exceptions import ResponseError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -75,6 +76,10 @@ _UNHELD_SWEEP_S = 5.0
 # How often the pool looks whether its active runs were deleted
 # (`WorkerPool.interrupt_deleted`): normally the cancel has told it at once.
 _DELETED_LOOK_S = 5.0
+
+# How long the pool waits before it repeats requests that Redis refused to take
+# (`WorkerPool._repeat_requests`): each attempt locks the rows of its runs.
+_REFUSED_PAUSE_S = 5.0
 
 # A rerun whose requested delete failed is set failed from these statuses
 # only: held by a worker, or stopped by the delete's own cancel (vts-6ybt).
@@ -363,6 +368,8 @@ class WorkerPool:
         # Redis did not answer for an active run: what was asked of the runs
         # is asked again once it does (`_repeat_requests`).
         self._requests_unknown = False
+        # Set while Redis answers but refuses these requests: when to try again.
+        self._refused_until: float | None = None
         self._next_unheld_sweep = 0.0
         self._next_deleted_look = 0.0
         # Active runs whose cancel flag was found to be left over (`admit`).
@@ -543,7 +550,9 @@ class WorkerPool:
             )
             atask.cancel()
             self._cancel_sent.add(task_id)
-        if self._requests_unknown:
+        if self._requests_unknown and (
+            self._refused_until is None or time.monotonic() >= self._refused_until
+        ):
             await self._repeat_requests()
 
     async def interrupt_deleted(self) -> None:
@@ -576,7 +585,13 @@ class WorkerPool:
     async def _repeat_requests(self) -> None:
         """Redis is back: request again what the rows say was asked of the
         active runs. A delete is committed although its cancel could not be
-        requested, and a Redis that was restarted may have lost its flags."""
+        requested, and a Redis that was restarted may have lost its flags.
+
+        One that answers but refuses to write (its disk is full, it is a
+        replica) must not end the loop and its other runs. The request is
+        repeated until it is taken: nothing else tells a step at work of a
+        pause."""
+        refused = False
         async with self._session_factory() as session:
             for task_id, atask in list(self._active.items()):
                 if atask.done() or task_id in self._cancel_sent:
@@ -592,8 +607,17 @@ class WorkerPool:
                 except OUTAGE_ERRORS as exc:
                     redis_outage.failed(exc)
                     return
+                except ResponseError as exc:
+                    # Said once, until all are taken.
+                    if self._refused_until is None and not refused:
+                        self._log.warning(
+                            "Redis refuses the pause or cancel of %s; trying again every %g s: %s",
+                            task_id, _REFUSED_PAUSE_S, exc,
+                        )
+                    refused = True
                 await session.commit()
-        self._requests_unknown = False
+        self._requests_unknown = refused
+        self._refused_until = time.monotonic() + _REFUSED_PAUSE_S if refused else None
 
     async def _drop_cancel_request(self, task_id: uuid.UUID) -> None:
         """Withdraw a cancel that is done with. Left up, it expires; so a Redis
