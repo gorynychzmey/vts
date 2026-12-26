@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## 1.15.11 — One look, and pauses that hold
+
+- Text sizes, spacing, corners and button heights are now consistent across the
+  whole interface; the presets dialog no longer runs off the edge of narrow
+  phones, and the names of voice samples are readable there. (vts-9q0k)
+- A pause pressed just as a recording starts waiting for speaker names no longer
+  stops it after the names are saved, even if Redis was unavailable in between.
+  (vts-3we4)
+- A pause pressed at that moment holds when changed settings, stored just
+  before, make the run go on instead of waiting. It was lost, and the run went
+  through to the end. (vts-vvjo)
+- Removed `features_donor_clone`, which was off by default and never matched. An
+  environment that still sets it is ignored. (vts-m7m4)
+
 ## 1.15.10 — Nothing is missed when a connection breaks
 
 - A Redis that is back after an interruption but refuses to write, for example
