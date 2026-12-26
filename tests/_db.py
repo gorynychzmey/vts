@@ -8,8 +8,13 @@ for free, so fixtures drop+recreate the schema around each test.
 """
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import os
+import tempfile
+from pathlib import Path
 
+import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.ext.compiler import compiles
@@ -21,8 +26,42 @@ TEST_DATABASE_URL = os.environ.get(
 )
 
 
+def lock_path(url: str) -> Path:
+    name = hashlib.sha256(url.encode()).hexdigest()[:16]
+    return Path(tempfile.gettempdir()) / f"vts-test-db-{name}.lock"
+
+
+_held_lock = None
+
+
+def claim_test_database() -> None:
+    """End this run if another one on this machine uses the same database.
+
+    Fixtures drop and recreate the schema, so two runs on one database break
+    each other: the failures look like regressions, and a pass proves nothing
+    (vts-d1k7). The lock goes with the process. `lockf`, not `flock`: this file
+    is imported under two names, and a process does not block itself with it.
+    """
+    global _held_lock
+    if _held_lock is not None:
+        return
+    # Not closed on success: closing it would give the lock back.
+    handle = open(lock_path(TEST_DATABASE_URL), "a")  # noqa: SIM115
+    try:
+        fcntl.lockf(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        pytest.exit(
+            "another test run is using this database; give this one its own "
+            "with VTS_TEST_DATABASE_URL, or wait for the other to end",
+            returncode=3,
+        )
+    _held_lock = handle
+
+
 def make_test_engine():
     """Create an async engine pointed at the test Postgres URL."""
+    claim_test_database()
     return create_async_engine(TEST_DATABASE_URL, echo=False)
 
 
