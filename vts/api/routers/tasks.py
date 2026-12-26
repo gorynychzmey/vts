@@ -79,7 +79,8 @@ from vts.services import task_status as _ts
 from vts.services.auth import AuthenticatedUser
 from vts.services.recording_state import was_started_from_a_version
 from vts.services.redis_bus import RedisBus, announce_status, task_status_data
-from vts.services.redis_outage import OUTAGE_ERRORS, limited, redis_outage
+from vts.services.redis_client import HEALTH_CHECK_SECONDS
+from vts.services.redis_outage import OUTAGE_ERRORS, get_message_or_fail, limited, redis_outage
 from vts.services.speaker_resolution import unresolved_voices_by_task
 from vts.services.storage import task_dir
 from vts.services.reprocess import (
@@ -1302,7 +1303,7 @@ async def get_events(
                     return
 
                 read = asyncio.ensure_future(
-                    pubsub.get_message(ignore_subscribe_messages=True, timeout=30.0)
+                    get_message_or_fail(pubsub, wait=HEALTH_CHECK_SECONDS)
                 )
                 waiters: set[asyncio.Future] = {read}
                 stop: asyncio.Future | None = None
@@ -1352,7 +1353,12 @@ async def get_events(
                         await read
                     continue
 
-                message = read.result()
+                try:
+                    message = read.result()
+                except OUTAGE_ERRORS as exc:
+                    # As above: the browser connects again and reads anew.
+                    redis_outage.failed(exc)
+                    return
                 if not message:
                     yield "event: ping\ndata: {}\n\n"
                     continue

@@ -21,6 +21,9 @@ All notable changes to this project are documented in this file.
 - A paused reprocessing whose deletion fails is shown as failed and can be
   deleted again. It stayed paused, and the worker tried again every five
   seconds for up to an hour. (vts-rqc5)
+- An open page notices within about half a minute that Redis has stopped
+  answering, connects again and shows what it missed. It stayed without updates
+  until it was reloaded. (vts-h2xu)
 
 ## 1.15.9 — A command that says what does not work
 
