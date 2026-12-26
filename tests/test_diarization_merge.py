@@ -593,7 +593,9 @@ def test_auto_noise_no_embedding_never_noise():
 
 
 def _spoken(*turns: tuple[str, str]) -> tuple[dict, list[dict], list[dict]]:
-    """An entry, its words (0.3 s each) and turns that cover them exactly."""
+    """An entry, its words (0.3 s each) and turns that cover them exactly.
+
+    A turn under three words is below `min_seconds` and absorbed beforehand."""
     words: list[dict] = []
     diar: list[dict] = []
     for speaker, text in turns:
@@ -620,13 +622,13 @@ def _spoken(*turns: tuple[str, str]) -> tuple[dict, list[dict], list[dict]]:
             id="start-of-a-sentence",
         ),
         pytest.param(
-            [("A", "Du hast Fragen, gell?"), ("B", "Ja, genau. Wegen dem"), ("A", "Vertrag also.")],
-            [("A", "Du hast Fragen, gell?"), ("B", "Ja, genau."), ("A", "Wegen dem Vertrag also.")],
+            [("A", "Du hast Fragen, gell?"), ("B", "Ja, genau. Wegen dem"), ("A", "Vertrag also hier.")],
+            [("A", "Du hast Fragen, gell?"), ("B", "Ja, genau."), ("A", "Wegen dem Vertrag also hier.")],
             id="an-answer-keeps-its-sentence",
         ),
         pytest.param(
-            [("A", "Das mag"), ("B", "ich nicht. Tausend Euro"), ("A", "mehr im Monat.")],
-            [("A", "Das mag ich nicht. Tausend Euro mehr im Monat.")],
+            [("A", "Das mag ich"), ("B", "gar nicht. Tausend Euro"), ("A", "mehr im Monat.")],
+            [("A", "Das mag ich gar nicht. Tausend Euro mehr im Monat.")],
             id="end-of-one-and-start-of-the-next",
         ),
         pytest.param(
@@ -640,8 +642,8 @@ def _spoken(*turns: tuple[str, str]) -> tuple[dict, list[dict], list[dict]]:
             id="without-punctuation-nothing-is-known",
         ),
         pytest.param(
-            [("A", "Das ist so. Ich bin"), ("B", "der Meinung, dass wir das ganz anders machen"), ("A", "sollten wir.")],
-            [("A", "Das ist so. Ich bin"), ("B", "der Meinung, dass wir das ganz anders machen"), ("A", "sollten wir.")],
+            [("A", "Das ist so. Ich bin"), ("B", "der Meinung, dass wir das ganz anders machen"), ("A", "sollten wir auch.")],
+            [("A", "Das ist so. Ich bin"), ("B", "der Meinung, dass wir das ganz anders machen"), ("A", "sollten wir auch.")],
             id="a-long-turn-is-a-turn",
         ),
         pytest.param(
