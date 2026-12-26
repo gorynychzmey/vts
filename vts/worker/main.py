@@ -26,6 +26,7 @@ from vts.api._helpers.recordings import (
     remove_files_of_deleted_run,
 )
 from vts.services.reprocess import (
+    PAUSE_WITHDRAWN_KEY,
     WORKER_HELD_STATUSES,
     is_being_deleted,
     on_rerun_failed,
@@ -400,15 +401,22 @@ class WorkerPool:
 
         Returns True if at least one task was admitted (spawned)."""
         admitted = False
+        # Runs taken with an old pause in this call, and those taken twice:
+        # Redis does not drop the flag, and the next turn tries again.
+        unpaused: set[uuid.UUID] = set()
+        put_off: set[uuid.UUID] = set()
         while len(self._active) < self._max_active:
             async with self._session_factory() as session:
                 repo = Repo(session)
                 # Not one whose coroutine is still here: an edit applied at a
                 # step boundary queues the run from inside it (vts-6ybt). It is
                 # admitted again once reaped.
-                task_id = await repo.dequeue_task(exclude=self._active.keys())
+                task_id = await repo.dequeue_task(exclude=self._active.keys() | put_off)
                 output = task_id and (await session.execute(
-                    select(Task.recording_id, Task.artifact_dir).where(Task.id == task_id)
+                    select(
+                        Task.recording_id, Task.artifact_dir,
+                        Task.options[PAUSE_WITHDRAWN_KEY].as_string().label("pause_withdrawn"),
+                    ).where(Task.id == task_id)
                 )).one_or_none()
                 if task_id is not None:
                     asked = await self._asked_of(task_id)
@@ -418,6 +426,12 @@ class WorkerPool:
                         await session.rollback()
                         break
                     canceled, paused = asked
+                    # An old pause still up, or not looked for beside a
+                    # cancel, has to go before the run may start (vts-3we4).
+                    marked = bool(output and output.pause_withdrawn)
+                    old_pause = marked and (canceled or paused)
+                    if marked and not old_pause:
+                        await repo.merge_task_options(task_id, {}, drop=(PAUSE_WITHDRAWN_KEY,))
                 await session.commit()
 
             if task_id is None:
@@ -441,7 +455,7 @@ class WorkerPool:
                 await self._drop_cancel_request(task_id)
                 paused = bool(await ask(self._bus.is_pause_requested(task_id)))
 
-            if paused:
+            if paused or old_pause:
                 # Admitting a task whose pause is still pending starts a step
                 # that the very next watch_cancels tick interrupts. Nothing
                 # clears the flag on that path, so the task is re-queued and the
@@ -452,6 +466,8 @@ class WorkerPool:
                 # run is queued, to be admitted by the next turn of this loop.
                 self._log.info("task %s has a pause pending before its start", task_id)
                 await self._settle_let_go(task_id)
+                if old_pause:
+                    (put_off if task_id in unpaused else unpaused).add(task_id)
                 continue
 
             # A cancel asked for since the look above stays: `watch_cancels`
@@ -684,9 +700,11 @@ class WorkerPool:
         own: its coroutine crashed (failed, with the error), a pause was
         withdrawn after the step had stopped for it, or it was never this
         pool's (a resume took a stale pause flag for a worker's) — queued, to
-        be taken again. With the pause flag up it is paused as asked. A flag
-        on any other run has nobody left to honour it and is withdrawn. Under
-        the run's lock, as a resume, a delete and an edit are.
+        be taken again. With the pause flag up it is paused as asked, unless
+        the run says that this pause was withdrawn (PAUSE_WITHDRAWN_KEY): then
+        only the flag goes. A flag on any other run has nobody left to honour
+        it and is withdrawn. Under the run's lock, as a resume, a delete and
+        an edit are.
 
         While Redis is away a paused run cannot be told from one to go on
         with: only a crash of the run's own is written then, and the rest is
@@ -717,7 +735,7 @@ class WorkerPool:
                 if crash is not None:
                     status = TaskStatus.failed
                     extra = {"error": str(crash), "failure_code": classify_failure_code(str(crash))}
-                elif flagged:
+                elif flagged and not (run.options or {}).get(PAUSE_WITHDRAWN_KEY):
                     status = TaskStatus.paused
                 else:
                     status = TaskStatus.queued
