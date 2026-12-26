@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file.
 
-## Unreleased
+## 1.15.10 — Nothing is missed when a connection breaks
 
 - A Redis that is back after an interruption but refuses to write, for example
   because its disk is full, no longer restarts the worker and interrupts the
