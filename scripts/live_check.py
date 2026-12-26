@@ -424,7 +424,7 @@ async def clean_up(report: Report, cleanup: Cleanup) -> None:
 
 
 async def ui_walk(
-    config: Config, api: Api, report: Report, cleanup: Cleanup, *, file: Path | None, until: float,
+    config: Config, report: Report, cleanup: Cleanup, *, file: Path | None, until: float,
 ) -> None:
     """Run the browser part and report its steps."""
     label = "UI file" if file else "UI link"
@@ -649,11 +649,11 @@ async def _walks(config: Config, api: Api, report: Report, cleanup: Cleanup, unt
                 older = timedelta(seconds=config.timeout + LEFTOVER_GRACE_SECONDS)
                 notes.append(f"{await cleanup.leftovers(older)} recordings")
         walks: list[tuple[str, Callable[[], Any]]] = [
-            ("UI link", lambda: ui_walk(config, api, report, cleanup, file=None, until=until)),
+            ("UI link", lambda: ui_walk(config, report, cleanup, file=None, until=until)),
         ]
         if config.file is not None:
             walks.append(
-                ("UI file", lambda: ui_walk(config, api, report, cleanup, file=config.file, until=until)))
+                ("UI file", lambda: ui_walk(config, report, cleanup, file=config.file, until=until)))
         walks.append(("MCP", lambda: mcp_walk(config, api, report, cleanup, until=until)))
         for name, walk in walks:
             if until - time.monotonic() < 5:
