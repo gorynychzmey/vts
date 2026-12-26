@@ -303,6 +303,9 @@ async function drawPage(id, early) {
   // One address per recording, whichever id the link carried. Replaced, not
   // pushed: the page adds no history entries (spec: tabs, not history).
   history.replaceState(null, "", "/r/" + found.recording.id + location.search + location.hash);
+  // The progress strip's shares and its time left. The page does not wait for
+  // them: the server may have to measure first.
+  const weights = loadProgressWeights();
   // The speakers decide the layout (column or not, which tabs), so they are
   // read before the first render: the page does not jump under the reader.
   // So are the runs: a remembered "About processing" tab opens at once.
@@ -322,6 +325,7 @@ async function drawPage(id, early) {
   });
   const ctx = makeContext(found);
   mountRecordPage(ctx);
+  void weights.then(() => ctx.live?.refresh());
   // A task changed while the page was loading — the followed one, another
   // run, or a rerun started meanwhile that the page has not read: read it
   // again, through the same coalesced re-read the events use. One read

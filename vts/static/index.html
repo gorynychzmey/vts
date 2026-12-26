@@ -871,7 +871,10 @@
             <!-- While the task runs (record/live.js): "Step N of M" and the
                  overall bar, as on the task card. -->
             <div id="record-progress" class="record-progress" hidden>
-              <div class="record-progress-step" aria-live="polite"></div>
+              <div class="record-progress-line">
+                <div class="record-progress-step" aria-live="polite"></div>
+                <div class="record-progress-time-left"></div>
+              </div>
               <div class="step-progress record-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"
                    data-i18n-aria-label="record.processing" aria-label="Processing">
                 <div class="step-progress-fill"></div>
@@ -1050,6 +1053,7 @@
             <span class="list-row-progress-track"><span class="list-row-progress-fill"></span></span>
             <span class="list-row-progress-text mono"></span>
           </span>
+          <span class="list-row-time-left"></span>
           <span class="task-tags hidden"></span>
         </div>
       </article>
@@ -1748,6 +1752,7 @@
          above it declare. The modules below run after all of them. -->
     <script src="/static/js/core.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/task-tabs.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/time-left.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/task-runtime.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/task-cards.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/list-rows.js?v=__VTS_VERSION__"></script>

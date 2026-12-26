@@ -53,7 +53,7 @@ from vts.services.recording_artifacts import (
 )
 from vts.services.storage import task_dir
 from vts.services.tags import keep_own_tags, preset_tag_ids, visible_preset_options
-from vts.services.task_progress import summary_progress_for_task
+from vts.services.task_progress import asr_progress_for_tasks, summary_progress_for_task
 
 
 class _UserLike(Protocol):
@@ -535,7 +535,7 @@ async def get_status(
     task = await repo.get_task_for_user(uuid.UUID(user.id), task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
-    asr_map = await repo.get_asr_progress_for_tasks([task.id])
+    asr_map = await asr_progress_for_tasks(repo, [task])
     stage = _stage_label(task)
     return TaskStatusResult(
         task_id=task.id,

@@ -347,7 +347,7 @@ CAPABILITIES: list[Cap] = [
             "GET /api/tasks/queue-positions",
             "GET /api/progress-weights",
         ],
-        "screen": "Processing rows (state line and progress bar) and the recording page's progress strip; SSE stream, polled queue positions",
+        "screen": "Processing rows (state line, progress bar and time left) and the recording page's progress strip; SSE stream, polled queue positions",
         "states": "queued/waiting/running",
     },
     # ---- Task artefacts ----

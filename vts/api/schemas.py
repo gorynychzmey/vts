@@ -159,8 +159,16 @@ class PresetOut(BaseModel):
 
 
 class ProgressWeightsOut(BaseModel):
+    # The user's own medians, in seconds: the bar's shares while the timings
+    # below cannot say.
     weights: dict[str, float]
     final_summary_fallback: float
+    # This server's averages over every user's recent runs (vts-jc0q), by step;
+    # all prompt steps count as `summarize_final`. A step without enough runs
+    # is in neither map. Long steps, per second of the recording:
+    step_seconds_per_audio_second: dict[str, float] = Field(default_factory=dict)
+    # The other steps, whatever the length:
+    step_seconds: dict[str, float] = Field(default_factory=dict)
 
 
 class DeliveryOut(BaseModel):
@@ -545,6 +553,9 @@ class TaskStatsOut(BaseModel):
     summary_chars: int | None = Field(default=None, ge=0)
     redacted_chars: int | None = Field(default=None, ge=0)
     media_seconds: int | None = Field(default=None, ge=0)
+    # The length of the recording the run works on, once known: the
+    # recording's own, the sum of joined files, or the media's.
+    recording_seconds: int | None = Field(default=None, ge=0)
     media_bytes: int | None = Field(default=None, ge=0)
     # None means diarization did not run (or its output is unreadable); 0 means
     # it ran and found nobody. The card distinguishes the two — it shows nothing

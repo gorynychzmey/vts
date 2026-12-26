@@ -14,7 +14,7 @@ from pathlib import Path
 from vts.api._helpers.base import _find_media_file
 from vts.api.schemas import TagOut, TaskCompactOut, TaskOut
 from vts.core.failures import classify_failure_code
-from vts.db.models import Recording, Tag, Task, TaskStatus
+from vts.db.models import Recording, StepStatus, Tag, Task, TaskStatus
 from vts.services import task_status as _ts
 from vts.services.recording_artifacts import (
     VENDOR_PROMPT_UNSET,
@@ -133,6 +133,7 @@ def _task_stats_for_serialization(
             media_bytes = None
         media_seconds = _media_seconds_for_file(media_file)
     return {
+        "recording_seconds": _recording_seconds(task, recording, media_seconds),
         "processing_seconds": _processing_seconds_for_task(task),
         "transcript_chars": _text_length_from_path(transcript_path, prefer_json_text_field=True),
         "summary_chars": _text_length_from_path(summary_path, prefer_json_text_field=False),
@@ -141,6 +142,31 @@ def _task_stats_for_serialization(
         "media_bytes": media_bytes,
         "speaker_count": _speaker_count_for_task(task),
     }
+
+
+def _recording_seconds(
+    task: Task, recording: Recording | None, media_seconds: int | None,
+) -> int | None:
+    """The length of the recording this run works on, None while unknown.
+
+    The recording's own length first: it is what the steps are measured by,
+    and a rerun knows it from the start. Files to be joined count together:
+    until they are, the media found is one of them. A download under way has
+    only a part of its media.
+    """
+    own = getattr(recording, "duration_sec", None)
+    if own:
+        return round(own)
+    if any(
+        step.name == "download" and step.status not in {StepStatus.completed, StepStatus.skipped}
+        for step in task.steps
+    ):
+        return None
+    parts = (task.options or {}).get("source_files")
+    if isinstance(parts, list) and len(parts) > 1:
+        lengths = [part.get("duration_sec") if isinstance(part, dict) else None for part in parts]
+        return round(sum(lengths)) if all(lengths) else None
+    return media_seconds or None
 
 
 def _speaker_count_for_task(task: Task) -> int | None:

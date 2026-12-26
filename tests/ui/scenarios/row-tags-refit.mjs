@@ -66,6 +66,8 @@ export async function run() {
         "/api/speakers": [], "/api/delivery-adapters": { adapters: [] }, "/api/delivery-credentials": [],
         "/api/delivery-targets": [], "/api/presets": [], "/api/me/default_preset": {}, "/api/tags": TAGS,
         "/api/tasks": [queued], "/api/tasks/count": { total: 1 }, "/api/tasks/queue-positions": {},
+        // The row reads its run when a worker takes it.
+        [`/api/tasks/${TID}`]: { ...queued, status: "running" },
       },
     });
     servers.push(stub);

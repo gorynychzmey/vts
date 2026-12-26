@@ -1,22 +1,112 @@
 // live-updates.js — in-place task refresh and SSE patches, queue positions.
 // Classic script: shares the global scope with the files index.html loads before it.
 
-// The number of statuses the row has been given. A read whose answer finds it
-// moved is older than the event that moved it.
-function statusRevision(runtime) {
-  return runtime.statusRevision || 0;
+// ---- a read of the run, and the events around it ----
+//
+// A runtime starts from a read of the run and follows its events. A later read
+// is the truth again (takeTaskRead), except for what an event moved while it
+// was on its way: the answer may be older than the event. So events number
+// what they move ("status", "step:<name>"), and a read remembers the number it
+// was asked at. The reads are numbered too: their answers may come in another
+// order.
+
+function noteMove(runtime, what) {
+  runtime.moves = (runtime.moves || 0) + 1;
+  runtime.movedAt = { ...runtime.movedAt, [what]: runtime.moves };
 }
 
-// Read the run a row shows: {task, stale}, or null when the row shows another
-// runtime by now or the answer is empty. `stale`: a status reached the row
-// while the read was on its way, so the answer may predate it and must not
-// undo it. Throws as api() does.
+function movedSince(runtime, what, since) {
+  return ((runtime.movedAt || {})[what] || 0) > since;
+}
+
+let readsAsked = 0;
+
+// To be called as a read of `runtime`'s run is sent, for takeTaskRead.
+function askRead(runtime) {
+  readsAsked += 1;
+  return { order: readsAsked, since: runtime.moves || 0 };
+}
+
+// What only events fill, and the step each belongs to: a read does not carry
+// it, so it stays, unless the step starts anew.
+const LIVE_ONLY_FIELDS = {
+  download: "download", mediaPhase: "download", segment: "segment_audio",
+  diarize: "diarize", llamaStatus: "prepare_llama_model",
+};
+// What both fill: an event may be a little ahead of the read.
+const STAGE_FIELDS = { transcribe: "transcribe_segments", summary: "summarize_windows" };
+
+// The step begins again from nothing (an edit): what it had reached is void.
+function voidStepProgress(runtime, step) {
+  const blank = createRuntime({});
+  for (const [field, owner] of Object.entries({ ...LIVE_ONLY_FIELDS, ...STAGE_FIELDS })) {
+    if (owner === step) runtime[field] = blank[field];
+  }
+}
+
+// Bring a runtime to a read of its run; `asked`: see askRead. Keeps the
+// object: a registered view holds it. A part the answer lacks stays as it is.
+function takeTaskRead(runtime, task, asked = askRead(runtime)) {
+  // A read asked for later has been taken already.
+  if ((runtime.readTaken || 0) > asked.order) return;
+  runtime.readTaken = asked.order;
+  const { since } = asked;
+  const fresh = createRuntime(task);
+  const keep = (...fields) => fields.forEach((field) => { fresh[field] = runtime[field]; });
+
+  // Changed on this page by the tag manager (setCardTags), which numbers
+  // nothing.
+  keep("tags");
+  if (!fresh.displayName) keep("displayName");
+  if (!task.capabilities) keep("capabilities");
+  if (!task.options) keep("diarizeEnabled", "enabledSteps", "summaryExpected", "promptResults", "promptRefs");
+  if (!task.stats) keep("stats");
+  if (!task.status || movedSince(runtime, "status", since)) {
+    keep("baseStatus", "awaitingStep", "failureCode", "failureError", "queue", "queuePosition", "unresolvedVoices", "updatedAt");
+  } else if (task.awaiting_step === undefined) {
+    keep("awaitingStep");
+  }
+
+  const moved = Object.keys(runtime.stepStatusByName).filter((step) => movedSince(runtime, `step:${step}`, since));
+  if (!Array.isArray(task.steps)) {
+    keep("stepStatusByName", "stepAttempts");
+  } else {
+    for (const step of moved) {
+      fresh.stepStatusByName[step] = runtime.stepStatusByName[step];
+      fresh.stepAttempts[step] = runtime.stepAttempts[step];
+    }
+  }
+  if (moved.length || !Array.isArray(task.steps)) {
+    keep("currentStepName", "failedStepName", "currentStepStartedAt");
+    fresh.transcriptReady ||= runtime.transcriptReady;
+    fresh.summaryReady ||= runtime.summaryReady;
+  }
+  if (fresh.taskStartedAt === null) keep("taskStartedAt");
+
+  const startsAnew = (step) => {
+    const attempt = runtime.stepAttempts[step] || 0;
+    return (attempt > 0 && (fresh.stepAttempts[step] || 0) !== attempt)
+      || (isStepFinishedStatus(runtime.stepStatusByName[step] || "") && !isStepFinishedStatus(fresh.stepStatusByName[step] || ""));
+  };
+  for (const [field, step] of Object.entries(LIVE_ONLY_FIELDS)) {
+    if (!startsAnew(step)) keep(field);
+  }
+  for (const [field, step] of Object.entries(STAGE_FIELDS)) {
+    const [live, read] = [runtime[field], fresh[field]];
+    const same = !task.progress || !read.total || read.total === live.total;
+    if (!startsAnew(step) && same && live.current > read.current) keep(field);
+  }
+  Object.assign(runtime, fresh);
+}
+
+// Read the run a row shows: {task, asked}, for takeTaskRead; null when the row
+// shows another runtime by now or the answer is empty. Throws as api() does.
 async function readTaskForRow(taskEl, taskId) {
   const runtime = taskEl._runtime;
-  const before = statusRevision(runtime);
+  const asked = askRead(runtime);
   const task = await api(`/api/tasks/${encodeURIComponent(taskId)}`);
   if (taskEl._runtime !== runtime || !task) return null;
-  return { task, stale: statusRevision(runtime) !== before };
+  return { task, asked };
 }
 
 // Refresh ONE task's runtime from the server and re-render it in place, WITHOUT
@@ -43,26 +133,19 @@ async function refreshTaskInPlace(taskId) {
     read = await readTaskForRow(taskEl, taskId);
   } catch (err) {
     if (apiStatus(err) === 404) leaveList();
+    // The run's next step event reads again (patchTaskStep).
+    else runtime.readFailed = true;
     return;
   }
+  if (!read) return;
+  const { task, asked } = read;
   // Resume with a free worker: "running" is announced before this answer
   // ("queued") arrives, and nothing would announce it again (vts-zswz).
-  if (!read || read.stale) return;
-  const { task } = read;
-  if (statusPred.leftProcessing(task.status) && leaveList()) return;
-  runtime.baseStatus = String(task.status || runtime.baseStatus);
-  runtime.awaitingStep = typeof task.awaiting_step === "string" ? task.awaiting_step : "";
-  if (task.capabilities) runtime.capabilities = task.capabilities;
-  if (task.stats) runtime.stats = parseTaskStats(task);
-  runtime.mediaReady = Boolean(task.media_path);
-  runtime.transcriptReady = Boolean(task.transcript_path);
-  runtime.summaryReady = Boolean(task.summary_path);
-  // The "(N)" on a row's "Resolve voices" button (vts-6ybt).
-  runtime.unresolvedVoices = Number.isInteger(task.unresolved_voices) ? task.unresolved_voices : null;
-  if (task.options && Array.isArray(task.options.prompt_results)) {
-    runtime.promptResults = task.options.prompt_results;
-  }
+  const moved = movedSince(runtime, "status", asked.since);
+  if (task.status && !moved && statusPred.leftProcessing(task.status) && leaveList()) return;
+  takeTaskRead(runtime, task, asked);
   renderTaskRuntime(taskEl);
+  updateQueueWatcherFromDom();
 }
 
 // Catch a card this tab just created up with what happened before it existed.
@@ -74,50 +157,7 @@ async function refreshTaskInPlace(taskId) {
 // the card is in the DOM: any event published after that reaches the card
 // itself, so between them nothing is lost.
 async function reconcileCreatedTask(taskId) {
-  const taskEl = findTaskEl(taskId);
-  if (!taskEl || !taskEl._runtime) return;
-  const runtime = taskEl._runtime;
-  let read;
-  try {
-    read = await readTaskForRow(taskEl, taskId);
-  } catch {
-    return;
-  }
-  if (!read) return;
-  const { task, stale } = read;
-  // Fill only steps no event has reported: an event that arrived during the
-  // fetch is newer than the response.
-  (Array.isArray(task.steps) ? task.steps : []).forEach((step) => {
-    const stepName = String((step && step.name) || "");
-    if (stepName && !(stepName in runtime.stepStatusByName)) {
-      runtime.stepStatusByName[stepName] = String(step.status || "");
-    }
-  });
-  if (!runtime.currentStepName) {
-    const runningStep = findStep(task, "running");
-    if (runningStep) {
-      runtime.currentStepName = runningStep.name;
-      runtime.currentStepStartedAt = parseIsoMs(runningStep.started_at);
-    }
-  }
-  if (!runtime.taskStartedAt) runtime.taskStartedAt = computeTaskStartedAt(task);
-  if (!runtime.completedStepMs) runtime.completedStepMs = computeCompletedStepMs(task);
-  // Same reasoning for the status: if an event moved it while the request was
-  // in flight, the response may predate that event and must not undo it.
-  // An answer without a status says nothing about one; it must not be read as
-  // a change to "" (which would take a Processing row off the list).
-  if (!stale && task.status && String(task.status) !== runtime.baseStatus) {
-    patchTaskStatus(
-      taskId,
-      task.status,
-      task.error || "",
-      task.failure_code || "",
-      task.queue,
-      typeof task.awaiting_step === "string" ? task.awaiting_step : undefined,
-    );
-  } else {
-    renderTaskRuntime(taskEl);
-  }
+  await refreshTaskInPlace(taskId);
 }
 
 function patchTaskStatus(taskId, status, errorMessage = "", failureCode = "", queue = undefined, awaitingStep = undefined) {
@@ -126,8 +166,11 @@ function patchTaskStatus(taskId, status, errorMessage = "", failureCode = "", qu
     return;
   }
   const runtime = taskEl._runtime;
-  runtime.statusRevision = statusRevision(runtime) + 1;
+  noteMove(runtime, "status");
+  const before = runtime.baseStatus;
   runtime.baseStatus = String(status || "");
+  // The run's row was written with it; what the page read before is older.
+  runtime.updatedAt = Date.now();
   // The backend emits awaiting_step alongside the status when a task pauses for
   // review (processor.py). Without copying it here, runtime.awaitingStep kept
   // its stale value from the last full load, so the resolve-voices button's
@@ -161,8 +204,12 @@ function patchTaskStatus(taskId, status, errorMessage = "", failureCode = "", qu
       updateQueueWatcherFromDom();
       return;
     }
-    // The event carries no voice count; the task read does.
-    if (statusPred.needsInput(runtime.baseStatus)) {
+    // The event carries no voice count; the task read does. Nor does it say
+    // which steps a run that a worker takes repeats: an edit may start it from
+    // an earlier stage, one made in the queue unannounced (vts-jc0q). specific
+    // statuses, not a group: a run back from a slot's queue goes on.
+    const started = runtime.baseStatus === "running" && before !== "running" && before !== "waiting";
+    if (statusPred.needsInput(runtime.baseStatus) || started) {
       void refreshTaskInPlace(taskId);
     }
   }
@@ -208,10 +255,19 @@ function patchTaskStep(taskId, name, status) {
   const runtime = taskEl._runtime;
   const stepName = String(name || "");
   const stepStatus = String(status || "");
+  const before = runtime.stepStatusByName[stepName];
   if (stepName) {
+    noteMove(runtime, `step:${stepName}`);
     runtime.stepStatusByName[stepName] = stepStatus;
   }
   if (stepStatus === "running") {
+    if (isStepFinishedStatus(before || "")) {
+      // An edit runs it anew, from its first attempt.
+      runtime.stepAttempts[stepName] = 1;
+      voidStepProgress(runtime, stepName);
+    } else if (before !== "running") { // else a read was faster than its event
+      runtime.stepAttempts[stepName] = (runtime.stepAttempts[stepName] || 0) + 1;
+    }
     runtime.currentStepName = stepName;
     runtime.failedStepName = "";
     runtime.currentStepStartedAt = Date.now();
@@ -249,6 +305,12 @@ function patchTaskStep(taskId, name, status) {
   }
   if (stepStatus === "completed" && stepName === "merge_transcript") {
     runtime.transcriptReady = true;
+  }
+  // The recording's length is known once its media is there. A read that
+  // failed is made up for: once per event, whether or not it succeeds.
+  if (runtime.readFailed || (stepStatus === "completed" && !runtime.stats.recordingSeconds)) {
+    runtime.readFailed = false;
+    void refreshTaskInPlace(taskId);
   }
   // When a finalize step completes a new prompt_results entry has been written
   // server-side. Re-fetch the task so the results dropdown picks it up without

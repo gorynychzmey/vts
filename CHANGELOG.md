@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented in this file.
 
+## 1.15.12 — How long it takes, and who is in it
+
+- A running recording shows about how much time is left, and the progress bar
+  moves evenly: both follow how long each step has recently taken on this server
+  and how long the recording is. Nothing is shown while a run waits for the GPU
+  or before the server has enough finished runs to go by. (vts-jc0q)
+- The Processing list and the library can be filtered by people from the voice
+  registry, by all of them or any. `GET /api/tasks`, `/api/tasks/count` and
+  `/api/recordings` take `person` and `person_match`. (vts-tjn4)
+- A recording whose media is gone can be processed again from its saved text:
+  a new summary, other prompts, a delivery. Steps that need the sound are
+  refused with a reason. (vts-y1g8)
+- A run edited after its summary had been made no longer shows the old summary's
+  progress until the new one begins. (vts-jc0q)
+- Old scripts are no longer kept after an update in browsers without import maps
+  (Safari before 16.4), and the header menu reacts sooner on a slow connection.
+  (vts-0n03)
+
 ## 1.15.11 — One look, and pauses that hold
 
 - Text sizes, spacing, corners and button heights are now consistent across the

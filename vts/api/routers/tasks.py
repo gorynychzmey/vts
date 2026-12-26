@@ -96,7 +96,7 @@ from vts.services.reprocess import (
     undo_failed_retry,
     unfinished_run_guard,
 )
-from vts.services.task_progress import summary_progress_for_task
+from vts.services.task_progress import asr_progress_for_tasks, summary_progress_for_task
 
 logger = logging.getLogger(__name__)
 
@@ -232,7 +232,7 @@ async def create_task(
     set_committed_value(task, "steps", [])
     queue_positions = await _get_cached_queue_positions(redis, repo, settings.redis_prefix)
     lane_positions = await _get_lane_positions(redis, settings.redis_prefix)
-    asr_progress = await repo.get_asr_progress_for_tasks([task.id])
+    asr_progress = await asr_progress_for_tasks(repo, [task])
     summary_progress = {task.id: summary_progress_for_task(task)}
     return serialize_task(
         task, queue_positions, asr_progress, summary_progress, lane_positions, recording,
@@ -442,7 +442,7 @@ async def list_tasks(
     queue_positions = await _get_cached_queue_positions(redis, repo, settings.redis_prefix)
     lane_positions = await _get_lane_positions(redis, settings.redis_prefix)
     task_ids = [task.id for task in tasks]
-    asr_progress = await repo.get_asr_progress_for_tasks(task_ids)
+    asr_progress = await asr_progress_for_tasks(repo, tasks)
     summary_progress = {task.id: summary_progress_for_task(task) for task in tasks}
     recordings = await repo.recordings_for_tasks(task_ids)
     vendor_prompt = await repo.vendor_prompt_id(uuid.UUID(user.id))
@@ -556,7 +556,7 @@ async def get_task(
     task = await _task_or_404(repo, user, task_id)
     queue_positions = await _get_cached_queue_positions(redis, repo, settings.redis_prefix)
     lane_positions = await _get_lane_positions(redis, settings.redis_prefix)
-    asr_progress = await repo.get_asr_progress_for_tasks([task.id])
+    asr_progress = await asr_progress_for_tasks(repo, [task])
     summary_progress = {task.id: summary_progress_for_task(task)}
     recording = await repo.recording_for_task(task.id)
     out = serialize_task(
@@ -590,7 +590,7 @@ async def update_task(
     await session.commit()
     queue_positions = await _get_cached_queue_positions(redis, repo, settings.redis_prefix)
     lane_positions = await _get_lane_positions(redis, settings.redis_prefix)
-    asr_progress = await repo.get_asr_progress_for_tasks([task.id])
+    asr_progress = await asr_progress_for_tasks(repo, [task])
     summary_progress = {task.id: summary_progress_for_task(task)}
     recording = await repo.recording_for_task(task.id)
     out = serialize_task(

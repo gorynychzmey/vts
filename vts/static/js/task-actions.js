@@ -136,15 +136,11 @@ async function resyncAfterReconnect() {
     await loadFirstPage();
     return;
   }
-  // Re-read the first page and patch the matching rows in place. Deliberately
-  // NOT refreshTaskInPlace() per row: that helper blanks runtime.awaitingStep
-  // when the response omits the field, which is safe for the one task it was
-  // written for but would silently disable controls (the resolve-voices
-  // action) across the whole list if any response came back partial. Patching
-  // from the list keeps the rows' DOM intact.
+  // Re-read the first page and bring the matching rows to it in place: one
+  // read for all of them, and the rows' DOM stays.
   let fresh;
   const { pageSize, epoch } = state.taskPaging;
-  const revisions = new Map(cards.map((el) => [el, statusRevision(el._runtime)]));
+  const askedAt = new Map(cards.map((el) => [el, askRead(el._runtime)]));
   try {
     // The list's own filters and view: a run that is no longer in Processing
     // must not come back as a row.
@@ -181,20 +177,18 @@ async function resyncAfterReconnect() {
     exhausted = page.length < pageSize;
   }
   // An event since the request is newer than this answer.
-  const unmoved = (el) => statusRevision(el._runtime) === revisions.get(el);
+  const unmoved = (el) => !movedSince(el._runtime, "status", askedAt.get(el).since);
   fresh.forEach((task) => {
-    if (!task || !task.id) return;
-    const el = findTaskEl(task.id);
-    if (!el || !el._runtime || !unmoved(el)) return;
-    patchTaskStatus(
-      task.id,
-      task.status,
-      task.error || "",
-      task.failure_code || "",
-      task.queue,
-      typeof task.awaiting_step === "string" ? task.awaiting_step : undefined,
-    );
+    const el = task && task.id ? findTaskEl(task.id) : null;
+    if (!el || !askedAt.has(el)) return;
+    if (unmoved(el) && statusPred.leftProcessing(task.status)) {
+      void dropTaskRow(el);
+      return;
+    }
+    takeTaskRead(el._runtime, task, askedAt.get(el));
+    renderTaskRuntime(el);
   });
+  updateQueueWatcherFromDom();
   // A row the fresh page should hold and does not left Processing while the
   // stream was down (it completed, or was cancelled). The fresh answer covers
   // everything from its last row up — or the whole list when it is not full.

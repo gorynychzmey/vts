@@ -4,7 +4,7 @@
 // task waits for voice labels.
 // ES module. It uses the classic scripts' globals: the event registry
 // (onServerEvent, registerRuntimeView), the card's runtime and its readers
-// (createRuntime, resolveActiveStep, computeOverallProgress, stepText),
+// (createRuntime, takeTaskRead, resolveActiveStep, computeOverallProgress, stepText),
 // statusPred, openVoiceDialog, reprocessRefusalText, showToast and t — all defined by the time a module runs.
 //
 // The page follows one run, ctx.task (record/task-state.js followedRunId):
@@ -54,16 +54,6 @@ const REFRESH_COALESCE_MS = 300;
 const RETRY_FIRST_MS = 1000;
 const RETRY_MAX_MS = 30000;
 
-// The runtime fields only events fill; a re-read of the task does not carry
-// them, so taking the read's values would throw the live progress away.
-const LIVE_ONLY_FIELDS = ["download", "segment", "diarize", "mediaPhase", "llamaStatus"];
-
-// A stage's progress from the read, unless the events are already further.
-function laterStage(read, live) {
-  if (live && read && live.total === read.total && live.current > read.current) return live;
-  return read;
-}
-
 // Mount the strip, the voice action and the event handlers, once per page;
 // ctx = {recording, task, speakers, media, tabs, refresh, render, ...}.
 // The handlers stay for the page's life and read ctx when an event comes,
@@ -76,6 +66,7 @@ function laterStage(read, live) {
 export function mountLive(ctx) {
   const strip = document.getElementById("record-progress");
   const stepLine = strip.querySelector(".record-progress-step");
+  const timeLeft = strip.querySelector(".record-progress-time-left");
   const bar = strip.querySelector(".record-progress-bar");
   const fill = bar.querySelector(".step-progress-fill");
   const barText = bar.querySelector(".step-progress-text");
@@ -129,7 +120,15 @@ export function mountLive(ctx) {
     fill.style.width = `${percent}%`;
     barText.textContent = overall.text;
     bar.setAttribute("aria-valuenow", String(percent));
+    renderTimeLeft();
   }
+
+  // The time runs on between two events: a prompt's step has none for minutes.
+  function renderTimeLeft() {
+    const text = runtime ? runTimeLeftText(runtime) : "";
+    if (timeLeft.textContent !== text) timeLeft.textContent = text;
+  }
+  setInterval(renderTimeLeft, 1000);
 
   // Rebuild the runtime from ctx.task, in place: the patchers hold the same
   // object through the registered view.
@@ -140,18 +139,13 @@ export function mountLive(ctx) {
       runtime = null;
       return;
     }
-    const fresh = createRuntime(ctx.task);
-    if (runtime && runtime.id === fresh.id) {
-      const live = {};
-      for (const field of LIVE_ONLY_FIELDS) live[field] = runtime[field];
-      live.transcribe = laterStage(fresh.transcribe, runtime.transcribe);
-      live.summary = laterStage(fresh.summary, runtime.summary);
-      Object.assign(runtime, fresh, live);
+    if (runtime && runtime.id === String(ctx.task.id)) {
+      takeTaskRead(runtime, ctx.task);
       return;
     }
     unregister?.();
-    runtime = fresh;
-    unregister = registerRuntimeView(fresh.id, { runtime, render: renderStrip });
+    runtime = createRuntime(ctx.task);
+    unregister = registerRuntimeView(runtime.id, { runtime, render: renderStrip });
   }
 
   // The voices nobody has named yet, noise aside.

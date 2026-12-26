@@ -47,7 +47,7 @@ from vts.db.repo import Repo
 from vts.services.auth import AuthenticatedUser
 from vts.services.media import probe_media
 from vts.services.storage import task_dir
-from vts.services.task_progress import summary_progress_for_task
+from vts.services.task_progress import asr_progress_for_tasks, summary_progress_for_task
 from vts.services.upload_order import resolve_order
 from vts.services.upload_session import UploadSession, part_name
 from vts.services.upload_set import UploadSetError, classify_suffixes, verify_probes
@@ -476,7 +476,7 @@ async def uploads_finalize(
             redis, existing_repo, settings.redis_prefix
         )
         lane_positions = await _get_lane_positions(redis, settings.redis_prefix)
-        asr_progress = await existing_repo.get_asr_progress_for_tasks([existing.id])
+        asr_progress = await asr_progress_for_tasks(existing_repo, [existing])
         summary_progress = {existing.id: summary_progress_for_task(existing)}
         existing_recording = await existing_repo.recording_for_task(existing.id)
         return serialize_task(

@@ -24,6 +24,7 @@ export const DEFAULT_API = {
   "/api/version": { version: "verify" },
   "/api/me": { requested_by: "tester", acting_as: "tester", is_admin: false },
   "/api/push/config": { enabled: false },
+  "/api/progress-weights": {},
   "/api/tasks": [],
   // The server's status flags: without them every predicate reads false, and
   // a status event takes a row off the Processing list (vts-6ybt).

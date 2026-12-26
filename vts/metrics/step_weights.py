@@ -7,6 +7,7 @@ Supports per-user window offset for adjusted divisors when summarizing.
 from __future__ import annotations
 
 from collections import namedtuple
+from statistics import fmean
 
 StepDuration = namedtuple("StepDuration", ["name", "duration_sec", "window_total"])
 
@@ -91,3 +92,58 @@ SEED_STEP_WEIGHTS: dict[str, float] = {
     "summarize_windows": 74.8,
 }
 SEED_FINAL_SUMMARY_FALLBACK: float = 514.4
+
+
+# ---- Per-server step timings (vts-jc0q) ----
+#
+# What the time left and the bar's shares are computed from. Unlike the weights
+# above they are the server's, not a user's, and a long step is measured
+# against the length of the recording.
+
+StepSample = namedtuple("StepSample", ["name", "duration_sec", "audio_sec"])
+StepTimings = namedtuple("StepTimings", ["per_audio_second", "seconds"])
+
+# Every prompt's step counts as one, under the summary's name: a prompt's own
+# step is called after its id, which belongs to a user.
+PROMPT_STEP = "summarize_final"
+
+# Steps whose time grows with the recording; the rest take their usual time.
+SCALED_STEPS: tuple[str, ...] = (
+    "transcribe_segments", "diarize", "summarize_windows", PROMPT_STEP,
+)
+
+
+_OUTLIER = 3
+
+
+def _capped_mean(values: list[float]) -> float:
+    most = _OUTLIER * median(values)
+    return fmean(min(value, most) for value in values)
+
+
+def aggregate_step_timings(samples: list[StepSample], *, min_samples: int) -> StepTimings:
+    """Per step: the mean seconds per second of audio for `SCALED_STEPS`, each
+    sample counted as at most `_OUTLIER` times their median, and the median
+    seconds for the rest. A step with fewer than `min_samples` is left
+    out: the client then shows no time left rather than a guess.
+
+    The long steps are added up, and means add up where medians of skewed
+    values fall short. Over 130 finished runs, each estimated from the ten
+    samples per step before it, the estimate came to 0.99 of the real time
+    with the mean, capped or not (84% within 1.5 times), and to 0.97 with the
+    median (82%). The cap is for the run that waited all night for the GPU.
+    The other steps are seconds beside them, and one stuck download must not
+    become everybody's."""
+    buckets: dict[str, list[float]] = {}
+    for sample in samples:
+        value = sample.duration_sec
+        if sample.name in SCALED_STEPS:
+            if not sample.audio_sec or sample.audio_sec <= 0:
+                continue
+            value = sample.duration_sec / sample.audio_sec
+        buckets.setdefault(sample.name, []).append(value)
+    known = {n: v for n, v in buckets.items() if len(v) >= max(min_samples, 1)}
+    return StepTimings(
+        per_audio_second={n: round(_capped_mean(v), 4) for n, v in known.items() if n in SCALED_STEPS},
+        seconds={n: round(median(v), 2) for n, v in known.items() if n not in SCALED_STEPS},
+    )

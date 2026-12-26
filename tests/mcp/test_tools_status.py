@@ -8,7 +8,8 @@ from tests.mcp.conftest import FakeRepo, FakeUser, FakeTask
 from vts.mcp.tools import get_status
 
 
-async def test_get_status_returns_snapshot() -> None:
+async def test_get_status_returns_snapshot(tmp_path) -> None:
+    import json
     from types import SimpleNamespace
     from vts.db.models import TaskStatus
 
@@ -20,12 +21,18 @@ async def test_get_status_returns_snapshot() -> None:
         user_id=uuid.UUID(user.id),
         source_url="x",
         status=TaskStatus.running,
+        artifact_dir=str(tmp_path),
         steps=[
             SimpleNamespace(name="transcribe_segments", status="running"),
         ],
     )
     repo.tasks[task_id] = t
-    repo._asr_progress[task_id] = (3, 10)
+    # A rerun writes its rows one by one: three so far, of ten segments.
+    repo._asr_progress[task_id] = (3, 3)
+    (tmp_path / "outputs").mkdir()
+    (tmp_path / "outputs" / "segments_manifest.json").write_text(
+        json.dumps({"segments": [{"segment_index": i} for i in range(10)]})
+    )
 
     result = await get_status(task_id=task_id, user=user, repo=repo)
     assert result.task_id == task_id

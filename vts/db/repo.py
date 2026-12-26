@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 
 from sqlalchemy import true as sa_true
-from sqlalchemy import Text, and_, delete, exists, false, func, or_, select, tuple_, update
+from sqlalchemy import Text, and_, case, delete, exists, false, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,7 +38,7 @@ from vts.db.models import (
     UserStepWeights,
     VoiceSample,
 )
-from vts.metrics.step_weights import StepDuration
+from vts.metrics.step_weights import PROMPT_STEP, SCALED_STEPS, StepDuration, StepSample
 from vts.services import task_status
 from vts.services.asr_payload import decompose_raw_json
 from vts.services.tags import TagExists, TagNameError, dedupe_names, normalize_tag_name, tag_key
@@ -54,6 +54,9 @@ from vts.services.recording_state import (
     state_for_status,
 )
 from vts.services.delivery_status import RETRYABLE_STATUSES
+
+# The shortest recording a long step is measured by.
+_MIN_MEASURED_AUDIO_SEC = 60.0
 
 # Sentinel for "argument not given", distinct from an explicit None (which
 # clears a field).
@@ -2419,6 +2422,59 @@ class Repo:
                     total = raw_total
             rows.append(StepDuration(name, duration, total))
         return rows
+
+    async def recent_step_samples(self, *, limit_per_step: int) -> list[StepSample]:
+        """How long the steps of recent runs took, every user's: the newest
+        `limit_per_step` of each step, with the length of the recording
+        (vts-jc0q). Names carry nothing of a user's: see `PROMPT_STEP`.
+
+        Only a step done whole in its first attempt says how long it takes. A
+        later attempt goes on from what the first left, and a step a rerun
+        kept has `finished_at` but no start. The time is wall time, so it
+        includes what the step waited for the GPU between its parts.
+        """
+        # Imported here: vts.pipeline imports this module.
+        from vts.pipeline.types import DAG_HEAD
+
+        name = case((Step.name.like("finalize:%"), PROMPT_STEP), else_=Step.name)
+        ranked = (
+            select(
+                name.label("name"),
+                Step.started_at.label("started_at"),
+                Step.finished_at.label("finished_at"),
+                Recording.duration_sec.label("audio_sec"),
+                func.row_number().over(
+                    partition_by=name, order_by=Step.finished_at.desc()
+                ).label("place"),
+            )
+            .join(Task, Step.task_id == Task.id)
+            .outerjoin(Recording, Task.recording_id == Recording.id)
+            .where(
+                Task.status == TaskStatus.completed,
+                Step.status == StepStatus.completed,
+                Step.attempt == 1,
+                Step.finished_at >= Step.started_at,
+                name.in_([*DAG_HEAD, PROMPT_STEP]),
+                # Not asked for, the step ends at once.
+                or_(
+                    Step.name != "diarize",
+                    func.lower(Task.options["diarize"].as_string()).in_(("true", "1", "yes", "on")),
+                ),
+                # An uploaded file is there already.
+                or_(Step.name != "download", Task.source_url.not_like("file://%")),
+                # Too short a recording measures the step's fixed cost.
+                or_(name.not_in(SCALED_STEPS), Recording.duration_sec >= _MIN_MEASURED_AUDIO_SEC),
+            )
+            .subquery()
+        )
+        rows = await self.session.execute(
+            select(ranked.c.name, ranked.c.started_at, ranked.c.finished_at, ranked.c.audio_sec)
+            .where(ranked.c.place <= limit_per_step)
+        )
+        return [
+            StepSample(name, (finished - started).total_seconds(), audio)
+            for name, started, finished, audio in rows
+        ]
 
     async def upsert_user_step_weights(
         self,
