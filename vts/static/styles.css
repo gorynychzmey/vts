@@ -18,7 +18,6 @@
   /* surfaces */
   --bg: #efeae0;
   --bg-tint-a: rgba(197, 83, 42, 0.10);
-  --bg-tint-b: rgba(47, 143, 115, 0.10);
   --bg-card: #fffdf8;
   --bg-sunk: #fdfbf5;
   --bg-inset: #fffdf7;
@@ -102,7 +101,6 @@
   --fs-meta: 11.5px;
   --fs-micro: 10.5px;
   --fs-title: 14.5px;
-  --fs-field: 14.5px;
 
   /* radii */
   --r-xs: 5px;
@@ -117,23 +115,12 @@
   /* metrics */
   --h-control: 34px;
   --h-control-sm: 28px;
-  --h-field: 50px;
-  --h-topbar: 60px;
-  --page: 880px;
-  --gutter: 16px;
 
   /* elevation */
   --sh-card: 0 1px 2px rgba(40, 30, 10, 0.04);
-  --sh-raise: 0 1px 2px rgba(40, 30, 10, 0.04), 0 20px 40px -34px rgba(40, 30, 10, 0.4);
   --sh-pop: 0 12px 32px -10px rgba(40, 30, 10, 0.32);
   --sh-modal: 0 30px 70px -24px rgba(20, 15, 5, 0.5);
-  --sh-accent: 0 8px 18px -8px rgba(197, 83, 42, 0.7);
-  --sh-accent-sm: 0 6px 14px -8px rgba(197, 83, 42, 0.8);
   --focus-ring: 0 0 0 3px rgba(197, 83, 42, 0.22);
-
-  /* pwa manifest, light: theme_color / background_color */
-  --pwa-theme: #c5532a;
-  --pwa-bg: #efeae0;
 
   /* One colour per speaker on the recording page (record/side.js): the
      speakers list, the transcript labels and the player. A speaker takes
@@ -156,7 +143,6 @@
 :root[data-theme="dark"] {
   --bg: #191512;
   --bg-tint-a: rgba(224, 122, 75, 0.14);
-  --bg-tint-b: rgba(47, 159, 125, 0.12);
   --bg-card: #221d18;
   --bg-sunk: #1e1a16;
   --bg-inset: #26201a;
@@ -217,15 +203,9 @@
   --neutral-bg-hover: #352d24;
 
   --sh-card: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --sh-raise: 0 1px 2px rgba(0, 0, 0, 0.4), 0 24px 48px -34px rgba(0, 0, 0, 0.8);
   --sh-pop: 0 14px 34px -10px rgba(0, 0, 0, 0.7);
   --sh-modal: 0 34px 80px -26px rgba(0, 0, 0, 0.85);
-  --sh-accent: 0 8px 18px -10px rgba(239, 131, 84, 0.6);
-  --sh-accent-sm: 0 6px 14px -9px rgba(239, 131, 84, 0.6);
   --focus-ring: 0 0 0 3px rgba(239, 131, 84, 0.3);
-
-  --pwa-theme: #191512;
-  --pwa-bg: #191512;
 
   --speaker-1: #82b1ee;
   --speaker-2: #ef9277;
@@ -244,7 +224,6 @@
   :root:not([data-theme="light"]) {
     --bg: #191512;
     --bg-tint-a: rgba(224, 122, 75, 0.14);
-    --bg-tint-b: rgba(47, 159, 125, 0.12);
     --bg-card: #221d18;
     --bg-sunk: #1e1a16;
     --bg-inset: #26201a;
@@ -295,14 +274,9 @@
     --neutral-bg: #2a241d;
     --neutral-bg-hover: #352d24;
     --sh-card: 0 1px 2px rgba(0, 0, 0, 0.4);
-    --sh-raise: 0 1px 2px rgba(0, 0, 0, 0.4), 0 24px 48px -34px rgba(0, 0, 0, 0.8);
     --sh-pop: 0 14px 34px -10px rgba(0, 0, 0, 0.7);
     --sh-modal: 0 34px 80px -26px rgba(0, 0, 0, 0.85);
-    --sh-accent: 0 8px 18px -10px rgba(239, 131, 84, 0.6);
-    --sh-accent-sm: 0 6px 14px -9px rgba(239, 131, 84, 0.6);
     --focus-ring: 0 0 0 3px rgba(239, 131, 84, 0.3);
-    --pwa-theme: #191512;
-    --pwa-bg: #191512;
     --speaker-1: #82b1ee;
     --speaker-2: #ef9277;
     --speaker-3: #72cfa0;
@@ -315,15 +289,6 @@
     color-scheme: dark;
   }
 }
-
-/* Back-compat aliases: names used by rules written before the token set was
-   expanded. --accent-2 is the old name for the success/running colour, which
-   now lives in the semantic --ok group. Keeping the alias means the existing
-   var() call sites keep working and get themed for free. */
-:root {
-  --accent-2: var(--ok);
-}
-
 
 * {
   box-sizing: border-box;
@@ -603,7 +568,6 @@ button:hover {
   font-weight: 800;
   letter-spacing: -0.01em;
 }
-
 
 input[type="file"] {
   border: 1px solid var(--line);
@@ -1489,7 +1453,6 @@ input[type="file"] {
   max-width: min(20rem, calc(100vw - 1rem));
 }
 
-
 .btn-menu {
   /* Absolute, not fixed: a fixed panel stays put while the page scrolls, so the
      menu floated over unrelated cards. The card deliberately does NOT clip (see
@@ -1705,7 +1668,7 @@ input[type="file"] {
   padding: 0.24rem 0.58rem;
   border: 1px solid var(--line);
   background: var(--bg-chip);
-  font-family: "IBM Plex Mono", monospace;
+  font-family: var(--font-mono);
   font-size: var(--fs-meta);
   text-transform: lowercase;
 }
@@ -3835,7 +3798,6 @@ dialog:not([open]) {
   font-size: var(--fs-meta);
 }
 
-
 /* One entry per delivery of a run: dot, destination, state; under them the
    reason, the link and "Retry" (record/deliveries.js). */
 .about-deliveries {
@@ -4275,7 +4237,6 @@ dialog:not([open]) {
   display: none;
 }
 
-
 /* Upload progress toast (Diana): uploading gave almost no feedback — a thin
    ring around the submit button, which said nothing about WHICH file of how
    many was in flight. Fixed to the corner so it survives the page scrolling
@@ -4528,7 +4489,6 @@ dialog:not([open]) {
   }
 }
 
-
 /* ---------- Task status at a glance (redesign v2) ----------
    Colour on the card edge and a dot in the header row, so scanning a long list
    does not mean reading every pill. Both come from the semantic token groups,
@@ -4646,7 +4606,6 @@ dialog:not([open]) {
   }
 }
 
-
 /* ---------- Filter row type (redesign v2) ----------
    The search field and the date inputs inherited the body's 16px, a full step
    above the pills and selects they sit next to. */
@@ -4655,7 +4614,6 @@ dialog:not([open]) {
 .library-filters input {
   font-size: var(--fs-ui);
 }
-
 
 /* ---------- Task section (redesign v2) ----------
    The list sits on the page background; the cards in it provide the surface.
@@ -4676,7 +4634,6 @@ dialog:not([open]) {
 .task-section .task {
   box-shadow: var(--sh-card);
 }
-
 
 /* ---------- Filter row (redesign v2) ----------
    Three shells instead of five bare controls: search with its magnifier, the
@@ -5041,7 +4998,6 @@ dialog:not([open]) {
   color: var(--ink-soft);
 }
 
-
 /* Similarity chip: a candidate one click from being bound. Needs its own rule —
    the global `button` style would otherwise render it as a filled accent
    button, which is how it first came out. */
@@ -5070,7 +5026,6 @@ dialog:not([open]) {
   font-weight: 700;
 }
 
-
 /* ---------- Active option pills (redesign v2) ----------
    A checked pill was indistinguishable from an unchecked one apart from the
    checkbox glyph itself, so a row of six pills gave no read on what the task
@@ -5097,7 +5052,6 @@ dialog:not([open]) {
   background: var(--bg-field);
   color: var(--ink);
 }
-
 
 /* ---------- Voice registry, single list (redesign v2) ----------
    The two-column layout put a person's fragments on the far side of the dialog
@@ -5372,7 +5326,6 @@ dialog:not([open]) {
   color: var(--ink-mute);
 }
 
-
 /* ---------- Preset pill and its menu (redesign v2) ----------
    Choosing a preset and saving one are the same subject, so they share one
    control. The separate "Save as preset" button is gone; the only sign the
@@ -5524,7 +5477,6 @@ dialog:not([open]) {
   text-overflow: ellipsis;
 }
 
-
 /* ---------- Delivery pill and picker (redesign v2) ----------
    Same shape as the preset control: a pill that opens a popover. The old
    summary line said "2 selected", which told the user less than the pill plus
@@ -5623,13 +5575,11 @@ dialog:not([open]) {
   color: var(--accent);
 }
 
-
 /* The player row is an <a> (it opens a real URL) among <button> rows; without
    this the UA underlines it and it reads as a different kind of thing. */
 .menu-item {
   text-decoration: none;
 }
-
 
 /* ---------- Manager dialogs: list + editor (redesign v2) ----------
    Shared by the prompts and presets managers. The list used to sit ABOVE the
@@ -5859,7 +5809,6 @@ dialog:not([open]) {
   }
 }
 
-
 /* The manager dialogs are two columns now, so the shared 640px cap clipped the
    editor's actions. Wider, but still bounded by the viewport. */
 .prompts-dialog,
@@ -5879,7 +5828,6 @@ dialog:not([open]) {
 .presets-dialog {
   overflow-x: hidden;
 }
-
 
 /* ---------- Preset editor (redesign v2) ----------
    The presets manager moved to the same list+editor shape as the prompts one.
@@ -6426,7 +6374,6 @@ dialog:not([open]) {
   stroke-linejoin: round;
 }
 
-
 .list-row-action[data-kind="voices"] {
   border-color: var(--accent);
   color: var(--accent-ink);
@@ -6580,8 +6527,6 @@ dialog:not([open]) {
      which hides from fitRowTags() that its label overflows. */
   max-width: none;
 }
-
-
 
 /* The reprocess dialog's footer (record/reprocess-dialog.js): why Start is
    off on the left, "Start from" attached to Start on the right. Wraps on a
