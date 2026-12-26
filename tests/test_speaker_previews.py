@@ -70,6 +70,8 @@ async def test_get_speaker_preview_audio_200(client, authed_app, tmp_path):
     r = await client.get(f"/api/tasks/{task_id}/speaker-previews/SPEAKER_00/0/audio")
     assert r.status_code == 200
     assert r.content == b"RIFFCLIPBYTES"
+    # vts-o8u0: the next user of a shared browser must not hear it from cache.
+    assert r.headers["cache-control"] == "private, no-store"
     assert r.headers["content-type"] == "audio/wav"
 
 

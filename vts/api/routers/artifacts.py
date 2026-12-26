@@ -250,6 +250,9 @@ async def get_media(
         path=str(media_file),
         filename=media_file.name,
         media_type=media_content_type(media_file),
+        # One URL for every user, and a browser cache is not keyed by cookie
+        # (vts-o8u0), as in get_recording_media.
+        headers={"Cache-Control": "private, no-store"},
     )
 
 
