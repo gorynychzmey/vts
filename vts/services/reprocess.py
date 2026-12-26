@@ -35,7 +35,7 @@ from vts.api._helpers.artifact_store import (
     stage_version_files,
 )
 from vts.api._helpers.base import _find_media_file, _is_path_within
-from vts.api.schemas import ReprocessPreview, ReprocessStageOut, stage_dependency_error
+from vts.api.schemas import ReprocessPreview, ReprocessStageOut, StageRefusal, stage_dependency_refusal
 from vts.db.models import (
     Recording,
     AsrSegment,
@@ -110,12 +110,14 @@ WORKER_HELD_STATUSES = (TaskStatus.running, TaskStatus.waiting)
 
 
 class ReprocessRefused(Exception):
-    """A reprocess that cannot start. `reason` is the API's `detail`."""
+    """A reprocess that cannot start. `reason` is the API's `detail`: a code,
+    or a sentence shared with POST /api/tasks, which then has its own `code`."""
 
-    def __init__(self, status_code: int, reason: str) -> None:
+    def __init__(self, status_code: int, reason: str, *, code: str | None = None) -> None:
         super().__init__(reason)
         self.status_code = status_code
         self.reason = reason
+        self.code = code
 
 
 class UnknownPrompt(ReprocessRefused):
@@ -164,9 +166,9 @@ async def unfinished_run_guard(session: AsyncSession) -> AsyncIterator[None]:
         raise RunInProgress() from exc
 
 
-def _dependency_error(options: dict) -> str | None:
+def _dependency_refusal(options: dict) -> StageRefusal | None:
     delivery = options.get("delivery") if isinstance(options.get("delivery"), list) else []
-    return stage_dependency_error(
+    return stage_dependency_refusal(
         transcript=bool(options.get("transcript", True)),
         diarize=bool(options.get("diarize", False)),
         speaker_no_manual_stop=bool(options.get("speaker_no_manual_stop", False)),
@@ -227,10 +229,12 @@ def preview_reprocess(
     )
     if limit is not None:
         selectable = {stage for stage in selectable if stage <= limit}
+    refusal = _dependency_refusal(options)
     return ReprocessPreview(
         first_changed=first,
         stages=[ReprocessStageOut(stage=s, selectable=s in selectable) for s in Stage],
-        error=_dependency_error(options),
+        error=refusal.text if refusal is not None else None,
+        error_code=refusal.code if refusal is not None else None,
     )
 
 
@@ -256,7 +260,8 @@ async def preview_for_dialog(
     `error` the first refusal a start with these settings would meet, as the
     start's own code (`archived`, `no_media`, `unknown_prompt`,
     `lock_required`, `lock_lost`, `being_deleted`, `not_editable`, or a
-    broken setting dependency as POST /api/tasks words it).
+    broken setting dependency as POST /api/tasks words it, whose code is in
+    `error_code`).
 
     `run` is the recording's unfinished run, which the dialog edits in place
     (compared with the options it will have, `expected_options`); without one
@@ -269,6 +274,7 @@ async def preview_for_dialog(
     changes.
     """
     refusal: str | None = None
+    code: str | None = None
     if run is None:
         preview = await preview_new_run(repo, recording, user_id, options)
         if lock_token is not None:
@@ -278,7 +284,7 @@ async def preview_for_dialog(
             try:
                 await check_start(repo, recording, user_id, options, Stage.download)
             except ReprocessRefused as exc:
-                refusal = exc.reason
+                refusal, code = exc.reason, exc.code
     else:
         from vts.services import edit_lock
 
@@ -302,10 +308,10 @@ async def preview_for_dialog(
                     base=expected_options(run),
                 )
             except ReprocessRefused as exc:
-                refusal = exc.reason
+                refusal, code = exc.reason, exc.code
     if refusal is None:
         return preview
-    return preview.model_copy(update={"error": refusal})
+    return preview.model_copy(update={"error": refusal, "error_code": code})
 
 
 async def base_run_options(repo: Repo, recording: Any) -> dict:
@@ -423,6 +429,7 @@ class PreparedOptions:
     dropped_delivery: list[str]
     # Why the delivery given cannot be honoured; the start refuses with it.
     delivery_error: str | None = None
+    delivery_error_code: str | None = None
 
 
 async def prepare_options(
@@ -444,6 +451,7 @@ async def prepare_options(
     options = dict(requested)
     dropped: list[str] = []
     error: str | None = None
+    code: str | None = None
     if inherited_delivery:
         kept: list[dict] = []
         for entry in options.get("delivery") or []:
@@ -461,11 +469,11 @@ async def prepare_options(
                 repo, user_id, options.get("delivery")
             )
         except DeliveryValidationError as exc:
-            error = str(exc)
+            error, code = str(exc), exc.code
     order = expected_options(run) if run is not None else recording.options
     return PreparedOptions(
         options=await align_options(repo, user_id, order, options),
-        dropped_delivery=dropped, delivery_error=error,
+        dropped_delivery=dropped, delivery_error=error, delivery_error_code=code,
     )
 
 
@@ -706,9 +714,9 @@ async def check_start(
     unfinished-run refusal is not here: the database index decides that one.
     """
     check_recording_state(recording)
-    error = _dependency_error(options)
-    if error is not None:
-        raise ReprocessRefused(422, error)
+    broken = _dependency_refusal(options)
+    if broken is not None:
+        raise ReprocessRefused(422, broken.text, code=broken.code)
     first = first_changed_stage(
         await comparable_order(repo, user_id, recording.options),
         await comparable_order(repo, user_id, options),
@@ -1884,9 +1892,9 @@ async def check_edit(
     downloaded yet."""
     if recording.archived_at is not None:
         raise ReprocessRefused(409, "archived")
-    error = _dependency_error(options)
-    if error is not None:
-        raise ReprocessRefused(422, error)
+    broken = _dependency_refusal(options)
+    if broken is not None:
+        raise ReprocessRefused(422, broken.text, code=broken.code)
     first = first_changed_stage(
         await comparable_order(repo, user_id, run.options if base is None else base),
         await comparable_order(repo, user_id, options),

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 from uuid import UUID
 
 from pydantic import (
@@ -411,14 +411,28 @@ class TaskCreateRequest(TaskOptionsIn):
         return self
 
 
-def stage_dependency_error(
+class StageRefusal(NamedTuple):
+    """A broken stage dependency: a code for a page to translate, and the
+    sentence the REST API and the MCP tools answer with."""
+
+    code: str
+    text: str
+
+
+def stage_dependency_error(**options: Any) -> str | None:
+    """The sentence of `stage_dependency_refusal`, or None."""
+    refusal = stage_dependency_refusal(**options)
+    return refusal.text if refusal is not None else None
+
+
+def stage_dependency_refusal(
     *,
     transcript: bool,
     diarize: bool,
     speaker_no_manual_stop: bool,
     prompts: list[str],
     delivery_variants: list[str | None],
-) -> str | None:
+) -> StageRefusal | None:
     """The first broken stage dependency of the EFFECTIVE task options, or None.
 
     The one copy of these rules, shared by POST /api/tasks and the MCP
@@ -426,9 +440,10 @@ def stage_dependency_error(
     they will be stored — after any preset is expanded.
     """
     if prompts and not transcript:
-        return "prompts require transcript"
+        return StageRefusal("prompts_need_transcript", "prompts require transcript")
     if any(v == "summary" for v in delivery_variants) and not prompts:
-        return "delivery variant 'summary' requires prompts"
+        return StageRefusal(
+            "delivery_needs_prompt", "delivery variant 'summary' requires prompts")
     # Delivering a prompt's result requires that prompt to actually run,
     # otherwise the delivery is queued for an artifact nothing will ever
     # produce and only fails much later, at delivery time (vts-as1i).
@@ -436,11 +451,15 @@ def stage_dependency_error(
     for variant in delivery_variants:
         variant = variant or ""
         if ":" in variant and variant not in selected:
-            return f"delivery variant {variant!r} needs that prompt selected"
+            return StageRefusal(
+                "delivery_needs_prompt",
+                f"delivery variant {variant!r} needs that prompt selected",
+            )
     if diarize and not transcript:
-        return "diarize requires transcript"
+        return StageRefusal("speakers_need_transcript", "diarize requires transcript")
     if speaker_no_manual_stop and not diarize:
-        return "speaker_no_manual_stop requires diarize"
+        return StageRefusal(
+            "no_stop_needs_speakers", "speaker_no_manual_stop requires diarize")
     return None
 
 
@@ -487,9 +506,11 @@ class ReprocessPreview(BaseModel):
     stages: list[ReprocessStageOut]
     # Why a start with these settings would be refused: the start's own code
     # (`archived`, `no_media`, `unknown_prompt`, `lock_required`, `lock_lost`,
-    # `being_deleted`, `not_editable`), or a broken stage dependency as POST
-    # /api/tasks words it.
+    # `being_deleted`, `not_editable`), or a broken stage dependency or a
+    # destination that cannot be used, as POST /api/tasks words it.
     error: str | None = None
+    # The code of an `error` that is a sentence, for the dialog to translate.
+    error_code: str | None = None
 
 
 class TaskUpdate(BaseModel):
