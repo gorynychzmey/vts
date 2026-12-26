@@ -2369,10 +2369,19 @@ input[type="file"] {
   margin: 0 0 var(--sp-12);
 }
 
-.record-progress-step {
+.record-progress-line {
+  /* The time left goes under the step where both do not fit. */
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 var(--sp-12);
   margin: 0 0 var(--sp-4);
   color: var(--ink-soft);
   font-size: var(--fs-meta);
+}
+
+.record-progress-step {
+  min-width: 0;
 }
 
 .record-resolve-voices {
@@ -6438,6 +6447,15 @@ dialog:not([open]) {
   background: var(--ok);
 }
 
+.list-row-time-left {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.list-row-time-left:empty {
+  display: none;
+}
+
 .list-row-sub .task-tags {
   /* No width of its own (basis 0): the tags get what the text on the line
      leaves free, and fitRowTags() (list-rows.js) shows the chips that fit
@@ -6460,6 +6478,35 @@ dialog:not([open]) {
 @media (max-width: 480px) {
   .list-row-progress-track {
     width: 3rem;
+  }
+
+  /* Beside the bar it would leave the step no room: a line of its own, which
+     the tags share. */
+  .has-time-left .list-row-sub {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    column-gap: var(--sp-10);
+  }
+
+  .has-time-left .list-row-state {
+    grid-area: 1 / 1 / 2 / 3;
+  }
+
+  .has-time-left .list-row-progress {
+    grid-area: 1 / 3;
+  }
+
+  .has-time-left .list-row-time-left {
+    grid-area: 2 / 1;
+  }
+
+  .has-time-left .list-row-time-left:empty {
+    display: block;
+    min-height: 1lh;
+  }
+
+  .has-time-left .list-row-sub .task-tags {
+    grid-area: 2 / 2 / 3 / 4;
   }
 }
 

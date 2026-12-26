@@ -56,7 +56,14 @@ What gets exposed (everything under `/api/tasks`, `/api/recordings`,
 - `POST /api/tasks` — submit by URL
 - `POST /api/tasks/upload` — upload a file (multipart)
 - `GET /api/tasks` — list
-- `GET /api/tasks/{id}` — status / progress
+- `GET /api/tasks/{id}` — status / progress. `stats.recording_seconds` is the
+  length of the recording the run works on, null until it is known
+- `GET /api/progress-weights` — how long the steps take. `step_seconds` (seconds)
+  and `step_seconds_per_audio_second` (for the steps that grow with the
+  recording: multiply by `recording_seconds`) are medians over this server's
+  recent runs, the same for every user; all prompts count as `summarize_final`,
+  and a step without enough runs is absent. `weights` and
+  `final_summary_fallback` are the calling user's own medians
 - `GET /api/tasks/{id}/transcript|summary|media` — fetch artifacts
 - `POST /api/tasks/pause|resume|archive` — task control
 - `DELETE /api/tasks` — batch delete of runs: each id forgets one processing

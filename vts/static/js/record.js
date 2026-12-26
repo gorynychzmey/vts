@@ -312,6 +312,9 @@ async function drawPage(id, early) {
       console.warn("reading the recording's runs failed", err);
       return [];
     }),
+    // The progress strip's shares and its time left; it does without on a
+    // failure.
+    loadProgressWeights(),
   ]);
   // A failed read of the followed run keeps the recording's own: the next
   // re-read tries again.

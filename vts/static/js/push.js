@@ -90,6 +90,7 @@ async function refreshPushState() {
 async function loadProgressWeights() {
   try {
     const data = await api("/api/progress-weights");
+    setServerStepTimings(data);
     if (data && data.weights && typeof data.weights === "object") {
       serverStepWeights = data.weights;
       serverFinalFallback = Number.isFinite(Number(data.final_summary_fallback))

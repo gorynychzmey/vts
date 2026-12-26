@@ -76,7 +76,10 @@ function createRuntime(task) {
     tags: tagList(task.tags),
     currentStepName: runningStep ? runningStep.name : failedStep ? failedStep.name : "",
     failedStepName: failedStep ? failedStep.name : "",
-    currentStepStartedAt: runningStep ? parseIsoMs(runningStep.started_at) : null,
+    currentStepStartedAt: runningStep ? fromServerClock(parseIsoMs(runningStep.started_at)) : null,
+    // For the time left (time-left.js).
+    stepAttempts: Object.fromEntries((task.steps || []).map((step) => [step.name, Number(step.attempt) || 0])),
+    updatedAt: fromServerClock(parseIsoMs(task.updated_at)),
     taskStartedAt: computeTaskStartedAt(task),
     completedStepMs: computeCompletedStepMs(task),
     mediaPhase: "",

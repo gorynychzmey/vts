@@ -4,7 +4,7 @@
 
 Every user-facing capability in VTS: what it acts on, what you can do, which states it moves through, which endpoint serves it, and where it lives in the interface. Rows are derived from the FastAPI route table, `vts/static/index.html`, the app scripts in `vts/static/js/`, `vts/static/i18n/en.js`, the `StrEnum`s in `vts/db/models.py`, and the Alembic migrations — nothing here is written from memory.
 
-**Counts:** 65 capabilities · 130 routes (100 in the OpenAPI schema, 30 hidden) · 43 MCP tools · 546 English UI strings.
+**Counts:** 65 capabilities · 130 routes (100 in the OpenAPI schema, 30 hidden) · 43 MCP tools · 551 English UI strings.
 
 ## Capabilities by entity
 
@@ -23,7 +23,7 @@ Every user-facing capability in VTS: what it acts on, what you can do, which sta
 | Resume | Resume processing from where it stopped | paused/failed/awaiting_input -> queued | `POST /api/tasks/resume` | Processing row — the row's one action (Resume, or Retry on a failed run) |
 | Archive (drop media, keep text) | — | -> archived | `POST /api/tasks/archive` | **No UI** — API path; the recording page archives the recording (`menu.archive`) |
 | Delete | Cancel processing | forgets one run; the recording, its files and its search chunks stay | `DELETE /api/tasks` | Recording page ⋮ menu — “Cancel processing” for a run still in Processing (confirm: `confirm.cancel_processing`) |
-| Watch live progress | Step {n} of {m}: {step} | queued/waiting/running | `GET /api/events`<br>`GET /api/tasks/queue-positions`<br>`GET /api/progress-weights` | Processing rows (state line and progress bar) and the recording page's progress strip; SSE stream, polled queue positions |
+| Watch live progress | Step {n} of {m}: {step} | queued/waiting/running | `GET /api/events`<br>`GET /api/tasks/queue-positions`<br>`GET /api/progress-weights` | Processing rows (state line, progress bar and time left) and the recording page's progress strip; SSE stream, polled queue positions |
 | Stage files before upload (add, reorder, remove) | Drop files here or pick them from disk | - | — | New Task card — `#file-drop`; the staging list is client-side, the upload itself uses `/api/uploads/*` |
 
 ### Task artefact

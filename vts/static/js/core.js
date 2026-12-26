@@ -500,6 +500,7 @@ function buildPath(path) {
 async function api(path, options = {}) {
   const headers = { ...(options.headers || {}) };
   const response = await fetch(buildPath(path), { ...options, headers });
+  noteServerClock(response.headers.get("date"));
   if (response.status === 401 && path.startsWith("/api/")) {
     const here = window.location.pathname + window.location.search;
     window.location.href = "/auth/login?next=" + encodeURIComponent(here);

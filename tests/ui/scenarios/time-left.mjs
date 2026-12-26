@@ -1,0 +1,315 @@
+// A running run says about how long it still takes, and the bar's shares go by
+// the length of the recording (vts-jc0q).
+//
+//  1. The arithmetic, with exact values: the active step's pace, a part under
+//     way, a step over its time, the rounding, and which steps count.
+//  2. The Processing list: the figure on a running row, none on a queued,
+//     waiting, paused or failed one, one that waits for names, or one whose
+//     length is not known; it follows progress events, goes while the run
+//     waits for a slot, and comes with the length after the download.
+//  3. The bar: the same steps weigh by the recording's length.
+//  4. Too few measurements: no figure anywhere, the bar works as before.
+//  5. A browser clock hours off the server's changes nothing.
+//  6. en, de, ru at 1100 and 375 px: the longest figure is wholly on screen
+//     and nothing scrolls sideways.
+//  7. The recording page's strip: the figure, and it runs on without events.
+import { launch } from "../harness.mjs";
+import { startRecordServer, openRecordPage } from "../record-stub.mjs";
+import { recording, recordApi, answerLookup } from "../record-media-fixture.mjs";
+import { STATUS_FLAGS } from "../status-flags.mjs";
+
+export const name = "time-left";
+
+const HOUR = 3600;
+// An hour of recording: transcription 12 min, voices 6, windows 36, a prompt 12.
+const WEIGHTS = {
+  weights: { download: 5, transcribe_segments: 100, summarize_windows: 50 },
+  final_summary_fallback: 500,
+  step_seconds_per_audio_second: {
+    transcribe_segments: 0.2, diarize: 0.1, summarize_windows: 0.6, summarize_final: 0.2,
+  },
+  step_seconds: {
+    download: 50, extract_audio: 2, trim_initial_silence: 1, segment_audio: 1, detect_language: 4,
+    merge_transcript: 0, prepare_llama_model: 30, prepare_summary_chunks: 0, pack_window_notes: 0,
+  },
+};
+const HEAD = ["download", "extract_audio", "trim_initial_silence", "segment_audio", "detect_language"];
+const TO_WINDOWS = [...HEAD, "transcribe_segments", "diarize", "merge_transcript", "prepare_llama_model", "prepare_summary_chunks"];
+const TO_FINAL = [...TO_WINDOWS, "summarize_windows", "pack_window_notes"];
+
+const id = (n) => `${String(n).padStart(8, "0")}-7777-4000-8000-000000000000`;
+const ago = (seconds) => new Date(Date.now() - seconds * 1000).toISOString();
+
+// `done` steps are kept ones: finished, with no start, as in a rerun.
+function task(n, status, { done = [], running = null, started = 0, attempt = 1, length = HOUR, updated = started, diarize = false, summary = [0, 0], transcribe = [0, 0], ...extra } = {}) {
+  const steps = done.map((step) => ({ name: step, status: "completed", attempt: 0, started_at: null, finished_at: ago(5000), message: null }));
+  if (running) steps.push({ name: running, status: "running", attempt, started_at: ago(started), finished_at: null, message: null });
+  return {
+    id: id(n), recording_id: `rec-${n}`, source_url: `https://example.com/v${n}`, source_title: `Run ${n}`,
+    status, awaiting_step: null, unresolved_voices: null, queue: null, queue_position: null,
+    transcript_path: null, summary_path: null, media_path: null, error_message: null, failure_code: null,
+    options: { transcript: true, diarize, prompts: [{ source: "system", id: "summary" }] },
+    steps, tags: [], capabilities: {},
+    created_at: `2026-12-14T12:00:${String(59 - n).padStart(2, "0")}.000000+00:00`, updated_at: ago(updated),
+    progress: { transcribe: { current: transcribe[0], total: transcribe[1] }, summary: { current: summary[0], total: summary[1] } },
+    stats: { recording_seconds: length }, ...extra,
+  };
+}
+
+async function serve(rows, { weights = WEIGHTS, api = {}, onRequest } = {}) {
+  return startRecordServer({
+    api: {
+      "/api/status-config": { status_flags: STATUS_FLAGS, tasks_page_size: 50 },
+      "/api/speakers": [], "/api/delivery-adapters": { adapters: [] }, "/api/delivery-credentials": [],
+      "/api/delivery-targets": [], "/api/presets": [], "/api/me/default_preset": {},
+      "/api/progress-weights": weights, "/api/tasks/queue-positions": {},
+      ...api,
+    },
+    async onRequest(req, res, ctx) {
+      if (onRequest && (await onRequest(req, res, ctx))) return true;
+      const json = (body) => { res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(body)); return true; };
+      if (ctx.path === "/api/tasks") return json(ctx.query.includes("before_ts") ? [] : rows);
+      if (ctx.path === "/api/tasks/count") return json({ total: rows.length });
+      const m = /^\/api\/tasks\/([^/]+)$/.exec(ctx.path);
+      const found = m && rows.find((row) => row.id === m[1]);
+      return found ? json(found) : false;
+    },
+  });
+}
+
+async function openList(browser, baseUrl, { width = 1100, locale = "en", init } = {}) {
+  const page = await browser.newPage({ viewport: { width, height: 900 } });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
+  await page.addInitScript((l) => localStorage.setItem("vts_locale", l), locale);
+  if (init) await page.addInitScript(init);
+  await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector("#task-list .task", { timeout: 8000 });
+  // The timings load last; the row takes them on its next tick.
+  await page.waitForFunction(() => serverStepTimings !== null, null, { timeout: 8000 });
+  await page.evaluate(() => document.querySelectorAll("#task-list .task").forEach((el) => renderTaskRuntime(el)));
+  return { page, errors };
+}
+
+// Polls an async condition; false when it did not come true in time.
+async function until(condition, timeout) {
+  for (const end = Date.now() + timeout; ;) {
+    if (await condition()) return true;
+    if (Date.now() > end) return false;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+const leftOf = (page, n) => page.evaluate(
+  (taskId) => document.querySelector(`#task-list [data-task-id="${taskId}"] .list-row-time-left`)?.textContent ?? null, id(n));
+const percentOf = (page, n) => page.evaluate(
+  (taskId) => document.querySelector(`#task-list [data-task-id="${taskId}"] .list-row-progress-text`)?.textContent ?? null, id(n));
+
+export async function run() {
+  const failures = [];
+  const eq = (what, got, want) => {
+    if (JSON.stringify(got) !== JSON.stringify(want)) failures.push(`${what}: ${JSON.stringify(got)}, expected ${JSON.stringify(want)}`);
+  };
+  const browser = await launch();
+  const stubs = [];
+  const start = async (...args) => { const stub = await serve(...args); stubs.push(stub); return stub; };
+  try {
+    const windows = { done: TO_WINDOWS, running: "summarize_windows" };
+    const rows = [
+      // Half of the windows in half of their time: 18 min, and 12 for the summary.
+      task(0, "running", { ...windows, started: 1080, updated: 0, summary: [2, 5] }),
+      task(1, "queued", { queue_position: 2 }),
+      task(2, "waiting", { ...windows, queue: "gpu", summary: [2, 5] }),
+      task(3, "paused", { done: TO_WINDOWS }),
+      task(4, "awaiting_input", { done: TO_WINDOWS, awaiting_step: "match_speakers" }),
+      task(5, "failed", { done: TO_WINDOWS }),
+      task(6, "running", { running: "download", length: null }),
+      // A resumed step: three of four windows were there when it started.
+      task(7, "running", { ...windows, attempt: 2, started: 5, updated: 0, length: 2 * HOUR, summary: [3, 5] }),
+      // The same place in a short and in a long recording.
+      task(8, "running", { done: HEAD, running: "transcribe_segments", length: 60, transcribe: [0, 1] }),
+      task(9, "running", { done: HEAD, running: "transcribe_segments", length: 10 * HOUR, transcribe: [0, 100] }),
+      // The voices are asked for, and are 6 minutes more.
+      task(10, "running", { done: HEAD, running: "transcribe_segments", diarize: true, transcribe: [0, 12] }),
+      task(11, "running", { done: HEAD, running: "transcribe_segments", transcribe: [0, 12] }),
+    ];
+    const stub = await start(rows);
+    const { page, errors } = await openList(browser, stub.baseUrl);
+
+    // ---- 1. the arithmetic ----
+    const active = (args) => page.evaluate((a) => Math.round(activeStepSecondsLeft(a) * 1000) / 1000, args);
+    const step = { usual: 1000, progress: 0, sinceProgress: 0, elapsed: null, part: 1 };
+    eq("a step just begun", await active(step), 1000);
+    eq("a step without parts, 400 s in", await active({ ...step, sinceProgress: 400, elapsed: 0 }), 600);
+    eq("a step over its time keeps a share of the overrun", await active({ ...step, sinceProgress: 2000, elapsed: 0 }), 300);
+    eq("half done at the usual pace", await active({ ...step, progress: 0.5, elapsed: 500, part: 0.25 }), 500);
+    // 1.5 times the usual pace, half believed: 1000 * (0.5 * 1.5 + 0.5) / 2
+    eq("half done, slower", await active({ ...step, progress: 0.5, elapsed: 750, part: 0.25 }), 625);
+    eq("a night of waiting counts as twice the time at most", await active({ ...step, progress: 0.5, elapsed: 36000, part: 0.25 }), 750);
+    eq("half done, resumed: its own pace is not known", await active({ ...step, progress: 0.5, part: 0.25 }), 500);
+    eq("the time runs on within a part", await active({ ...step, progress: 0.5, sinceProgress: 100, part: 0.25 }), 400);
+    eq("and no further than its end", await active({ ...step, progress: 0.5, sinceProgress: 1500, part: 0.25 }), 250);
+    const rounded = (seconds, shown = null) => page.evaluate(([s, was]) => roundedMinutesLeft(s, was), [seconds, shown]);
+    eq("rounding", await Promise.all([20, 59, 90, 540, 1500, 1690, 3500, 4330, 12600].map((s) => rounded(s))), [0, 1, 2, 9, 25, 30, 60, 70, 210]);
+    eq("a figure stays while the estimate is near it", [await rounded(1700, 25), await rounded(1300, 25), await rounded(1740, 25), await rounded(1200, 25)], [25, 25, 30, 20]);
+    eq("texts", await page.evaluate(() => [0, 1, 25, 60, 80].map(timeLeftText)), [
+      "less than a minute left", "about 1 min left", "about 25 min left", "about 1 h left", "about 1 h 20 min left",
+    ]);
+
+    // ---- 2. which rows say it ----
+    eq("a run in the middle of its windows", await leftOf(page, 0), "about 30 min left");
+    for (const [n, what] of [[1, "queued"], [2, "waiting for a slot"], [3, "paused"], [4, "waiting for names"], [5, "failed"], [6, "of unknown length"]]) {
+      eq(`a run ${what}`, await leftOf(page, n), "");
+    }
+    eq("a resumed step", await leftOf(page, 7), "about 40 min left"); // 18 + 24
+    eq("with the voices", await leftOf(page, 10), "about 1 h 10 min left"); // 12 + 6 + 36 + 12 + half a minute
+    eq("without the voices", await leftOf(page, 11), "about 1 h left"); // 60 and a half
+
+    // ---- 3. the bar ----
+    // A minute: 58 s of steps done, of 58 + 12 + 30 + 36 + 12; ten hours: 58 of 36088.
+    eq("the bar of a minute's recording", await percentOf(page, 8), "39%");
+    eq("the bar of ten hours", await percentOf(page, 9), "0%");
+
+    // ---- 2. it follows events ----
+    const task0 = { task_id: id(0) };
+    const becomes = (what, n, want) => until(async () => (await leftOf(page, n)) === want, 4000)
+      .then(async (ok) => { if (!ok) failures.push(`${what}: "${await leftOf(page, n)}", expected "${want}"`); });
+    if (!(await until(() => stub.eventConnections() >= 1, 5000))) failures.push("no event stream");
+    // 3 of 4 windows after 18 min: 36 min become 27, 6.75 of them left; and 12.
+    stub.push("summary_progress", { ...task0, data: { current: 3, total: 5 } });
+    await becomes("a window done sooner than usual", 0, "about 20 min left");
+    stub.push("task_status", { ...task0, data: { status: "waiting", queue: "gpu", recording_id: "rec-0" } });
+    await becomes("waiting for a slot", 0, "");
+    stub.push("task_status", { ...task0, data: { status: "running", recording_id: "rec-0" } });
+    await becomes("running again", 0, "about 20 min left");
+    for (const [step, status] of [["summarize_windows", "completed"], ["pack_window_notes", "completed"], ["summarize_final", "running"]]) {
+      stub.push("step", { ...task0, data: { name: step, status } });
+    }
+    await becomes("only the summary left", 0, "about 10 min left"); // 12
+    const later = (minutes) => page.evaluate(([taskId, ms]) => {
+      const runtime = findTaskEl(taskId)._runtime;
+      return runTimeLeftText(runtime, Date.now() + ms);
+    }, [id(0), minutes * 60000]);
+    eq("7 min on", await later(7), "about 5 min left");
+    eq("2 min over its time", await later(14), "about 2 min left");
+    eq("48 min over its time", await later(60), "about 9 min left");
+
+    const waited = await page.evaluate((taskId) => {
+      const runtime = findTaskEl(taskId)._runtime;
+      const now = Date.now();
+      timeLeftMemory.get(runtime.id).shown = null; // what the look ahead above left
+      runtime.baseStatus = "waiting";
+      runTimeLeftText(runtime, now);
+      runtime.baseStatus = "running";
+      return runTimeLeftText(runtime, now + 3600000);
+    }, id(0));
+    eq("an hour's wait for a slot is not taken for progress", waited, "about 10 min left");
+
+    rows[6].stats = { recording_seconds: HOUR };
+    rows[6].steps = task(6, "running", { done: ["download"] }).steps;
+    stub.push("step", { task_id: id(6), data: { name: "download", status: "completed" } });
+    await becomes("the length is known after the download", 6, "about 1 h left");
+    if (errors.length) failures.push("list: " + errors.join("; "));
+    await page.close();
+
+    // ---- 4. too few measurements ----
+    // Of the voices only: that run says nothing, the others do.
+    const some = structuredClone(WEIGHTS);
+    delete some.step_seconds_per_audio_second.diarize;
+    const few = await start(rows, { weights: some });
+    const fewList = await openList(browser, few.baseUrl);
+    eq("the voices are not measured", [await leftOf(fewList.page, 10), await leftOf(fewList.page, 11)], ["", "about 1 h left"]);
+    await fewList.page.close();
+    const none = await start(rows, { weights: { weights: WEIGHTS.weights, final_summary_fallback: 500 } });
+    const noneList = await openList(browser, none.baseUrl);
+    eq("nothing is measured", await Promise.all(rows.map((_, n) => leftOf(noneList.page, n))), rows.map(() => ""));
+    if (!/^\d+%$/.test(await percentOf(noneList.page, 11))) failures.push("without measurements the bar shows no percentage");
+    if (noneList.errors.length) failures.push("no measurements: " + noneList.errors.join("; "));
+    await noneList.page.close();
+
+    // ---- 5. a clock three hours fast ----
+    const final = task(0, "running", { done: TO_FINAL, running: "summarize_final", started: 360 });
+    const skewed = await start([final]);
+    const skewedList = await openList(browser, skewed.baseUrl, {
+      init: () => { const now = Date.now; Date.now = () => now() + 3 * 3600 * 1000; },
+    });
+    eq("with a clock three hours fast", await leftOf(skewedList.page, 0), "about 6 min left");
+    await skewedList.page.close();
+
+    // ---- 6. the languages, wide and narrow ----
+    // 60 min for an hour of recording, 2.33 of them here, and half a minute.
+    const long = task(0, "running", {
+      done: HEAD, running: "transcribe_segments", length: 2.33 * HOUR, transcribe: [0, 30],
+      source_title: "A recording with a rather long name that does not fit",
+      tags: [{ id: "t1", name: "meeting" }, { id: "t2", name: "a rather long tag" }],
+    });
+    const wide = await start([long]);
+    const texts = { en: "about 2 h 20 min left", de: "noch etwa 2 Std. 20 Min.", ru: "осталось ~2 ч 20 мин" };
+    for (const [locale, want] of Object.entries(texts)) {
+      for (const width of [1100, 375]) {
+        const list = await openList(browser, wide.baseUrl, { width, locale });
+        eq(`${locale} at ${width}`, await leftOf(list.page, 0), want);
+        const box = await list.page.evaluate(() => {
+          const row = document.querySelector("#task-list .task");
+          const el = row.querySelector(".list-row-time-left");
+          const r = el.getBoundingClientRect();
+          const outer = row.getBoundingClientRect();
+          const state = row.querySelector(".list-row-state").getBoundingClientRect();
+          return {
+            whole: el.scrollWidth <= el.clientWidth + 1 && r.width > 0 && r.left >= outer.left && r.right <= outer.right,
+            state: Math.round(state.width),
+            covers: r.left < state.right && state.left < r.right && r.top < state.bottom && state.top < r.bottom,
+            sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          };
+        });
+        eq(`${locale} at ${width}: wholly in the row`, box.whole, true);
+        eq(`${locale} at ${width}: over the step`, box.covers, false);
+        eq(`${locale} at ${width}: sideways`, box.sideways, 0);
+        if (box.state < 150) failures.push(`${locale} at ${width}: the step has only ${box.state} px left`);
+        await list.page.close();
+      }
+    }
+    const ru = await openList(browser, wide.baseUrl, { locale: "ru" });
+    eq("ru texts", await ru.page.evaluate(() => [0, 1, 2, 25, 60].map(timeLeftText)), [
+      "осталось меньше минуты", "осталась ~1 мин", "осталось ~2 мин", "осталось ~25 мин", "осталось ~1 ч",
+    ]);
+    await ru.page.close();
+
+    // ---- 7. the recording page ----
+    const rec = recording("0f0f0f0f-7777-4222-8333-000000000001", {
+      source_task_id: final.id, state: "processing", has_transcript: false, has_media: false,
+    });
+    const api = recordApi([rec]);
+    delete api[`/api/recordings/${rec.id}`];
+    const own = await start([{ ...final, recording_id: rec.id }], {
+      api,
+      onRequest: (req, res, { path }) => {
+        const json = (body) => { res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(body)); return true; };
+        if (req.method !== "GET") return false;
+        if (path === `/api/recordings/${rec.id}` || path === `/api/recordings/by-task/${final.id}`) return json(rec);
+        return answerLookup(res, path);
+      },
+    });
+    for (const width of [1100, 375]) {
+      const { page: record, errors: recordErrors } = await openRecordPage(browser, `${own.baseUrl}/r/${rec.id}`, {
+        allowStatus: (p, s) => s === 404,
+      });
+      await record.setViewportSize({ width, height: 800 });
+      const stripText = () => record.evaluate(() => document.querySelector("#record-progress .record-progress-time-left").textContent);
+      if (!(await until(async () => (await stripText()) !== "", 5000))) failures.push(`record at ${width}: no time left`);
+      eq(`record at ${width}`, await stripText(), "about 6 min left");
+      eq(`record at ${width}: sideways`, await record.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
+      // Two minutes on, and no event came: the page's own tick follows.
+      await record.evaluate(() => { const now = Date.now; Date.now = () => now() + 120000; });
+      if (!(await until(async () => (await stripText()) === "about 4 min left", 4000))) {
+        failures.push(`record at ${width}: two minutes on it says "${await stripText()}"`);
+      }
+      if (recordErrors.length) failures.push(`record at ${width}: ` + recordErrors.join("; "));
+      await record.close();
+    }
+  } finally {
+    await browser.close();
+    stubs.forEach((stub) => stub.close());
+  }
+  return failures;
+}

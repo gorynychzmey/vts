@@ -911,6 +911,15 @@ When Redis does not take the subscription within 2 s, the stream ends after `ser
 
 All progress events that fire at high rates are throttled by `event_throttle_hz` (default 4 Hz) per task per channel.
 
+## Time left and the bar's shares
+
+The browser computes both, in [`vts/static/js/time-left.js`](../vts/static/js/time-left.js), from what `GET /api/progress-weights` measured: medians over the newest 30 runs of each step on this server, read from the `steps` rows on request and kept for 10 minutes by the API process ([`vts/services/step_timings.py`](../vts/services/step_timings.py)). `transcribe_segments`, `diarize`, `summarize_windows` and the prompt steps are measured per second of the recording, the other steps in seconds.
+
+- Only a step done whole in its first attempt, in a completed run, is a measurement. A step a rerun kept, a resumed one, `diarize` where it was not asked for, and the `download` of an uploaded file are not.
+- A step's time is wall time, so what it usually waits for the GPU between two segments is part of the median. While a run is `waiting` itself, no time left is shown.
+- There is no figure while the length is unknown or a step still to come has fewer than `progress_weights_min_samples` measurements. The bar then uses the user's own medians for the steps that lack one.
+- `progress_weights_enabled: false` switches the measuring off, and the time left with it.
+
 ## Task options
 
 `POST /api/tasks` supports stage control options:

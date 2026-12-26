@@ -108,6 +108,9 @@ async def test_only_whole_first_attempts_of_completed_runs_count(factory):
             ("transcribe_segments", 360),
             # Kept from an earlier run: finished, never started here.
             ("download", 0, {"started_at": None, "attempt": 0}),
+            ("extract_audio", 0, {"started_at": None}),
+            # The clock was set back meanwhile.
+            ("segment_audio", -3),
             # Resumed: the second attempt did only what the first left.
             ("summarize_windows", 5, {"attempt": 2}),
             ("summarize_final", 9, {"status": StepStatus.failed}),

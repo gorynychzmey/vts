@@ -90,6 +90,7 @@ async function reconcileCreatedTask(taskId) {
   (Array.isArray(task.steps) ? task.steps : []).forEach((step) => {
     const stepName = String((step && step.name) || "");
     if (stepName && !(stepName in runtime.stepStatusByName)) {
+      runtime.stepAttempts[stepName] = Number(step.attempt) || 0;
       runtime.stepStatusByName[stepName] = String(step.status || "");
     }
   });
@@ -97,7 +98,7 @@ async function reconcileCreatedTask(taskId) {
     const runningStep = findStep(task, "running");
     if (runningStep) {
       runtime.currentStepName = runningStep.name;
-      runtime.currentStepStartedAt = parseIsoMs(runningStep.started_at);
+      runtime.currentStepStartedAt = fromServerClock(parseIsoMs(runningStep.started_at));
     }
   }
   if (!runtime.taskStartedAt) runtime.taskStartedAt = computeTaskStartedAt(task);
@@ -212,6 +213,7 @@ function patchTaskStep(taskId, name, status) {
     runtime.stepStatusByName[stepName] = stepStatus;
   }
   if (stepStatus === "running") {
+    runtime.stepAttempts[stepName] = (runtime.stepAttempts[stepName] || 0) + 1;
     runtime.currentStepName = stepName;
     runtime.failedStepName = "";
     runtime.currentStepStartedAt = Date.now();
@@ -249,6 +251,10 @@ function patchTaskStep(taskId, name, status) {
   }
   if (stepStatus === "completed" && stepName === "merge_transcript") {
     runtime.transcriptReady = true;
+  }
+  // The recording's length is known once its media is there.
+  if (stepStatus === "completed" && stepName === "download" && !runtime.stats.recordingSeconds) {
+    void refreshTaskInPlace(taskId);
   }
   // When a finalize step completes a new prompt_results entry has been written
   // server-side. Re-fetch the task so the results dropdown picks it up without

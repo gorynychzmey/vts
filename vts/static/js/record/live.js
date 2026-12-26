@@ -76,6 +76,7 @@ function laterStage(read, live) {
 export function mountLive(ctx) {
   const strip = document.getElementById("record-progress");
   const stepLine = strip.querySelector(".record-progress-step");
+  const timeLeft = strip.querySelector(".record-progress-time-left");
   const bar = strip.querySelector(".record-progress-bar");
   const fill = bar.querySelector(".step-progress-fill");
   const barText = bar.querySelector(".step-progress-text");
@@ -129,7 +130,15 @@ export function mountLive(ctx) {
     fill.style.width = `${percent}%`;
     barText.textContent = overall.text;
     bar.setAttribute("aria-valuenow", String(percent));
+    renderTimeLeft();
   }
+
+  // The time runs on between two events: a prompt's step has none for minutes.
+  function renderTimeLeft() {
+    const text = runtime ? runTimeLeftText(runtime) : "";
+    if (timeLeft.textContent !== text) timeLeft.textContent = text;
+  }
+  setInterval(renderTimeLeft, 1000);
 
   // Rebuild the runtime from ctx.task, in place: the patchers hold the same
   // object through the registered view.

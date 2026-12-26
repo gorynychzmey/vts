@@ -117,6 +117,10 @@ function estimateFinalSummaryWeight(runtime) {
 const DIARIZE_TO_TRANSCRIBE = 1.0;
 
 function getStepWeight(runtime, stepName) {
+  // As the time left counts it, for this recording's length (time-left.js).
+  // The medians below, blind to the length, fill in what is not measured.
+  const measured = measuredStepSeconds(runtime, stepName);
+  if (measured !== null) return measured;
   if (stepName === "summarize_final" || stepName.startsWith("finalize:")) {
     return estimateFinalSummaryWeight(runtime);
   }
@@ -215,6 +219,7 @@ function parseTaskStats(task) {
     redactedChars: parseNonNegativeInt(stats && stats.redacted_chars),
     mediaSeconds: parseNonNegativeInt(stats && stats.media_seconds),
     mediaBytes: parseNonNegativeInt(stats && stats.media_bytes),
+    recordingSeconds: parseNonNegativeInt(stats && stats.recording_seconds),
     // null when diarization did not run, 0 when it ran and found nobody —
     // parseNonNegativeInt keeps both distinguishable (null vs 0).
     speakerCount: parseNonNegativeInt(stats && stats.speaker_count),

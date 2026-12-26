@@ -154,17 +154,20 @@ function renderTaskRowRuntime(rowEl) {
   }
 
   const line = rowStateLine(runtime);
-  // What the tags beside them get depends on the text, on the bar being there
-  // and on its percentage's length (a monospaced font). Events that change
-  // none of the three measure nothing.
+  // What the tags beside them get depends on the text, on the bar being there,
+  // on its percentage's length (a monospaced font) and on the time left.
+  // Events that change none of them measure nothing.
   const overall = line.progress ? computeOverallProgress(runtime) : null;
-  const widthKey = `${line.text}\u0000${overall ? overall.text.length : ""}`;
+  const timeLeft = runTimeLeftText(runtime);
+  const widthKey = `${line.text}\u0000${overall ? overall.text.length : ""}\u0000${timeLeft}`;
   if (rowEl._tagsWidthKey !== widthKey) {
     rowEl._tagsWidthKey = widthKey;
     scheduleTagRefit(rowEl);
   }
   elements.stateEl.textContent = line.text;
   elements.progressWrap.hidden = !line.progress;
+  if (elements.timeLeftEl.textContent !== timeLeft) elements.timeLeftEl.textContent = timeLeft;
+  rowEl.classList.toggle("has-time-left", Boolean(timeLeft) || keepsTimeLeftPlace(runtime));
   if (overall) {
     elements.progressWrap.classList.toggle("indeterminate", overall.indeterminate);
     elements.progressFill.style.width = `${Math.round(overall.value * 100)}%`;
@@ -191,6 +194,7 @@ function renderTaskRow(task) {
     progressWrap: root.querySelector(".list-row-progress"),
     progressFill: root.querySelector(".list-row-progress-fill"),
     progressText: root.querySelector(".list-row-progress-text"),
+    timeLeftEl: root.querySelector(".list-row-time-left"),
   };
   // One row per recording: a run's row takes the place of another run's
   // (makeRoomForRun).
