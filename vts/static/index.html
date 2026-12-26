@@ -614,6 +614,15 @@
               <button type="button" data-match="any" aria-pressed="false"><span data-i18n="tags.filter.any">any</span></button>
             </div>
           </div>
+          <!-- People filter (vts-tjn4): the same field over the voice registry. -->
+          <div class="filter-tags-wrap">
+            <div class="filter-tags" id="filter-people"></div>
+            <div class="segmented square tag-match-seg hidden" id="filter-people-match" role="group"
+                 aria-label="People" data-i18n-aria-label="people.label">
+              <button type="button" data-match="all" class="active" aria-pressed="true"><span data-i18n="tags.filter.all">all</span></button>
+              <button type="button" data-match="any" aria-pressed="false"><span data-i18n="tags.filter.any">any</span></button>
+            </div>
+          </div>
           <button type="button" id="filter-clear" class="icon-btn ghost hidden"
                   title="Clear filters" aria-label="Clear filters"
                   data-i18n-title="filters.clear" data-i18n-aria-label="filters.clear">
@@ -727,6 +736,15 @@
               <div class="filter-tags" id="library-tags"></div>
               <div class="segmented square tag-match-seg hidden" id="library-tags-match" role="group"
                    aria-label="Tags" data-i18n-aria-label="tags.label">
+                <button type="button" data-match="all" class="active" aria-pressed="true"><span data-i18n="tags.filter.all">all</span></button>
+                <button type="button" data-match="any" aria-pressed="false"><span data-i18n="tags.filter.any">any</span></button>
+              </div>
+            </div>
+            <!-- People filter (vts-tjn4): the same field over the voice registry. -->
+            <div class="filter-tags-wrap">
+              <div class="filter-tags" id="library-people"></div>
+              <div class="segmented square tag-match-seg hidden" id="library-people-match" role="group"
+                   aria-label="People" data-i18n-aria-label="people.label">
                 <button type="button" data-match="all" class="active" aria-pressed="true"><span data-i18n="tags.filter.all">all</span></button>
                 <button type="button" data-match="any" aria-pressed="false"><span data-i18n="tags.filter.any">any</span></button>
               </div>
@@ -1734,6 +1752,7 @@
     <script src="/static/js/upload.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/task-form.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/tags.js?v=__VTS_VERSION__"></script>
+    <script src="/static/js/person-filter.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/task-submit.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/task-actions.js?v=__VTS_VERSION__"></script>
     <script src="/static/js/recording-actions.js?v=__VTS_VERSION__"></script>

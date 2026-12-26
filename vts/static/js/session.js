@@ -145,7 +145,9 @@ async function loadUserContext() {
   // them before the lists, whose tag filters are checked against them.
   tagsCache = [];
   tagsLoadedOk = false;
-  await loadTags();
+  peopleCache = [];
+  peopleLoadedOk = false;
+  await Promise.all([loadTags(), loadPeople()]);
   // Prompts, delivery and presets are PER-USER, and refreshAll() is what runs on
   // an impersonation change — so they have to reload here. They used to be
   // bootstrap-only: switching user (or dropping impersonation) reloaded the task
@@ -168,6 +170,7 @@ async function refreshAll() {
     // The list filters keep only tags this user has (and are saved); list
     // state, so not part of the shared context.
     pruneTagFilters();
+    prunePersonFilters();
     // Variants come with the adapters, and they are PER-USER too: the list
     // includes this user's own prompts. Loading only the entities left
     // deliveryState.variants empty everywhere except the delivery manager

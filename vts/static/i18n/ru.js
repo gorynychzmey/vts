@@ -336,6 +336,7 @@ window.__VTS_I18N.ru = {
 "tasks.more_actions": "Ещё",
 "menu.rename": "Переименовать",
 "menu.edit_tags": "Изменить теги",
+"people.label": "Люди",
 "tags.label": "Теги",
 "tags.placeholder": "Добавить тег…",
 "tags.new": "новый",

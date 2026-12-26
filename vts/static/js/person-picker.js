@@ -182,6 +182,7 @@ async function mergeSpeakerInto(source, target) {
     console.error("speaker merge failed", err);
     return;
   }
+  onPeopleMerged(source.id, target.id);
   // The source is gone; follow the data to the target so the panel stays open
   // on the person the fragments now belong to.
   if (selectedSpeakerId === source.id) selectedSpeakerId = target.id;
@@ -213,6 +214,7 @@ async function mergeSpeaker(source) {
         console.error("speaker merge failed", err);
         return;
       }
+      onPeopleMerged(source.id, item.id);
       closeSpeakerPicker();
       // The source is gone; if it was selected, follow the data to the target.
       if (selectedSpeakerId === source.id) {
@@ -243,6 +245,7 @@ async function refreshSpeakerRegistry(options = {}) {
   try {
     const speakers = await api("/api/speakers");
     renderSpeakers(speakers);
+    onPeopleListed(speakers);
     if (selectedSpeakerId && !speakers.some((s) => s.id === selectedSpeakerId)) {
       selectedSpeakerId = "";
       renderSamples([]);

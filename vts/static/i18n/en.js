@@ -336,6 +336,7 @@ window.__VTS_I18N.en = {
 "tasks.more_actions": "More actions",
 "menu.rename": "Rename",
 "menu.edit_tags": "Edit tags",
+"people.label": "People",
 "tags.label": "Tags",
 "tags.placeholder": "Add a tag…",
 "tags.new": "new",

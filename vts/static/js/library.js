@@ -153,7 +153,8 @@ function findLibraryCardForRecording(recordingId) {
 function libraryFiltersActive() {
   return Boolean(
     (libraryQ?.value || "").trim() || (libraryFrom?.value || "") || (libraryTo?.value || "")
-    || tagFilterNames("library").length || libraryOnlyNew?.checked
+    || tagFilterNames("library").length || personFilterIds("library").length
+    || libraryOnlyNew?.checked
   );
 }
 
@@ -210,7 +211,7 @@ function libraryFilterParams(params) {
   // made that afternoon must match rather than be cut off at midnight.
   if (to) params.set("created_to", `${to}T23:59:59Z`);
   if (libraryOnlyNew?.checked) params.set("only_new", "true");
-  return appendTagParams(params, "library");
+  return appendPersonParams(appendTagParams(params, "library"), "library");
 }
 
 // A recording's position in the library's order. null for one without a
@@ -716,6 +717,7 @@ libraryClear?.addEventListener("click", () => {
   if (libraryTo) libraryTo.value = "";
   if (libraryOnlyNew) libraryOnlyNew.checked = false;
   setTagFilter("library", [], "all");
+  setPersonFilter("library", [], "all");
   if (libraryHits) libraryHits.hidden = true;
   reloadLibraryFiltered(0);
 });

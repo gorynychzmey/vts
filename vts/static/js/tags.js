@@ -143,6 +143,19 @@ function buildTagChip(name, { isNew = false, onRemove = null } = {}) {
   return chip;
 }
 
+// What a tag field picks from. Entries are {value, label}: tags go by name,
+// the people filter brings its own vocabulary of ids. `freeText`: typed text is
+// itself a value (commas separate, the tag name limit applies).
+const TAG_VOCAB = {
+  entries: () => tagsCache.map((tag) => ({ value: tag.name, label: tag.name })),
+  find: (value) => {
+    const tag = findCachedTag(value);
+    return tag ? { value: tag.name, label: tag.name } : null;
+  },
+  load: () => loadTags(),
+  freeText: true,
+};
+
 /** The tag field: chips for the chosen tags and an input with suggestions
  *  from tagsCache, filtered by the typed text (by key). Enter, comma or a
  *  suggestion click adds; arrows move through the suggestions; × or Backspace
@@ -159,6 +172,7 @@ function createTagField({
   onSubmit = null,
   onCancel = null,
   onLeave = null,
+  vocab = TAG_VOCAB,
 } = {}) {
   const root = document.createElement("div");
   root.className = "tag-field";
@@ -192,14 +206,16 @@ function createTagField({
   // Which chips read as new depends on tagsCache; repaint only when that
   // changes, so a refresh does not swap a chip out from under the pointer.
   let paintedAs = "";
-  const chipState = () => names.map((n) => `${n}\u0000${findCachedTag(n) ? 0 : 1}`).join("\u0001");
+  // A value the vocabulary does not know: a new tag, or a person not read yet.
+  const labelOf = (value) => vocab.find(value)?.label ?? (vocab.freeText ? value : "…");
+  const chipState = () => names.map((n) => `${n}\u0000${labelOf(n)}\u0000${vocab.find(n) ? 0 : 1}`).join("\u0001");
 
   function renderChips() {
     paintedAs = chipState();
     chipsEl.replaceChildren(
       ...names.map((name) =>
-        buildTagChip(name, {
-          isNew: !findCachedTag(name),
+        buildTagChip(labelOf(name), {
+          isNew: vocab.freeText && !vocab.find(name),
           onRemove: () => {
             names = names.filter((n) => n !== name);
             renderChips();
@@ -213,11 +229,11 @@ function createTagField({
 
   function add(raw) {
     const name = normalizeTagName(raw);
-    if (!name || Array.from(name).length > TAG_NAME_MAX) return false;
-    const existing = findCachedTag(name);
+    if (!name || (vocab.freeText && Array.from(name).length > TAG_NAME_MAX)) return false;
+    const existing = vocab.find(name);
     if (!existing && !allowCreate) return false;
     // An existing tag is shown under its stored spelling.
-    const display = existing ? existing.name : name;
+    const display = existing ? existing.value : name;
     if (has(display)) return true; // a duplicate is consumed, not added
     names.push(display);
     renderChips();
@@ -237,16 +253,16 @@ function createTagField({
 
   function openSuggestions() {
     const query = tagKey(input.value);
-    shown = tagsCache.filter((tag) => !has(tag.name) && (!query || tagKey(tag.name).includes(query)));
+    shown = vocab.entries().filter((e) => !has(e.value) && (!query || tagKey(e.label).includes(query)));
     active = -1;
     list.replaceChildren(
-      ...shown.map((tag) => {
+      ...shown.map((entry) => {
         const li = document.createElement("li");
         li.className = "tag-suggestion";
         li.setAttribute("role", "option");
-        li.textContent = tag.name;
+        li.textContent = entry.label;
         li.addEventListener("click", () => {
-          add(tag.name);
+          add(entry.value);
           input.value = "";
           openSuggestions();
         });
@@ -268,7 +284,7 @@ function createTagField({
 
   input.addEventListener("input", () => {
     const value = input.value;
-    if (value.includes(",")) {
+    if (vocab.freeText && value.includes(",")) {
       // A pasted "a, b" adds both; whatever follows the last comma stays typed.
       const parts = value.split(",");
       input.value = parts.pop();
@@ -277,7 +293,7 @@ function createTagField({
     openSuggestions();
   });
   // After the split above: the limit is one name's, not a pasted list's.
-  limitTagInput(input);
+  if (vocab.freeText) limitTagInput(input);
 
   input.addEventListener("keydown", (event) => {
     // An IME is still composing: Enter or comma belongs to it, not to us.
@@ -296,9 +312,10 @@ function createTagField({
       // A picker that only takes existing tags reads partial text as "the
       // first match", since the text itself can never become a tag.
       const pick = active >= 0 ? shown[active]
-        : (!allowCreate && normalizeTagName(input.value) && !findCachedTag(input.value) ? shown[0] : null);
+        : (!allowCreate && normalizeTagName(input.value) && !vocab.find(input.value)
+          ? shown.find((e) => tagKey(e.label) === tagKey(input.value)) || shown[0] : null);
       if (pick) {
-        add(pick.name);
+        add(pick.value);
         input.value = "";
         openSuggestions();
       } else if (commitPending()) {
@@ -306,7 +323,7 @@ function createTagField({
       } else {
         openSuggestions();
       }
-    } else if (event.key === ",") {
+    } else if (event.key === "," && vocab.freeText) {
       event.preventDefault();
       commitPending();
       openSuggestions();
@@ -333,7 +350,7 @@ function createTagField({
   root.addEventListener("focusin", (event) => {
     if (event.relatedTarget instanceof Node && root.contains(event.relatedTarget)) return;
     openSuggestions();
-    void loadTags().then(() => {
+    void vocab.load().then(() => {
       if (chipState() !== paintedAs) renderChips();
       if (root.contains(document.activeElement)) openSuggestions();
     });

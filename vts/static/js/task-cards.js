@@ -475,8 +475,11 @@ async function maybeFlagNewerTask(taskId, status) {
   const lookup = { taskId: String(taskId), left: false };
   newRunLookups.add(lookup);
   let task;
+  let featured;
   try {
     task = await api(`/api/tasks/${encodeURIComponent(taskId)}`);
+    // Within the lookup: a run that leaves Processing meanwhile is not announced.
+    featured = await featuresChosenPeople(task);
   } catch {
     return;
   } finally {
@@ -490,7 +493,8 @@ async function maybeFlagNewerTask(taskId, status) {
   if (p.newIds.has(taskId) || findTaskEl(taskId)) return;
   // The read is newer than the event: the run may have left Processing since,
   // and a filtered list only takes what its filters match.
-  if (!statusPred.inProcessing(task.status) || !taskMatchesFilters(task)) return;
+  if (!statusPred.inProcessing(task.status) || !featured
+      || !taskMatchesFilters(task, { peopleChecked: true })) return;
   if (epoch !== p.epoch) return;
   // One row per recording: another run of this one's recording is on screen.
   const recordingId = String(task.recording_id || "");
