@@ -46,6 +46,7 @@ from vts.services.voice_names_undo import (
 )
 from vts.services.voice_labels import voice_display_labels
 from vts.services.reprocess import (
+    PAUSE_WITHDRAWN_KEY,
     WORKER_HELD_STATUSES,
     FilesUnsettled,
     is_being_parked,
@@ -102,13 +103,17 @@ async def _continue_waiting_run(
         # commit: from the commit on a worker may take the run.
         #
         # Without an answer the run goes on all the same, as the names are
-        # stored: a leftover is rare, the worker drops the cancel itself, and
-        # a pause leaves the run to be resumed.
+        # stored: the worker drops a leftover cancel itself, and a leftover
+        # pause because the run says that it was withdrawn (vts-3we4).
+        pause_gone = False
         try:
             await ask(bus.clear_cancel_request(task_id), always=True)
             await ask(bus.clear_pause_request(task_id))
+            pause_gone = await ask(bus.is_pause_requested(task_id)) is False
         except Exception:  # noqa: BLE001 - logged
             logger.warning("could not withdraw the requests against %s", task_id, exc_info=True)
+        if not pause_gone:
+            await repo.merge_task_options(task_id, {PAUSE_WITHDRAWN_KEY: True})
         await session.commit()
     return True
 
