@@ -4,7 +4,9 @@ import asyncio
 import uuid
 
 import pytest
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
+import vts.services.redis_outage as outage_mod
 from tests.mcp.conftest import FakeRepo, FakeUser, FakeTask, FakeRedisWithPubSub
 from vts.db.models import TaskStatus
 from vts.mcp.tools import wait_for_task
@@ -359,3 +361,35 @@ async def test_wait_answers_deleted_when_an_event_rereads_nothing() -> None:
 
     asyncio.create_task(finish_and_delete())
     await _wait_raises_deleted(t, user, repo, redis, timeout_seconds=3)
+
+
+async def test_wait_ends_when_redis_takes_no_subscription(monkeypatch) -> None:
+    """A silent Redis held the call for good, its `timeout_seconds` included;
+    unsubscribing on the way out would hang on it once more."""
+    class _Silent:
+        closed = False
+
+        async def subscribe(self, channel):
+            await asyncio.Event().wait()
+
+        unsubscribe = subscribe
+
+        async def close(self):
+            self.closed = True
+
+    pubsub = _Silent()
+    redis = FakeRedisWithPubSub()
+    redis.pubsub = lambda: pubsub
+    monkeypatch.setattr(outage_mod, "_ANSWER_LIMIT_S", 0.05)
+    waiting = asyncio.ensure_future(wait_for_task(
+        task_id=uuid.uuid4(), until="done", timeout_seconds=1,
+        user=FakeUser(id=str(uuid.uuid4()), username="alice"), repo=FakeRepo(),
+        redis=redis, events_channel="vts:events",
+    ))
+    # Not `wait_for`: it would wait for a clean-up that hangs.
+    done, _pending = await asyncio.wait({waiting}, timeout=2)
+    waiting.cancel()
+    assert done, "the call hangs"
+    with pytest.raises(RedisTimeoutError):
+        waiting.result()
+    assert pubsub.closed

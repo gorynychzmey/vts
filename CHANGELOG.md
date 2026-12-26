@@ -8,6 +8,8 @@ All notable changes to this project are documented in this file.
   because its disk is full, no longer restarts the worker and interrupts the
   runs in progress. A pause asked for before takes effect once Redis writes
   again. (vts-cjpm)
+- Retrying a delivery, and waiting for a run through MCP, no longer hang while
+  Redis takes the connection and never answers. (vts-h2xu)
 
 ## 1.15.9 — A command that says what does not work
 

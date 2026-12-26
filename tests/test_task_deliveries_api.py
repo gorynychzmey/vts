@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
+import vts.services.redis_outage as outage_mod
 from vts.db.models import DeliveryStatus, Task, TaskStatus, User
 from vts.db.repo import Repo
 
@@ -107,6 +109,32 @@ async def test_retry_revives_dead_delivery(client, authed_app, fake_redis):
     resp = await client.post(f"/api/tasks/{task.id}/deliveries/retry", json={})
     assert resp.status_code == 200, resp.text
     assert resp.json() == {"reset": 1}
+    assert (await client.get(f"/api/tasks/{task.id}/deliveries")).json()[0]["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_a_retry_is_answered_while_redis_is_silent(client, authed_app, monkeypatch):
+    """The retry is committed; waking the consumer is only a hint."""
+    app, factory = authed_app
+
+    class _Silent:
+        async def publish(self, channel, message):
+            await asyncio.Event().wait()
+
+    app.state.redis = _Silent()
+    monkeypatch.setattr(outage_mod, "redis_outage", outage_mod.RedisOutage())
+    monkeypatch.setattr(outage_mod, "_ANSWER_LIMIT_S", 0.05)
+    task, attempt = await _task_with_attempt(factory)
+    async with factory() as session:
+        await Repo(session).record_delivery_failure(
+            attempt.id, last_error="boom", next_attempt_at=None, dead=True
+        )
+        await session.commit()
+
+    resp = await asyncio.wait_for(
+        client.post(f"/api/tasks/{task.id}/deliveries/retry", json={}), timeout=5,
+    )
+    assert (resp.status_code, resp.json()) == (200, {"reset": 1})
     assert (await client.get(f"/api/tasks/{task.id}/deliveries")).json()[0]["status"] == "pending"
 
 
