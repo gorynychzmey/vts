@@ -91,3 +91,41 @@ SEED_STEP_WEIGHTS: dict[str, float] = {
     "summarize_windows": 74.8,
 }
 SEED_FINAL_SUMMARY_FALLBACK: float = 514.4
+
+
+# ---- Per-server step timings (vts-jc0q) ----
+#
+# What the time left and the bar's shares are computed from. Unlike the weights
+# above they are the server's, not a user's, and a long step is measured
+# against the length of the recording.
+
+StepSample = namedtuple("StepSample", ["name", "duration_sec", "audio_sec"])
+StepTimings = namedtuple("StepTimings", ["per_audio_second", "seconds"])
+
+# Every prompt's step counts as one, under the summary's name: a prompt's own
+# step is called after its id, which belongs to a user.
+PROMPT_STEP = "summarize_final"
+
+# Steps whose time grows with the recording; the rest take their usual time.
+SCALED_STEPS: tuple[str, ...] = (
+    "transcribe_segments", "diarize", "summarize_windows", PROMPT_STEP,
+)
+
+
+def aggregate_step_timings(samples: list[StepSample], *, min_samples: int) -> StepTimings:
+    """Medians per step: seconds per second of audio for `SCALED_STEPS`,
+    seconds for the rest. A step with fewer than `min_samples` is left out:
+    the client then shows no time left rather than a guess."""
+    buckets: dict[str, list[float]] = {}
+    for sample in samples:
+        value = sample.duration_sec
+        if sample.name in SCALED_STEPS:
+            if not sample.audio_sec or sample.audio_sec <= 0:
+                continue
+            value = sample.duration_sec / sample.audio_sec
+        buckets.setdefault(sample.name, []).append(value)
+    medians = {n: median(v) for n, v in buckets.items() if len(v) >= max(min_samples, 1)}
+    return StepTimings(
+        per_audio_second={n: round(v, 4) for n, v in medians.items() if n in SCALED_STEPS},
+        seconds={n: round(v, 2) for n, v in medians.items() if n not in SCALED_STEPS},
+    )

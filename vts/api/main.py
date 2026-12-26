@@ -17,6 +17,7 @@ from starlette.responses import Response
 from redis.asyncio import Redis
 
 from vts.services.redis_client import make_redis
+from vts.services.step_timings import StepTimingsCache
 from sqlalchemy import text
 
 from vts import __version__
@@ -423,6 +424,7 @@ def create_app() -> FastAPI:
         ),
         lifespan=lifespan,
     )
+    app.state.step_timings = StepTimingsCache()
     _install_custom_openapi(app, settings)
 
     from fastapi.responses import JSONResponse

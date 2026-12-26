@@ -377,21 +377,28 @@ async def set_default_preset_endpoint(payload: PresetRef,
 
 @router.get("/api/progress-weights", response_model=ProgressWeightsOut)
 async def progress_weights_endpoint(
+    request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_session_dep),
+    settings: Settings = Depends(get_settings_dep),
 ) -> ProgressWeightsOut:
     repo = Repo(session)
-    row = await repo.get_user_step_weights(uuid.UUID(user.id))
-    if row is not None and isinstance(row.weights, dict) and row.weights:
-        fallback = row.final_summary_fallback
-        return ProgressWeightsOut(
-            weights={k: float(v) for k, v in row.weights.items()},
-            final_summary_fallback=float(fallback) if fallback is not None else SEED_FINAL_SUMMARY_FALLBACK,
-        )
-    return ProgressWeightsOut(
+    out = ProgressWeightsOut(
         weights=dict(SEED_STEP_WEIGHTS),
         final_summary_fallback=SEED_FINAL_SUMMARY_FALLBACK,
     )
+    row = await repo.get_user_step_weights(uuid.UUID(user.id))
+    if row is not None and isinstance(row.weights, dict) and row.weights:
+        out.weights = {k: float(v) for k, v in row.weights.items()}
+        if row.final_summary_fallback is not None:
+            out.final_summary_fallback = float(row.final_summary_fallback)
+    if settings.progress_weights_enabled:
+        timings = await request.app.state.step_timings.get(
+            repo, min_samples=settings.progress_weights_min_samples
+        )
+        out.step_seconds_per_audio_second = timings.per_audio_second
+        out.step_seconds = timings.seconds
+    return out
 
 
 @router.get("/api/push/config", response_model=PushConfigOut, include_in_schema=False)
