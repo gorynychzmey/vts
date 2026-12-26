@@ -362,6 +362,17 @@ at least one must be, and unknown names are ignored. A task without a
 recording has no tags, so a tag filter excludes it. Tag filters combine with
 `q`, the date filters and the cursors.
 
+**Filtering by people.** The same three endpoints take the repeatable `person`
+query parameter, a person's id from `GET /api/speakers`, plus
+`person_match=all|any` (default `all`: the recording features every given
+person; any other value, or a value that is not a UUID, is `422`). A recording
+features a person when they are named on one of its voices as things stand
+now, the same rule as the MCP `person` filter; anonymous voices count for
+nobody. An id that is not one of your people, whether unknown, deleted or
+someone else's, matches nothing: with `all` the result is empty, with `any` it
+is ignored. A task matches through its recording, and the person filter
+combines with `tag`, `q`, the date filters and the cursors.
+
 Tags can be set when the task is created: `tags: ["..."]` in the
 `POST /api/tasks` body and in `POST /api/uploads/init` (both single-file and
 multi-file); a JSON-encoded list in the `tags` form field of
