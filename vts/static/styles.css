@@ -95,12 +95,16 @@
   /* type */
   --font-sans: "Manrope", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, monospace;
-  --fs-hero: 15px;
-  --fs-body: 13.5px;
-  --fs-ui: 12.5px;
-  --fs-meta: 11.5px;
-  --fs-micro: 10.5px;
-  --fs-title: 14.5px;
+  /* The whole type scale. rem, not px, so it follows the browser's own text
+     size; the px in the comment is the size at the default 16px. Weights are
+     400 / 600 / 700 for Manrope and 400 / 500 for Plex Mono: fonts.css ships
+     Mono in those two only, and anything heavier is drawn synthetically. */
+  --fs-micro: 0.65625rem; /* 10.5: badges, overline labels */
+  --fs-meta: 0.71875rem; /* 11.5: metadata, chips, statuses */
+  --fs-ui: 0.78125rem; /* 12.5: controls, tabs, monospaced text */
+  --fs-body: 0.84375rem; /* 13.5: text; what body sets */
+  --fs-title: 0.9375rem; /* 15: section, card and recording titles */
+  --fs-h: 1.125rem; /* 18: dialog headings */
 
   /* radii */
   --r-xs: 5px;
@@ -403,8 +407,8 @@ body {
 
 .brand-title {
   margin: 0;
-  font-size: 1rem;
-  font-weight: 800;
+  font-size: var(--fs-title);
+  font-weight: 700;
   letter-spacing: -0.01em;
   /* One line, always: the German title is the longest and wrapped to three
      lines at 320px, which made the compact bar taller than the block it
@@ -416,8 +420,8 @@ body {
 
 .brand-sub {
   margin: 0;
-  font-size: 0.72rem;
-  font-weight: 500;
+  font-size: var(--fs-meta);
+  font-weight: 400;
   color: var(--ink-soft);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -489,9 +493,6 @@ form {
   gap: 0.7rem;
 }
 
-label {
-  font-size: 0.9rem;
-}
 
 input,
 select,
@@ -564,8 +565,8 @@ button:hover {
 .new-task-header h2,
 .title-row h2 {
   margin: 0;
-  font-size: var(--fs-hero);
-  font-weight: 800;
+  font-size: var(--fs-title);
+  font-weight: 700;
   letter-spacing: -0.01em;
 }
 
@@ -574,7 +575,7 @@ input[type="file"] {
   border-radius: 10px;
   padding: 0.65rem 0.75rem;
   background: var(--bg-field);
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
   line-height: 1.4;
   cursor: pointer;
 }
@@ -594,7 +595,7 @@ input[type="file"] {
   gap: 0.3rem;
   padding: 0.2rem 0.65rem;
   border-radius: 999px;
-  font-size: 0.8rem;
+  font-size: var(--fs-ui);
   cursor: pointer;
   user-select: none;
   transition: background 0.15s;
@@ -633,14 +634,14 @@ input[type="file"] {
 
 .form-error {
   color: var(--danger);
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
   margin: 0.35rem 0 0;
 }
 
 /* "Create task" was pressed before the form's data arrived (vts-kmkv). */
 .form-status {
   color: var(--ink-mute);
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
   margin: 0.35rem 0 0;
 }
 
@@ -697,7 +698,7 @@ input[type="file"] {
 
 .task-settings-summary {
   margin: 0;
-  font-size: 0.82rem;
+  font-size: var(--fs-body);
   color: var(--ink-soft);
   /* A prompt or destination name may be one long word. */
   overflow-wrap: anywhere;
@@ -715,7 +716,7 @@ input[type="file"] {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.4rem;
-  font-size: 0.82rem;
+  font-size: var(--fs-body);
   color: var(--ink-soft);
 }
 
@@ -785,7 +786,7 @@ input[type="file"] {
   border-radius: 999px;
   background: var(--bg-field);
   padding: 0.2rem 0.2rem 0.2rem 0.7rem;
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
 }
 
 .language-control select {
@@ -793,7 +794,7 @@ input[type="file"] {
   max-width: 8.6rem;
   padding: 0.35rem 0.5rem;
   border-radius: 999px;
-  font-size: 0.84rem;
+  font-size: var(--fs-body);
 }
 
 .preset-field {
@@ -855,7 +856,7 @@ input[type="file"] {
   align-items: center;
   gap: 0.5rem;
   margin-top: 0.4rem;
-  font-size: 0.82rem;
+  font-size: var(--fs-body);
   color: var(--ink-soft);
 }
 
@@ -900,7 +901,7 @@ input[type="file"] {
   border-radius: 999px;
   background: var(--bg-field);
   padding: 0.55rem 0.9rem;
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
   color: inherit;
   cursor: pointer;
   max-width: 16rem;
@@ -917,7 +918,7 @@ input[type="file"] {
 }
 
 .prompt-select-caret {
-  font-size: 0.7rem;
+  font-size: var(--fs-meta);
   color: var(--ink-soft);
 }
 
@@ -951,7 +952,7 @@ input[type="file"] {
   gap: 0.5rem;
   padding: 0.35rem 0.5rem;
   border-radius: 0.45rem;
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
   cursor: pointer;
   white-space: nowrap;
 }
@@ -978,7 +979,7 @@ input[type="file"] {
 }
 
 .prompt-badge {
-  font-size: 0.68rem;
+  font-size: var(--fs-micro);
   text-transform: uppercase;
   letter-spacing: 0.03em;
   border-radius: 999px;
@@ -1285,7 +1286,7 @@ input[type="file"] {
      differs between tooltips" was: the surfaces underneath differed, not the
      bubble itself. Reusing the popover shadow keeps one overlay language. */
   box-shadow: var(--sh-pop);
-  font-size: 0.72rem;
+  font-size: var(--fs-meta);
   line-height: 1.25;
   /* Pin the WHOLE typography, not just the size. A ::after inherits from its
      host, and the hosts differ: the preset pill is 700, the delivery pill 600,
@@ -1491,7 +1492,7 @@ input[type="file"] {
   border: none;
   text-align: left;
   font: inherit;
-  font-size: 0.875rem;
+  font-size: var(--fs-body);
   color: var(--ink);
   cursor: pointer;
   white-space: nowrap;
@@ -1571,7 +1572,7 @@ input[type="file"] {
   color: var(--accent);
   font: inherit;
   font-weight: 600;
-  font-size: 0.875rem;
+  font-size: var(--fs-body);
   cursor: pointer;
 }
 
@@ -1596,7 +1597,7 @@ input[type="file"] {
   gap: 0.5rem;
   padding: 0.8rem 0;
   color: var(--ink-soft);
-  font-size: 0.82rem;
+  font-size: var(--fs-body);
 }
 
 /* `:not([hidden])` here only limits when THESE declarations apply — it does
@@ -1793,7 +1794,7 @@ input[type="file"] {
   color: var(--ink);
   font-family: var(--font-mono);
   font-size: var(--fs-meta);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .tabs-bar {
@@ -1948,8 +1949,8 @@ input[type="file"] {
 
 .record-title {
   margin: 0 0 0.4rem;
-  font-size: var(--fs-hero);
-  font-weight: 800;
+  font-size: var(--fs-title);
+  font-weight: 700;
   letter-spacing: -0.01em;
   /* An untrusted title may be one long word (a file name, a URL). */
   overflow-wrap: anywhere;
@@ -2147,7 +2148,7 @@ input[type="file"] {
   flex: 1 1 auto;
   min-width: 0;
   font: inherit;
-  font-size: 1.1rem;
+  font-size: var(--fs-title);
   font-weight: 700;
 }
 
@@ -2643,14 +2644,14 @@ input[type="file"] {
 /* VtsMarkdown renders "#" as <h2>: the page's title is the one above it. */
 .record-prose h2 {
   margin: 1.2em 0 0.5em;
-  font-size: var(--fs-hero);
-  font-weight: 800;
+  font-size: var(--fs-title);
+  font-weight: 700;
 }
 
 .record-prose h3 {
   margin: 1.1em 0 0.4em;
   font-size: var(--fs-title);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .record-prose h4,
@@ -2731,7 +2732,7 @@ input[type="file"] {
 
 .library-hits-summary {
   color: var(--ink-soft);
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
 }
 
 .library-hits-list {
@@ -2752,7 +2753,7 @@ input[type="file"] {
   display: flex;
   justify-content: space-between;
   gap: 0.5rem;
-  font-size: 0.82rem;
+  font-size: var(--fs-body);
   color: var(--ink-soft);
 }
 
@@ -2764,7 +2765,7 @@ input[type="file"] {
 
 .library-hit-text {
   margin: 0.2rem 0 0;
-  font-size: 0.9rem;
+  font-size: var(--fs-body);
 }
 
 /* Two ways to follow one hit, so they read as a pair of equals rather than as
@@ -2821,7 +2822,7 @@ input[type="file"] {
 
 .library-context-line {
   margin: 0 0 0.25rem;
-  font-size: 0.86rem;
+  font-size: var(--fs-body);
   line-height: 1.45;
 }
 
@@ -2836,7 +2837,7 @@ input[type="file"] {
 .library-context-speaker {
   margin-right: 0.4rem;
   color: var(--ink-soft);
-  font-size: 0.78rem;
+  font-size: var(--fs-ui);
 }
 
 /* Knowledge library (vts-8w1r): a list of recordings, each a title with a
@@ -2852,7 +2853,7 @@ input[type="file"] {
 .library-empty {
   margin: 0.6rem 0 0;
   color: var(--ink-soft);
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
 }
 
 /* Share dialog (vts-qv6l): one list of radio choices — which artifact — and a
@@ -2860,7 +2861,7 @@ input[type="file"] {
 .share-dialog .share-hint {
   margin: 0 0 0.6rem;
   color: var(--ink-soft);
-  font-size: 0.9rem;
+  font-size: var(--fs-body);
 }
 
 .share-options {
@@ -2886,7 +2887,7 @@ input[type="file"] {
 .share-note {
   margin: 0.6rem 0 0;
   color: var(--ink-soft);
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
 }
 
 /* Same `[hidden]` trap as the subtitles toggle: a later `display` at equal
@@ -3203,7 +3204,7 @@ dialog:not([open]) {
 
 .tokens-dialog-header h2 {
   margin: 0;
-  font-size: 1.1rem;
+  font-size: var(--fs-h);
 }
 
 /* The new-task form inside the reprocess dialog (record/reprocess-dialog.js
@@ -3234,7 +3235,7 @@ dialog:not([open]) {
 
 .tokens-help {
   color: var(--ink-soft);
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
   margin: 0 0 1rem;
 }
 
@@ -3364,7 +3365,7 @@ dialog:not([open]) {
   justify-content: center;
   padding: 0.5rem 0.9rem;
   border-radius: 10px;
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
@@ -3441,7 +3442,7 @@ dialog:not([open]) {
   background: var(--bg-field);
   border: 1px solid var(--ink-soft);
   border-radius: 4px;
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
 }
 
 /* Voice registry dialog: two columns (speakers | fragments of the selected
@@ -3582,16 +3583,16 @@ dialog:not([open]) {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  font-size: 0.8rem;
+  font-size: var(--fs-ui);
 }
 
 .voice-row-noise-hint {
-  font-size: 0.72rem;
+  font-size: var(--fs-meta);
   color: var(--ink-soft);
 }
 
 .voice-row-share {
-  font-size: 0.72rem;
+  font-size: var(--fs-meta);
   color: var(--ink-soft);
 }
 
@@ -3620,7 +3621,7 @@ dialog:not([open]) {
   display: flex;
   align-items: center;
   gap: 0.4rem;
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
   color: var(--ink-soft);
   cursor: pointer;
 }
@@ -3648,13 +3649,13 @@ dialog:not([open]) {
 
 .run-about h3 {
   margin: 0.25rem 0;
-  font-size: 0.9rem;
+  font-size: var(--fs-body);
   color: var(--ink-soft);
 }
 
 .run-about .about-source-url {
   word-break: break-all;
-  font-size: 0.8rem;
+  font-size: var(--fs-ui);
 }
 
 /* Label/value pairs share ONE grid per section so the value column lines up
@@ -3683,7 +3684,7 @@ dialog:not([open]) {
 
 .run-about .about-label {
   color: var(--ink-soft);
-  font-size: 0.8rem;
+  font-size: var(--fs-ui);
 }
 
 .run-about .about-value {
@@ -3908,7 +3909,7 @@ dialog:not([open]) {
 .about-timings td {
   text-align: left;
   padding: 0.15rem 0.75rem 0.15rem 0;
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
 }
 
 /* Person picker (move fragment / merge persons): a single-column list of
@@ -3960,7 +3961,7 @@ dialog:not([open]) {
 
 .speaker-picker-distance {
   font-variant-numeric: tabular-nums;
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
   opacity: 0.7;
 }
 
@@ -3978,18 +3979,18 @@ dialog:not([open]) {
 
 .delivery-section h3 {
   margin: 0 0 0.25rem;
-  font-size: 0.95rem;
+  font-size: var(--fs-title);
 }
 
 .delivery-section-hint,
 .delivery-empty-hint {
   margin: 0 0 0.5rem;
-  font-size: 0.8rem;
+  font-size: var(--fs-ui);
   opacity: 0.7;
 }
 
 .delivery-unavailable {
-  font-size: 0.75rem;
+  font-size: var(--fs-meta);
   color: var(--danger);
 }
 
@@ -4004,7 +4005,7 @@ dialog:not([open]) {
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
 }
 
 .delivery-field-label {
@@ -4086,7 +4087,7 @@ dialog:not([open]) {
 .library-filters .filter-date {
   flex: 0 1 auto;
   min-width: 0;
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
 }
 
 /* The two date inputs and their dash wrap as ONE unit: splitting "from — to"
@@ -4103,7 +4104,7 @@ dialog:not([open]) {
 
 .task-empty {
   margin: 0.5rem 0;
-  font-size: 0.9rem;
+  font-size: var(--fs-body);
   opacity: 0.7;
   text-align: center;
 }
@@ -4117,7 +4118,7 @@ dialog:not([open]) {
    dialog (vts-6fya). */
 .delivery-row-variant {
   margin-left: auto;
-  font-size: 0.75rem;
+  font-size: var(--fs-meta);
   opacity: 0.7;
   white-space: nowrap;
 }
@@ -4221,7 +4222,7 @@ dialog:not([open]) {
    notice for enumerable fields, which is why it is not check-specific. */
 .delivery-check-message {
   margin: 0.4rem 0 0;
-  font-size: 0.8rem;
+  font-size: var(--fs-ui);
   opacity: 0.85;
 }
 
@@ -4270,19 +4271,19 @@ dialog:not([open]) {
 }
 
 .upload-toast-title {
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
   font-weight: 600;
 }
 
 .upload-toast-count {
-  font-size: 0.78rem;
+  font-size: var(--fs-ui);
   color: var(--ink-soft);
   flex: 0 0 auto;
 }
 
 /* The filename is the one unbounded string here; never let it widen the toast. */
 .upload-toast-file {
-  font-size: 0.76rem;
+  font-size: var(--fs-ui);
   color: var(--ink-soft);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4294,7 +4295,7 @@ dialog:not([open]) {
 }
 
 .upload-toast-bar .step-progress-text {
-  font-size: 0.68rem;
+  font-size: var(--fs-micro);
 }
 
 /* One file has no "N of M" to report, so the FILES bar goes away entirely
@@ -4362,13 +4363,13 @@ dialog:not([open]) {
 }
 
 .file-drop-hint b {
-  font-size: 0.84rem;
-  font-weight: 500;
+  font-size: var(--fs-body);
+  font-weight: 600;
   color: var(--ink-soft);
 }
 
 .file-drop-hint > span {
-  font-size: 0.69rem;
+  font-size: var(--fs-meta);
   color: var(--ink-mute);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4400,7 +4401,7 @@ dialog:not([open]) {
 
 .file-row-num {
   flex: 0 0 auto;
-  font-size: 0.66rem;
+  font-size: var(--fs-micro);
   color: var(--ink-soft);
   min-width: 1ch;
 }
@@ -4419,7 +4420,7 @@ dialog:not([open]) {
 .file-row-name {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 0.78rem;
+  font-size: var(--fs-ui);
   font-weight: 600;
   color: var(--ink);
   overflow: hidden;
@@ -4429,7 +4430,7 @@ dialog:not([open]) {
 
 .file-row-size {
   flex: 0 0 auto;
-  font-size: 0.69rem;
+  font-size: var(--fs-meta);
   color: var(--ink-soft);
 }
 
@@ -4460,7 +4461,7 @@ dialog:not([open]) {
 }
 
 .file-foot-text {
-  font-size: 0.72rem;
+  font-size: var(--fs-meta);
   color: var(--ink-soft);
 }
 
@@ -4472,7 +4473,7 @@ dialog:not([open]) {
    because silence reads as "the file was lost". */
 .file-warning:not(.hidden) {
   margin: 0.125rem 0 0;
-  font-size: 0.72rem;
+  font-size: var(--fs-meta);
   color: var(--warn-ink);
 }
 
@@ -4794,7 +4795,7 @@ dialog:not([open]) {
   background: transparent;
   color: var(--ink);
   font-size: var(--fs-ui);
-  font-weight: 500;
+  font-weight: 400;
   text-align: left;
   white-space: nowrap;
 }
@@ -5105,7 +5106,7 @@ dialog:not([open]) {
   background: var(--bg-chip);
   color: var(--ink-mute);
   font-size: var(--fs-micro);
-  font-weight: 800;
+  font-weight: 700;
 }
 
 .avatar.lg {
@@ -5383,7 +5384,7 @@ dialog:not([open]) {
 }
 
 .badge.sm {
-  font-size: 0.56rem;
+  font-size: var(--fs-micro);
 }
 
 /* Popover shared by the preset menu; positioned against .pop-wrap. */
@@ -6098,7 +6099,6 @@ dialog:not([open]) {
   cursor: pointer;
   padding: 0 0.1rem;
   font: inherit;
-  font-size: 1.05em;
   line-height: 1;
 }
 
@@ -6337,7 +6337,7 @@ dialog:not([open]) {
   background: var(--bg-card);
   color: var(--ink);
   font: inherit;
-  font-size: 0.8rem;
+  font-size: var(--fs-ui);
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
@@ -6382,7 +6382,7 @@ dialog:not([open]) {
 .list-row-sub {
   /* Under the title, past the dot. */
   padding-left: calc(0.56rem + 0.6rem);
-  font-size: 0.8rem;
+  font-size: var(--fs-ui);
   color: var(--ink-soft);
 }
 
@@ -6506,7 +6506,7 @@ dialog:not([open]) {
   align-items: center;
   gap: 0.35rem;
   flex: 0 0 auto;
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
   color: var(--ink-soft);
   white-space: nowrap;
   cursor: pointer;
@@ -6563,7 +6563,7 @@ dialog:not([open]) {
 }
 
 .reprocess-start > label {
-  font-size: 0.9rem;
+  font-size: var(--fs-body);
 }
 
 .reprocess-stage {
@@ -6574,7 +6574,7 @@ dialog:not([open]) {
 .reprocess-error {
   margin: 0.5rem 0 0;
   color: var(--danger-ink);
-  font-size: 0.9rem;
+  font-size: var(--fs-body);
 }
 
 .reprocess-error[hidden] {
@@ -6599,7 +6599,7 @@ dialog:not([open]) {
   background: var(--bg-card);
   color: var(--ink);
   box-shadow: var(--sh-modal);
-  font-size: 0.9rem;
+  font-size: var(--fs-body);
 }
 
 .app-toast[hidden] {
