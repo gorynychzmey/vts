@@ -5,23 +5,23 @@ Date: 2026-12-26 · Task: vts-0n03 · Before it: `specs/2026-12-08-app-js-split-
 Move `vts/static/js/*.js` from classic scripts sharing one global scope to
 native modules, without a bundler and without any change for the user.
 
-## The dependency picture (1.15.11, measured on the syntax tree)
+## The dependency picture (measured on the syntax tree)
 
-31 classic app files, about 12,200 lines.
+After steps 1 to 4, 21 app files are still classic, about 10,400 lines, and
+`webmcp.js`:
 
-- **One knot of 21 files** (10,400 lines): core, task-tabs, task-runtime,
-  task-cards, list-rows, upload, task-form, tags, task-submit, task-actions,
-  recording-actions, live-updates, session, file-staging, voice-resolution,
-  presets-manager, library, push, delivery, task-form-summary, task-filters.
-  Each reaches every other: 411 file-to-name links over 220 names, 14
-  cross-file assignments to 9 `let`s.
-- **Ten files on top of it**, which the knot never uses: header-menu,
-  prompts-manager, share, speaker-registry + person-picker (a pair),
-  menus-focus, tokens, share-target, bootstrap, start.
+- **One knot of 18 files**, each reaching every other: 261 file-to-name links
+  over 170 names. It is task-runtime, task-cards, list-rows, upload,
+  task-form, tags, task-submit, task-actions, recording-actions, live-updates,
+  session, file-staging, voice-resolution, presets-manager, library, delivery,
+  task-form-summary, task-filters.
+- **core, task-tabs and push** are outside it: the knot uses them, they use at
+  most core. By the rule below they still convert last, with the knot.
 - `status-predicates.js`, `shared/player_core.js`, `shared/markdown.js` use
   nothing of the app's. `webmcp.js` uses `api` and `apiStatus`. The service
   worker lists no files, and index.html has no inline handlers.
-- 33 UI scenarios use 52 names of the knot as page globals.
+- No file assigns another's variable, and core uses no other file; two tests
+  in `tests/test_frontend_modules.py` keep that.
 
 ## The rule: consumers first
 
@@ -35,8 +35,8 @@ No `window` bridges: a file that would need one is not ready yet.
 
 ## How to convert a file
 
-1. Check that only modules use its names. Load-time use counts through calls:
-   `start.js` calls `bootstrap()`, so whatever that uses is needed at load.
+1. Check that only modules use its names. A listener that must be there before
+   the modules run (the form's `submit`) stays in a classic file.
 2. `export` what others use; import it with a relative path
    (`import { x } from "../share.js"`). Names of files that are still classic
    stay bare, listed in the header comment, as in `record/*.js`.
@@ -58,22 +58,92 @@ are strict code and run after all classic scripts. A `typeof name ===
 
 1. **Done:** header-menu, prompts-manager, share, speaker-registry +
    person-picker.
-2. **Start-up** (~450 lines): start, bootstrap, share-target, tokens,
-   together. The start tag goes first among the module tags; record.js imports
-   `bootstrapCommon`. Blocker to check: the first request for the list then
-   waits for these modules, so compare start-up time on a cold cache.
-3. **menus-focus** (170 lines): first move its last two lines (the `submit` and
-   Refresh listeners) to task-submit.js. As a module they would attach later,
-   and an early submit would reload the page.
-4. **Prepare the knot**, still classic: move `apiStatus`, `apiErrorDetail`,
-   `apiErrorBody`, `paintRecordingRow` and `aboutResolvePromptName` so that
-   core uses no later file (the knot drops to 18 files); replace the 14
-   cross-file assignments with setters; check what runs at load in task-form,
-   file-staging, presets-manager, library, delivery and task-filters.
-5. **The knot in one switch**, with webmcp and status-predicates: 21 files,
-   about 400 imported names, written by a script from the syntax tree and
-   reviewed as such. Step by step it would need up to 220 bridged names that
-   the last step deletes again. Blocker: the 33 scenarios; give the harness one
-   helper that puts the modules' names on the page for tests only.
+2. **Done:** menus-focus. Its `submit` and Refresh listeners moved to the
+   classic files that define the handlers.
+3. **Done:** start, bootstrap, share-target, tokens. See "Start-up time".
+4. **Done, still classic:** core uses no later file; assignments across files
+   are setter calls.
+5. **Not started:** the rest in one switch. See "The knot".
 
 `shared/*.js` stay classic: the MCP views inline the same files.
+
+## Start-up time
+
+Medians of 9 runs in Chromium, cold cache, stubbed API that answers at once;
+from navigation to the first `/api/tasks` request, and to the form having its
+data, in ms. "Normal" is 40 ms latency and 20 Mbit/s, "slow" 150 ms and
+1.6 Mbit/s.
+
+| | HTTP/2 normal | HTTP/2 slow | HTTP/1.1 normal | HTTP/1.1 slow |
+|---|---|---|---|---|
+| before step 3 | 581 / 676 | 3184 / 3505 | 712 / 806 | 3275 / 3599 |
+| modules only | 645 / 740 | 3371 / 3695 | 813 / 905 | 3582 / 3904 |
+| + `modulepreload` | 589 / 683 | 3192 / 3514 | 802 / 897 | 3552 / 3875 |
+| + webmcp.js above the modules (as shipped) | 578 / 672 | 3191 / 3514 | 717 / 811 | 3252 / 3574 |
+
+A module waits until the page is parsed to its end, so a classic script below
+the module tags delays the start; and without a preload link each level of
+imports costs a round trip. Keep both in mind for every later step.
+
+## The knot: what one switch takes
+
+Measured on a throwaway conversion of a copy, written by a script (about 60
+lines) from the syntax tree: `export` before the names others use, an import
+list per file, tags replaced by map entries and preload links. It is not in
+the repository; nothing of it is kept.
+
+**Size.** 22 files become modules (the 18, core, task-tabs, push, webmcp), and
+the existing modules swap bare globals for imports: 43 files get import
+lists, 594 imported names, 292 exports, about 830 changed lines. All of it in
+one commit, or a `window` bridge for up to 292 names that a later commit
+removes.
+
+**What the copy showed.**
+
+- It starts with no error, from core first and from the old tag order alike:
+  no file reads an uninitialised name of another in either order.
+- Of the 177 UI scenarios 170 passed with the modules' names put back on the
+  page for the test. Six could not run in the copy (it lacked the Python
+  package and `scripts/`). One failed for a real reason, below.
+- Without those names 33 scenarios fail, because they call page globals. The
+  harness needs that helper, or the scenarios need imports.
+- Start-up time does not change (586 / 680 against 585 / 681, HTTP/2 normal).
+
+**What still has to be solved.**
+
+1. **The early submit.** With task-submit.js a module, a submit before the
+   modules have run reloads the page and loses what was typed. It needs a
+   small classic or inline script that holds the submit back and hands it over
+   later. The scenario `new-task-early-submit` covers it; its case waits for
+   a classic global and must wait for something else then.
+2. **Nothing on the page reacts until everything has loaded.** Today each
+   file's listeners work as soon as that file has run. On a slow connection
+   the buttons and pickers of a visible form would stay dead for longer.
+   Not measured.
+3. **The evaluation order** then follows from the import lists, not from the
+   tags. In a cycle, an added or reordered import can make a load-time use
+   fail that worked before. presets-manager (`createTagField`), delivery and
+   file-staging use other files of the knot while loading; move that into
+   functions `start.js` calls, before the switch.
+4. **Tests** that name the classic files: `tests/test_frontend_modules.py` and
+   `tests/test_frontend_sources.py`.
+
+**Risk: medium.** The edit is mechanical and mistakes in links show at load.
+What remains is timing (points 1 to 3), which tests see only where a scenario
+holds a file back. It also conflicts with every branch that touches these
+files, so it needs a quiet moment, and a rollback is all or nothing.
+
+**What it buys.**
+
+- No gain for the user: same behaviour, same start-up time.
+- For us: each file states what it uses, a missing or misspelt link fails at
+  load instead of at a click, and about 350 of the 645 top-level names become
+  private to their file.
+- It does not untangle anything: the same 18 files still depend on each other
+  in a cycle. Parts of the gain are cheaper without it: the check for names
+  no file declares can cover the classic scripts too.
+
+**Recommendation:** do not do it for its own sake. First break the cycle where
+work in these files happens anyway: a group that nothing classic uses any more
+converts alone, by the rule above. Switch the rest when the knot is small, or
+when something needs it (a bundler, types).
