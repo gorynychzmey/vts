@@ -401,13 +401,17 @@ class WorkerPool:
 
         Returns True if at least one task was admitted (spawned)."""
         admitted = False
+        # Runs taken with an old pause in this call, and those taken twice:
+        # Redis does not drop the flag, and the next turn tries again.
+        unpaused: set[uuid.UUID] = set()
+        put_off: set[uuid.UUID] = set()
         while len(self._active) < self._max_active:
             async with self._session_factory() as session:
                 repo = Repo(session)
                 # Not one whose coroutine is still here: an edit applied at a
                 # step boundary queues the run from inside it (vts-6ybt). It is
                 # admitted again once reaped.
-                task_id = await repo.dequeue_task(exclude=self._active.keys())
+                task_id = await repo.dequeue_task(exclude=self._active.keys() | put_off)
                 output = task_id and (await session.execute(
                     select(
                         Task.recording_id, Task.artifact_dir,
@@ -462,6 +466,8 @@ class WorkerPool:
                 # run is queued, to be admitted by the next turn of this loop.
                 self._log.info("task %s has a pause pending before its start", task_id)
                 await self._settle_let_go(task_id)
+                if old_pause:
+                    (put_off if task_id in unpaused else unpaused).add(task_id)
                 continue
 
             # A cancel asked for since the look above stays: `watch_cancels`

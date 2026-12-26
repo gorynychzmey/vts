@@ -1056,6 +1056,31 @@ async def test_a_pause_while_the_old_one_is_withdrawn_holds(
 
 
 @pytest.mark.asyncio
+async def test_an_old_pause_that_cannot_be_dropped_does_not_hold_the_worker(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """Redis answers everything but loses the connection on each delete: the
+    run is left for the next turn, not taken again and again in this one."""
+    factory, run_id, pool, finished, _second, go_on = await _named_during_the_outage(
+        authed_app, client, redis, tmp_path, monkeypatch)
+    redis.away = False
+    delete = redis.delete
+
+    async def _lost(*_keys):
+        raise RedisConnectionError("lost")
+
+    monkeypatch.setattr(redis, "delete", _lost)
+    await asyncio.wait_for(pool.admit(), 5)
+    assert (await _run(factory, run_id)).status == TaskStatus.queued
+    assert finished == STEPS[:1]
+
+    monkeypatch.setattr(redis, "delete", delete)
+    go_on.set()
+    await _ticks_until(pool, _status_is(factory, run_id, "completed", "paused"))
+    assert (await _run(factory, run_id)).status == TaskStatus.completed
+
+
+@pytest.mark.asyncio
 async def test_an_old_pause_redis_refuses_to_drop_does_not_pause_the_named_run(
     authed_app, client, redis, tmp_path, monkeypatch,
 ):
@@ -1112,11 +1137,11 @@ async def test_a_delete_of_the_named_run_is_not_lost(
 
 
 @pytest.mark.asyncio
-async def test_a_pause_stands_when_an_edit_queues_the_run_instead_of_the_label_wait(
+async def test_a_pause_stands_when_an_edit_replaces_the_label_wait(
     authed_app, client, redis, tmp_path, monkeypatch,
 ):
-    """The same flag on a queued run, but nobody made this pause moot: that is
-    why the flag of a queued run is not simply ignored."""
+    """No wait begins, so nothing made this pause moot. It holds while Redis is
+    away and after, and a Resume goes on with the edit (vts-vvjo)."""
     _app, factory = authed_app
     rec_id, run_id = await _rerun(factory, tmp_path / "art")
 
@@ -1129,25 +1154,34 @@ async def test_a_pause_stands_when_an_edit_queues_the_run_instead_of_the_label_w
         redis.go_away()
         raise TaskAwaitingInput("match_speakers")
 
-    finished = _steps_that_tell_their_settings(
-        monkeypatch, tmp_path / "art", {"transcribe_segments": _edit_pause_then_wait},
-    )
+    async def _nothing() -> None:
+        return None
+
+    during = {"transcribe_segments": _edit_pause_then_wait}
+    finished = _steps_that_tell_their_settings(monkeypatch, tmp_path / "art", during)
     pool = _pool(factory, _processor(factory, tmp_path, monkeypatch, _redis_bus(redis)), redis)
     await pool.tick()
 
-    # Reaped as well: a reap with Redis there would withdraw the flag.
-    # `running` if the pool looked before the coroutine had ended (`hold_active`).
-    async def _queued_and_reaped() -> bool:
-        run = await _run(factory, run_id)
-        return run.status in (TaskStatus.queued, TaskStatus.running) and pool.active_count == 0
+    async def _let_go() -> bool:
+        return pool.active_count == 0
 
-    await _ticks_until(pool, _queued_and_reaped)
-    assert _flags(redis, run_id) == {"pause"}
+    await _ticks_until(pool, _let_go)
+    assert (await _run(factory, run_id)).status == TaskStatus.paused
     redis.away = False
-    await _ticks_until(pool, _status_is(factory, run_id, "completed", "paused"))
+
+    async def _flag_gone() -> bool:
+        return _flags(redis, run_id) == set()
+
+    await _ticks_until(pool, _flag_gone)
     run = await _run(factory, run_id)
     assert (run.status, run.options["language"]) == (TaskStatus.paused, "de")
     assert finished == STEPS[:1]
+
+    during["transcribe_segments"] = _nothing
+    resp = await client.post("/api/tasks/resume", json={"task_ids": [str(run_id)]})
+    assert resp.json()["results"] == {str(run_id): "queued"}
+    await _ticks_until(pool, _status_is(factory, run_id, "completed", "paused"))
+    assert (await _run(factory, run_id)).status == TaskStatus.completed
 
 
 @pytest.mark.asyncio

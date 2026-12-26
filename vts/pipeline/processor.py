@@ -359,6 +359,9 @@ class TaskProcessor:
                     logger.info("task %s deleted mid-flight; exiting quietly", task_id)
                     return
                 if restarted:
+                    # The run goes on from the edit, so a pause is not moot.
+                    if task.status == TaskStatus.paused:
+                        await self._let_go_paused(session, repo, task_id, logger)
                     return
                 await self._ctx.refresh_task(session, task)
                 if task.status != TaskStatus.awaiting_input:
@@ -603,14 +606,15 @@ class TaskProcessor:
         waiting_step: str,
     ) -> bool | None:
         """Apply an edit pending as the label wait begins. Returns True when
-        it queued the run instead (its start at or before the waiting step's
-        stage), None when the run is gone. Decided on the edit read under the
-        same lock the apply holds."""
+        the run goes on from it instead (its start at or before the waiting
+        step's stage): queued, or left `paused` when the user paused it
+        (vts-vvjo). None when the run is gone. Decided on the edit and the
+        status read under the same lock the apply holds."""
         decided: list[bool] = []
 
         def _requeue(edit: PendingEdit) -> bool:
             decided.append(edit.start_stage <= stage_of_step(waiting_step))
-            return decided[-1]
+            return decided[-1] and task.status != TaskStatus.paused
 
         applied = await self._settle_pending_edit_on_exit(
             session, repo, task, logger, requeue=_requeue,

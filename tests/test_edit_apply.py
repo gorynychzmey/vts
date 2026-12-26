@@ -1448,6 +1448,48 @@ async def test_entering_the_label_wait_applies_a_pending_edit(
 
 
 @pytest.mark.asyncio
+async def test_a_pause_holds_when_an_edit_replaces_the_label_wait(
+    authed_app, client, redis, tmp_path, monkeypatch,
+):
+    """The edit starts at Speaker matching, so the wait never begins and the
+    run goes on: the pause is not moot and must stop it (vts-vvjo)."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("speaker_matching"))
+    _fake_steps(monkeypatch, ["match_speakers", "summarize_final"], {})
+
+    async def _run_step(self, session, repo, task_id, user_id, step_name, *a, **kw):
+        step = await repo.upsert_step(task_id, step_name)
+        step.status = StepStatus.completed
+        await session.commit()
+        await _store_edit(
+            client, factory, rec_id, run.id,
+            options={**BASE_OPTIONS, "speaker_no_manual_stop": True},
+            start_stage="speaker_matching",
+        )
+        resp = await client.post("/api/tasks/pause", json={"task_ids": [str(run.id)]})
+        assert resp.json()["results"] == {str(run.id): "paused"}
+        raise TaskAwaitingInput("match_speakers")
+
+    from vts.pipeline.processor import TaskAwaitingInput
+
+    monkeypatch.setattr(TaskProcessor, "_run_step", _run_step)
+    bus = _redis_bus(redis)
+    await _processor(factory, tmp_path, monkeypatch, bus).process_task(run.id)
+
+    stored = await _run(factory, run.id)
+    assert stored.status == TaskStatus.paused
+    assert stored.options["speaker_no_manual_stop"] is True
+    assert await _pending_edit_is_sql_null(factory, run.id)
+    assert (await _steps(factory, run.id))["match_speakers"] == "pending"
+    assert await bus.is_pause_requested(run.id) is False
+
+    resp = await client.post("/api/tasks/resume", json={"task_ids": [str(run.id)]})
+    assert resp.json()["results"] == {str(run.id): "queued"}
+
+
+@pytest.mark.asyncio
 async def test_a_failure_applies_a_pending_edit_and_stays_failed(
     authed_app, client, redis, tmp_path, monkeypatch,
 ):
