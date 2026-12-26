@@ -91,6 +91,7 @@ async function reloadForUser() {
     return;
   }
   resetComposerForUserSwitch();
+  clearPersonFilters();
   await refreshAll();
 }
 

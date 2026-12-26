@@ -464,12 +464,17 @@ function forgetAnnouncedRun(taskId) {
 // announced by the "New tasks" banner; between the rows on screen it is
 // inserted in its place (a restart sends an old run back to the queue); below
 // the last loaded row the next page brings it.
-async function maybeFlagNewerTask(taskId, status) {
+// Without a `status` the run's voices were named (transcript_updated): its own
+// status is read below.
+async function maybeFlagNewerTask(taskId, status = null) {
   const p = state.taskPaging;
-  if (!statusPred.inProcessing(status)) return;
-  // Never announce this tab's own creation as somebody else's new task: its
-  // card is on its way in from the create/upload response (vts-3iw).
-  if (p.ownIds.has(taskId)) return;
+  if (status !== null) {
+    if (!statusPred.inProcessing(status)) return;
+    // Never announce this tab's own creation as somebody else's new task: its
+    // card is on its way in from the create/upload response (vts-3iw). Named
+    // voices come long after that: a people filter left the card out.
+    if (p.ownIds.has(taskId)) return;
+  }
   if (p.newIds.has(taskId) || findTaskEl(taskId)) return;
   const epoch = p.epoch;
   const lookup = { taskId: String(taskId), left: false };
@@ -478,8 +483,11 @@ async function maybeFlagNewerTask(taskId, status) {
   let featured;
   try {
     task = await api(`/api/tasks/${encodeURIComponent(taskId)}`);
-    // Within the lookup: a run that leaves Processing meanwhile is not announced.
-    featured = await featuresChosenPeople(task);
+    // Within the lookup: a run that leaves Processing meanwhile is not
+    // announced. The list's own filters first, the server's answer after.
+    featured = Boolean(task) && statusPred.inProcessing(task.status)
+      && taskMatchesFilters(task, { peopleChecked: true })
+      && await featuresChosenPeople(task);
   } catch {
     return;
   } finally {

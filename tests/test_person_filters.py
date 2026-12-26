@@ -181,10 +181,13 @@ async def test_combines_with_search_tags_and_dates(client, corpus, fn):
 @pytest.mark.parametrize("fn", BOTH)
 async def test_deleted_and_merged_people(client, factory, corpus, fn):
     anna, boris = corpus["anna"], corpus["boris"]
+    # A recording with only the person who is merged away: it is Anna's after.
+    epsilon = await _make(factory, "epsilon")
+    await _bind(factory, epsilon, "SPEAKER_00", boris)
     async with factory() as s:
         assert await Repo(s).merge_speakers(USER_ID, boris, anna)
         await s.commit()
-    assert await fn(client, _qs([anna])) == ["alpha", "beta"]
+    assert await fn(client, _qs([anna])) == ["alpha", "beta", "epsilon"]
     assert await fn(client, _qs([boris])) == []
     async with factory() as s:
         assert await Repo(s).delete_speaker(USER_ID, anna)
@@ -226,9 +229,40 @@ async def test_bad_values_are_rejected(client, corpus):
 
 async def test_web_and_mcp_agree_on_membership(client, factory, corpus):
     """The web filter and `recordings_featuring_speaker`, which MCP's `person`
-    filter reads, answer the same set."""
-    for name in ("anna", "boris", "clara"):
+    filter reads, answer the same set — the expected one."""
+    expected = {"anna": ["alpha", "beta"], "boris": ["alpha"], "clara": []}
+    for name, titles in expected.items():
+        want = sorted(str(corpus[t][1]) for t in titles)
         async with factory() as s:
             ids = await Repo(s).recordings_featuring_speaker(USER_ID, corpus[name])
+        assert sorted(str(i) for i in ids) == want, name
         r = await client.get(f"/api/recordings?person={corpus[name]}")
-        assert sorted(i["id"] for i in r.json()["items"]) == sorted(str(i) for i in ids)
+        assert sorted(i["id"] for i in r.json()["items"]) == want, name
+
+
+@pytest.mark.parametrize("fn", BOTH)
+async def test_another_users_person_on_ones_own_voice_matches_nothing(client, factory, corpus, fn):
+    """The ownership guard: even a decision of one's own that points at another
+    user's person does not make that id answer."""
+    await _bind(factory, corpus["gamma"], "SPEAKER_01", corpus["foreign"])
+    assert await fn(client, _qs([corpus["foreign"]])) == []
+    assert await fn(client, _qs([corpus["foreign"]], "any")) == []
+
+
+async def test_a_run_without_the_recording_link_is_found(client, factory, corpus):
+    """A legacy run is tied to its recording only by the recording pointing at
+    it. The person filter follows that link, as the tag filter does, and so do
+    the recording-id filters MCP passes."""
+    task_id, rec_id = corpus["alpha"]
+    async with factory() as s:
+        repo = Repo(s)
+        (await repo.get_task_by_id(task_id)).recording_id = None
+        await s.commit()
+    assert await _task_titles(client, _qs([corpus["boris"]])) == ["alpha"]
+    async with factory() as s:
+        repo = Repo(s)
+        kept = await repo.list_tasks_page(USER_ID, limit=10, recording_ids=[rec_id])
+        assert [t.id for t in kept] == [task_id]
+        rest = await repo.list_tasks_page(USER_ID, limit=10, exclude_recording_ids=[rec_id])
+        assert task_id not in [t.id for t in rest]
+        assert len(rest) == 2  # beta and gamma

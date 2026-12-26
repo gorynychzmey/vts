@@ -34,9 +34,10 @@ const GONE = "aaaaaaaa-1111-0000-0000-000000000009";
 const tid = (n) => `eeeeeeee-8888-0000-0000-00000000000${n}`;
 const rid = (n) => `ffffffff-8888-0000-0000-00000000000${n}`;
 // Newest first: 5, 4, 3, 2, 1. Runs 6 and 7 turn up only through live events.
-const PEOPLE_OF = {
+let PEOPLE_OF;
+const peopleAtStart = () => ({
   7: [BORIS], 6: [ANNA], 5: [ANNA, BORIS], 4: [ANNA], 3: [BORIS], 2: [ANNA, BORIS], 1: [LONGID],
-};
+});
 const LISTED = [5, 4, 3, 2, 1];
 
 function taskRow(n) {
@@ -65,8 +66,12 @@ function recordingRow(n) {
 
 async function startServer() {
   const requests = [];
-  const registry = { people: [] };
+  const registry = { people: [], fails: false };
+  // While set, the answer about one recording waits to be released.
+  const checks = { hold: false, held: [] };
   const reset = () => {
+    PEOPLE_OF = peopleAtStart();
+    registry.fails = false;
     registry.people = [
       { id: ANNA, name: "Anna", sample_count: 1 },
       { id: BORIS, name: "Boris", sample_count: 1 },
@@ -123,7 +128,9 @@ async function startServer() {
       const one = sp.get("recording_id");
       if (one) {
         const n = Number(one.slice(-1));
-        return json({ items: features(n, sp) ? [recordingRow(n)] : [], total: features(n, sp) ? 1 : 0 });
+        const answer = () => json({ items: features(n, sp) ? [recordingRow(n)] : [], total: features(n, sp) ? 1 : 0 });
+        if (checks.hold) return void checks.held.push(answer);
+        return answer();
       }
       let rows = listed().map(recordingRow);
       const total = rows.length;
@@ -140,6 +147,12 @@ async function startServer() {
       res.removeHeader("Content-Type");
       return res.end();
     }
+    if (p === "/api/speakers" && registry.fails) {
+      res.statusCode = 500;
+      return json({ detail: "down" });
+    }
+    // Another user has a registry of their own.
+    if (p === "/api/speakers" && sp.get("as_user")) return json([{ id: GONE, name: "Gustav", sample_count: 0 }]);
     const m = p.match(/^\/api\/tasks\/([^/]+)$/);
     if (m) return json(taskRow(Number(m[1].slice(-1))));
     const table = {
@@ -155,7 +168,7 @@ async function startServer() {
     return json(p in table ? table[p] : {});
   });
   await new Promise((r) => server.listen(0, r));
-  return { server, baseUrl: `http://127.0.0.1:${server.address().port}`, requests, emit, registry, reset };
+  return { server, baseUrl: `http://127.0.0.1:${server.address().port}`, requests, emit, registry, reset, checks };
 }
 
 const peopleOf = (params) => params.getAll("person");
@@ -218,13 +231,15 @@ async function waitText(page, sel, want) {
 
 export async function run() {
   const failures = [];
-  const { server, baseUrl, requests, emit, registry, reset } = await startServer();
+  const { server, baseUrl, requests, emit, registry, reset, checks } = await startServer();
   const browser = await launch();
   const errors = [];
+  // Console lines a step provokes on purpose.
+  const ignore = ["EventSource"];
   const watch = (page, label) => {
     page.on("pageerror", (e) => errors.push(`pageerror${label}: ${e.message}`));
     page.on("console", (m) => {
-      if (m.type() === "error" && !m.text().includes("EventSource")) errors.push(`console.error${label}: ${m.text()}`);
+      if (m.type() === "error" && !ignore.some((i) => m.text().includes(i))) errors.push(`console.error${label}: ${m.text()}`);
     });
     page.on("dialog", (d) => d.accept());
   };
@@ -337,6 +352,113 @@ export async function run() {
       .then(() => true).catch(() => false);
     if (!announced) failures.push("a new run featuring a chosen person should be announced");
 
+    // ---- recognised mid-run: nobody at "running", then the voices are named ----
+    const settle = async () => {
+      await page.waitForFunction(() => state.taskPaging.firstPageLoaded !== false && !state.taskPaging.loading,
+        null, { timeout: 4000 }).catch(() => {});
+      await page.waitForTimeout(200);
+    };
+    const toggle = async (mode) => {
+      const before = requests.length;
+      await page.click(`#filter-people-match button[data-match="${mode}"]`);
+      await waitRequest(requests, before, isList);
+      await settle();
+    };
+    const bannerShown = (timeout = 4000) => page.waitForSelector("#new-tasks-banner", { state: "visible", timeout })
+      .then(() => true).catch(() => false);
+    for (const own of [false, true]) {
+      const what = own ? "this tab's own run" : "a run";
+      reset();
+      PEOPLE_OF[6] = [];
+      await toggle("all");
+      await toggle("any");
+      if (await shown(page, "#new-tasks-banner")) failures.push("the banner should be gone after the filter changed");
+      if (own) await page.evaluate((id) => state.taskPaging.ownIds.add(id), tid(6));
+      from = requests.length;
+      emit("task_status", { task_id: tid(6), data: { status: "running" } });
+      if (!own) await waitRequest(requests, from, isCheck);
+      await page.waitForTimeout(300);
+      if (await shown(page, "#new-tasks-banner")) failures.push(`${what} with nobody named yet must not be announced`);
+      PEOPLE_OF[6] = [ANNA];
+      emit("transcript_updated", { task_id: tid(6), data: { task_id: tid(6) } });
+      if (!(await bannerShown())) failures.push(`${what} should be announced once its voices are named`);
+    }
+    await page.evaluate((id) => state.taskPaging.ownIds.delete(id), tid(6));
+    reset();
+
+    // ---- an answer about the old filter arrives after it changed ----
+    await toggle("all");
+    await toggle("any");
+    checks.hold = true;
+    from = requests.length;
+    emit("task_status", { task_id: tid(6), data: { status: "running" } });
+    await waitRequest(requests, from, isCheck);
+    await toggle("all");
+    checks.hold = false;
+    checks.held.splice(0).forEach((answer) => answer());
+    if (await bannerShown(600)) failures.push("an answer asked under the old filter must not announce the run");
+
+    // ---- the list's own filters are applied before the server is asked ----
+    from = requests.length;
+    await page.fill("#filter-q", "nothing like it");
+    await waitRequest(requests, from, (r) => isList(r) && r.params.get("q"));
+    await settle();
+    from = requests.length;
+    emit("task_status", { task_id: tid(7), data: { status: "running" } });
+    await waitRequest(requests, from, (r) => r.path === `/api/tasks/${tid(7)}`);
+    await page.waitForTimeout(300);
+    if (requests.slice(from).some(isCheck)) failures.push("a run the search excludes must not be checked against the people");
+    from = requests.length;
+    await page.fill("#filter-q", "");
+    await waitRequest(requests, from, (r) => isList(r) && !r.params.get("q"));
+    await settle();
+    await toggle("any");
+
+    // ---- the registry answers while a name is being typed ----
+    const slow = async (route) => {
+      await new Promise((r) => setTimeout(r, 400));
+      await route.continue();
+    };
+    await page.route("**/api/speakers**", slow);
+    await page.evaluate(() => document.activeElement?.blur());
+    const answered = page.waitForResponse((r) => r.url().includes("/api/speakers"), { timeout: 4000 }).catch(() => null);
+    await page.click("#filter-people .tag-field-input");
+    await page.fill("#filter-people .tag-field-input", "anybo");
+    await answered;
+    await page.waitForTimeout(200);
+    const typed = await page.inputValue("#filter-people .tag-field-input");
+    if (typed !== "anybo") failures.push(`the registry read wiped what was being typed; the input holds "${typed}"`);
+    await page.fill("#filter-people .tag-field-input", "");
+    await page.keyboard.press("Escape");
+    await page.unroute("**/api/speakers**", slow);
+
+    // ---- changed in another tab: read when the field is entered ----
+    const enter = async (host) => {
+      await page.evaluate(() => document.activeElement?.blur());
+      const before = requests.length;
+      await page.click(`${host} .tag-field-input`);
+      await waitRequest(requests, before, (r) => r.path === "/api/speakers");
+      await page.waitForTimeout(200);
+      return before;
+    };
+    registry.fails = true;
+    ignore.push("HTTP 500", "status of 500");
+    await enter("#filter-people");
+    await expectChips(page, "#filter-people", ["Anna", "Boris"], "a failed registry read must drop nobody");
+    registry.fails = false;
+    registry.people = registry.people.filter((x) => x.id !== BORIS);
+    from = await enter("#filter-people");
+    await expectChips(page, "#filter-people", ["Anna"], "a person gone elsewhere should leave on focus");
+    hit = await waitRequest(requests, from, (r) => isList(r) && peopleOf(r.params).length === 1);
+    if (!hit) failures.push("the list should load again without the person who is gone");
+    await page.keyboard.press("Escape");
+    reset();
+    await enter("#filter-people");
+    await pick(page, "#filter-people", "bor");
+    await page.keyboard.press("Escape");
+    await expectChips(page, "#filter-people", ["Anna", "Boris"], "Boris chosen again");
+    await settle();
+
     // ---- merged and deleted in the registry ----
     from = requests.length;
     await page.evaluate(async ([a, b]) => {
@@ -363,12 +485,73 @@ export async function run() {
     await expectCards(page, "#task-list", [tid(5), tid(4)], "unfiltered after the delete");
     reset();
 
-    // ---- a saved person who is gone is dropped on load ----
-    await page.evaluate(([a, g]) => sessionStorage.setItem(FILTERS_STORAGE_KEY,
-      JSON.stringify({ persons: [a, g], person_match: "all" })), [ANNA, GONE]);
+    // ---- a registry answer for the previous user, arriving after a switch ----
+    await pick(page, "#filter-people", "ann");
+    await page.keyboard.press("Escape");
+    const late = await page.evaluate(async (stale) => {
+      const { refreshSpeakerRegistry } = await import("/static/js/person-picker.js");
+      const real = window.api;
+      let release;
+      const held = new Promise((r) => { release = r; });
+      window.api = async (path, ...rest) => {
+        if (path !== "/api/speakers") return real(path, ...rest);
+        await held;
+        return [stale];
+      };
+      const reading = refreshSpeakerRegistry();
+      window.api = real;
+      resetComposerForUserSwitch();
+      release();
+      await reading;
+      return peopleCache.map((p) => p.name);
+    }, { id: GONE, name: "Stale" });
+    if (late.includes("Stale")) failures.push(`a late registry answer replaced the people: ${JSON.stringify(late)}`);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector(`#task-list .task`, { timeout: 8000 });
+
+    // ---- a user switch never keeps the previous user's people ----
+    for (const down of [false, true]) {
+      const what = down ? "with the registry down" : "with the registry up";
+      reset();
+      await page.evaluate(() => resetAdminUser());
+      await page.click("#filter-clear").catch(() => {});
+      await enter("#filter-people");
+      await pick(page, "#filter-people", "ann");
+      await page.keyboard.press("Escape");
+      await expectChips(page, "#filter-people", ["Anna"], `chosen before the switch (${what})`);
+      registry.fails = down;
+      from = requests.length;
+      await page.evaluate(async () => { state.actingAs = "other"; await reloadForUser(); });
+      await expectChips(page, "#filter-people", [], `after a user switch ${what}`);
+      const theirs = requests.slice(from).filter(isList);
+      if (!theirs.length || theirs.some((r) => peopleOf(r.params).length)) {
+        failures.push(`the other user's list was asked with the previous user's people (${what}): ${theirs.map(sent)}`);
+      }
+      // Nor after a reload as the other user.
+      const saved = await page.evaluate(() => sessionStorage.getItem(FILTERS_STORAGE_KEY));
+      if (saved && saved.includes(ANNA)) failures.push(`the saved filters still name the previous user's people (${what}): ${saved}`);
+      await page.evaluate(() => { state.actingAs = ""; });
+    }
+    registry.fails = false;
+    await page.evaluate(() => resetAdminUser());
+
+    // A filter saved under another user (a switch from a recording page) is not taken.
+    await page.evaluate((a) => sessionStorage.setItem(FILTERS_STORAGE_KEY,
+      JSON.stringify({ persons: [a], persons_of: "somebody-else" })), ANNA);
     from = requests.length;
     await page.reload({ waitUntil: "domcontentloaded" });
-    const afterStale = await waitRequest(requests, from, isList, 8000);
+    const foreignFirst = await waitRequest(requests, from, isList, 8000);
+    if (!foreignFirst || peopleOf(foreignFirst.params).length) {
+      failures.push(`people saved for another user must not be restored; sent ${sent(foreignFirst)}`);
+    }
+
+    // ---- a saved person who is gone is dropped on load ----
+    await page.evaluate(([a, g]) => sessionStorage.setItem(FILTERS_STORAGE_KEY,
+      JSON.stringify({ persons: [a, g], person_match: "all", persons_of: "" })), [ANNA, GONE]);
+    from = requests.length;
+    await page.reload({ waitUntil: "domcontentloaded" });
+    // Not just the next request: the page being left may still be reading.
+    const afterStale = await waitRequest(requests, from, (r) => isList(r) && peopleOf(r.params).length > 0, 8000);
     if (!afterStale || JSON.stringify(peopleOf(afterStale.params)) !== JSON.stringify([ANNA])) {
       failures.push(`a person no longer in the registry should leave the saved filter; sent ${sent(afterStale)}`);
     }
@@ -392,6 +575,12 @@ export async function run() {
     hit = await waitRequest(requests, from, (r) => isLib(r) && peopleOf(r.params).length === 2);
     if (!carries(hit, [ANNA, BORIS], "all")) failures.push(`the library should send both people, all; sent ${sent(hit)}`);
     await expectCards(page, "#library-list", [rid(5), rid(2)], "library, all");
+    const desk = await page.evaluate(() => ({
+      field: document.querySelector("#library-people .tag-field").getBoundingClientRect().width,
+      over: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    }));
+    if (desk.field < 200) failures.push(`at 1200px the library people field with two chosen is ${Math.round(desk.field)}px wide`);
+    if (desk.over > 0) failures.push(`at 1200px the library filter bar scrolls the page by ${desk.over}px`);
     from = requests.length;
     await page.click('#library-people-match button[data-match="any"]', { timeout: 2000 });
     await page.waitForFunction(() => libraryPaging.firstPageLoaded && !libraryPaging.loading, null, { timeout: 4000 }).catch(() => {});

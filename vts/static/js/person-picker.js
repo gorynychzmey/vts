@@ -275,7 +275,10 @@ export async function refreshSpeakerSamples(speakerId) {
 export async function refreshSpeakerRegistry(options = {}) {
   if (!speakerListEl) return;
   try {
+    // An answer that was asked for another user is dropped (vts-kmkv).
+    const gate = composerGate;
     const speakers = await api("/api/speakers");
+    if (gate !== composerGate) return;
     renderSpeakers(speakers);
     onPeopleListed(speakers);
     if (selectedSpeakerId && !speakers.some((s) => s.id === selectedSpeakerId)) {

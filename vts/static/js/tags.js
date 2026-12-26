@@ -460,75 +460,105 @@ function resetFormTags() {
   formTagField.setNames(presetTagContribution);
 }
 
-// ---- tag filters (task list and library) ----
-// The tag field limited to existing tags, plus an all/any choice that only
-// shows once two or more tags are chosen (with one they mean the same).
+// ---- list filters over a tag field (task list and library) ----
+// The tag field limited to what exists, plus an all/any choice that only shows
+// once two or more are chosen (with one they mean the same). The tag filter and
+// the people filter (person-filter.js) are both made of this. `scopes` holds
+// {field, match} per list; `param` names the query params, `segment` the ids of
+// the choice, `labelKey` the field's label.
+function createListFilter({ scopes, param, segment, labelKey, vocab }) {
+  const matchSeg = (scope) =>
+    document.getElementById(`${scope === "tasks" ? "filter" : "library"}-${segment}-match`);
 
-function tagMatchSeg(scope) {
-  return document.getElementById(scope === "tasks" ? "filter-tags-match" : "library-tags-match");
+  const values = (scope) => {
+    const field = scopes[scope].field;
+    return field ? field.getNames() : [];
+  };
+
+  function syncMatch(scope) {
+    const seg = matchSeg(scope);
+    if (!seg) return;
+    seg.classList.toggle("hidden", values(scope).length < 2);
+    seg.querySelectorAll("button[data-match]").forEach((btn) => {
+      const on = btn.dataset.match === scopes[scope].match;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    });
+  }
+
+  // Sets the filter without firing its change (a restore, a reset, a repaint).
+  function set(scope, chosen, match) {
+    const f = scopes[scope];
+    f.match = match === "any" ? "any" : "all";
+    if (f.field) f.field.setNames(chosen);
+    syncMatch(scope);
+  }
+
+  // One `param` per chosen value and, with two or more, `<param>_match`.
+  function appendParams(params, scope) {
+    const chosen = values(scope);
+    chosen.forEach((value) => params.append(param, value));
+    if (chosen.length >= 2) params.set(`${param}_match`, scopes[scope].match);
+    return params;
+  }
+
+  function build(scope, hostId, onChange) {
+    const host = document.getElementById(hostId);
+    if (!host) return;
+    const f = scopes[scope];
+    f.field = createTagField({
+      container: host,
+      allowCreate: false,
+      vocab,
+      onChange: () => {
+        syncMatch(scope);
+        onChange();
+      },
+    });
+    // A filter picks from what exists, so it is labelled "Tags", not "Add a tag".
+    for (const attr of ["data-i18n-placeholder", "data-i18n-aria-label"]) {
+      f.field.input.setAttribute(attr, labelKey);
+    }
+    f.field.input.placeholder = t(labelKey);
+    f.field.input.setAttribute("aria-label", t(labelKey));
+    matchSeg(scope)?.querySelectorAll("button[data-match]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (f.match === btn.dataset.match) return;
+        f.match = btn.dataset.match;
+        syncMatch(scope);
+        onChange();
+      });
+    });
+    syncMatch(scope);
+  }
+
+  return { values, syncMatch, set, appendParams, build };
 }
 
+const tagListFilter = createListFilter({
+  scopes: tagFilters, param: "tag", segment: "tags", labelKey: "tags.label", vocab: TAG_VOCAB,
+});
+
 function tagFilterNames(scope) {
-  const field = tagFilters[scope].field;
-  return field ? field.getNames() : [];
+  return tagListFilter.values(scope);
 }
 
 function syncTagMatch(scope) {
-  const seg = tagMatchSeg(scope);
-  if (!seg) return;
-  seg.classList.toggle("hidden", tagFilterNames(scope).length < 2);
-  seg.querySelectorAll("button[data-match]").forEach((btn) => {
-    const on = btn.dataset.match === tagFilters[scope].match;
-    btn.classList.toggle("active", on);
-    btn.setAttribute("aria-pressed", String(on));
-  });
+  tagListFilter.syncMatch(scope);
 }
 
-// Sets the filter without firing its change (a restore or a reset).
 function setTagFilter(scope, names, match) {
-  const f = tagFilters[scope];
-  f.match = match === "any" ? "any" : "all";
-  if (f.field) f.field.setNames(names);
-  syncTagMatch(scope);
+  tagListFilter.set(scope, names, match);
 }
 
-/** The tag filter as query params: one `tag` per chosen tag and, with two or
- *  more, `tag_match`. Every request of that list sends it, like q and dates. */
+/** The tag filter as query params. Every request of that list sends it, like q
+ *  and dates. */
 function appendTagParams(params, scope) {
-  const names = tagFilterNames(scope);
-  names.forEach((name) => params.append("tag", name));
-  if (names.length >= 2) params.set("tag_match", tagFilters[scope].match);
-  return params;
+  return tagListFilter.appendParams(params, scope);
 }
 
-function buildTagFilter(scope, hostId, onChange) {
-  const host = document.getElementById(hostId);
-  if (!host) return;
-  const f = tagFilters[scope];
-  f.field = createTagField({
-    container: host,
-    allowCreate: false,
-    onChange: () => {
-      syncTagMatch(scope);
-      onChange();
-    },
-  });
-  // A filter picks from what exists, so it is labelled "Tags", not "Add a tag".
-  f.field.input.setAttribute("data-i18n-placeholder", "tags.label");
-  f.field.input.placeholder = t("tags.label");
-  tagMatchSeg(scope)?.querySelectorAll("button[data-match]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      if (f.match === btn.dataset.match) return;
-      f.match = btn.dataset.match;
-      syncTagMatch(scope);
-      onChange();
-    });
-  });
-  syncTagMatch(scope);
-}
-
-buildTagFilter("tasks", "filter-tags", () => onFilterChanged());
-buildTagFilter("library", "library-tags", () => reloadLibraryFiltered(0));
+tagListFilter.build("tasks", "filter-tags", () => onFilterChanged());
+tagListFilter.build("library", "library-tags", () => reloadLibraryFiltered(0));
 
 // After the user's tags loaded: drop filter tags that no longer exist (deleted,
 // or another user's after a switch) and repaint the rest under their stored

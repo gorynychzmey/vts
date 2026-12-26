@@ -75,6 +75,15 @@ def _run_of(recording, task):
     )
 
 
+def _is_run_of_any(recording_ids):
+    """WHERE clause on `Task`: it is a run of one of these recordings (ids or a
+    subquery of them), by the same link as `_run_of`."""
+    rec = aliased(Recording)
+    return exists(
+        select(1).select_from(rec).where(rec.id.in_(recording_ids), _run_of(rec, Task))
+    )
+
+
 def _recordings_of_runs(task_ids: list[uuid.UUID]):
     """Ids of the recordings these runs belong to, as a subquery."""
     # Aliased: the caller's outer query is on `recordings` too, and an
@@ -477,7 +486,7 @@ class Repo:
             )
         if persons:
             stmt = stmt.where(
-                Task.recording_id.in_(_recordings_featuring(user_id, persons, person_match))
+                _is_run_of_any(_recordings_featuring(user_id, persons, person_match))
             )
         return stmt
 
@@ -559,12 +568,9 @@ class Repo:
         in an excluded recording, so it stays.
         """
         if recording_ids is not None:
-            stmt = stmt.where(Task.recording_id.in_(recording_ids))
+            stmt = stmt.where(_is_run_of_any(recording_ids))
         if exclude_recording_ids:
-            stmt = stmt.where(or_(
-                Task.recording_id.is_(None),
-                Task.recording_id.notin_(exclude_recording_ids),
-            ))
+            stmt = stmt.where(~_is_run_of_any(exclude_recording_ids))
         return stmt
 
     @staticmethod

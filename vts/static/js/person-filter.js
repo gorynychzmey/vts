@@ -32,15 +32,16 @@ function resetPeople() {
   peopleLoadedOk = false;
 }
 
-/** Refresh peopleCache; a failed or odd answer keeps the previous one. */
+/** Refresh peopleCache; a failed or odd answer keeps the previous one. True
+ *  when the registry was read. */
 async function loadPeople() {
   // An answer that was asked for another user is dropped (vts-kmkv).
   const gate = composerGate;
   try {
     const list = await api("/api/speakers");
-    if (gate === composerGate) setPeopleCache(list);
+    return gate === composerGate && setPeopleCache(list);
   } catch {
-    // keep the old list
+    return false;
   }
 }
 
@@ -58,45 +59,33 @@ const PEOPLE_VOCAB = {
     const person = peopleCache.find((p) => p.id === value);
     return person ? personEntry(person) : null;
   },
-  load: () => loadPeople(),
+  // On focus: somebody chosen may have been deleted or merged elsewhere.
+  load: async () => {
+    if (await loadPeople()) dropMissingPeople().forEach(reloadPersonFiltered);
+  },
   freeText: false,
 };
 
+const personListFilter = createListFilter({
+  scopes: personFilters, param: "person", segment: "people", labelKey: "people.label", vocab: PEOPLE_VOCAB,
+});
+
 function personFilterIds(scope) {
-  const field = personFilters[scope].field;
-  return field ? field.getNames() : [];
+  return personListFilter.values(scope);
 }
 
-function personMatchSeg(scope) {
-  return document.getElementById(scope === "tasks" ? "filter-people-match" : "library-people-match");
-}
-
-function syncPersonMatch(scope) {
-  const seg = personMatchSeg(scope);
-  if (!seg) return;
-  seg.classList.toggle("hidden", personFilterIds(scope).length < 2);
-  seg.querySelectorAll("button[data-match]").forEach((btn) => {
-    const on = btn.dataset.match === personFilters[scope].match;
-    btn.classList.toggle("active", on);
-    btn.setAttribute("aria-pressed", String(on));
-  });
-}
-
-// Sets the filter without firing its change (a restore, a reset, a repaint).
 function setPersonFilter(scope, ids, match) {
-  const f = personFilters[scope];
-  f.match = match === "any" ? "any" : "all";
-  if (f.field) f.field.setNames(ids);
-  syncPersonMatch(scope);
+  personListFilter.set(scope, ids, match);
 }
 
-/** The people filter as query params: one `person` per chosen id and, with two
- *  or more, `person_match`. */
 function appendPersonParams(params, scope) {
-  const ids = personFilterIds(scope);
-  ids.forEach((id) => params.append("person", id));
-  if (ids.length >= 2) params.set("person_match", personFilters[scope].match);
-  return params;
+  return personListFilter.appendParams(params, scope);
+}
+
+// Ids are one user's: a switch keeps none of them, whatever can be read after.
+function clearPersonFilters() {
+  setPersonFilter("tasks", [], "all");
+  setPersonFilter("library", [], "all");
 }
 
 /** Whether a task's recording passes the task list's people filter. The task
@@ -127,7 +116,12 @@ function dropMissingPeople() {
   return ["tasks", "library"].filter((scope) => {
     const ids = personFilterIds(scope);
     const kept = ids.filter((id) => PEOPLE_VOCAB.find(id));
+    // Setting the field empties its input, and this may answer a focus while a
+    // name is being typed.
+    const input = personFilters[scope].field?.input;
+    const typed = input?.value;
     setPersonFilter(scope, kept, personFilters[scope].match);
+    if (input) input.value = typed;
     return kept.length !== ids.length;
   });
 }
@@ -155,34 +149,5 @@ function onPeopleMerged(sourceId, targetId) {
   }
 }
 
-function buildPersonFilter(scope, hostId, onChange) {
-  const host = document.getElementById(hostId);
-  if (!host) return;
-  const f = personFilters[scope];
-  f.field = createTagField({
-    container: host,
-    allowCreate: false,
-    vocab: PEOPLE_VOCAB,
-    onChange: () => {
-      syncPersonMatch(scope);
-      onChange();
-    },
-  });
-  for (const attr of ["data-i18n-placeholder", "data-i18n-aria-label"]) {
-    f.field.input.setAttribute(attr, "people.label");
-  }
-  f.field.input.placeholder = t("people.label");
-  f.field.input.setAttribute("aria-label", t("people.label"));
-  personMatchSeg(scope)?.querySelectorAll("button[data-match]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      if (f.match === btn.dataset.match) return;
-      f.match = btn.dataset.match;
-      syncPersonMatch(scope);
-      onChange();
-    });
-  });
-  syncPersonMatch(scope);
-}
-
-buildPersonFilter("tasks", "filter-people", () => onFilterChanged());
-buildPersonFilter("library", "library-people", () => reloadLibraryFiltered(0));
+personListFilter.build("tasks", "filter-people", () => onFilterChanged());
+personListFilter.build("library", "library-people", () => reloadLibraryFiltered(0));

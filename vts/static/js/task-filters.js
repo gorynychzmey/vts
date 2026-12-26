@@ -107,7 +107,9 @@ function saveFilters() {
     if (!hasActiveFilters()) {
       window.sessionStorage.removeItem(FILTERS_STORAGE_KEY);
     } else {
-      window.sessionStorage.setItem(FILTERS_STORAGE_KEY, JSON.stringify(currentFilters()));
+      // The chosen people are the viewed user's: saved with whose they are.
+      const saved = { ...currentFilters(), persons_of: state.actingAs };
+      window.sessionStorage.setItem(FILTERS_STORAGE_KEY, JSON.stringify(saved));
     }
   } catch {
     // Private mode / storage disabled: filtering still works, it just does
@@ -136,7 +138,8 @@ function restoreFilters() {
     // Ids; prunePersonFilters() checks them once the registry loads.
     setPersonFilter(
       "tasks",
-      Array.isArray(saved.persons) ? saved.persons.filter((id) => typeof id === "string") : [],
+      Array.isArray(saved.persons) && saved.persons_of === state.actingAs
+        ? saved.persons.filter((id) => typeof id === "string") : [],
       saved.person_match
     );
     // Same reason as the clear button: a restored filter has to show up on the
