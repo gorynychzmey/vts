@@ -30,12 +30,21 @@ function hasActiveFilters() {
   return Boolean(f.q || f.source_type || f.created_from || f.created_to || f.tags.length);
 }
 
-/** Append the active filters to a task-list query.
+/** The moments the date filters stand for, "" for one that is not set.
  *
- * A <input type="date"> yields "YYYY-MM-DD". `created_to` is pushed to the END
- * of that day, otherwise picking the same day for both bounds matches only
- * tasks created exactly at midnight — which reads as "the filter is broken".
+ * A <input type="date"> yields "YYYY-MM-DD". `to` is pushed to the END of that
+ * day, otherwise picking the same day for both bounds matches only tasks
+ * created exactly at midnight — which reads as "the filter is broken". The day
+ * is a UTC one, as in the Library. Both the list query and taskMatchesFilters()
+ * go by these, so the banner announces only what the list will hold (vts-i340).
  */
+function filterDayBounds(f) {
+  return {
+    from: f.created_from ? `${f.created_from}T00:00:00Z` : "",
+    to: f.created_to ? `${f.created_to}T23:59:59Z` : "",
+  };
+}
+
 const tasksCountEl = document.getElementById("tasks-count");
 
 /** Total matching the current filters (all tasks when none are set).
@@ -76,14 +85,16 @@ async function refreshTasksCount(epoch) {
   }
 }
 
+/** Append the active filters to a task-list query. */
 function appendFilterParams(params) {
   // The task list is the Processing tab: only runs still being processed.
   params.set("view", "processing");
   const f = currentFilters();
   if (f.q) params.set("q", f.q);
   if (f.source_type) params.set("source_type", f.source_type);
-  if (f.created_from) params.set("created_from", `${f.created_from}T00:00:00`);
-  if (f.created_to) params.set("created_to", `${f.created_to}T23:59:59`);
+  const day = filterDayBounds(f);
+  if (day.from) params.set("created_from", day.from);
+  if (day.to) params.set("created_to", day.to);
   return appendTagParams(params, "tasks");
 }
 
@@ -166,14 +177,14 @@ function taskMatchesFilters(task) {
   }
   if (f.q) {
     const needle = f.q.toLowerCase();
-    const haystack = `${task.source_title || ""} ${task.source_url || ""}`.toLowerCase();
-    if (!haystack.includes(needle)) return false;
+    const has = (text) => String(text || "").toLowerCase().includes(needle);
+    if (!has(task.source_title) && !has(task.source_url)) return false;
   }
-  if (f.created_from && task.created_at) {
-    if (new Date(task.created_at) < new Date(`${f.created_from}T00:00:00`)) return false;
-  }
-  if (f.created_to && task.created_at) {
-    if (new Date(task.created_at) > new Date(`${f.created_to}T23:59:59`)) return false;
+  if (task.created_at) {
+    const created = new Date(task.created_at);
+    const day = filterDayBounds(f);
+    if (day.from && created < new Date(day.from)) return false;
+    if (day.to && created > new Date(day.to)) return false;
   }
   if (f.tags.length) {
     const have = new Set(tagList(task.tags).map((tag) => tagKey(tag.name)));

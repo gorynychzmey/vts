@@ -27,6 +27,8 @@
 //  h. (vts-li5u) More new runs than a page came while the stream was down:
 //     all of them are shown after the reconnect. When a page of them cannot
 //     be read, the banner offers them instead.
+//  i. (vts-i340) Under a filter the banner announces only runs its click
+//     will bring: name, source, tags and days are judged as the server does.
 import { launch } from "../harness.mjs";
 import { startRecordServer, waitUntil } from "../record-stub.mjs";
 import { STATUS_FLAGS } from "../status-flags.mjs";
@@ -52,7 +54,14 @@ function task(n, sec, status, rec = n) {
 
 function listAnswer(rows, q, page) {
   let pool = rows.filter((r) => STATUS_FLAGS[r.status].in_processing);
-  if (q.get("q")) pool = pool.filter((r) => r.source_title.includes(q.get("q")));
+  const has = (text) => text.toLowerCase().includes(q.get("q").toLowerCase());
+  if (q.get("q")) pool = pool.filter((r) => has(r.source_title) || has(r.source_url));
+  if (q.get("source_type")) pool = pool.filter((r) => r.source_url.startsWith("file://") === (q.get("source_type") === "file"));
+  for (const tag of q.getAll("tag")) pool = pool.filter((r) => r.tags.some((one) => one.name === tag));
+  // A time without a zone is UTC to the server.
+  const at = (text) => Date.parse(/(Z|[+-]\d\d:\d\d)$/.test(text) ? text : `${text}Z`);
+  if (q.get("created_from")) pool = pool.filter((r) => at(r.created_at) >= at(q.get("created_from")));
+  if (q.get("created_to")) pool = pool.filter((r) => at(r.created_at) <= at(q.get("created_to")));
   const older = (a, b) => a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
   const key = (r) => [r.created_at, r.id];
   pool = pool.slice().sort((a, b) => (older(key(a), key(b)) ? 1 : -1));
@@ -104,6 +113,7 @@ async function startServer(s) {
       }
       if (req.method === "POST" && path === "/api/tasks" && s.create) return json(s.create());
       if (req.method !== "GET") return false;
+      if (path === "/api/tags" && s.tags) return json(s.tags);
       if (path === "/api/tasks" && s.broken && s.broken(q)) return json({ detail: "boom" }, 500);
       if (path === "/api/tasks") return answer(listAnswer(s.rows, q, page));
       if (path === "/api/tasks/count") return json({ total: listAnswer(s.rows, new URLSearchParams({ limit: "999" }), page).length });
@@ -125,15 +135,16 @@ export async function run() {
   const browser = await launch();
   const servers = [];
 
-  async function open(s, { rows, viewport = { width: 1100, height: 900 }, locale = "en", clock = false } = {}) {
+  async function open(s, { rows, viewport = { width: 1100, height: 900 }, locale = "en", clock = false, filters = null, timezoneId = "UTC" } = {}) {
     const srv = await startServer(s);
     servers.push(srv);
-    const page = await browser.newPage({ viewport });
+    const page = await browser.newPage({ viewport, timezoneId });
     page.setDefaultTimeout(5000);
     if (clock) await page.clock.install();
     const errors = [];
     page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
     await page.addInitScript((l) => { try { localStorage.setItem("vts_locale", l); } catch {} }, locale);
+    if (filters) await page.addInitScript((f) => { try { sessionStorage.setItem("vts.taskFilters", JSON.stringify(f)); } catch {} }, filters);
     await page.goto(srv.baseUrl, { waitUntil: "domcontentloaded" });
     if (!(await until(page, (n) => document.querySelectorAll("#task-list > .task").length === n, rows))) {
       throw new Error(`the list never showed ${rows} rows`);
@@ -456,6 +467,39 @@ export async function run() {
       if (errors.length) fail(`h a page fails: ${errors.join("; ")}`);
       await page.close();
     });
+
+    // Run 1 is on screen; 2, which the filter leaves out, and then 3 arrive.
+    const work = { id: "0c0c0c0c-0000-4000-8000-000000000001", name: "Work" };
+    const on = (n, created, more = {}) => ({ ...task(n, 10 + n, "queued"), created_at: created || ts(10 + n), ...more });
+    const FILTERED = {
+      name: [{ q: "talk" }, { source_title: "Talk" }],
+      "name across title and link": [{ q: "talk https" }, { source_title: "Talk https" }, { source_title: "Talk" }],
+      source: [{ source_type: "file" }, { source_url: "file://talk.m4a" }],
+      tag: [{ tags: ["Work"], tag_match: "all" }, { tags: [work] }],
+      // The evening of the 14th in New York is the 15th in UTC.
+      day: [{ created_to: "2026-12-14" }, {}, { created_at: "2026-12-15T01:00:00.000000+00:00" }, "America/New_York"],
+      // The first hour of the 15th in Berlin is still the 14th in UTC.
+      "day, east of UTC": [{ created_to: "2026-12-14" }, { created_at: "2026-12-14T23:30:00.000000+00:00" }, { created_at: "2026-12-15T00:30:00.000000+00:00" }, "Europe/Berlin"],
+    };
+    for (const [what, [filters, matching, other = {}, timezoneId = "UTC"]] of Object.entries(FILTERED)) {
+      await step(`i ${what}`, async () => {
+        const first = { ...matching };
+        delete first.created_at;
+        const s = { tags: [work], rows: [on(1, "", first)] };
+        const { page, errors, push } = await open(s, { rows: 1, filters, timezoneId });
+        s.rows.push(on(2, "", other), on(3, "", matching));
+        push(2, "queued");
+        push(3, "queued");
+        await bannerIs(page, `i ${what}`, "(1)");
+        await flush(page);
+        await bannerIs(page, `i ${what}, both looked up`, "(1)");
+        await page.click("#new-tasks-banner");
+        await rowsAre(page, `i ${what}, clicked`, [3, 1]);
+        await bannerIs(page, `i ${what}, clicked`, null);
+        if (errors.length) fail(`i ${what}: ${errors.join("; ")}`);
+        await page.close();
+      });
+    }
 
     const SAYS = {
       en: [
