@@ -87,6 +87,23 @@ async def test_session_media_still_seeks_with_range(session_app, client):
     assert r.headers["cache-control"] == "private, no-store"
 
 
+@pytest.mark.parametrize("range_header, status", [(None, 200), ("bytes=10-19", 206)])
+async def test_a_runs_media_is_not_stored_by_the_browser(session_app, client, range_header, status):
+    """vts-o8u0: the same for the media of a run, seeking included."""
+    from vts.services.auth import require_user
+
+    app, recording, _owner, _settings = session_app
+    # The fixture's fixed user does not own the run: the real login decides.
+    app.dependency_overrides.pop(require_user)
+    headers = _as(_OWNER_EMAIL)
+    if range_header:
+        headers["Range"] = range_header
+    r = await client.get(f"/api/tasks/{recording.source_task_id}/media", headers=headers)
+    assert r.status_code == status
+    assert r.content == (_BYTES[10:20] if range_header else _BYTES)
+    assert r.headers["cache-control"] == "private, no-store"
+
+
 async def test_other_users_recording_is_404_with_session(session_app, client):
     _app, recording, _owner, _settings = session_app
     r = await client.get(f"/api/recordings/{recording.id}/media", headers=_as("stranger@example.com"))

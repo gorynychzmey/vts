@@ -290,7 +290,10 @@ async def get_speaker_preview_audio(
     clip = preview_clip_path(task.artifact_dir, speaker_label, index)
     if clip is None:
         raise HTTPException(status_code=404, detail="Preview clip not found")
-    return FileResponse(path=str(clip), media_type="audio/wav")
+    # A voice, at one URL for every user: not for a shared browser's cache
+    # (vts-o8u0).
+    return FileResponse(path=str(clip), media_type="audio/wav",
+                        headers={"Cache-Control": "private, no-store"})
 
 
 @router.post("/api/tasks/{task_id}/speakers", response_model=BatchResultOut)
