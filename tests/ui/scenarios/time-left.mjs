@@ -17,7 +17,8 @@
 //  8. A page that joins late or misses events: a wait it was loaded in, a step
 //     long under way, a total it had wrong, a status that overtakes the read
 //     after the download, an edit that starts the run from an earlier stage,
-//     and a reconnect. The phone row keeps its height while the run waits.
+//     and a reconnect; a read that fails, answers in another order, or
+//     crosses a change of the tags. The phone row keeps its height while the run waits.
 import { launch } from "../harness.mjs";
 import { startRecordServer, openRecordPage } from "../record-stub.mjs";
 import { recording, recordApi, answerLookup } from "../record-media-fixture.mjs";
@@ -299,12 +300,26 @@ export async function run() {
       task(7, "running", { done: HEAD, running: "transcribe_segments", started: 3600, transcribe: [3, 3], updated: 0 }),
       task(8, "queued", { done: TO_FINAL }),
       task(9, "running", { done: HEAD.slice(0, 1), running: "extract_audio", length: null }),
+      ...[10, 11].map((n) => task(n, "running", { done: [...TO_WINDOWS, "summarize_windows", "pack_window_notes"], running: "summarize_final", diarize: true, transcribe: [12, 12] })),
+      task(12, "running", { done: TO_FINAL, running: "summarize_final", tags: [{ id: "t1", name: "old" }] }),
+      task(13, "queued", { done: TO_FINAL }),
     ];
-    let held = null; // answers to the read of run 2, while the test holds them
+    let held = null; // answers to the read of run `heldRun`, while the test holds them
+    let heldRun = 2;
+    let refuse = 0; // how many reads of run 13 fail
+    let reads = 0;
     const lateStub = await start(late, {
       onRequest: async (req, res, { path }) => {
-        if (path === `/api/tasks/${id(2)}` && held) await new Promise((go) => held.push(go));
-        return false;
+        if (path === `/api/tasks/${id(13)}`) {
+          reads += 1;
+          if (refuse-- > 0) { res.statusCode = 500; res.end("{}"); return true; }
+        }
+        if (path !== `/api/tasks/${id(heldRun)}` || !held) return false;
+        const answer = JSON.stringify(late[heldRun]); // as it was when asked
+        await new Promise((go) => held.push(go));
+        res.setHeader("Content-Type", "application/json");
+        res.end(answer);
+        return true;
       },
     });
     const { page: phone, errors: lateErrors } = await openList(browser, lateStub.baseUrl, { width: 375 });
@@ -386,6 +401,54 @@ export async function run() {
     eq("the attempt a read knew before its event", await phone.evaluate(
       (taskId) => findTaskEl(taskId)._runtime.stepAttempts.transcribe_segments, id(8)), 1);
 
+    // What the steps had reached goes with an edit that runs them anew: with
+    // the read of the edited run, or with the step's event when that is first.
+    const reached = (n) => phone.evaluate((taskId) => {
+      const { transcribe, diarize } = findTaskEl(taskId)._runtime;
+      return [transcribe.current, transcribe.total, diarize.peak];
+    }, id(n));
+    const stepIs = (n, step, want) => until(() => phone.evaluate(
+      ([taskId, name, status]) => (findTaskEl(taskId)._runtime.stepStatusByName[name] || "") === status, [id(n), step, want]), 4000);
+    for (const n of [10, 11]) lateStub.push("diarize_progress", { task_id: id(n), data: { step: "embeddings", completed: 9, total: 9 } });
+    await until(async () => (await reached(11))[2] === 1, 4000);
+    eq("before the edits", [await reached(10), await reached(11)], [[12, 12, 1], [12, 12, 1]]);
+    await phone.evaluate((taskId) => { findTaskEl(taskId)._runtime.stepAttempts.transcribe_segments = 1; }, id(11));
+    for (const n of [10, 11]) late[n] = task(n, "running", { done: HEAD, diarize: true, transcribe: [0, 12] });
+    status(10, "queued");
+    status(10, "running");
+    if (!(await stepIs(10, "diarize", ""))) failures.push("the edited run was not read");
+    eq("an edit's read takes back what the steps reached", await reached(10), [0, 12, 0]);
+    held = [];
+    heldRun = 11;
+    status(11, "queued");
+    status(11, "running");
+    if (!(await until(() => held.length === 1, 4000))) failures.push("no read of the edited run");
+    for (const step of ["transcribe_segments", "diarize"]) lateStub.push("step", { task_id: id(11), data: { name: step, status: "running" } });
+    if (!(await stepIs(11, "diarize", "running"))) failures.push("the step's event did not come");
+    eq("so does the step's event", await reached(11), [0, 0, 0]);
+    held.forEach((go) => go());
+    held = null;
+    if (!(await stepIs(11, "merge_transcript", ""))) failures.push("the overtaken read was not taken");
+    eq("and the read it overtook changes nothing", await reached(11), [0, 12, 0]);
+    eq("the step is at its first attempt again", await phone.evaluate(
+      (taskId) => findTaskEl(taskId)._runtime.stepAttempts.transcribe_segments, id(11)), 1);
+
+    // The read of a started run fails: each step event tries once more.
+    late[13] = task(13, "running", { done: HEAD, running: "transcribe_segments" });
+    refuse = 2;
+    status(13, "running");
+    if (!(await until(() => phone.evaluate((taskId) => findTaskEl(taskId)._runtime.readFailed === true, id(13)), 4000))) failures.push("the failed read left no mark");
+    const again = () => lateStub.push("step", { task_id: id(13), data: { name: "transcribe_segments", status: "running" } });
+    again();
+    await until(() => reads === 2, 4000);
+    await new Promise((r) => setTimeout(r, 400));
+    eq("one event, one more read", reads, 2);
+    again();
+    await shows("a failed read is made up for", 13, "about 1 h left");
+    again();
+    await new Promise((r) => setTimeout(r, 400));
+    eq("and then no more", reads, 3);
+
     // The read after the download failed; the next step's end reads again.
     late[9] = task(9, "running", { done: HEAD.slice(0, 2) });
     lateStub.push("step", { task_id: id(9), data: { name: "extract_audio", status: "completed" } });
@@ -398,6 +461,25 @@ export async function run() {
     eq("after a reconnect", [await leftOf(phone, 5), await leftOf(phone, 4)], ["about 10 min left", ""]);
     // 98 s of steps, 720 of transcription and a quarter of 2160, of 3688 s.
     eq("and the bar", await percentOf(phone, 4), await phone.evaluate(() => `${Math.round((50 + 2 + 1 + 1 + 4 + 720 + 30 + 540) / (58 + 720 + 30 + 2160 + 720) * 100)}%`));
+
+    // A read asked before the reconnect's answers after it. Meanwhile the tag
+    // manager renamed a tag, which neither answer knows.
+    held = [];
+    heldRun = 12;
+    const slow = phone.evaluate((taskId) => refreshTaskInPlace(taskId), id(12));
+    if (!(await until(() => held.length === 1, 4000))) failures.push("no read to hold");
+    late[12] = { ...late[12], status: "paused" };
+    await phone.evaluate((taskId) => setCardTags(findTaskEl(taskId), [{ id: "t1", name: "new" }]), id(12));
+    await phone.evaluate(() => resyncAfterReconnect());
+    const now12 = () => phone.evaluate((taskId) => {
+      const { baseStatus, tags } = findTaskEl(taskId)._runtime;
+      return [baseStatus, tags.map((tag) => tag.name)];
+    }, id(12));
+    eq("the reconnect's read", await now12(), ["paused", ["new"]]);
+    held.forEach((go) => go());
+    held = null;
+    await slow;
+    eq("an older read's answer after it", await now12(), ["paused", ["new"]]);
     if (lateErrors.length) failures.push("late: " + lateErrors.join("; "));
     await phone.close();
 

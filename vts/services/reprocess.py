@@ -2012,13 +2012,17 @@ async def _reset_steps(
     session: AsyncSession, run: Task, options: dict, start_stage: Stage | None,
 ) -> None:
     """Steps of `start_stage` and later go back to pending (none when None);
-    step rows the edited settings no longer run (a removed prompt) go."""
+    step rows the edited settings no longer run (a removed prompt) go. The
+    windows' count goes with their step; a prompt's step writes it afresh as
+    it starts, and the segments' rows are cleared with the results."""
     wanted = set(build_dag_steps(options))
     for step in list(run.steps):
         if step.name not in wanted:
             await session.delete(step)
         elif start_stage is not None and stage_of_step(step.name) >= start_stage:
             _reset_step(step)
+    if start_stage is not None and start_stage <= stage_of_step("summarize_windows"):
+        run.summary_progress = None
     await session.flush()
 
 

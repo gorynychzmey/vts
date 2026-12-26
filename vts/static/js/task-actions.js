@@ -140,7 +140,7 @@ async function resyncAfterReconnect() {
   // read for all of them, and the rows' DOM stays.
   let fresh;
   const { pageSize, epoch } = state.taskPaging;
-  const askedAt = new Map(cards.map((el) => [el, el._runtime.moves || 0]));
+  const askedAt = new Map(cards.map((el) => [el, askRead(el._runtime)]));
   try {
     // The list's own filters and view: a run that is no longer in Processing
     // must not come back as a row.
@@ -177,7 +177,7 @@ async function resyncAfterReconnect() {
     exhausted = page.length < pageSize;
   }
   // An event since the request is newer than this answer.
-  const unmoved = (el) => !movedSince(el._runtime, "status", askedAt.get(el));
+  const unmoved = (el) => !movedSince(el._runtime, "status", askedAt.get(el).since);
   fresh.forEach((task) => {
     const el = task && task.id ? findTaskEl(task.id) : null;
     if (!el || !askedAt.has(el)) return;

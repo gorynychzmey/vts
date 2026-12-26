@@ -597,6 +597,34 @@ async def test_edit_paused_run_later_stage_continues(authed_app, client, redis, 
     assert await _dequeue(factory) == run_id
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("start_stage", "left"), [
+    ("transcription", None), ("clean_text", None), ("prompts", {"current": 5, "total": 5}),
+])
+async def test_an_edit_forgets_the_windows_done_when_they_run_again(
+    authed_app, client, redis, tmp_path, start_stage, left,
+):
+    """Or the restarted run reads as past its windows until the first is done."""
+    _app, factory = authed_app
+    rec_id, run_id = await _paused_rerun_from_transcription(factory, tmp_path / "art")
+    await _set(
+        factory, run_id, summary_progress={"current": 5, "total": 5},
+        steps={name: StepStatus.completed for name in (
+            "match_speakers", "prepare_llama_model", "prepare_summary_chunks",
+            "summarize_windows", "pack_window_notes", "summarize_final",
+        )},
+    )
+    held = await _lock(client, run_id)
+
+    resp = await _edit(
+        client, rec_id, token=held["token"], options=BASE_OPTIONS, start_stage=start_stage,
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert (await _steps(factory, run_id))["summarize_final"] == "pending"
+    assert (await _run(factory, run_id)).summary_progress == left
+
+
 async def _partly_transcribed(factory, root, *, run_options: dict | None = None):
     """A rerun from Transcription that detected the language and transcribed
     one segment of several, then paused: its position is Transcription."""

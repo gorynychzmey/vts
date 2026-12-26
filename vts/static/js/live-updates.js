@@ -7,7 +7,8 @@
 // is the truth again (takeTaskRead), except for what an event moved while it
 // was on its way: the answer may be older than the event. So events number
 // what they move ("status", "step:<name>"), and a read remembers the number it
-// was asked at.
+// was asked at. The reads are numbered too: their answers may come in another
+// order.
 
 function noteMove(runtime, what) {
   runtime.moves = (runtime.moves || 0) + 1;
@@ -16,6 +17,14 @@ function noteMove(runtime, what) {
 
 function movedSince(runtime, what, since) {
   return ((runtime.movedAt || {})[what] || 0) > since;
+}
+
+let readsAsked = 0;
+
+// To be called as a read of `runtime`'s run is sent, for takeTaskRead.
+function askRead(runtime) {
+  readsAsked += 1;
+  return { order: readsAsked, since: runtime.moves || 0 };
 }
 
 // What only events fill, and the step each belongs to: a read does not carry
@@ -27,15 +36,27 @@ const LIVE_ONLY_FIELDS = {
 // What both fill: an event may be a little ahead of the read.
 const STAGE_FIELDS = { transcribe: "transcribe_segments", summary: "summarize_windows" };
 
-// Bring a runtime to a read of its run asked for at `since`. Keeps the object:
-// a registered view holds it. A part the answer lacks stays as it is.
-function takeTaskRead(runtime, task, since = runtime.moves || 0) {
+// The step begins again from nothing (an edit): what it had reached is void.
+function voidStepProgress(runtime, step) {
+  const blank = createRuntime({});
+  for (const [field, owner] of Object.entries({ ...LIVE_ONLY_FIELDS, ...STAGE_FIELDS })) {
+    if (owner === step) runtime[field] = blank[field];
+  }
+}
+
+// Bring a runtime to a read of its run; `asked`: see askRead. Keeps the
+// object: a registered view holds it. A part the answer lacks stays as it is.
+function takeTaskRead(runtime, task, asked = askRead(runtime)) {
   // A read asked for later has been taken already.
-  if ((runtime.readAt || 0) > since) return;
-  runtime.readAt = since;
+  if ((runtime.readTaken || 0) > asked.order) return;
+  runtime.readTaken = asked.order;
+  const { since } = asked;
   const fresh = createRuntime(task);
   const keep = (...fields) => fields.forEach((field) => { fresh[field] = runtime[field]; });
 
+  // Changed on this page by the tag manager (setCardTags), which numbers
+  // nothing.
+  keep("tags");
   if (!fresh.displayName) keep("displayName");
   if (!task.capabilities) keep("capabilities");
   if (!task.options) keep("diarizeEnabled", "enabledSteps", "summaryExpected", "promptResults", "promptRefs");
@@ -78,14 +99,14 @@ function takeTaskRead(runtime, task, since = runtime.moves || 0) {
   Object.assign(runtime, fresh);
 }
 
-// Read the run a row shows: {task, since}, for takeTaskRead; null when the row
+// Read the run a row shows: {task, asked}, for takeTaskRead; null when the row
 // shows another runtime by now or the answer is empty. Throws as api() does.
 async function readTaskForRow(taskEl, taskId) {
   const runtime = taskEl._runtime;
-  const since = runtime.moves || 0;
+  const asked = askRead(runtime);
   const task = await api(`/api/tasks/${encodeURIComponent(taskId)}`);
   if (taskEl._runtime !== runtime || !task) return null;
-  return { task, since };
+  return { task, asked };
 }
 
 // Refresh ONE task's runtime from the server and re-render it in place, WITHOUT
@@ -112,15 +133,17 @@ async function refreshTaskInPlace(taskId) {
     read = await readTaskForRow(taskEl, taskId);
   } catch (err) {
     if (apiStatus(err) === 404) leaveList();
+    // The run's next step event reads again (patchTaskStep).
+    else runtime.readFailed = true;
     return;
   }
   if (!read) return;
-  const { task, since } = read;
+  const { task, asked } = read;
   // Resume with a free worker: "running" is announced before this answer
   // ("queued") arrives, and nothing would announce it again (vts-zswz).
-  const moved = movedSince(runtime, "status", since);
+  const moved = movedSince(runtime, "status", asked.since);
   if (task.status && !moved && statusPred.leftProcessing(task.status) && leaveList()) return;
-  takeTaskRead(runtime, task, since);
+  takeTaskRead(runtime, task, asked);
   renderTaskRuntime(taskEl);
   updateQueueWatcherFromDom();
 }
@@ -238,8 +261,13 @@ function patchTaskStep(taskId, name, status) {
     runtime.stepStatusByName[stepName] = stepStatus;
   }
   if (stepStatus === "running") {
-    // Unless a read was faster than its event.
-    if (before !== "running") runtime.stepAttempts[stepName] = (runtime.stepAttempts[stepName] || 0) + 1;
+    if (isStepFinishedStatus(before || "")) {
+      // An edit runs it anew, from its first attempt.
+      runtime.stepAttempts[stepName] = 1;
+      voidStepProgress(runtime, stepName);
+    } else if (before !== "running") { // else a read was faster than its event
+      runtime.stepAttempts[stepName] = (runtime.stepAttempts[stepName] || 0) + 1;
+    }
     runtime.currentStepName = stepName;
     runtime.failedStepName = "";
     runtime.currentStepStartedAt = Date.now();
@@ -278,9 +306,10 @@ function patchTaskStep(taskId, name, status) {
   if (stepStatus === "completed" && stepName === "merge_transcript") {
     runtime.transcriptReady = true;
   }
-  // The recording's length is known once its media is there; a read that
-  // failed is made up for after the next step.
-  if (stepStatus === "completed" && !runtime.stats.recordingSeconds) {
+  // The recording's length is known once its media is there. A read that
+  // failed is made up for: once per event, whether or not it succeeds.
+  if (runtime.readFailed || (stepStatus === "completed" && !runtime.stats.recordingSeconds)) {
+    runtime.readFailed = false;
     void refreshTaskInPlace(taskId);
   }
   // When a finalize step completes a new prompt_results entry has been written
