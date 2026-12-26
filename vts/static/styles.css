@@ -125,13 +125,10 @@
   --dot-sm: 0.4375rem;
 
   /* radii */
-  --r-xs: 5px;
-  --r-sm: 8px;
-  --r-md: 9px;
-  --r-lg: 10px;
-  --r-xl: 13px;
-  --r-2xl: 15px;
-  --r-3xl: 18px;
+  --r-sm: 6px; /* badges, text highlights, small (28px) controls */
+  --r-md: 10px; /* buttons, fields, menu rows, notes */
+  --r-lg: 14px; /* cards, rows, menus and popovers */
+  --r-xl: 18px; /* dialogs */
   --r-pill: 999px;
 
   /* metrics */
@@ -392,7 +389,7 @@ body {
   width: 2.125rem;
   height: 2.125rem;
   flex: 0 0 auto;
-  border-radius: var(--r-lg);
+  border-radius: var(--r-md);
   background: linear-gradient(150deg, var(--accent), var(--accent-ink));
   color: var(--ink-on-accent);
   display: flex;
@@ -495,7 +492,7 @@ body {
 .card {
   background: var(--bg-card);
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: var(--r-lg);
   padding: var(--sp-16);
   margin-bottom: var(--sp-16);
 }
@@ -515,7 +512,7 @@ button {
 input[type="url"],
 select {
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   padding: var(--sp-10) var(--sp-12);
   /* Both are needed: a themed background without a themed colour leaves the
      inherited ink on it, which is invisible in the dark theme. */
@@ -532,7 +529,7 @@ input[type="file"] {
 
 button {
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--r-md);
   padding: var(--sp-10) var(--sp-16);
   background: var(--accent);
   /* Not #fff: the dark theme lightens --accent, where white text falls to
@@ -584,7 +581,7 @@ button:hover {
 
 input[type="file"] {
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   padding: var(--sp-10) var(--sp-12);
   background: var(--bg-field);
   font-size: var(--fs-body);
@@ -597,7 +594,7 @@ input[type="file"] {
   gap: var(--sp-4);
   background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   padding: var(--sp-4);
 }
 
@@ -606,7 +603,7 @@ input[type="file"] {
   align-items: center;
   gap: var(--sp-4);
   padding: var(--sp-4) var(--sp-10);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   font-size: var(--fs-ui);
   cursor: pointer;
   user-select: none;
@@ -766,7 +763,7 @@ input[type="file"] {
   align-items: center;
   gap: var(--sp-8);
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--bg-field);
   padding: var(--sp-8) var(--sp-16);
   font-size: var(--fs-ui);
@@ -795,7 +792,7 @@ input[type="file"] {
   align-items: center;
   gap: var(--sp-8);
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--bg-field);
   padding: var(--sp-4) var(--sp-4) var(--sp-4) var(--sp-12);
   font-size: var(--fs-body);
@@ -805,7 +802,7 @@ input[type="file"] {
   min-width: 7.4rem;
   max-width: 8.6rem;
   padding: var(--sp-6) var(--sp-8);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   font-size: var(--fs-body);
 }
 
@@ -910,7 +907,7 @@ input[type="file"] {
   align-items: center;
   gap: var(--sp-8);
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--bg-field);
   padding: var(--sp-8) var(--sp-16);
   font-size: var(--fs-body);
@@ -949,7 +946,7 @@ input[type="file"] {
   gap: var(--sp-4);
   padding: var(--sp-6);
   border: 1px solid var(--line);
-  border-radius: 0.6rem;
+  border-radius: var(--r-lg);
   background: var(--bg-card);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
 }
@@ -963,7 +960,7 @@ input[type="file"] {
   align-items: center;
   gap: var(--sp-8);
   padding: var(--sp-6) var(--sp-8);
-  border-radius: 0.45rem;
+  border-radius: var(--r-md);
   font-size: var(--fs-body);
   cursor: pointer;
   white-space: nowrap;
@@ -994,7 +991,7 @@ input[type="file"] {
   font-size: var(--fs-micro);
   text-transform: uppercase;
   letter-spacing: 0.03em;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   padding: var(--sp-2) var(--sp-8);
   border: 1px solid var(--line);
   color: var(--ink-soft);
@@ -1109,7 +1106,7 @@ input[type="file"] {
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  border-radius: var(--r-xs);
+  border-radius: var(--r-sm);
   padding: var(--sp-2) var(--sp-6);
 }
 
@@ -1179,7 +1176,7 @@ input[type="file"] {
   width: 2.25rem;
   height: 2.25rem;
   padding: 0;
-  border-radius: 10px;
+  border-radius: var(--r-md);
 }
 
 .icon-btn svg {
@@ -1312,7 +1309,7 @@ input[type="file"] {
   letter-spacing: normal;
   text-transform: none;
   padding: var(--sp-4) var(--sp-8);
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   opacity: 0;
   /* `opacity: 0` alone still leaves the bubble participating in layout, so an
      always-present tooltip kept widening the scrollable area of its ancestors
@@ -1482,7 +1479,7 @@ input[type="file"] {
   padding: var(--sp-6);
   background: var(--bg-card);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--r-lg);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
   overflow: hidden;
   display: none;
@@ -1499,7 +1496,7 @@ input[type="file"] {
      keep the label off the hover box's edge — the old 1rem was compensating for
      a panel with no padding at all. */
   padding: var(--sp-8) var(--sp-10);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-md);
   background: none;
   border: none;
   text-align: left;
@@ -1579,7 +1576,7 @@ input[type="file"] {
   margin-bottom: var(--sp-12);
   padding: var(--sp-8) var(--sp-12);
   border: 1px solid var(--accent);
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   background: var(--bg-sunk);
   color: var(--accent);
   font: inherit;
@@ -1654,7 +1651,7 @@ input[type="file"] {
 
 .task {
   border: 1px solid var(--line);
-  border-radius: var(--r-2xl);
+  border-radius: var(--r-lg);
   box-shadow: var(--sh-card);
   /* Deliberately NOT `overflow: hidden`. The card is full of tooltip triggers
      (every task action button: data-i18n-title becomes an absolutely-positioned
@@ -1669,15 +1666,15 @@ input[type="file"] {
 /* Same reasoning for the bottom edge: whichever block ends the card must not
    paint square corners over the parent's rounded border. */
 .task > :last-child {
-  border-bottom-left-radius: var(--r-2xl);
-  border-bottom-right-radius: var(--r-2xl);
+  border-bottom-left-radius: var(--r-lg);
+  border-bottom-right-radius: var(--r-lg);
 }
 
 .task-status {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-6);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   padding: var(--sp-4) var(--sp-10);
   border: 1px solid var(--line);
   background: var(--bg-chip);
@@ -1761,7 +1758,7 @@ input[type="file"] {
 .step-progress {
   position: relative;
   height: 1.25rem;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--bg-bar);
   overflow: hidden;
 }
@@ -2293,7 +2290,7 @@ input[type="file"] {
 
 .record-media video {
   max-height: 60vh;
-  border-radius: var(--r-sm);
+  border-radius: var(--r-md);
 }
 
 /* The mini-player, once the media's place has scrolled away: at the top on a
@@ -2485,7 +2482,7 @@ input[type="file"] {
 /* Sentences are inline, clickable, and seek to their own start. */
 .record-panel-transcript .cue {
   padding: 0 var(--sp-2);
-  border-radius: 3px;
+  border-radius: var(--r-sm);
   cursor: pointer;
 }
 
@@ -2557,7 +2554,7 @@ input[type="file"] {
 
 .record-run {
   border: 1px solid var(--line);
-  border-radius: var(--r-xl);
+  border-radius: var(--r-lg);
   background: var(--bg-card);
   min-width: 0;
 }
@@ -2587,7 +2584,7 @@ input[type="file"] {
 .record-run-summary:focus-visible {
   outline: 2px solid var(--accent-ink);
   outline-offset: 2px;
-  border-radius: var(--r-xl);
+  border-radius: var(--r-lg);
 }
 
 .record-run-chevron {
@@ -2700,7 +2697,7 @@ input[type="file"] {
 
 .record-prose pre {
   padding: var(--sp-10) var(--sp-12);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-md);
   background: var(--bg-sunk);
   white-space: pre-wrap;
 }
@@ -2726,7 +2723,7 @@ input[type="file"] {
   margin: 0 0 var(--sp-12);
   padding: var(--sp-10) var(--sp-12);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   background: var(--bg-chip);
 }
 
@@ -2757,7 +2754,7 @@ input[type="file"] {
 
 .library-hit {
   padding: var(--sp-8) var(--sp-8);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   background: var(--bg-field);
 }
 
@@ -2841,7 +2838,7 @@ input[type="file"] {
 /* The quoted line itself, so the reader does not have to hunt for it. */
 .library-context-line.is-hit {
   background: var(--accent-soft);
-  border-radius: 4px;
+  border-radius: var(--r-sm);
   padding: var(--sp-2) var(--sp-4);
 }
 
@@ -2887,7 +2884,7 @@ input[type="file"] {
   align-items: center;
   gap: var(--sp-8);
   padding: var(--sp-8) var(--sp-8);
-  border-radius: 8px;
+  border-radius: var(--r-md);
   cursor: pointer;
 }
 
@@ -2947,7 +2944,7 @@ input[type="file"] {
   display: none;
   margin: var(--sp-12) 0 0;
   padding: var(--sp-12);
-  border-radius: 8px;
+  border-radius: var(--r-md);
   border: 1px solid var(--line);
   /* Transcripts and results are prose, read like prose (vts-p4s0): monospace
      bought nothing and wrapped to 3-4 words a line on a phone. Line breaks
@@ -3149,7 +3146,7 @@ input[type="file"] {
    so a change here is a change to all of them. */
 .tokens-dialog {
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-3xl);
+  border-radius: var(--r-xl);
   padding: var(--sp-20) var(--sp-24);
   max-width: 640px;
   width: calc(100% - 2rem);
@@ -3332,7 +3329,7 @@ dialog:not([open]) {
   min-width: 0;
   padding: var(--sp-8) var(--sp-12);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   background: var(--bg-field);
   font: inherit;
   line-height: 1.4;
@@ -3354,7 +3351,7 @@ dialog:not([open]) {
   min-width: 0;
   padding: var(--sp-8) var(--sp-12);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   background: var(--bg-field);
   font: inherit;
   line-height: 1.4;
@@ -3376,7 +3373,7 @@ dialog:not([open]) {
   align-items: center;
   justify-content: center;
   padding: var(--sp-8) var(--sp-16);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   font-size: var(--fs-body);
   font-weight: 600;
   cursor: pointer;
@@ -3430,7 +3427,7 @@ dialog:not([open]) {
 .tokens-created {
   border: 2px solid var(--accent-ink);
   background: var(--accent-soft);
-  border-radius: 6px;
+  border-radius: var(--r-md);
   padding: var(--sp-12) var(--sp-16);
 }
 
@@ -3453,7 +3450,7 @@ dialog:not([open]) {
   padding: var(--sp-6) var(--sp-10);
   background: var(--bg-field);
   border: 1px solid var(--ink-soft);
-  border-radius: 4px;
+  border-radius: var(--r-sm);
   font-size: var(--fs-body);
 }
 
@@ -3499,7 +3496,7 @@ dialog:not([open]) {
   min-width: 0;
   padding: var(--sp-4) var(--sp-8);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--r-md);
   background: var(--bg-field);
   font: inherit;
 }
@@ -3612,7 +3609,7 @@ dialog:not([open]) {
   width: 100%;
   padding: var(--sp-6) var(--sp-8);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--r-md);
   background: var(--bg-field);
   font: inherit;
 }
@@ -3621,7 +3618,7 @@ dialog:not([open]) {
   width: 100%;
   padding: var(--sp-6) var(--sp-8);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--r-md);
   background: var(--bg-field);
   font: inherit;
 }
@@ -4266,7 +4263,7 @@ dialog:not([open]) {
   gap: var(--sp-6);
   padding: var(--sp-12) var(--sp-12);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   background: var(--bg-sunk);
   box-shadow: 0 6px 20px rgb(21 32 24 / 0.18);
 }
@@ -4337,7 +4334,7 @@ dialog:not([open]) {
   gap: var(--sp-8);
   background: var(--bg-field);
   border: 1px dashed var(--line-dashed);
-  border-radius: var(--r-xl);
+  border-radius: var(--r-lg);
   padding: var(--sp-8) var(--sp-8) var(--sp-8) var(--sp-12);
 }
 
@@ -4669,7 +4666,7 @@ dialog:not([open]) {
   height: var(--h-control);
   background: var(--bg-field);
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-md);
 }
 
 .task-filters .filter-search:focus-within,
@@ -4713,7 +4710,7 @@ dialog:not([open]) {
 }
 
 .segmented.square {
-  border-radius: var(--r-lg);
+  border-radius: var(--r-md);
   padding: var(--sp-2);
   gap: var(--sp-2);
 }
@@ -4753,7 +4750,7 @@ dialog:not([open]) {
   height: var(--h-control);
   background: var(--bg-field);
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-md);
 }
 
 .task-filters .filter-range:focus-within,
@@ -4803,7 +4800,7 @@ dialog:not([open]) {
   gap: var(--sp-10);
   width: 100%;
   padding: var(--sp-8) var(--sp-10);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-md);
   background: transparent;
   color: var(--ink);
   font-size: var(--fs-ui);
@@ -5092,7 +5089,7 @@ dialog:not([open]) {
   padding: var(--sp-10) var(--sp-10);
   border: 1px solid var(--line);
   background: var(--bg-field);
-  border-radius: var(--r-xl);
+  border-radius: var(--r-lg);
   cursor: pointer;
 }
 
@@ -5206,7 +5203,7 @@ dialog:not([open]) {
   border: 1px solid var(--line-soft);
   border-top: 0;
   background: var(--bg-inset);
-  border-radius: 0 0 var(--r-xl) var(--r-xl);
+  border-radius: 0 0 var(--r-lg) var(--r-lg);
 }
 
 .sample-row {
@@ -5305,7 +5302,7 @@ dialog:not([open]) {
   margin-left: auto;
   min-width: 9rem;
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-md);
   padding: var(--sp-4) var(--sp-8);
   font-size: var(--fs-ui);
   background: var(--bg-field);
@@ -5409,7 +5406,7 @@ dialog:not([open]) {
   padding: var(--sp-6);
   background: var(--bg-card);
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-xl);
+  border-radius: var(--r-lg);
   box-shadow: var(--sh-pop);
 }
 
@@ -5440,7 +5437,7 @@ dialog:not([open]) {
   gap: var(--sp-8);
   width: 100%;
   padding: var(--sp-8) var(--sp-8);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-md);
   background: transparent;
   text-align: left;
 }
@@ -5539,7 +5536,7 @@ dialog:not([open]) {
   padding: var(--sp-6);
   background: var(--bg-card);
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-xl);
+  border-radius: var(--r-lg);
   box-shadow: var(--sh-pop);
 }
 
@@ -5548,7 +5545,7 @@ dialog:not([open]) {
   align-items: flex-start;
   gap: var(--sp-8);
   padding: var(--sp-8) var(--sp-8);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-md);
   cursor: pointer;
 }
 
@@ -5736,7 +5733,7 @@ dialog:not([open]) {
 
 .text-input {
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-lg);
+  border-radius: var(--r-md);
   padding: var(--sp-8) var(--sp-12);
   font-size: var(--fs-body);
   background: var(--bg-field);
@@ -5754,7 +5751,7 @@ dialog:not([open]) {
   min-height: 16rem;
   resize: vertical;
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-lg);
+  border-radius: var(--r-md);
   padding: var(--sp-12) var(--sp-12);
   font-family: var(--font-mono);
   font-size: var(--fs-ui);
@@ -6043,7 +6040,7 @@ dialog:not([open]) {
   min-width: 0;
   padding: var(--sp-4) var(--sp-8);
   border: 1px solid var(--line);
-  border-radius: var(--r-lg);
+  border-radius: var(--r-md);
   background: var(--bg-field);
   cursor: text;
 }
@@ -6078,7 +6075,7 @@ dialog:not([open]) {
   min-width: 0;
   padding: var(--sp-2) var(--sp-8);
   border: 1px solid var(--info-line);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--info-soft);
   color: var(--info-ink);
   font-size: var(--fs-meta);
@@ -6133,7 +6130,7 @@ dialog:not([open]) {
   list-style: none;
   background: var(--bg-card);
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-xl);
+  border-radius: var(--r-lg);
   box-shadow: var(--sh-pop);
 }
 
@@ -6296,7 +6293,7 @@ dialog:not([open]) {
   gap: var(--sp-4);
   min-width: 0;
   padding: var(--sp-8) var(--sp-12) var(--sp-10);
-  border-radius: var(--r-xl, 12px);
+  border-radius: var(--r-lg);
   box-shadow: none;
 }
 
@@ -6345,7 +6342,7 @@ dialog:not([open]) {
   gap: var(--sp-6);
   padding: var(--sp-4) var(--sp-10);
   border: 1px solid var(--line-strong);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--bg-card);
   color: var(--ink);
   font: inherit;
@@ -6425,7 +6422,7 @@ dialog:not([open]) {
   display: block;
   width: 5rem;
   height: 0.25rem;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--line);
   overflow: hidden;
 }
@@ -6476,7 +6473,7 @@ dialog:not([open]) {
   flex: 0 0 auto;
   padding: var(--sp-2) var(--sp-8);
   border: 1px solid var(--accent);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--accent-soft);
   color: var(--accent-ink);
   font-size: var(--fs-meta);
@@ -6607,7 +6604,7 @@ dialog:not([open]) {
   margin: 0;
   padding: var(--sp-10) var(--sp-16);
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-xl);
+  border-radius: var(--r-lg);
   background: var(--bg-card);
   color: var(--ink);
   box-shadow: var(--sh-modal);
