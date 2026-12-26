@@ -302,10 +302,11 @@ the unfinished run, so a client can `wait_for_task` on it and retry),
 `archived`, `no_media`, `needs_media`, `stage_after_change`, `language_unknown`,
 `nothing_changed`. The recording's own state (`archived`, `no_media`) is judged
 before `nothing_changed`. A recording whose media is gone can still be processed
-from its saved text: `speaker_matching` and the later stages can be started, while
-an earlier stage, or a change of `language`, `audio_only`, `transcript` or
-`diarize`, is refused as `needs_media` (`no_media` means that there is no saved
-text to work from either). Delivery targets named in the call are validated as
+from its saved text: `clean_text` and the later stages can be started, and
+`speaker_matching` when the speakers were told apart, while an earlier stage, or a
+change of `language`, `audio_only`, `transcript` or `diarize`, is refused as
+`needs_media` (`no_media` means that what was saved is not enough to work from
+either). Delivery targets named in the call are validated as
 the web API does and refused when missing; inherited ones that no longer exist
 are left out of the run and named in `dropped_delivery` (the result and the
 dry run). `regenerate_summary` no longer exists.

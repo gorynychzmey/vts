@@ -413,6 +413,61 @@ async def test_without_media_what_needs_it_is_refused(authed_app, client, tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_without_media_or_voice_prints_matching_keeps_the_names(authed_app, client, tmp_path):
+    """An old recording without an order is not diarized by its run: matching
+    would drop the automatic names and find none."""
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    first, rec_id = await _seed(factory, root)
+    _drop_media(root)
+    async with factory() as session:
+        (await session.get(Recording, rec_id)).options = None
+        await session.delete(await session.get(Task, first))
+        await session.commit()
+    options = _options(diarize=False, prompts=[{"source": "system", "id": "summary"}])
+
+    preview = (await client.post(f"/api/recordings/{rec_id}/reprocess/preview", json={
+        "options": options,
+    })).json()
+    assert (preview["error"], [s["stage"] for s in preview["stages"] if s["selectable"]]) == (
+        None, ["clean_text", "prompts", "delivery"],
+    )
+    resp = await client.post(f"/api/recordings/{rec_id}/reprocess", json={
+        "options": options, "start_stage": "speaker_matching",
+    })
+    assert (resp.status_code, resp.json()["detail"]) == (422, "needs_media")
+    resp = await client.post(f"/api/recordings/{rec_id}/reprocess", json={
+        "options": options, "start_stage": "clean_text",
+    })
+    assert resp.status_code == 201, resp.text
+    async with factory() as session:
+        assert await session.scalar(select(func.count()).select_from(MatchDecision).where(
+            MatchDecision.recording_id == rec_id)) == 1
+
+
+@pytest.mark.asyncio
+async def test_media_that_vanishes_during_the_start_is_noticed(authed_app, tmp_path, monkeypatch):
+    """The state is judged again once the recording's row is held."""
+    from vts.services.reprocess import ReprocessRefused
+
+    _app, factory = authed_app
+    root = tmp_path / "art"
+    _first, rec_id = await _seed(factory, root)
+    real = Repo.lock_recording
+
+    async def vanish(self, *args, **kwargs):
+        _drop_media(root)
+        return await real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Repo, "lock_recording", vanish)
+    with pytest.raises(ReprocessRefused) as refused:
+        await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("transcription"))
+    assert refused.value.reason == "needs_media"
+    assert (root / "outputs/transcript.json").is_file()
+    assert _versions(root) == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("missing", [
     "transcript.json", "transcript.txt", "diarization.json", "language",
 ])
@@ -647,10 +702,12 @@ async def test_clear_from_delivery_removes_nothing(tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("start, media", [
-    ("diarization", True), *((start, media) for start in TEXT_STAGES for media in (True, False)),
+@pytest.mark.parametrize("start, media, asr_rows", [
+    ("diarization", True, True),
+    *((start, True, True) for start in TEXT_STAGES),
+    *((start, False, rows) for start in TEXT_STAGES for rows in (True, False)),
 ])
-async def test_every_kept_step_is_already_done(authed_app, tmp_path, start, media):
+async def test_every_kept_step_is_already_done(authed_app, tmp_path, start, media, asr_rows):
     """The worker skips a kept step only when its `already_done` agrees. For a
     finished recording every kept head step must, or the run would redo it."""
     from vts.pipeline.steps.registry import resolve_step
@@ -662,6 +719,11 @@ async def test_every_kept_step_is_already_done(authed_app, tmp_path, start, medi
     _first, rec_id = await _seed(factory, root)
     if not media:
         _drop_media(root)
+    if not asr_rows:
+        # They went with the deleted task of an old recording (vts-0ze3).
+        async with factory() as session:
+            await Repo(session).clear_asr_for_recording(rec_id)
+            await session.commit()
     run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage(start))
     kept = [name for name, (status, _m) in (await _steps(factory, run.id)).items()
             if status == "completed" and name in HEAD_STEPS]

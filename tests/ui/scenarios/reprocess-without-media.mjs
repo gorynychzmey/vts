@@ -18,12 +18,12 @@ const OPTIONS = {
   prompts: [], delivery: [],
 };
 const NOTE = {
-  en: "The media file is gone, so Download, Transcription and Speakers cannot run again. The later stages work from the saved text.",
-  de: "Die Mediendatei fehlt, daher können Download, Transkription und Sprecher nicht erneut laufen. Die späteren Schritte arbeiten mit dem gespeicherten Text.",
-  ru: "Медиафайл удалён, поэтому этапы «Загрузка», «Транскрипция» и «Спикеры» повторить нельзя. Следующие этапы работают по сохранённому тексту.",
+  en: "The media file is gone. Only the stages that work from the saved text can be started.",
+  de: "Die Mediendatei fehlt. Es können nur Schritte gestartet werden, die mit dem gespeicherten Text arbeiten.",
+  ru: "Медиафайл удалён. Начать можно только с этапов, которые работают по сохранённому тексту.",
 };
-const NEEDS_MEDIA = "The media file is gone, so Language, Audio only, Transcript and Speakers cannot be changed. Set them back to start.";
-const NO_MEDIA = "The recording's media is gone, so there is nothing to process again.";
+const NEEDS_MEDIA = "The media file is gone: Download, Transcription and Speakers cannot run again, and Language, Audio only, Transcript and Speakers have to stay as they were.";
+const NO_MEDIA = "The recording's media is gone, and what was saved is not enough to process it again.";
 
 async function walk(browser, locale, width, fail) {
   const starts = [];

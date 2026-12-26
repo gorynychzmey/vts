@@ -133,11 +133,15 @@ def recording_prompt_result(
 _NOTHING_CHANGED = "nothing_changed: pass start_stage to recompute unchanged settings"
 _REFUSALS = {
     "archived": "archived: the recording is archived and cannot be reprocessed.",
-    "no_media": "no_media: the recording's media is gone, so there is nothing to process again.",
+    "no_media": (
+        "no_media: the recording's media is gone, and what was saved is not enough "
+        "to process it again."
+    ),
     "needs_media": (
         "needs_media: the recording's media is gone, so download, transcription and "
         "diarization cannot run again, nor can the settings that need them change; "
-        "speaker_matching and later stages work from the saved text."
+        "clean_text and later stages work from the saved text, speaker_matching too "
+        "when the speakers were told apart."
     ),
     "stage_after_change": (
         "stage_after_change: start_stage comes after the first changed setting; "
@@ -452,8 +456,9 @@ def register(mcp: FastMCP) -> None:
         reaches, and may not come after it; when nothing changed it is
         required, and that stage is recomputed.
 
-        When the recording's media is gone, only speaker_matching and later
-        stages can be started, from the saved text.
+        When the recording's media is gone, only the stages that work from the
+        saved text can be started: clean_text and later, and speaker_matching
+        when the speakers were told apart.
 
         The recording's current results are kept as a version first and come
         back if the run fails, so nothing is lost. A run takes minutes: follow

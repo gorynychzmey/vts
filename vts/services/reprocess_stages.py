@@ -100,10 +100,6 @@ PARAMETER_STAGE: dict[str, Stage] = {
     "delivery": Stage.delivery,
 }
 
-# The first stage that works from the saved text alone. The stages before it
-# need the recording's media; matching reads the voice prints diarization kept.
-FIRST_STAGE_WITHOUT_MEDIA = Stage.speaker_matching
-
 # What an absent key means: the defaults of a new task (TaskCreateRequest). A
 # snapshot from an older run may lack a key the dialog now sends at its
 # default, and that is not a change. Prompts default through
