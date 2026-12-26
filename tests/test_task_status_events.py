@@ -193,7 +193,7 @@ def test_every_task_status_publish_builds_its_data_with_the_helper():
     """Structural: a new publisher cannot leave the recording out by building
     the payload by hand."""
     publishes = _task_status_publishes()
-    assert len(publishes) >= 9, publishes  # the scan does find them
+    assert len(publishes) >= 8, publishes  # the scan does find them
     assert [p for p in publishes if p[2] != "task_status_data"] == []
 
 
@@ -355,7 +355,7 @@ async def test_lane_flips_announce_the_recording(authed_app):
     ]
 
 
-# --- fix round 1: pause/resume, donor clone, pause between steps ---------------
+# --- fix round 1: pause/resume, pause between steps ---------------
 
 
 async def _run_of_recording(factory, status) -> tuple[uuid.UUID, uuid.UUID]:
@@ -473,43 +473,6 @@ async def test_a_refused_resume_announces_nothing(wired, client):
 
     assert r.json()["results"] == {str(task_id): "cannot_resume:running"}
     assert _status_events(redis) == []
-
-
-@pytest.mark.asyncio
-async def test_donor_clone_announces_completed_with_the_recording(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
-    from tests.test_process_task_donor_clone import (
-        _CapturingBus, _make_engine_and_task, _make_processor,
-    )
-    from vts.db.models import Task
-    from vts.db.repo import Repo
-
-    _engine, session_factory, tid = await _make_engine_and_task(tmp_path)
-    async with session_factory() as session:
-        task = await session.get(Task, tid)
-        await Repo(session).upsert_recording_for_task(task)
-        await session.commit()
-        rec_id = task.recording_id
-    assert rec_id is not None
-    bus = _CapturingBus()
-    proc = _make_processor(session_factory, bus)
-    donor = SimpleNamespace(id=uuid.uuid4())
-
-    async def _find(self, **kwargs):
-        return donor
-
-    async def _clone(self, session, repo, task, donor):
-        return None
-
-    monkeypatch.setattr(Repo, "find_completed_donor", _find)
-    monkeypatch.setattr(type(proc), "_clone_from_donor", _clone)
-
-    await proc.process_task(tid)
-
-    assert [(e["task_id"], e["data"]) for e in bus.events if e["event"] == "task_status"] == [
-        (str(tid), {"status": "completed", "recording_id": str(rec_id)}),
-    ]
 
 
 @pytest.mark.asyncio

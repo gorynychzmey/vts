@@ -3,8 +3,7 @@
 Scenario (vts-hd7): the user renames a task while it is still queued
 (PATCH /api/tasks/{id} writes source_title). When the worker later runs
 DownloadStep.run, the yt-dlp captured title is saved via
-ctx.save_task_source_title — it must NOT clobber the user's name. The same
-rule applies to _clone_from_donor copying donor.source_title.
+ctx.save_task_source_title — it must NOT clobber the user's name.
 
 These tests drive the real DownloadStep.run end-to-end over a DB-backed
 context, stubbing only the yt-dlp download so it emits a media title via

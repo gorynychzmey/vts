@@ -46,7 +46,6 @@ class _CapturingBus:
 
 def _settings(tmp_path: Path) -> SimpleNamespace:
     return SimpleNamespace(
-        features_donor_clone=False,
         metrics_enabled=False,
         metrics_jsonl_path=None,
         services_database_write_throttle_ms=0,
@@ -173,6 +172,44 @@ async def test_real_step_failure_still_emits_failed(tmp_path, monkeypatch) -> No
     ]
     assert len(failed_events) == 1, f"expected exactly one failed event, got {failed_events}"
     assert failed_events[0]["data"]["error"] == "boom"
+
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_first_run_runs_its_steps_and_completes(tmp_path, monkeypatch) -> None:
+    """The ordinary path: every step of a new task runs, and both events name
+    the recording the run was given."""
+    engine, session_factory, tid = await _make_engine_and_task(tmp_path)
+    bus = _CapturingBus()
+    proc = _make_processor(session_factory, bus, tmp_path)
+    monkeypatch.setattr(
+        "vts.pipeline.processor.build_dag_steps", lambda opts: ["download"]
+    )
+    ran: list = []
+
+    async def _run_step(self, session, repo, task_id, user_id, step_name, *a, **kw):
+        ran.append(step_name)
+
+    monkeypatch.setattr(TaskProcessor, "_run_step", _run_step)
+
+    async def _noop_push(session, user_id, payload) -> None:
+        return None
+
+    monkeypatch.setattr(proc._ctx, "send_push_safe", _noop_push)
+
+    await proc.process_task(tid)
+
+    async with session_factory() as session:
+        task = await session.get(Task, tid)
+    assert ran == ["download"]
+    assert task.status == TaskStatus.completed
+    assert [e["data"] for e in bus.events if e["event"] == "task_status"] == [
+        {"status": status, "recording_id": str(task.recording_id)}
+        for status in ("running", "completed")
+    ]
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)

@@ -13,26 +13,22 @@ from collections.abc import Callable
 from typing import Any
 
 from redis.asyncio import Redis
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from vts.core.config import Settings
 from vts.core.failures import classify_failure_code
-from vts.db.models import Recording, StepStatus, TaskStatus
+from vts.db.models import StepStatus, TaskStatus
 from vts.db.repo import Repo
 from vts.services import task_status as _ts
-from vts.pipeline.steps.base import StepState, run_in_thread
+from vts.pipeline.steps.base import StepState
 from vts.pipeline.steps.registry import resolve_step
 from vts.pipeline.steps.diarization import DiarizationCancelled
 from vts.pipeline.steps.media import DownloadCancelled
 from vts.pipeline.types import build_dag_steps
 from vts.worker.lanes import LaneManager
-from vts.services.indexing import reindex_task
 from vts.services.task_progress import selected_prompt_refs
 from vts.services.redis_bus import AnnouncedRun, RedisBus, announce_status, task_status_data
 from vts.services.redis_outage import ask
-from vts.services.recording_state import was_started_from_a_version
-from vts.services.recording_versions import VERSIONS_DIR
 from vts.services.versions_retention import drop_versions_audio
 from vts.services.reprocess import (
     PendingEdit,
@@ -43,7 +39,7 @@ from vts.services.reprocess import (
     settle_state_after_failed_hook,
 )
 from vts.services.reprocess_stages import stage_of_step
-from vts.services.storage import cow_copy_dir, ensure_task_dirs, task_log_path
+from vts.services.storage import ensure_task_dirs, task_log_path
 from vts.services.summarizer import LLMClient
 from vts.services.transcription import WhisperBackend, create_whisper_backend
 from vts.services.diarization import DiarizationBackend, create_diarization_backend
@@ -62,35 +58,6 @@ from vts.metrics import MetricsEmitter, aggregate_task_metrics
 # active task without a timeout, so that hang becomes a shutdown that only
 # SIGKILL ends — the regression vts-9er already paid for once.
 _CANCEL_ABSORB_BUDGET_S = 5.0
-
-
-def _donor_history(donor_dir: Path) -> frozenset[str]:
-    """What a donor clone leaves behind: the donor's versions and the logs
-    of its reruns (`logs/<run id>.log`; the first run logs to `task.log`)."""
-    logs = donor_dir / "logs"
-    rerun_logs = (
-        {f"logs/{path.name}" for path in logs.glob("*.log") if path.name != "task.log"}
-        if logs.is_dir() else set()
-    )
-    return frozenset({VERSIONS_DIR, *rerun_logs})
-
-
-# Where a donor's files wait inside the task's directory until the clone is
-# certain. The same file system, so moving them in is a rename.
-_CLONE_ASIDE = ".donor-clone"
-
-
-def _move_into(source: Path, target: Path) -> None:
-    """Move everything in `source` into `target`, over files already there."""
-    if not source.is_dir():
-        return
-    target.mkdir(parents=True, exist_ok=True)
-    for child in list(source.iterdir()):
-        dest = target / child.name
-        if child.is_dir() and not child.is_symlink() and dest.is_dir():
-            _move_into(child, dest)
-        else:
-            child.replace(dest)
 
 
 def utcnow() -> datetime:
@@ -215,9 +182,6 @@ class TaskProcessor:
         completed run is never taken up again, so one queued afterwards is lost
         to whatever stops the worker in between (vts-1dhr). In a savepoint, so
         a failure to queue is logged and the task still completes.
-
-        Before any of this, `_try_donor_clone` may satisfy the task outright
-        from someone else's identical result.
         """
         completed_recording: uuid.UUID | None = None
         async with self.session_factory() as session:
@@ -228,10 +192,6 @@ class TaskProcessor:
             if _ts.is_skippable_on_start(task.status):
                 return
             task_options = self._task_options(task.options)
-
-            task = await self._try_donor_clone(session, repo, task, task_id)
-            if task is None:
-                return
 
             # The steps write the recording's segments, so the run needs one.
             # Every task gets it at creation; a legacy task older than that
@@ -884,73 +844,6 @@ class TaskProcessor:
         if not await self._let_go_paused(session, repo, task_id, logger):
             await ask(self.bus.clear_pause_request(task_id))
 
-    async def _try_donor_clone(
-        self, session, repo: Repo, task: Task, task_id: uuid.UUID
-    ) -> Task | None:
-        """Satisfy the task from an existing identical result, if one exists.
-
-        A fast path, never a failure mode: if anything here goes wrong the task
-        falls through to the normal pipeline. Returns the task to keep
-        processing, or None when the caller should stop — either because the
-        clone succeeded (task is already `completed`) or because the row
-        vanished while we rolled back.
-
-        The returned task matters: after a failed clone the session is rolled
-        back and the ORM object is re-loaded, so the caller must continue with
-        the instance handed back rather than the one it passed in.
-        """
-        if task is None:
-            return None
-        clone_logger = logging.getLogger(f"vts.clone.{task.id}")
-        donor = None
-        # A later run of a recording continues it from a stage; another user's
-        # result is not a version of it. A reprocess run is one even when the
-        # recording's earlier runs were deleted.
-        reprocess = was_started_from_a_version(task.options)
-        # A run with an edit pending runs under other settings than the
-        # donor's result was made with: its first boundary applies the edit.
-        if self.settings.features_donor_clone and not reprocess and not task.pending_edit:
-            try:
-                if await repo.has_other_run(task):
-                    return task
-                donor = await repo.find_completed_donor(
-                    source_url=task.source_url,
-                    options=task.options,
-                    exclude_user_id=task.user_id,
-                )
-            except Exception as exc:
-                clone_logger.warning(
-                    "donor lookup failed, falling back to normal pipeline: %s", exc
-                )
-        if donor is None:
-            return task
-
-        try:
-            await self._clone_from_donor(session, repo, task, donor)
-            await session.commit()
-        except Exception as exc:
-            clone_logger.warning("donor clone failed (donor=%s): %s", donor.id, exc)
-            # The clone writes through this session, so a mid-way failure
-            # leaves it dirty; roll back before the pipeline runs on top of a
-            # half-applied clone, then re-load the task the rollback expired.
-            await session.rollback()
-            locked = await repo.lock_task(task_id)
-            if locked is None or locked.status != TaskStatus.completed:
-                return locked
-            # Only the answer to the commit was lost (vts-2la1).
-            await session.commit()
-            task = locked
-        try:
-            await self.bus.publish_event(
-                user_id=str(task.user_id),
-                task_id=str(task.id),
-                event="task_status",
-                data=task_status_data(TaskStatus.completed.value, task.recording_id),
-            )
-        except Exception:  # noqa: BLE001 - the task is done all the same
-            clone_logger.warning("could not announce the cloned task", exc_info=True)
-        return None
-
     async def _run_step(
         self,
         session: AsyncSession,
@@ -1101,140 +994,6 @@ class TaskProcessor:
 
     def _task_options(self, raw_options: dict[str, Any] | None) -> dict[str, Any]:
         return dict(raw_options or {})
-
-    async def _clone_from_donor(
-        self,
-        session: AsyncSession,
-        repo: Repo,
-        task: Any,
-        donor: Any,
-    ) -> None:
-        """Clone a completed donor task into the current task (CoW file copy + DB metadata)."""
-        logger = logging.getLogger(f"vts.clone.{task.id}")
-
-        donor_dir = Path(donor.artifact_dir)
-        task_dir = Path(task.artifact_dir)
-        # The donor's content lives on its recording. Without one (or without
-        # text on it) there is nothing to clone: raising sends the task down
-        # the normal pipeline (vts-lzad).
-        donor_recording = await repo.recording_for_task(donor.id)
-        if donor_recording is None or not donor_recording.transcript_path:
-            raise RuntimeError(f"donor {donor.id} has no recording with a transcript")
-        # The recording holds the results of its current run only. Another
-        # run of it may have replaced them with results made under other
-        # options than the donor's, which are the ones that matched, or be
-        # replacing them now (vts-6ybt). Checked on the recording's row held
-        # in share mode until this clone commits: a start or a restore of
-        # the donor's recording waits for the copy rather than moving files
-        # under it.
-        donor_recording = await session.scalar(
-            select(Recording).where(Recording.id == donor_recording.id)
-            .with_for_update(read=True).execution_options(populate_existing=True)
-        )
-        if donor_recording.source_task_id != donor.id:
-            raise RuntimeError(f"donor {donor.id} is not its recording's current run")
-        if await repo.unfinished_run_for_recording(
-            donor_recording.user_id, donor_recording.id,
-        ) is not None:
-            raise RuntimeError(f"donor {donor.id}'s recording has a run under way")
-        # Checked before anything is copied: a raise after the CoW copy would
-        # leave the donor's files in this task's directory for the fallback
-        # pipeline to run over (vts-6ybt).
-        if donor.recording_id is None or task.recording_id is None:
-            raise RuntimeError("donor clone needs both runs linked to a recording")
-
-        logger.info(
-            "cloning from donor task %s (user %s) -> task %s (user %s)",
-            donor.id,
-            donor.user_id,
-            task.id,
-            task.user_id,
-        )
-
-        # CoW-copy the donor's artifacts: not its versions (earlier results of
-        # the donor's recording) nor the logs of its reruns, which are the
-        # donor user's history, not this result. Into a directory aside first,
-        # so a clone given up below leaves the task's own files alone.
-        aside = task_dir / _CLONE_ASIDE
-        try:
-            await run_in_thread(shutil.rmtree, aside, True)
-            if donor_dir.exists():
-                await run_in_thread(cow_copy_dir, donor_dir, aside, skip=_donor_history(donor_dir))
-            # The reprocess dialog's Start may have been accepted while the
-            # copy ran: its settings are not the donor's. Read under the run's
-            # lock, held until the clone commits as completed, so a later
-            # Start waits and finds the run finished (vts-6ybt). Before any
-            # write to the run's recording: the run's row comes first.
-            locked = await repo.lock_task(task.id)
-            if locked is None or locked.pending_edit:
-                raise RuntimeError(f"run {task.id} was edited or deleted meanwhile")
-            await run_in_thread(_move_into, aside, task_dir)
-        finally:
-            await run_in_thread(shutil.rmtree, aside, True)
-
-        # Fix up paths that are stored as absolute strings pointing to donor dir
-        def _remap(path_str: str | None) -> str | None:
-            if path_str is None:
-                return None
-            try:
-                rel = Path(path_str).relative_to(donor_dir)
-                return str(task_dir / rel)
-            except ValueError:
-                return path_str
-
-        # Keep a user-assigned name (rename while queued); only fill a blank one.
-        task.source_title = task.source_title or donor.source_title
-
-        redacted = task_dir / "outputs" / "redacted_transcript.txt"
-        await repo.set_task_content(
-            task,
-            transcript_path=_remap(donor_recording.transcript_path),
-            summary_path=_remap(donor_recording.summary_path),
-            redacted_path=str(redacted) if redacted.exists() else None,
-        )
-
-        # Prompt results: only what this task asked for, and only files that
-        # actually arrived. The donor's own selection may be wider (vts-lzad).
-        requested = {
-            (ref["source"], ref["id"]) for ref in selected_prompt_refs(task.options or {})
-        }
-        kept: list[dict] = []
-        for entry in donor_recording.prompt_results or []:
-            if (entry.get("source"), entry.get("id")) not in requested:
-                continue
-            new_path = _remap(entry.get("path"))
-            if new_path is None or not Path(new_path).exists():
-                continue
-            kept.append({**entry, "path": new_path})
-        await repo.set_task_prompt_results(task, kept)
-
-        # Copy steps (mark all as skipped / cloned)
-        from vts.db.models import Step, StepStatus
-
-        for donor_step in donor.steps:
-            step = Step(
-                task_id=task.id,
-                name=donor_step.name,
-                status=StepStatus.skipped,
-                attempt=0,
-                message="cloned from donor",
-            )
-            session.add(step)
-
-        # Copy ASR segments: the donor recording's, onto this run's recording.
-        await repo.clone_asr_segments(donor.recording_id, task.recording_id, task_id=task.id)
-
-        # The recording's derived fields (title, duration from the cloned
-        # segments, language). reindex_task would do
-        # this too, but it returns early when embeddings are off (vts-lzad).
-        await repo.upsert_recording_for_task(task)
-
-        # Mark task as completed. Through the repo rather than by hand: this
-        # used to set the same three fields inline and so missed the
-        # awaiting_step cleanup that set_task_status does (vts-47w6).
-        await repo.set_task_status(task, TaskStatus.completed)
-        # Searchable like any finished recording; never raises.
-        await reindex_task(session, task, self.settings)
 
     def _task_flag(self, options: dict[str, Any], key: str, *, default: bool) -> bool:
         value = options.get(key, default)

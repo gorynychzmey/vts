@@ -64,14 +64,6 @@ def utcnow() -> datetime:
     return datetime.now(tz=timezone.utc)
 
 
-# How many completed tasks for the same URL find_completed_donor() examines,
-# newest first. Bounded rather than unbounded: the point is to see past a newer
-# task whose options differ (vts-wpy), and a URL processed more than this many
-# times with the wanted options never matching is not worth an unbounded scan.
-_DONOR_CANDIDATE_LIMIT = 20
-
-
-
 def _run_of(recording, task):
     """Join condition: `task` is a run of `recording` (vts-6ybt).
 
@@ -372,17 +364,6 @@ class Repo:
             .limit(1)
         )
         return await self.session.scalar(stmt)
-
-    async def has_other_run(self, task: Task) -> bool:
-        """Whether the task's recording has a run besides this one (vts-6ybt)."""
-        if task.recording_id is None:
-            return False
-        stmt = (
-            select(Task.id)
-            .where(Task.recording_id == task.recording_id, Task.id != task.id)
-            .limit(1)
-        )
-        return (await self.session.execute(stmt)).first() is not None
 
     async def list_tasks_for_user(
         self,
@@ -1268,63 +1249,6 @@ class Repo:
         )
         await self.session.flush()
 
-    async def find_completed_donor(
-        self,
-        source_url: str,
-        options: dict,
-        exclude_user_id: uuid.UUID,
-    ) -> Task | None:
-        """Find a completed task from another user with the same source_url and options.
-
-        Only a run whose results its recording still holds: the recording's
-        current run, with no run of it unfinished (a rerun under way is
-        replacing its files). A legacy task without a recording passes here
-        and is refused by the clone.
-
-        Never for an upload: its `source_url` is only the file's name, which
-        another user's private recording may share (vts-m7m4).
-        """
-        if source_url.startswith("file://"):
-            return None
-        other_run = aliased(Task)
-        stmt = (
-            select(Task)
-            .options(selectinload(Task.steps))
-            .where(
-                Task.source_url == source_url,
-                Task.status == TaskStatus.completed,
-                Task.user_id != exclude_user_id,
-                or_(
-                    Task.recording_id.is_(None),
-                    exists().where(
-                        Recording.id == Task.recording_id,
-                        Recording.source_task_id == Task.id,
-                    ),
-                ),
-                ~exists().where(
-                    other_run.recording_id == Task.recording_id,
-                    other_run.status.in_(task_status.PROCESSING_STATUSES),
-                ),
-            )
-            .order_by(Task.updated_at.desc())
-            .limit(_DONOR_CANDIDATE_LIMIT)
-        )
-        # Scan candidates newest-first instead of testing only the newest row.
-        # With limit(1), a newer task for the same URL with DIFFERENT options
-        # shadowed an older exact match, and donor-clone silently fell back to
-        # full processing — a wasted GPU/LLM pass, not a correctness bug
-        # (vts-wpy).
-        #
-        # Compared in Python rather than in the WHERE clause because `options`
-        # is a JSON column: Postgres would compare it as jsonb/text, where key
-        # order and numeric spelling (1 vs 1.0) decide equality, so a
-        # semantically identical dict could miss. The candidate list is capped
-        # so this stays one bounded query.
-        for candidate in (await self.session.scalars(stmt)).all():
-            if candidate.options == options:
-                return candidate
-        return None
-
     async def create_api_token(
         self,
         user_id: uuid.UUID,
@@ -1372,34 +1296,6 @@ class Repo:
             .values(last_used_at=utcnow())
         )
         await self.session.execute(stmt)
-
-    async def clone_asr_segments(
-        self,
-        src_recording_id: uuid.UUID,
-        dst_recording_id: uuid.UUID,
-        *,
-        task_id: uuid.UUID | None,
-    ) -> None:
-        """Copy the donor recording's ASR segments onto another recording.
-
-        `task_id` is the run doing the copy. The payload is copied as well as
-        raw_json: a decomposed row's raw_json is empty (migration 0026), so a
-        copy of raw_json alone carried no word data at all.
-        """
-        segments = await self.get_recording_segments(src_recording_id)
-        for seg in segments:
-            new_seg = AsrSegment(
-                recording_id=dst_recording_id,
-                task_id=task_id,
-                segment_index=seg.segment_index,
-                start_sec=seg.start_sec,
-                end_sec=seg.end_sec,
-                text=seg.text,
-                raw_json=seg.raw_json,
-                payload=seg.payload,
-            )
-            self.session.add(new_seg)
-        await self.session.flush()
 
     # ------------------------------------------------------------------
     # Prompt CRUD

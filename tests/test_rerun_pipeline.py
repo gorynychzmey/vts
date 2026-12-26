@@ -311,55 +311,6 @@ async def test_rerun_from_prompts_shows_the_saved_names_in_the_voice_dialog(auth
     assert view["SPEAKER_00"]["decided_name"] == "Alice"
 
 
-# --- donor clone ------------------------------------------------------------------
-
-
-def _donor_processor():
-    from vts.pipeline.processor import TaskProcessor
-
-    proc = TaskProcessor.__new__(TaskProcessor)
-    proc.settings = SimpleNamespace(features_donor_clone=True)
-    proc.bus = None
-    return proc
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["only_run", "second_run", "rerun_with_first_deleted"])
-async def test_donor_clone_skipped_for_a_second_run(authed_app, tmp_path, monkeypatch, case):
-    _app, factory = authed_app
-    root = tmp_path / "art"
-    first_id, rec_id = await _seed(factory, root)
-    task_id = first_id
-    if case == "second_run":
-        # Not a reprocess (no base version), yet not the recording's first run.
-        async with factory() as session:
-            recording = await session.get(Recording, rec_id)
-            second = await Repo(session).create_task_for_recording(
-                recording, dict(BASE_OPTIONS), user_id=USER_ID,
-            )
-            await session.commit()
-            task_id = second.id
-    elif case == "rerun_with_first_deleted":
-        await _delete_task(factory, first_id)
-        run = await _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("prompts"))
-        task_id = run.id
-
-    lookups: list[dict] = []
-
-    async def _find_donor(self, **kwargs):
-        lookups.append(kwargs)
-        return None
-
-    monkeypatch.setattr(Repo, "find_completed_donor", _find_donor)
-
-    async with factory() as session:
-        repo = Repo(session)
-        task = await repo.get_task_by_id(task_id)
-        assert await _donor_processor()._try_donor_clone(session, repo, task, task_id) is task
-
-    assert len(lookups) == (1 if case == "only_run" else 0)
-
-
 # --- fix round 1: the pointer after a restore ---------------------------------
 
 
@@ -608,75 +559,6 @@ async def test_search_filters_people_by_recording(
         )
     assert [h.recording_id for h in hits] == [rec_id]
     assert total == 1
-
-
-# --- final fix wave: a clone waits for a start on the donor's recording ----------
-
-
-@pytest.mark.asyncio
-async def test_a_clone_waits_for_a_start_on_the_donors_recording_then_refuses(
-    authed_app, tmp_path, monkeypatch,
-):
-    """A start of the donor's recording is moving its files into a version.
-    A clone must not copy the directory meanwhile: it waits for the start,
-    then finds the donor no longer current, and copies nothing."""
-    import asyncio
-
-    import vts.services.reprocess as reprocess
-    from vts.db.models import User
-
-    _app, factory = authed_app
-    root = tmp_path / "art"
-    first_id, rec_id = await _seed(factory, root)
-    clone_dir = tmp_path / "clone"
-    clone_dir.mkdir()
-    cloner = uuid.uuid4()
-    async with factory() as session:
-        session.add(User(id=cloner, username="cloner"))
-        await session.flush()
-        clone = await Repo(session).create_task(
-            user_id=cloner, source_url="https://example.com/talk", options=dict(BASE_OPTIONS),
-            artifact_dir=str(clone_dir),
-        )
-        await session.commit()
-        clone_id = clone.id
-
-    in_snapshot = asyncio.Event()
-    go = asyncio.Event()
-    real_snapshot = reprocess.snapshot_version
-
-    async def _held_snapshot(*args, **kwargs):
-        in_snapshot.set()
-        await go.wait()
-        return await real_snapshot(*args, **kwargs)
-
-    monkeypatch.setattr(reprocess, "snapshot_version", _held_snapshot)
-    start = asyncio.ensure_future(
-        _start(factory, rec_id, options=BASE_OPTIONS, start_stage=_stage("transcription"))
-    )
-    await asyncio.wait_for(in_snapshot.wait(), timeout=10)
-
-    async def _clone():
-        async with factory() as session:
-            repo = Repo(session)
-            await _donor_processor()._clone_from_donor(
-                session, repo, await session.get(Task, clone_id), await session.get(Task, first_id),
-            )
-
-    cloning = asyncio.ensure_future(_clone())
-    try:
-        await asyncio.wait({cloning}, timeout=1)
-        waited = not cloning.done()
-    finally:
-        go.set()
-        outcomes = await asyncio.wait_for(
-            asyncio.gather(start, cloning, return_exceptions=True), timeout=10,
-        )
-
-    assert waited is True
-    assert isinstance(outcomes[1], RuntimeError)
-    assert "not its recording's current run" in str(outcomes[1])
-    assert sorted(p.name for p in clone_dir.iterdir()) == []
 
 
 # --- a start at Speaker matching drops the automatic bindings (vts-6efa) --------

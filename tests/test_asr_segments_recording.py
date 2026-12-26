@@ -195,41 +195,6 @@ async def test_duration_comes_from_the_recording_s_segments(factory, tmp_path):
         assert await s.scalar(select(Recording.duration_sec)) == 42.5
 
 
-async def test_donor_clone_writes_to_the_new_recording(factory, tmp_path):
-    async with factory() as s:
-        repo = Repo(s)
-        donor = await _first_run(repo, tmp_path, "donor")
-        await _write(repo, donor, 0, "first run", _RAW_A, end=1.0)
-        await _write(repo, donor, 1, "second run", _RAW_B, end=2.0)
-        await s.commit()
-        # A decomposed row whose legacy column was cleared (migration 0026):
-        # the payload is all the word data it has.
-        await s.execute(text("UPDATE asr_segments SET raw_json = '{}'::json"))
-        await s.commit()
-        donor_payloads = {
-            g.segment_index: g.payload
-            for g in await repo.get_recording_segments(donor.recording_id)
-        }
-        assert donor_payloads[0] and donor_payloads[1]
-
-        clone = await _first_run(repo, tmp_path, "clone")
-        await repo.clone_asr_segments(
-            donor.recording_id, clone.recording_id, task_id=clone.id
-        )
-        await s.commit()
-
-    async with factory() as s:
-        repo = Repo(s)
-        cloned = await repo.get_recording_segments(clone.recording_id)
-        assert [(g.segment_index, g.text, g.end_sec, g.task_id, g.payload) for g in cloned] == [
-            (0, "first run", 1.0, clone.id, donor_payloads[0]),
-            (1, "second run", 2.0, clone.id, donor_payloads[1]),
-        ]
-        # The donor's own rows are untouched.
-        donor_rows = await repo.get_recording_segments(donor.recording_id)
-        assert [(g.segment_index, g.task_id) for g in donor_rows] == [(0, donor.id), (1, donor.id)]
-
-
 async def test_resume_skips_already_transcribed_segments_of_the_recording(factory, tmp_path):
     """A second run of a recording whose segments are already transcribed has
     nothing to transcribe: done is judged by the recording's rows, not by the
