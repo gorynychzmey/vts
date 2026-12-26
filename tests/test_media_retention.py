@@ -77,7 +77,6 @@ async def test_a_run_keeps_media_older_than_the_old_ttl(tmp_path, monkeypatch) -
     # media_ttl_hours is deliberately still supplied: a run that ignores it
     # must keep the file, one that honours it (72 < 100 h) would delete it.
     proc.settings = SimpleNamespace(
-        features_donor_clone=False,
         metrics_enabled=False,
         metrics_jsonl_path=None,
         media_ttl_hours=72,  # stale value on purpose

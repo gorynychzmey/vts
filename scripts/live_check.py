@@ -424,7 +424,7 @@ async def clean_up(report: Report, cleanup: Cleanup) -> None:
 
 
 async def ui_walk(
-    config: Config, api: Api, report: Report, cleanup: Cleanup, *, file: Path | None, until: float,
+    config: Config, report: Report, cleanup: Cleanup, *, file: Path | None, until: float,
 ) -> None:
     """Run the browser part and report its steps."""
     label = "UI file" if file else "UI link"
@@ -451,7 +451,6 @@ async def ui_walk(
     assert child.stdin and child.stdout and child.stderr
     errors = asyncio.create_task(child.stderr.read())
     ended = failed = False
-    task_id = None
     try:
         with contextlib.suppress(ConnectionError):
             child.stdin.write(json.dumps(order).encode())
@@ -483,8 +482,6 @@ async def ui_walk(
             "the browser part to run to its end",
             f"exit {child.returncode}: {stderr[-400:]}"))
         raise StepFailed
-    async with report.step(f"{label}: the server processed it itself"):
-        await not_cloned(api, task_id)
 
 
 async def _stop(child: asyncio.subprocess.Process) -> None:
@@ -499,18 +496,6 @@ async def _stop(child: asyncio.subprocess.Process) -> None:
         except TimeoutError:
             child.kill()
             await child.wait()
-
-
-async def not_cloned(api: Api, task_id: str | None) -> None:
-    """The server copies a finished result when another user has submitted the
-    same link with the same settings. Then nothing was downloaded or
-    transcribed, and the check has shown nothing."""
-    task = await api.json(f"/api/tasks/{task_id}")
-    if any("cloned from donor" in str(step.get("message")) for step in task["steps"]):
-        raise Misconfigured(
-            "a link no other user of the server has submitted",
-            "the server copied another user's result instead of processing the link",
-        )
 
 
 # ---------------------------------------------------------------- the MCP walk
@@ -605,7 +590,6 @@ async def mcp_walk(config: Config, api: Api, report: Report, cleanup: Cleanup, *
                 if waited["reached"]:
                     status = await call("get_status", task_id=task_id)
                     raise Broken("the task to be completed", f"{waited['status']}: {status.get('error')}")
-            await not_cloned(api, task_id)
 
         recording_id = str((await api.json(f"/api/recordings/by-task/{task_id}"))["id"])
         async with report.step("MCP: get_transcript and get_recording_transcript") as notes:
@@ -665,11 +649,11 @@ async def _walks(config: Config, api: Api, report: Report, cleanup: Cleanup, unt
                 older = timedelta(seconds=config.timeout + LEFTOVER_GRACE_SECONDS)
                 notes.append(f"{await cleanup.leftovers(older)} recordings")
         walks: list[tuple[str, Callable[[], Any]]] = [
-            ("UI link", lambda: ui_walk(config, api, report, cleanup, file=None, until=until)),
+            ("UI link", lambda: ui_walk(config, report, cleanup, file=None, until=until)),
         ]
         if config.file is not None:
             walks.append(
-                ("UI file", lambda: ui_walk(config, api, report, cleanup, file=config.file, until=until)))
+                ("UI file", lambda: ui_walk(config, report, cleanup, file=config.file, until=until)))
         walks.append(("MCP", lambda: mcp_walk(config, api, report, cleanup, until=until)))
         for name, walk in walks:
             if until - time.monotonic() < 5:

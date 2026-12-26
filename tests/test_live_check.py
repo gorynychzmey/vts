@@ -208,7 +208,7 @@ async def _supervise(server, config, monkeypatch, *, ui=None, mcp=None):
 
 
 async def test_sigterm_still_cleans_up(server, config, monkeypatch):
-    async def ui(_config, _api, _report, cleanup, **_kwargs):
+    async def ui(_config, _report, cleanup, **_kwargs):
         server.add("ours")
         cleanup.tasks.add("task-ours")
         os.kill(os.getpid(), signal.SIGTERM)
@@ -221,7 +221,7 @@ async def test_sigterm_still_cleans_up(server, config, monkeypatch):
 
 
 async def test_an_unexpected_error_cleans_up_and_hides_the_token(server, config, monkeypatch):
-    async def ui(_config, _api, _report, cleanup, **_kwargs):
+    async def ui(_config, _report, cleanup, **_kwargs):
         server.add("ours")
         cleanup.tasks.add("task-ours")
         raise KeyError(f"Bearer {TOKEN}")
@@ -235,7 +235,7 @@ async def test_an_unexpected_error_cleans_up_and_hides_the_token(server, config,
 async def test_one_failed_walk_does_not_stop_the_other(server, config, monkeypatch):
     ran = []
 
-    async def ui(_config, _api, report, _cleanup, **_kwargs):
+    async def ui(_config, report, _cleanup, **_kwargs):
         async with report.step("ui"):
             raise live_check.NotInTime("in time", "still in the queue at position 4")
 

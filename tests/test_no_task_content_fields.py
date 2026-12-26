@@ -25,7 +25,7 @@ ALLOWED = {
 
 # Any name containing "task" (task_row, source_task, tasks in raw SQL), plus
 # the other names a task travels under.
-_TASKISH = r"(?:\w*task\w*|donor|candidate|t|Task)"
+_TASKISH = r"(?:\w*task\w*|candidate|t|Task)"
 _FIELD = r"(?:transcript_path|summary_path)"
 PATTERNS = [
     re.compile(rf"\b{_TASKISH}\.{_FIELD}\b"),
@@ -58,11 +58,10 @@ def test_nothing_outside_the_allow_list_touches_task_content_fields() -> None:
 def test_the_patterns_catch_the_shapes_they_are_for() -> None:
     caught = [
         "if not task.transcript_path:",
-        "x = donor.summary_path",
         "t.transcript_path = None",
         "getattr(task, 'summary_path', None)",
         'entries = task.options["prompt_results"]',
-        'pr = (donor.options or {}).get("prompt_results")',
+        'pr = (candidate.options or {}).get("prompt_results")',
         "select(Task.summary_path)",
         "if candidate.transcript_path:",
         "path = source_task.summary_path",

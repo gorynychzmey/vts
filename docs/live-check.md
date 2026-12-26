@@ -75,10 +75,6 @@ set -a; . ~/.config/vts-live-check.env; set +a
 | `VTS_LIVE_CHECK_OUTPUT_DIR` | Optional: directory for a screenshot of each failed browser step. Without it none is taken. |
 | `VTS_LIVE_CHECK_MCP_PATH` | Optional: the server's `mcp_path`, default `/mcp`. |
 
-If the server runs with `features_donor_clone`, pick a link that no other user
-of it has submitted. Such a server copies the finished result instead of
-processing the link again; the script notices and exits with 2.
-
 The token is sent to the configured origin only, redirects are not followed
 with it, and proxies from the environment are not used. The browser cannot
 reach any other host at all. The token does not appear in the output, the

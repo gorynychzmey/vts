@@ -117,11 +117,7 @@ def _processor(factory, tmp_path, monkeypatch, bus: _Bus) -> TaskProcessor:
     async def _no_push(session, user_id, payload) -> None:
         return None
 
-    async def _passthrough_clone(self, session, repo, task, task_id):
-        return task
-
     monkeypatch.setattr(proc._ctx, "send_push_safe", _no_push)
-    monkeypatch.setattr(TaskProcessor, "_try_donor_clone", _passthrough_clone)
     return proc
 
 
@@ -1888,40 +1884,6 @@ async def test_settle_applies_an_edit_left_on_a_label_wait(authed_app, redis, tm
     assert await _pending_edit_is_sql_null(factory, run_id)
 
 
-@pytest.mark.asyncio
-async def test_a_first_run_with_an_edit_pending_is_not_cloned_from_a_donor(
-    authed_app, tmp_path, monkeypatch,
-):
-    """The donor's result is for the old settings."""
-    _app, factory = authed_app
-    run_id, _rec = await _queued_first_run(factory, tmp_path / "art")
-    await _set(factory, run_id, pending_edit={
-        "options": {**BASE_OPTIONS, "prompts": WITH_NOTE}, "start_stage": "prompts",
-        "resend": True,
-    })
-    asked: list[str] = []
-
-    async def _no_other_run(self, task) -> bool:
-        asked.append("has_other_run")
-        return False
-
-    async def _no_donor(self, **kwargs):
-        asked.append("find_completed_donor")
-        return None
-
-    monkeypatch.setattr(Repo, "has_other_run", _no_other_run)
-    monkeypatch.setattr(Repo, "find_completed_donor", _no_donor)
-    proc = _make_processor(factory, _Bus(), tmp_path)
-    proc.settings.features_donor_clone = True
-
-    async with factory() as session:
-        repo = Repo(session)
-        task = await repo.get_task_by_id(run_id)
-        assert await proc._try_donor_clone(session, repo, task, run_id) is task
-
-    assert asked == []
-
-
 # --- an accepted edit is never dropped in silence (vts-0248, vts-eyqh) ----------
 
 
@@ -2092,91 +2054,6 @@ async def test_an_edit_whose_commit_raised_is_settled_by_what_was_committed(
     assert await _rows(factory, rec_id) == rows
     assert [p.name for p in _versions(root)] == versions
     assert (bus.queued, bus.events) == (0, [])
-
-
-# --- a Start while a donor's result is being copied (vts-6uwx) -------------------
-
-
-@pytest.mark.asyncio
-async def test_an_edit_stored_during_a_donor_clone_sends_the_run_to_the_pipeline(
-    authed_app, client, redis, tmp_path, monkeypatch,
-):
-    """The clone saw no edit, then the dialog's Start was accepted (202) while
-    it copied. The donor's result was made with the old settings: the clone is
-    given up, nothing of the donor stays in the run's directory, and the
-    pipeline's first boundary applies the edit."""
-    import vts.pipeline.processor as processor_module
-
-    real_try_clone = TaskProcessor._try_donor_clone
-    _app, factory = authed_app
-    donor_id, _donor_rec = await _seed(factory, tmp_path / "donor")
-    root = tmp_path / "art"
-    run_id, rec_id = await _queued_first_run(factory, root)
-    before = _files(root)
-
-    async def _no_other_run(self, task) -> bool:
-        return False
-
-    async def _the_donor(self, **kwargs):
-        return await self.get_task_by_id(donor_id)
-
-    monkeypatch.setattr(Repo, "has_other_run", _no_other_run)
-    monkeypatch.setattr(Repo, "find_completed_donor", _the_donor)
-
-    loop = asyncio.get_running_loop()
-    real_copy = processor_module.cow_copy_dir
-
-    def _copy_while_the_user_starts(src, dst, **kwargs):
-        real_copy(src, dst, **kwargs)
-        asyncio.run_coroutine_threadsafe(_store_edit(
-            client, factory, rec_id, run_id,
-            options={**BASE_OPTIONS, "prompts": WITH_NOTE}, start_stage="prompts",
-        ), loop).result(timeout=10)
-
-    monkeypatch.setattr(processor_module, "cow_copy_dir", _copy_while_the_user_starts)
-    finished = _fake_steps(monkeypatch, ["download"], {})
-    proc = _processor(factory, tmp_path, monkeypatch, _redis_bus(redis))
-    monkeypatch.setattr(TaskProcessor, "_try_donor_clone", real_try_clone)
-    proc.settings.features_donor_clone = True
-    assert await _dequeue(factory) == run_id
-
-    await proc.process_task(run_id)
-
-    stored = await _run(factory, run_id)
-    assert stored.status == TaskStatus.queued
-    assert stored.options["prompts"] == WITH_NOTE
-    assert await _pending_edit_is_sql_null(factory, run_id)
-    assert finished == []
-    files = _files(root)
-    # The run's own log, not the donor's.
-    assert b"first run log" not in files.pop("logs/task.log")
-    assert files == before
-    assert (await _rows(factory, rec_id))[0] == []
-    assert [e["status"] for e in _status_events(redis, run_id)] == ["running", "queued"]
-
-
-@pytest.mark.asyncio
-async def test_a_donor_clone_leaves_only_the_donors_files(authed_app, tmp_path):
-    """Copied aside first, then moved in: no trace of the side copy."""
-    _app, factory = authed_app
-    donor_id, _donor_rec = await _seed(factory, tmp_path / "donor")
-    root = tmp_path / "art"
-    run_id, _rec = await _queued_first_run(factory, root)
-    donor_files = _files(tmp_path / "donor")
-    proc = _make_processor(factory, _Bus(), tmp_path)
-
-    async with factory() as session:
-        repo = Repo(session)
-        await proc._clone_from_donor(
-            session, repo, await repo.get_task_by_id(run_id), await repo.get_task_by_id(donor_id),
-        )
-        await session.commit()
-
-    assert _files(root) == donor_files
-    assert sorted(p.name for p in root.iterdir()) == sorted(
-        p.name for p in (tmp_path / "donor").iterdir()
-    )
-    assert (await _run(factory, run_id)).status == TaskStatus.completed
 
 
 @pytest.mark.asyncio
