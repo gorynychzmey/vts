@@ -839,51 +839,7 @@ input[type="file"] {
   flex-wrap: wrap;
 }
 
-/* Small "?" affordance next to the preset label: the term needs explaining
-   (Diana's feedback), and a hover-only title is invisible on touch — the
-   marker is focusable so the tooltip is reachable by keyboard too. */
-.preset-hint {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.05rem;
-  height: 1.05rem;
-  border: 1px solid var(--line);
-  border-radius: 50%;
-  font-size: 0.7rem;
-  line-height: 1;
-  color: var(--ink-soft);
-  cursor: help;
-  user-select: none;
-}
-
-.preset-hint:hover,
-.preset-hint:focus-visible {
-  color: var(--ink);
-  border-color: var(--ink-soft);
-}
-
-/* The marker sits ~85px into the form, so the globally right-anchored bubble
-   would start ~174px off the left of a phone screen, clipped mid-word. Note the
-   scroll probe cannot see that: overflow to the LEFT never adds scrollWidth.
-   Left-anchor it, as the preset dialog's pills already do. */
-.preset-hint[data-tooltip]::after {
-  left: 0;
-  right: auto;
-  text-align: left;
-  /* Anchoring alone only moves the spill to the right, where it DOES add
-     sideways scroll — the width is the real constraint. Not `100%`: a
-     percentage here resolves against the 15px trigger, not the row, giving an
-     unreadable one-word-per-line column. The 132px is measured as the widest
-     value with no overflow across both source modes and all three locales
-     (File mode lays out narrower than URL; ru wraps wider than de at equal
-     width). Keeps a readable 188x86 bubble at 320px. */
-  max-width: min(16rem, calc(100vw - 132px));
-}
-
-/* The pill carries the vts-lbgg explanation now that the "?" marker beside it
-   is gone, so it inherits the marker's problem: the globally centred bubble is
+/* The pill carries the vts-lbgg explanation. The globally anchored bubble is
    256px wide on a control near the form's left edge, so it started ~85px off
    the left of a phone screen and was clipped mid-word. The scroll probe cannot
    see that — overflow to the LEFT never adds scrollWidth — which is why the UI
@@ -899,9 +855,8 @@ input[type="file"] {
      viewport edge — the bubble is anchored to the pill, not to the page, so a
      bare gutter is not enough. The spill is INVISIBLE (an ::after adds
      scrollWidth without painting past the edge), so it shows up only as a stray
-     sideways scroll — vts-nr4, and the reason the neighbouring .preset-hint rule
-     carries a measured constant too.
-     132px is that same measured value: it is the widest cap with no overflow
+     sideways scroll (vts-nr4).
+     132px is measured: it is the widest cap with no overflow
      across BOTH source modes and all three locales (FILE mode lays the form out
      narrower than URL mode, so a cap tuned on URL alone overflows by ~5px the
      moment the user switches to a file upload). */
@@ -1462,10 +1417,6 @@ input[type="file"] {
   flex-basis: auto;
 }
 
-[data-tooltip-below]::after {
-  bottom: auto;
-  top: calc(100% + 0.35rem);
-}
 /* Tooltips on the buttons in a dialog header (the ✕ close button, help toggles)
    sit at the very top of a max-height flex dialog: an upward bubble spills past
    the dialog's top edge and is clipped by its overflow. Anchor these downward,
@@ -2790,12 +2741,6 @@ input[type="file"] {
   color: var(--ink-soft);
 }
 
-.library-meta {
-  color: var(--ink-soft);
-  font-size: 0.85rem;
-  white-space: nowrap;
-}
-
 .library-filters {
   margin: 0 0 0.6rem;
 }
@@ -2941,52 +2886,10 @@ input[type="file"] {
   overflow-y: auto;
 }
 
-.library-row {
-  padding: 0.55rem 0.6rem;
-  border: 1px solid var(--line-soft);
-  border-radius: 10px;
-}
-
-.library-row-title {
-  font-weight: 600;
-  /* A source title can be a whole sentence; one line keeps the rows scannable
-     and the full text stays available on the task itself. */
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.library-row-meta {
-  margin-top: 0.15rem;
-  color: var(--ink-soft);
-  font-size: 0.85rem;
-}
-
-.library-row-flags {
-  margin-top: 0.3rem;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem;
-}
-
-.library-flag {
-  padding: 0.1rem 0.4rem;
-  border-radius: 999px;
-  background: var(--bg-chip);
-  color: var(--ink-soft);
-  font-size: 0.75rem;
-}
-
 .library-empty {
   margin: 0.6rem 0 0;
   color: var(--ink-soft);
   font-size: 0.85rem;
-}
-
-/* Same `[hidden]` trap as the other additions in this file: a later `display`
-   at equal specificity would beat the attribute. */
-.library-dialog .library-empty[hidden] {
-  display: none;
 }
 
 /* Share dialog (vts-qv6l): one list of radio choices — which artifact — and a
@@ -3459,39 +3362,6 @@ dialog:not([open]) {
   line-height: 1.4;
 }
 
-/* Manage-prompts dialog (mirrors the tokens dialog). */
-.prompts-row {
-  align-items: center;
-}
-
-.prompts-meta {
-  flex-wrap: wrap;
-}
-
-.prompts-actions {
-  display: flex;
-  gap: 0.3rem;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-.prompts-actions .icon-btn {
-  width: 2rem;
-  height: 2rem;
-}
-
-.prompts-actions .icon-btn svg {
-  width: 1.05rem;
-  height: 1.05rem;
-}
-
-.prompts-readonly {
-  color: var(--ink-soft);
-  font-size: 0.75rem;
-  font-style: italic;
-  align-self: center;
-}
-
 .prompt-form {
   flex-direction: column;
   align-items: stretch;
@@ -3624,27 +3494,6 @@ dialog:not([open]) {
   flex-direction: column;
 }
 
-.speaker-registry-columns {
-  display: grid;
-  grid-template-columns: minmax(14rem, 1fr) minmax(18rem, 1.4fr);
-  gap: 1.25rem;
-  min-height: 0;
-  flex: 1 1 auto;
-  overflow: hidden;
-}
-
-.speaker-registry-col {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  min-width: 0;
-}
-
-.speaker-registry-col-speakers {
-  border-right: 1px solid var(--ink-soft);
-  padding-right: 1.25rem;
-}
-
 .speaker-list,
 .speaker-samples-list {
   overflow-y: auto;
@@ -3653,7 +3502,6 @@ dialog:not([open]) {
 }
 
 .speaker-row {
-  grid-template-columns: 1fr auto;
   cursor: pointer;
 }
 
@@ -3678,43 +3526,6 @@ dialog:not([open]) {
   border-radius: 6px;
   background: var(--bg-field);
   font: inherit;
-}
-
-.speaker-actions {
-  display: flex;
-  gap: 0.3rem;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-.speaker-actions .icon-btn {
-  width: 2rem;
-  height: 2rem;
-}
-
-.speaker-actions .icon-btn svg {
-  width: 1.05rem;
-  height: 1.05rem;
-}
-
-.speaker-sample-row {
-  grid-template-columns: 1fr auto;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.speaker-sample-row audio {
-  grid-column: 1 / -1;
-  width: 100%;
-  height: 2.25rem;
-}
-
-.speaker-sample-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.3rem 0.75rem;
-  font-size: 0.8rem;
-  color: var(--ink-soft);
 }
 
 .speaker-sample-source-link {
@@ -3796,17 +3607,6 @@ dialog:not([open]) {
 
 .voice-row-label {
   font-weight: 600;
-}
-
-.voice-preview-audio {
-  width: 100%;
-  height: 2.25rem;
-}
-
-.voice-preview-unavailable {
-  font-size: 0.75rem;
-  color: var(--ink-soft);
-  font-style: italic;
 }
 
 /* Noise flag (vts-552): a row marked as noise is dimmed; share + auto-hint
@@ -4180,7 +3980,6 @@ dialog:not([open]) {
 }
 
 .speaker-picker-row {
-  grid-template-columns: 1fr;
   cursor: pointer;
 }
 
@@ -4223,11 +4022,6 @@ dialog:not([open]) {
 .delivery-section-hint,
 .delivery-empty-hint {
   margin: 0 0 0.5rem;
-  font-size: 0.8rem;
-  opacity: 0.7;
-}
-
-.delivery-meta {
   font-size: 0.8rem;
   opacity: 0.7;
 }
@@ -4291,11 +4085,6 @@ dialog:not([open]) {
   flex: 1 1 100%;
 }
 
-.delivery-row .delivery-variant {
-  margin-left: auto;
-  font-size: 0.75rem;
-}
-
 /* Wide content must scroll inside its own box rather than widening the page
    (vts-nr4: horizontal overflow on mobile). */
 .delivery-sections {
@@ -4343,7 +4132,6 @@ dialog:not([open]) {
 .task-filters .filter-range {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
   min-width: 0;
 }
 
@@ -4808,13 +4596,11 @@ dialog:not([open]) {
 .status-waiting .task-dot {
   background: var(--warn);
   box-shadow: 0 0 0 0.25rem color-mix(in oklab, var(--warn) 16%, transparent);
-  box-shadow: 0 0 0 0.25rem color-mix(in oklab, var(--warn) 16%, transparent);
 }
 
 .status-paused .task-dot,
 .status-canceled .task-dot {
   background: var(--mute);
-  box-shadow: 0 0 0 0.25rem color-mix(in oklab, var(--mute) 16%, transparent);
   box-shadow: 0 0 0 0.25rem color-mix(in oklab, var(--mute) 16%, transparent);
 }
 
@@ -5191,31 +4977,6 @@ dialog:not([open]) {
   text-decoration: underline;
 }
 
-
-/* The avatar doubles as the play button: the initials are the identity and the
-   click is "let me hear it", which is the same question in one control. */
-.avatar-play {
-  cursor: pointer;
-  border: 1px solid transparent;
-}
-
-.avatar-play:hover {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-}
-
-.avatar-play.playing {
-  background: var(--accent);
-  color: var(--ink-on-accent);
-}
-
-/* No clip for this voice — say so on hover instead of leaving a dead control. */
-.avatar-play.no-preview {
-  opacity: 0.55;
-  cursor: default;
-}
-
 /* ---------- Speaker row: play control ---------- */
 
 /* Play/stop the preview. Stop rather than pause — the clips are seconds long,
@@ -5453,6 +5214,8 @@ dialog:not([open]) {
   display: flex;
   gap: 0.2rem;
   flex: 0 0 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .speaker-actions .icon-btn {
@@ -6286,24 +6049,6 @@ dialog:not([open]) {
 
 .presets-dialog .prompt-form-actions #preset-delete-btn {
   margin-right: auto;
-}
-
-/* Two-line rows: the action and what it costs. */
-.menu-item.stacked {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.12rem;
-}
-
-.menu-item.stacked b {
-  font-size: var(--fs-ui);
-  font-weight: 600;
-}
-
-.menu-item.stacked span {
-  font-size: var(--fs-meta);
-  color: var(--ink-soft);
-  font-weight: 400;
 }
 
 /* ---------- Tags (vts-qwcj) ----------
