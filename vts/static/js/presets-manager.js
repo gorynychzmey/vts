@@ -469,7 +469,7 @@ function startTagRename(row, tag) {
   const input = document.createElement("input");
   input.type = "text";
   input.className = "text-input tag-row-input";
-  input.maxLength = TAG_NAME_MAX;
+  limitTagInput(input);
   input.autocomplete = "off";
   input.value = tag.name;
   input.setAttribute("aria-label", t("menu.rename"));
@@ -567,6 +567,7 @@ tagCreateForm?.addEventListener("submit", async (event) => {
   await reloadTagsManager();
 });
 
+if (tagCreateInput) limitTagInput(tagCreateInput);
 tagCreateInput?.addEventListener("input", () => showInlineError(tagCreateError, ""));
 
 document.getElementById("tags-btn")?.addEventListener("click", async () => {
