@@ -117,8 +117,9 @@ function showMainView(view) {
   } catch {
     // Private mode or blocked storage: the choice just does not persist.
   }
-  if (target === "library" && !libraryLoaded) {
-    void loadLibrary();
+  if (target === "library") {
+    if (!libraryLoaded) void loadLibrary();
+    else scheduleLibraryCatchUp();
   }
 }
 
@@ -241,7 +242,11 @@ async function loadLibrary() {
   libraryItems = [];
   updateLibraryCursors();
   clearNewRecordingsBanner();
+  // With the stream open the fresh list misses nothing; otherwise it catches
+  // up once the stream is back.
+  if (eventStreamOpen()) libraryMissedEvents = false;
   await loadLibraryPage();
+  scheduleLibraryCatchUp();
 }
 
 async function loadLibraryPage() {
@@ -437,6 +442,147 @@ async function runLibraryLookup(key) {
     libraryLookups.delete(key);
     if (entry.again) scheduleLibraryLookup(byRecording ? "" : key, byRecording ? key : "");
   }
+}
+
+// --- Catching up after a reconnect (vts-vf72) --------------------------------
+// Events lost while the stream was down are not sent again. Once it is open
+// and the library is visible, the shown rows are read again in place and what
+// entered the library above them is announced by the banner; no row moves.
+//
+// Read only after the stream opened, so that nothing falls between the read
+// and the first event, and not at all while the server drops every stream at
+// once. A stream that keeps breaking later costs one catch-up per interval.
+const LIBRARY_CATCH_UP_INTERVAL_MS = 10000;
+let libraryMissedEvents = false;
+let libraryCatchUpTimer = null;
+let libraryCatchUpRunning = false;
+let libraryCaughtUpAt = -Infinity;
+
+function eventStreamOpen() {
+  return state.eventSource?.readyState === 1; // EventSource.OPEN
+}
+
+// The stream broke: the library may be missing something from now on.
+function noteLibraryMissedEvents() {
+  libraryMissedEvents = true;
+}
+
+function libraryCatchUpDue() {
+  // A first page still coming is waited for; one that failed is read again.
+  const settled = libraryPaging.firstPageLoaded || !libraryPaging.loading;
+  return libraryMissedEvents && eventStreamOpen()
+    && libraryLoaded && settled && libraryScope === state.actingAs
+    && document.getElementById("view-library")?.hidden === false;
+}
+
+// Asked whenever a condition may have become true: the stream opened, the
+// library was shown or loaded, a catch-up ended.
+function scheduleLibraryCatchUp() {
+  if (!libraryCatchUpDue() || libraryCatchUpRunning || libraryCatchUpTimer) return;
+  const wait = libraryCaughtUpAt + LIBRARY_CATCH_UP_INTERVAL_MS - performance.now();
+  libraryCatchUpTimer = setTimeout(() => {
+    libraryCatchUpTimer = null;
+    if (libraryCatchUpDue()) void catchUpLibrary();
+  }, Math.max(LIBRARY_LOOKUP_DEBOUNCE_MS, wait));
+}
+
+async function catchUpLibrary() {
+  libraryCatchUpRunning = true;
+  libraryMissedEvents = false; // a break from here on earns another catch-up
+  libraryCaughtUpAt = performance.now();
+  const myEpoch = libraryPaging.epoch;
+  // A reset, or a user switch whose reset is still to come.
+  const stale = () => myEpoch !== libraryPaging.epoch || libraryScope !== state.actingAs;
+  try {
+    await rereadLibraryRows(stale);
+    if (stale()) return;
+    // Nothing on screen to keep: the list loads again.
+    if (!libraryItems.length) await loadLibrary();
+    else await announceMissedRecordings(stale);
+  } catch (err) {
+    // Not caught up. The next reconnect or visit to the tab tries again.
+    console.warn("catching up the library failed", err);
+    if (!stale()) libraryMissedEvents = true;
+    return;
+  } finally {
+    libraryCatchUpRunning = false;
+  }
+  scheduleLibraryCatchUp();
+}
+
+async function readLibraryItems(params) {
+  const payload = await api(`/api/recordings?${params.toString()}`);
+  if (!payload || !Array.isArray(payload.items)) throw new Error("not a list of recordings");
+  return payload;
+}
+
+// The rows on screen, by id and without the filters: a row that no longer
+// matches them stays until the next load, as it does on an event.
+async function rereadLibraryRows(stale) {
+  const { pageSize, epoch } = libraryPaging;
+  const shown = libraryItems.slice();
+  for (let at = 0; at < shown.length; at += pageSize) {
+    const asked = shown.slice(at, at + pageSize);
+    const params = new URLSearchParams({ limit: String(asked.length) });
+    asked.forEach((r) => params.append("recording_id", String(r.id)));
+    const { items } = await readLibraryItems(params);
+    if (stale()) return;
+    const fresh = new Map(items.map((r) => [String(r.id), r]));
+    for (const old of asked) {
+      const id = String(old.id);
+      const item = fresh.get(id);
+      if (!item) {
+        await dropLibraryRowIfGone(id, epoch);
+        if (stale()) return;
+        continue;
+      }
+      // A row an event repainted since is newer than this answer; one that did
+      // not change is left alone, with any text selected in it.
+      const card = findLibraryCardForRecording(id);
+      if (!card || !libraryItems.includes(old) || JSON.stringify(old) === JSON.stringify(item)) continue;
+      repaintLibraryCard(card, item);
+    }
+  }
+}
+
+// What is listed above the top row, newest first: when a page cannot be read,
+// the newest stay announced and the banner's loads, which go up from the top
+// row, pass the unread ones on the way.
+async function announceMissedRecordings(stale) {
+  const p = libraryPaging;
+  const { pageSize, head } = p;
+  if (!head) return;
+  const before = [...p.newIds.keys()];
+  const found = new Set();
+  let lowest = null;
+  for (;;) {
+    const params = libraryFilterParams(new URLSearchParams({
+      limit: String(pageSize), order: "desc", after_ts: head.ts, after_id: head.id,
+    }));
+    if (lowest) {
+      params.set("before_ts", lowest.ts);
+      params.set("before_id", lowest.id);
+    }
+    const { items, total } = await readLibraryItems(params);
+    if (stale()) return;
+    if (Number.isFinite(total)) p.total = total;
+    const known = new Set(libraryItems.map((r) => String(r.id)));
+    const sizeBefore = found.size;
+    for (const item of items) {
+      const id = String(item.id);
+      found.add(id);
+      // Loaded by a click on the banner meanwhile, or announced already.
+      if (!known.has(id) && !p.newIds.has(id)) p.newIds.set(id, new Set());
+    }
+    showNewRecordingsBanner();
+    updateLibraryCount(libraryItems);
+    lowest = libraryCursorOf(items[items.length - 1]);
+    // The second half: a server that repeats rows must not keep this going.
+    if (items.length < pageSize || found.size === sizeBefore || !lowest) break;
+  }
+  // Announced before the break and gone since.
+  before.filter((id) => !found.has(id)).forEach((id) => p.newIds.delete(id));
+  showNewRecordingsBanner();
 }
 
 // A row whose recording the server no longer has (404) leaves the list; any
