@@ -144,6 +144,7 @@ function patchTaskStatus(taskId, status, errorMessage = "", failureCode = "", qu
   }
   const runtime = taskEl._runtime;
   noteMove(runtime, "status");
+  const before = runtime.baseStatus;
   runtime.baseStatus = String(status || "");
   // The run's row was written with it; what the page read before is older.
   runtime.updatedAt = Date.now();
@@ -181,10 +182,11 @@ function patchTaskStatus(taskId, status, errorMessage = "", failureCode = "", qu
       return;
     }
     // The event carries no voice count; the task read does. Nor does it say
-    // which steps a run put back in the queue repeats: an edit may start it
-    // from an earlier stage (vts-jc0q). specific status, not a group: a
-    // `waiting` run goes on where it was.
-    if (statusPred.needsInput(runtime.baseStatus) || runtime.baseStatus === "queued") {
+    // which steps a run that a worker takes repeats: an edit may start it from
+    // an earlier stage, one made in the queue unannounced (vts-jc0q). specific
+    // statuses, not a group: a run back from a slot's queue goes on.
+    const started = runtime.baseStatus === "running" && before !== "running" && before !== "waiting";
+    if (statusPred.needsInput(runtime.baseStatus) || started) {
       void refreshTaskInPlace(taskId);
     }
   }

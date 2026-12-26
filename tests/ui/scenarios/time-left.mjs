@@ -293,8 +293,12 @@ export async function run() {
       task(1, "running", { ...windows, started: 5 * HOUR, summary: [2, 5] }),
       task(2, "running", { running: "download", length: null }),
       task(3, "running", { done: TO_FINAL, running: "summarize_final" }),
-      task(4, "running", { done: HEAD, running: "transcribe_segments", transcribe: [0, 12] }),
+      task(4, "running", { done: HEAD, running: "transcribe_segments" }),
       task(5, "running", { ...windows, started: 1080, updated: 0, summary: [2, 5] }),
+      task(6, "running", { done: HEAD, running: "transcribe_segments", started: 180, updated: 0, transcribe: [3, 12] }),
+      task(7, "running", { done: HEAD, running: "transcribe_segments", started: 3600, transcribe: [3, 3], updated: 0 }),
+      task(8, "queued", { done: TO_FINAL }),
+      task(9, "running", { done: HEAD.slice(0, 1), running: "extract_audio", length: null }),
     ];
     let held = null; // answers to the read of run 2, while the test holds them
     const lateStub = await start(late, {
@@ -324,17 +328,27 @@ export async function run() {
     await shows("waiting again", 0, "");
     eq("the row keeps its height while the run waits", await height(0), before);
 
-    // A total that was too small: three of three, then four of twelve.
-    eq("a wrong total and the right one", await phone.evaluate((taskId) => {
+    // Read in the middle of the transcription: 3 of 12 segments, in their usual
+    // time. 9 min of it, and 48.5 of the rest.
+    eq("in the middle of the transcription", [await leftOf(phone, 6), await percentOf(phone, 6)], ["about 55 min left", "6%"]);
+    // The cut is not known to the read; the next event says it.
+    eq("before the total is known", [await leftOf(phone, 4), await percentOf(phone, 4)], ["about 1 h left", "2%"]);
+    lateStub.push("transcribe_progress", { task_id: id(4), data: { segment_index: 6, total: 12 } });
+    await shows("the total comes with an event", 4, "about 55 min left"); // 4.5 at a faster pace, 48.5
+    // A total that was too small: three of three, then six of twelve.
+    eq("a wrong total", await leftOf(phone, 7), "about 50 min left");
+    lateStub.push("transcribe_progress", { task_id: id(7), data: { segment_index: 6, total: 12 } });
+    await shows("and the right one", 7, "about 1 h left"); // twice the usual pace at most: 9 and 48.5
+    eq("a step an edit runs anew, in the same attempt", await phone.evaluate((taskId) => {
       const runtime = findTaskEl(taskId)._runtime;
-      const memory = { key: "", progress: 0, at: 0 };
       const now = Date.now();
-      return [[3, 3], [4, 12], [6, 12]].map(([current, total]) => {
-        runtime.transcribe = { current, total };
-        rememberActiveStep(memory, runtime, "transcribe_segments", 0, now);
-        return Math.round(memory.progress * 100);
-      });
-    }, id(4)), [100, 33, 50]);
+      const memory = { key: "summarize_final#1", progress: 0, at: now - 3600000 };
+      Object.assign(runtime, { currentStepName: "summarize_final", currentStepStartedAt: now - 60000, updatedAt: null });
+      runtime.stepStatusByName.summarize_final = "running";
+      runtime.stepAttempts.summarize_final = 1;
+      rememberActiveStep(memory, runtime, "summarize_final", 0, now);
+      return (now - memory.at) / 1000;
+    }, id(7)), 60);
 
     // The run waits for a slot while the read after the download is under way.
     held = [];
@@ -355,11 +369,27 @@ export async function run() {
     }, id(2)), ["running", "extract_audio", "running"]);
 
     // An edit elsewhere: the run is queued, and starts from the transcription.
-    late[3] = task(3, "queued", { done: HEAD });
+    late[3] = task(3, "running", { done: HEAD });
     status(3, "queued");
     status(3, "running");
     lateStub.push("step", { task_id: id(3), data: { name: "transcribe_segments", status: "running" } });
     await shows("an edit that starts from an earlier stage", 3, "about 1 h left");
+
+    // The same for a run edited in the queue, which nothing announces. A read
+    // may be faster than the step's event: it is still the first attempt.
+    late[8] = task(8, "running", { done: HEAD, running: "transcribe_segments", transcribe: [0, 12] });
+    status(8, "running");
+    await shows("an edit in the queue", 8, "about 1 h left");
+    lateStub.push("step", { task_id: id(8), data: { name: "transcribe_segments", status: "running" } });
+    lateStub.push("transcribe_progress", { task_id: id(8), data: { segment_index: 3, total: 12 } });
+    await until(() => phone.evaluate((taskId) => findTaskEl(taskId)._runtime.transcribe.current === 3, id(8)), 4000);
+    eq("the attempt a read knew before its event", await phone.evaluate(
+      (taskId) => findTaskEl(taskId)._runtime.stepAttempts.transcribe_segments, id(8)), 1);
+
+    // The read after the download failed; the next step's end reads again.
+    late[9] = task(9, "running", { done: HEAD.slice(0, 2) });
+    lateStub.push("step", { task_id: id(9), data: { name: "extract_audio", status: "completed" } });
+    await shows("the length after a later step", 9, "about 1 h left");
 
     // Asleep while the run went on to its summary, and another was edited.
     late[5] = task(5, "running", { done: TO_FINAL, running: "summarize_final" });

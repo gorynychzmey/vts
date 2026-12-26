@@ -919,7 +919,7 @@ The browser computes both, in [`vts/static/js/time-left.js`](../vts/static/js/ti
 - Only a step done whole in its first attempt, in a completed run, is a measurement. A step a rerun kept, a resumed one, `diarize` where it was not asked for, and the `download` of an uploaded file are not.
 - A step's time is wall time, so what it usually waits for the GPU between two segments is part of the figure. While a run is `waiting` itself, no time left is shown.
 - There is no figure while the length is unknown or a step still to come has fewer than `progress_weights_min_samples` measurements. The bar then uses the user's own medians for the steps that lack one.
-- A row or the recording page takes a read of the run as the truth, except for what an event moved while the read was on its way (`takeTaskRead` in [`vts/static/js/live-updates.js`](../vts/static/js/live-updates.js)). A run put back in the queue is read again, since no event tells which steps it repeats.
+- A row or the recording page takes a read of the run as the truth, except for what an event moved while the read was on its way (`takeTaskRead` in [`vts/static/js/live-updates.js`](../vts/static/js/live-updates.js)). A row whose run a worker takes is read again, since no event tells which steps the run repeats.
 - `progress_weights_enabled: false` switches the measuring off, and the time left with it.
 
 ## Task options

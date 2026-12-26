@@ -17,26 +17,6 @@ function setServerStepTimings(data) {
   };
 }
 
-// ---- the server's clock ----
-//
-// A step's start is the server's time, the browser's clock may be minutes off.
-// Every API answer carries the server's time in its Date header, to the second.
-
-const CLOCK_TOLERANCE_MS = 2000;
-let serverClockAheadMs = 0;
-
-function noteServerClock(dateHeader) {
-  const at = Date.parse(dateHeader || "");
-  if (!Number.isFinite(at)) return;
-  const ahead = at - Date.now();
-  serverClockAheadMs = Math.abs(ahead) > CLOCK_TOLERANCE_MS ? ahead : 0;
-}
-
-// A server timestamp in ms as this browser's clock would have read it.
-function fromServerClock(ms) {
-  return ms === null ? null : ms - serverClockAheadMs;
-}
-
 // ---- how long a step takes ----
 
 // A step's usual time in seconds for this run's recording; null when it is not

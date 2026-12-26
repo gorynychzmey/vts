@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from pathlib import Path
 
+from tests.test_list_tasks_pagination_api import USER_ID, _FakeRedis
 from vts.api._helpers.artifact_store import ARCHIVED_LOG_MESSAGE, archive_artifact_dir
 
 from vts.api._helpers.serialization import serialize_task
@@ -13,7 +14,7 @@ from vts.api._helpers.serialization import serialize_task
 from vts.api._helpers.task_input import _get_lane_positions
 from vts.services.task_progress import asr_progress_for_tasks
 from vts.services.task_progress import summary_progress_for_task as _summary_progress_for_task
-from vts.db.models import StepStatus, TaskStatus
+from vts.db.models import AsrSegment, Recording, Step, StepStatus, Task, TaskStatus
 
 
 def _step(
@@ -433,3 +434,31 @@ async def test_transcription_that_is_over_reads_its_rows(tmp_path: Path) -> None
     # Kept from an earlier run: this one wrote none.
     assert await _asr_progress(tmp_path, None, step=done) is None
     assert await _asr_progress(tmp_path, (11, 11), status=TaskStatus.completed, step=None) == (11, 11)
+
+
+async def test_the_endpoints_say_how_many_of_the_cut(authed_app, client, tmp_path: Path) -> None:
+    """The list and the single read, of a rerun three segments into twelve."""
+    authed_app[0].state.redis = _FakeRedis()
+    _cut(tmp_path, 12)
+    async with authed_app[1]() as session:
+        recording = Recording(user_id=USER_ID, artifact_dir=str(tmp_path))
+        session.add(recording)
+        await session.flush()
+        task = Task(
+            user_id=USER_ID, source_url="https://example.com/v", status=TaskStatus.running,
+            options={}, artifact_dir=str(tmp_path), recording_id=recording.id,
+        )
+        session.add(task)
+        await session.flush()
+        session.add(Step(task_id=task.id, name="transcribe_segments", status=StepStatus.running, attempt=1))
+        for index in range(3):
+            session.add(AsrSegment(
+                recording_id=recording.id, task_id=task.id, segment_index=index,
+                start_sec=index, end_sec=index + 1, text="t", raw_json={"text": "t"},
+            ))
+        await session.commit()
+        task_id = str(task.id)
+    want = {"current": 3, "total": 12}
+    assert (await client.get(f"/api/tasks/{task_id}")).json()["progress"]["transcribe"] == want
+    (row,) = (await client.get("/api/tasks")).json()
+    assert row["progress"]["transcribe"] == want
