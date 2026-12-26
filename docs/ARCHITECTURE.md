@@ -360,7 +360,6 @@ Defaults shown match [`vts/core/config.py`](../vts/core/config.py). Every key li
 | `services.database.write_throttle.ms` | `VTS_SERVICES_DATABASE_WRITE_THROTTLE_MS` | `150` |
 | `services.redis.url` | `VTS_REDIS_URL` | `redis://redis:6379/0` |
 | `services.redis.prefix` | `VTS_REDIS_PREFIX` | `vts:` |
-| `trusted_proxy.cidrs` | `VTS_TRUSTED_PROXY_CIDRS` | `["127.0.0.1/32", "::1/128", "10.0.0.0/8", "172.16.0.0/12"]` |
 | `admin.emails` | `VTS_ADMIN_EMAILS` | `[]` |
 | `mcp_enabled` | `VTS_MCP_ENABLED` | `true` |
 | `mcp_path` | `VTS_MCP_PATH` | `/mcp` |

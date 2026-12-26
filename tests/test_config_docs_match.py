@@ -22,15 +22,6 @@ _DOC = Path(__file__).resolve().parents[1] / "docs" / "ARCHITECTURE.md"
 _ROW = re.compile(r"^\|\s*`([^`]+)`\s*\|\s*`(VTS_[A-Z0-9_]+)`\s*\|", re.M)
 
 
-# Documented keys that correspond to no Settings field. Each needs its own
-# issue and a reason — an entry here means "known and tracked", never "ignore".
-_KNOWN_MISMATCHES = {
-    # vts-4g94: neither the field nor any reader exists; the row may describe an
-    # intention rather than a fact, so it is not silently deleted.
-    "VTS_TRUSTED_PROXY_CIDRS",
-}
-
-
 def test_every_documented_env_name_maps_to_a_real_setting():
     fields = set(Settings.model_fields)
     documented = _ROW.findall(_DOC.read_text(encoding="utf-8"))
@@ -38,8 +29,6 @@ def test_every_documented_env_name_maps_to_a_real_setting():
 
     unknown = []
     for yaml_path, env_name in documented:
-        if env_name in _KNOWN_MISMATCHES:
-            continue
         field = env_name[len("VTS_"):].lower()
         if field not in fields:
             unknown.append((yaml_path, env_name))
@@ -57,19 +46,3 @@ def test_the_search_and_embedding_keys_are_documented():
     documented = {env for _, env in _ROW.findall(_DOC.read_text(encoding="utf-8"))}
     for expected in ("VTS_SEARCH_THRESHOLD", "VTS_EMBEDDING_MODEL", "VTS_EMBEDDING_ENABLED"):
         assert expected in documented, f"{expected} is not in the configuration reference"
-
-
-def test_the_known_mismatches_are_still_mismatches():
-    """Stop the exception list from outliving the problem.
-
-    Once vts-4g94 is resolved — the row removed, or the setting implemented —
-    this fails and the entry has to go, instead of quietly excusing a key that
-    now works.
-    """
-    fields = set(Settings.model_fields)
-    for env_name in _KNOWN_MISMATCHES:
-        field = env_name[len("VTS_"):].lower()
-        assert field not in fields, (
-            f"{env_name} now maps to a real setting — remove it from "
-            f"_KNOWN_MISMATCHES"
-        )

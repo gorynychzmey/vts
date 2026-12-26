@@ -44,7 +44,6 @@ All keys take `VTS_` env overrides. Defaults match
 | `session_secret_file` | `VTS_SESSION_SECRET_FILE` | `/opt/vts/state/session_secret` | Path used for autogeneration. |
 | `session_max_age_days` | `VTS_SESSION_MAX_AGE_DAYS` | `30` | Absolute (not sliding) cookie lifetime. |
 | `admin.emails` | `VTS_ADMIN_EMAILS` | `[]` | Emails that may impersonate via `?as_user=`. |
-| `trusted_proxy.cidrs` | `VTS_TRUSTED_PROXY_CIDRS` | local + RFC1918 | Legacy; only consulted in pre-OAuth code paths. The OAuth resolver does not gate on remote IP. |
 | `mcp_enabled` | `VTS_MCP_ENABLED` | `true` | Mounts the FastMCP sub-app at `mcp_path`. |
 | `mcp_path` | `VTS_MCP_PATH` | `/mcp` | Where FastMCP is mounted. |
 
@@ -391,7 +390,7 @@ curl -H "X-Forwarded-User: alice@example.com" http://localhost:8080/api/me
 Notes:
 
 - This branch is gated **only** on `oauth_enabled=false`. There is no
-  remote-IP / `trusted_proxy_cidrs` check in this path — the assumption is
+  remote-IP check in this path — the assumption is
   that nobody runs `oauth_enabled=false` in production.
 - Unknown users are auto-created.
 - All other auth behaviour (admin impersonation via `?as_user=`,
