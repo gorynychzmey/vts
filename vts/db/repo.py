@@ -70,17 +70,6 @@ def utcnow() -> datetime:
 # times with the wanted options never matching is not worth an unbounded scan.
 _DONOR_CANDIDATE_LIMIT = 20
 
-# What a run finds out and stores among its options (`set_detected_language`).
-_DETECTED_KEYS = ("detected_language", "detected_language_confidence")
-
-
-def _as_asked(options: Any) -> dict[str, Any]:
-    """The options a run was asked for: a finished run also carries what it
-    detected, and a new one never does (vts-m7m4)."""
-    if not isinstance(options, dict):
-        return {}
-    return {key: value for key, value in options.items() if key not in _DETECTED_KEYS}
-
 
 
 def _run_of(recording, task):
@@ -1327,7 +1316,7 @@ class Repo:
         # semantically identical dict could miss. The candidate list is capped
         # so this stays one bounded query.
         for candidate in (await self.session.scalars(stmt)).all():
-            if _as_asked(candidate.options) == _as_asked(options):
+            if candidate.options == options:
                 return candidate
         return None
 

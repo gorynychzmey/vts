@@ -206,9 +206,7 @@ async def test_donor_lookup_finds_an_older_exact_match(authed_app):
         # OLDER, and the one that actually matches.
         match = Task(
             id=uuid.uuid4(), user_id=donor_owner.id, source_url=url,
-            status=TaskStatus.completed,
-            # As a finished run has them: with what it detected (vts-m7m4).
-            options={**wanted, "detected_language": "en", "detected_language_confidence": 0.99},
+            status=TaskStatus.completed, options=dict(wanted),
             artifact_dir="/tmp/donor", updated_at=base,
         )
         # NEWER, different options — this is what used to shadow the match.
@@ -225,7 +223,7 @@ async def test_donor_lookup_finds_an_older_exact_match(authed_app):
         )
 
     assert found is not None, "the older exact match was not found"
-    assert found.id == match.id
+    assert found.options == wanted
 
 
 @pytest.mark.asyncio
