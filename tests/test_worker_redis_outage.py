@@ -710,8 +710,8 @@ async def test_a_delete_during_the_outage_takes_effect_after_it(
     monkeypatch.setattr(main_mod.WorkerPool, "interrupt_deleted", _nothing, raising=False)
     factory, run_id, pool = await _pool_on_a_step(authed_app, redis, tmp_path, monkeypatch)
     redis.go_away()
-    with contextlib.suppress(RedisConnectionError):
-        await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+    resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+    assert (resp.status_code, resp.json()["results"]) == (200, {str(run_id): "deleting"})
     assert (await _run(factory, run_id)).options.get("delete_requested")
     for _ in range(3):
         await pool.tick()
@@ -739,8 +739,10 @@ async def test_a_delete_whose_cancel_only_the_api_could_not_send(
             k: v for k, v in run.options.items() if k != "base_version"
         })
     redis.go_away(silent=True)
-    with contextlib.suppress(RedisTimeoutError):
-        await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+    resp = await client.request("DELETE", "/api/tasks", json={"task_ids": [str(run_id)]})
+    assert (resp.status_code, resp.json()["results"]) == (
+        200, {str(run_id): "deleting" if run_of == "a rerun" else "deleted"},
+    )
     redis.away = redis_is == "still away"
     assert _flags(redis, run_id) == set()
 

@@ -47,7 +47,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from vts import __version__
 from vts.api._helpers.recording_content import recording_for_task_or_404, recording_result
-from vts.api._helpers.recordings import AnnouncedRun, ArchiveOutcome, announce_archived, announce_deleted, announce_paused, announce_queued, announce_running, archive_recording, cancel_and_delete_run, finish_requested_delete, lock_for_archive, rename_recording_for_task, strip_archived
+from vts.api._helpers.recordings import AnnouncedRun, ArchiveOutcome, announce_archived, announce_deleted, announce_paused, announce_queued, announce_running, archive_recording, cancel_and_delete_run, finish_requested_delete, lock_for_archive, rename_recording_for_task, request_cancels, strip_archived
 from vts.api._helpers.serialization import can_pause_task, can_resume_task, load_recording_tags, serialize_task, serialize_task_compact, tag_outs
 from vts.api._helpers.task_input import _ALLOWED_UPLOAD_SUFFIXES, _enqueue_uploaded_task, _get_cached_queue_positions, _get_lane_positions, _normalize_delivery_json, _normalize_prompts_json, normalize_display_name, stage_dependencies_or_422, tag_filter_or_none, tag_names_from_form, tag_names_or_422
 from vts.api.deps import (
@@ -1031,24 +1031,14 @@ async def delete_tasks(
     # Those deleted below get theirs once they are gone: should their delete be
     # refused, they may go on by the time the cancel is up.
     cancel_ids = [t.id for t in [*tasks_to_delete, *deferred]]
-    held_ids = {t.id for t in deferred}
     restoring_runs = [(t.id, AnnouncedRun.of(t), TaskStatus(t.status)) for t in restoring]
     kept_ids: list[uuid.UUID] = []
     paused_deferred = [(t.id, AnnouncedRun.of(t)) for t in deferred if t.status == TaskStatus.paused]
     await session.commit()
     # Committed: a run's mark (or its deletion) is visible before the worker is
-    # asked to let go of it. Should it not learn of it here, it looks itself
-    # (`WorkerPool.interrupt_deleted`).
-    asked = await asyncio.gather(
-        *[bus.request_cancel(run_id) for run_id in cancel_ids], return_exceptions=True,
-    )
-    for run_id, answer in zip(cancel_ids, asked, strict=True):
-        if not isinstance(answer, BaseException):
-            continue
-        logger.error("could not ask for the cancel of run %s", run_id, exc_info=answer)
-        # Only a run a worker holds needs it. The others are deleted already.
-        if run_id in held_ids and isinstance(answer, Exception):
-            failure = failure or answer
+    # asked to let go of it. Its row is enough for the worker to finish the
+    # delete, so one that cannot be asked is no error.
+    await request_cancels(bus, cancel_ids)
     # A paused run's worker may have honoured the pause and let go of it
     # before the mark was committed, and found no mark then. Its flag is gone
     # in that case: no worker holds the run, so the delete is finished here.

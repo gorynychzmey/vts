@@ -15,6 +15,9 @@ All notable changes to this project are documented in this file.
 - A recording whose deletion fails keeps its running work: the worker is asked
   to stop only once the deletion is stored, which is also quicker to answer
   while Redis does not. (vts-h2xu)
+- Deleting a reprocessing that is being worked on no longer reports an error
+  when only the request to the worker is lost: the worker finishes the deletion
+  within seconds all the same. (vts-h2xu)
 
 ## 1.15.9 — A command that says what does not work
 
